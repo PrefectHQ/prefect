@@ -6,7 +6,7 @@ Manages Prefect settings and profiles.
 
 import os
 from pathlib import Path
-from typing import Annotated, Any, Literal, Union, cast
+from typing import Annotated, Any, Literal, NoReturn, Union, cast
 
 import cyclopts
 import orjson
@@ -67,16 +67,7 @@ def set_(
     try:
         new_profile = prefect.settings.update_current_profile(parsed_settings)
     except ProfileSettingsValidationError as exc:
-        help_message = ""
-        for setting, problem in exc.errors:
-            help_message += (
-                f"[bold red]Validation error(s) for setting[/bold red] "
-                f"[blue]{escape(setting.name)}[/blue]\n\n"
-            )
-            for error in problem.errors():
-                help_message += f" - {escape(error['msg'])}\n"
-            help_message += "\n"
-        exit_with_error(help_message, markup=True)
+        _exit_with_validation_errors(exc)
 
     for setting, value in parsed_settings.items():
         _cli.console.print(f"Set {setting!r} to {value!r}.")
@@ -99,10 +90,27 @@ def validate() -> None:
     profiles = prefect.settings.load_profiles()
     profile = profiles[prefect.context.get_settings_context().profile.name]
 
-    profile.validate_settings()
+    try:
+        profile.validate_settings()
+    except ProfileSettingsValidationError as exc:
+        _exit_with_validation_errors(exc)
 
     prefect.settings.save_profiles(profiles)
     exit_with_success("Configuration valid!")
+
+
+def _exit_with_validation_errors(exc: ProfileSettingsValidationError) -> NoReturn:
+    # The messages leave out the invalid values, which may be secrets.
+    help_message = ""
+    for setting, problem in exc.errors:
+        help_message += (
+            f"[bold red]Validation error(s) for setting[/bold red] "
+            f"[blue]{escape(setting.name)}[/blue]\n\n"
+        )
+        for error in problem.errors():
+            help_message += f" - {escape(error['msg'])}\n"
+        help_message += "\n"
+    exit_with_error(help_message, markup=True)
 
 
 @config_app.command()

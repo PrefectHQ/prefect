@@ -500,10 +500,11 @@ def _is_test_mode() -> bool:
     )
 
 
-_PROFILE_RECOVERY_COMMANDS = frozenset({"config", "profile"})
+# `profiles` is the alias of `profile` in the CLI.
+_PROFILE_RECOVERY_COMMANDS = frozenset({"config", "profile", "profiles"})
 
 
-def _is_profile_recovery_command(argv: Optional[Sequence[str]] = None) -> bool:
+def _is_profile_recovery_command(argv: Sequence[str] | None = None) -> bool:
     """
     Whether this process runs a `prefect config` or `prefect profile` command.
 

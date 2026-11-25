@@ -349,6 +349,54 @@ def test_unset_repairs_active_profile_with_invalid_value(
     assert setting not in profiles_path.read_text()
 
 
+def test_validate_reports_invalid_value_without_printing_it(
+    temporary_profiles_path: Path,
+):
+    temporary_profiles_path.write_text(
+        'active = "foo"\n\n[profiles.foo]\nPREFECT_SERVER_API_AUTH_STRING = 12345\n'
+    )
+    profile = load_profiles()["foo"]
+
+    with prefect.context.SettingsContext(
+        profile=profile, settings=prefect.settings.get_current_settings()
+    ):
+        result = invoke_and_assert(
+            ["config", "validate"],
+            expected_output_contains="PREFECT_SERVER_API_AUTH_STRING",
+            expected_code=1,
+        )
+
+    assert "12345" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command", [["profile", "ls"], ["profiles", "ls"]])
+def test_profile_commands_run_with_invalid_value_in_active_profile(
+    tmp_path: Path, command: list[str]
+):
+    # The profile loader is off in test mode, so this runs the CLI without it.
+    profiles_path = tmp_path / "profiles.toml"
+    profiles_path.write_text(
+        'active = "foo"\n\n[profiles.foo]\nPREFECT_SERVER_API_AUTH_STRING = 12345\n'
+    )
+    env = {key: value for key, value in os.environ.items() if "PREFECT" not in key}
+    env.update(PREFECT_PROFILES_PATH=str(profiles_path), PREFECT_HOME=str(tmp_path))
+
+    result = subprocess.run(
+        [sys.executable, "-m", "prefect", *command],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "foo" in result.stdout
+    assert "PREFECT_SERVER_API_AUTH_STRING" in result.stderr
+    assert "12345" not in output
+
+
 def test_unset_warns_if_present_in_environment(monkeypatch):
     monkeypatch.setenv("PREFECT_API_KEY", "TEST")
     save_profiles(

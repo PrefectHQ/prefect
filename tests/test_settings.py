@@ -3026,6 +3026,7 @@ class TestIsProfileRecoveryCommand:
         [
             ["prefect", "config", "unset", "PREFECT_API_KEY"],
             ["/usr/local/bin/prefect", "profile", "use", "foo"],
+            ["prefect", "profiles", "ls"],
             ["C:\\venv\\Scripts\\prefect.exe", "config", "view"],
             ["/venv/lib/prefect/__main__.py", "config", "view"],
             ["prefect", "--profile", "foo", "config", "unset", "X"],
