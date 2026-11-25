@@ -98,6 +98,7 @@ from prefect.settings.profiles import _cast_settings
 from prefect.settings.sources import (
     PrefectTomlConfigSettingsSource,
     PyprojectTomlConfigSettingsSource,
+    _is_profile_recovery_command,
     _read_toml_file,
 )
 from prefect.utilities.collections import get_from_dict, set_in_dict
@@ -2737,13 +2738,16 @@ class TestInvalidProfileValues:
     """
     Regression tests for https://github.com/PrefectHQ/prefect/issues/16813
 
-    An invalid value in the active profile used to fail every command with a
-    validation error, even commands that never read that setting.
+    An invalid value in the active profile failed every command with a
+    validation error, including `prefect config unset`, which is needed to fix
+    it. Commands that repair profiles now skip the value with a warning; all
+    others still fail.
     """
 
     @pytest.fixture
     def profiles_path(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path = tmp_path / "profiles.toml"
+        monkeypatch.setattr(sys, "argv", ["prefect", "config", "view"])
         monkeypatch.delenv("PREFECT_TEST_MODE", raising=False)
         monkeypatch.delenv("PREFECT_UNIT_TEST_MODE", raising=False)
         monkeypatch.delenv("PREFECT_TESTING_TEST_MODE", raising=False)
@@ -2792,6 +2796,32 @@ class TestInvalidProfileValues:
 
         assert all("secret-token" not in str(warning.message) for warning in record)
         assert settings.client.custom_headers == {}
+
+    @pytest.mark.parametrize(
+        "setting, toml_value",
+        [
+            ("PREFECT_SERVER_API_PORT", '"not-a-port"'),
+            ("PREFECT_CLIENT_CUSTOM_HEADERS", '"{not-json"'),
+        ],
+        ids=["invalid", "undecodable"],
+    )
+    def test_invalid_profile_value_raises_outside_profile_recovery(
+        self,
+        profiles_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        setting: str,
+        toml_value: str,
+    ):
+        profiles_path.write_text(
+            f'active = "foo"\n\n[profiles.foo]\n{setting} = {toml_value}\n'
+        )
+        monkeypatch.setattr(sys, "argv", ["prefect", "server", "start"])
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            # As before: a pydantic validation error or a JSON decoding error.
+            with pytest.raises(ValueError):
+                Settings()
 
     def test_invalid_profile_value_violating_a_field_constraint_is_ignored(
         self, profiles_path: Path
@@ -2904,12 +2934,16 @@ class TestUpdateCurrentProfile:
     """
     Regression tests for https://github.com/PrefectHQ/prefect/issues/16813
 
-    Updating a profile validates the whole merged profile. A value that was
-    already invalid must not block writing an unrelated setting.
+    Updating a profile validates the whole merged profile. In `prefect config
+    set`, a value that was already invalid must not block writing another
+    setting.
     """
 
     @pytest.fixture(autouse=True)
-    def temporary_profiles_path(self, tmp_path: Path) -> Generator[Path, None, None]:
+    def temporary_profiles_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> Generator[Path, None, None]:
+        monkeypatch.setattr(sys, "argv", ["prefect", "config", "set"])
         path = tmp_path / "profiles.toml"
         with temporary_settings(updates={"PREFECT_PROFILES_PATH": path}):
             yield path
@@ -2945,6 +2979,16 @@ class TestUpdateCurrentProfile:
         assert saved["PREFECT_API_URL"] == "http://localhost:4200/api"
         assert saved["PREFECT_SERVER_API_PORT"] == "not-a-port"
 
+    def test_unrelated_invalid_setting_raises_outside_profile_recovery(
+        self, current_profile: Profile, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(sys, "argv", ["prefect", "cloud", "login"])
+
+        with pytest.raises(ProfileSettingsValidationError):
+            update_current_profile({"PREFECT_API_URL": "http://localhost:4200/api"})
+
+        assert "PREFECT_API_URL" not in self._by_name(load_profiles()["foo"])
+
     def test_invalid_value_in_the_update_itself_still_raises(
         self, current_profile: Profile
     ):
@@ -2973,6 +3017,55 @@ class TestUpdateCurrentProfile:
         assert "PREFECT_FLOWS_DEFAULT_RETRY_DELAY_SECONDS" not in self._by_name(
             load_profiles()["foo"]
         )
+
+
+class TestIsProfileRecoveryCommand:
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["prefect", "config", "unset", "PREFECT_API_KEY"],
+            ["/usr/local/bin/prefect", "profile", "use", "foo"],
+            ["C:\\venv\\Scripts\\prefect.exe", "config", "view"],
+            ["/venv/lib/prefect/__main__.py", "config", "view"],
+            ["prefect", "--profile", "foo", "config", "unset", "X"],
+            ["prefect", "-p", "foo", "--no-prompt", "profile", "ls"],
+            ["prefect", "--profile=foo", "config", "view"],
+        ],
+    )
+    def test_profile_and_config_commands(self, argv: list[str]):
+        assert _is_profile_recovery_command(argv)
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            [],
+            ["prefect"],
+            ["prefect", "server", "start"],
+            ["prefect", "--profile", "config", "server", "start"],
+            ["prefect", "flow", "serve", "config"],
+            ["/usr/bin/pytest", "config"],
+            ["my_flow.py", "profile"],
+        ],
+    )
+    def test_other_commands_and_programs(self, argv: list[str]):
+        assert not _is_profile_recovery_command(argv)
+
+    @pytest.mark.parametrize(
+        "orig_argv, expected",
+        [
+            (["python", "-m", "prefect", "config", "unset", "X"], True),
+            (["python", "-X", "dev", "-m", "prefect", "profile", "ls"], True),
+            (["python", "-m", "prefect", "server", "start"], False),
+            (["python", "-m", "other", "config"], False),
+        ],
+    )
+    def test_python_dash_m_while_prefect_is_imported(
+        self, monkeypatch: pytest.MonkeyPatch, orig_argv: list[str], expected: bool
+    ):
+        monkeypatch.setattr(sys, "argv", ["-m"])
+        monkeypatch.setattr(sys, "orig_argv", orig_argv)
+
+        assert _is_profile_recovery_command() is expected
 
 
 class TestProfilesCollection:

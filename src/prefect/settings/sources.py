@@ -5,7 +5,7 @@ import stat
 import sys
 import threading
 import warnings
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import (
     Annotated,
     Any,
@@ -274,6 +274,7 @@ class ProfileSettingsTomlLoader(PydanticBaseSettingsSource):
         """Called by pydantic to get the settings from our custom source"""
         if _is_test_mode():
             return {}
+        recovery = _is_profile_recovery_command()
         profile_settings: Dict[str, Any] = {}
         for field_name, field in self.settings_cls.model_fields.items():
             value, key, is_complex = self.get_field_value(field, field_name)
@@ -283,11 +284,15 @@ class ProfileSettingsTomlLoader(PydanticBaseSettingsSource):
                         field_name, field, value, is_complex
                     )
                 except (ValueError, TypeError):
+                    if not recovery:
+                        raise
                     self._warn_invalid_value(
                         field, field_name, "not a valid JSON string"
                     )
                     continue
-                if not self._is_valid_value(field, field_name, prepared_value):
+                if recovery and not self._is_valid_value(
+                    field, field_name, prepared_value
+                ):
                     continue
                 profile_settings[key] = prepared_value
         return profile_settings
@@ -296,10 +301,10 @@ class ProfileSettingsTomlLoader(PydanticBaseSettingsSource):
         """
         Check a single profile value against its field, in isolation.
 
-        An invalid value in a profile is reported as a warning and skipped, so
-        that the setting falls back to lower priority sources or its default
-        and unrelated commands keep working, instead of every command failing
-        with a validation error for a setting it never uses.
+        Used only by the commands that repair profiles (see
+        `_is_profile_recovery_command`): an invalid value is reported as a
+        warning and skipped, so the setting falls back to lower priority
+        sources or its default and the command can still fix the profile.
 
         Nested settings models are left alone; their own fields are checked by
         the loader of the nested model.
@@ -493,6 +498,45 @@ def _is_test_mode() -> bool:
         or os.getenv("PREFECT_TESTING_UNIT_TEST_MODE")
         or os.getenv("PREFECT_TESTING_TEST_MODE")
     )
+
+
+_PROFILE_RECOVERY_COMMANDS = frozenset({"config", "profile"})
+
+
+def _is_profile_recovery_command(argv: Optional[Sequence[str]] = None) -> bool:
+    """
+    Whether this process runs a `prefect config` or `prefect profile` command.
+
+    These commands repair profiles, so they skip an invalid profile value with
+    a warning instead of failing. Everywhere else profiles are validated
+    strictly. Settings are loaded when `prefect` is imported, before the CLI
+    parses its arguments, so this reads `sys.argv`.
+    """
+    if argv is None:
+        argv = sys.argv
+        if argv[:1] == ["-m"]:
+            # `python -m prefect` imports `prefect` while it looks for
+            # `prefect.__main__`, before `sys.argv` holds the arguments.
+            original = sys.orig_argv
+            start = original.index("-m") + 1 if "-m" in original else len(original)
+            if original[start : start + 1] != ["prefect"]:
+                return False
+            argv = ["prefect", *original[start + 1 :]]
+    if not argv:
+        return False
+    # Splits on both separators, so a Windows path is read on any platform.
+    program = PureWindowsPath(argv[0])
+    if program.name.lower() not in ("prefect", "prefect.exe") and not (
+        program.name == "__main__.py" and program.parent.name == "prefect"
+    ):
+        return False
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in ("--profile", "-p"):
+            next(args, None)
+        elif not arg.startswith("-"):
+            return arg.lower() in _PROFILE_RECOVERY_COMMANDS
+    return False
 
 
 def _get_profiles_path() -> Path:

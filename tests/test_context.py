@@ -3,6 +3,7 @@ import inspect
 import multiprocessing
 import os
 import pathlib
+import sys
 import textwrap
 import uuid
 from contextvars import ContextVar
@@ -248,6 +249,29 @@ class TestSettingsContext:
                 source=temporary_profiles_path,
             )
 
+    @pytest.fixture
+    def profile_recovery_command(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            sys, "argv", ["prefect", "--profile", "foo", "config", "unset", "X"]
+        )
+
+    def test_use_profile_raises_for_invalid_value_outside_profile_recovery(
+        self, temporary_profiles_path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(sys, "argv", ["prefect", "--profile", "foo", "flow", "ls"])
+        temporary_profiles_path.write_text(
+            textwrap.dedent(
+                """
+                [profiles.foo]
+                PREFECT_SERVER_API_PORT="not-a-port"
+                """
+            )
+        )
+        with pytest.raises(ValidationError):
+            with use_profile("foo"):
+                pass
+
+    @pytest.mark.usefixtures("profile_recovery_command")
     def test_use_profile_skips_invalid_values_with_a_warning(
         self, temporary_profiles_path
     ):
@@ -267,6 +291,7 @@ class TestSettingsContext:
 
         assert all("not-a-port" not in str(warning.message) for warning in record)
 
+    @pytest.mark.usefixtures("profile_recovery_command")
     def test_use_profile_skips_invalid_union_value_with_one_warning(
         self, temporary_profiles_path
     ):
@@ -291,6 +316,7 @@ class TestSettingsContext:
         assert len(messages) == 1
         assert "prefect --profile foo config unset" in messages[0]
 
+    @pytest.mark.usefixtures("profile_recovery_command")
     def test_use_profile_raises_for_errors_no_single_value_causes(
         self, temporary_profiles_path
     ):

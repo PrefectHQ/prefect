@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import os
 import warnings
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,7 +10,6 @@ from typing import (
     Iterable,
     Iterator,
     Optional,
-    cast,
 )
 
 import toml
@@ -23,7 +20,6 @@ from pydantic import (
     Field,
     ValidationError,
 )
-from pydantic_settings import EnvSettingsSource
 from typing_extensions import Self
 
 from prefect._internal.compatibility.backports import tomllib
@@ -32,6 +28,7 @@ from prefect.settings.constants import DEFAULT_PROFILES_PATH
 from prefect.settings.context import get_current_settings
 from prefect.settings.legacy import Setting, _get_settings_fields
 from prefect.settings.models.root import Settings
+from prefect.settings.sources import _is_profile_recovery_command
 from prefect.utilities.collections import set_in_dict
 
 
@@ -519,55 +516,6 @@ def load_profile(name: str) -> Profile:
         raise ValueError(f"Profile {name!r} not found.")
 
 
-def _decode_json_value(source: EnvSettingsSource, setting: Setting, value: Any) -> Any:
-    """Decode a JSON string the way the profile loader does for the setting's field."""
-    if not isinstance(value, str):
-        return value
-    model: type[BaseModel] = Settings
-    *parents, name = setting.accessor.split(".")
-    for parent in parents:
-        model = cast(type[BaseModel], model.model_fields[parent].annotation)
-    if not source.field_is_complex(model.model_fields[name]):
-        return value
-    try:
-        return json.loads(value)
-    except ValueError:
-        return value
-
-
-def _ensure_profile_is_valid_for_server(profile: Profile) -> None:
-    """
-    Raise a `ValueError` if a value the profile applies is invalid.
-
-    Commands skip an invalid profile value with a warning so the profile can be
-    repaired, but the server must not start without a setting it was configured
-    with, such as its authentication string. Values overridden by environment
-    variables are not checked; values overridden by other sources, such as
-    `prefect.toml`, still are, so the server errs on the side of refusing.
-    """
-    overridden = {
-        setting.name
-        for key, setting in _get_settings_fields(Settings).items()
-        if key in os.environ
-    }
-    source = EnvSettingsSource(Settings)
-    applied = {
-        setting: _decode_json_value(source, setting, value)
-        for setting, value in profile.settings.items()
-        if setting.name not in overridden
-    }
-    try:
-        Profile(name=profile.name, settings=applied).validate_settings()
-    except ProfileSettingsValidationError as exc:
-        names = ", ".join(setting.name for setting, _ in exc.errors)
-        raise ValueError(
-            f"Profile {profile.name!r} has invalid values for {names}. Fix them with "
-            f"`prefect --profile {profile.name} config set` or remove them with "
-            f"`prefect --profile {profile.name} config unset` before starting the "
-            "server."
-        ) from None
-
-
 def update_current_profile(
     settings: dict[str | Setting, Any],
 ) -> Profile:
@@ -602,10 +550,11 @@ def update_current_profile(
     try:
         new_profile.validate_settings()
     except ProfileSettingsValidationError as exc:
+        if not _is_profile_recovery_command():
+            raise
         # Only the settings being written can block the update. A value that
         # was already invalid before this call is reported and left as it is,
-        # so an unrelated command (for example `prefect cloud login`) can still
-        # save its own settings.
+        # so `prefect config set` can still save other settings.
         blocking = [
             (setting, error) for setting, error in exc.errors if setting in new_settings
         ]

@@ -4,17 +4,17 @@ from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 import prefect
-from prefect.context import SettingsContext
-from prefect.server.api.server import SubprocessASGIServer, create_app
+from prefect.context import use_profile
+from prefect.server.api.server import create_app
 from prefect.settings import (
+    PREFECT_PROFILES_PATH,
     PREFECT_SERVER_API_AUTH_STRING,
     PREFECT_SERVER_CSRF_PROTECTION_ENABLED,
     PREFECT_UI_API_URL,
     PREFECT_UI_STATIC_DIRECTORY,
-    Profile,
-    get_current_settings,
     temporary_settings,
 )
 
@@ -87,48 +87,22 @@ def test_app_add_csrf_middleware_when_enabled(enabled: bool):
 
 
 class TestInvalidProfileValue:
-    @pytest.fixture
-    def profile(self) -> Profile:
-        return Profile(name="foo", settings={"PREFECT_SERVER_API_AUTH_STRING": 12345})
-
-    def test_app_is_not_created(self, profile: Profile):
-        with SettingsContext(profile=profile, settings=get_current_settings()):
-            with pytest.raises(
-                ValueError, match="PREFECT_SERVER_API_AUTH_STRING"
-            ) as exc:
-                create_app(ignore_cache=True)
-
-        assert "12345" not in str(exc.value)
-
-    def test_value_overridden_by_the_environment_is_not_checked(
-        self, profile: Profile, monkeypatch: pytest.MonkeyPatch
+    def test_switching_to_profile_with_invalid_auth_string_does_not_reach_cached_app(
+        self, tmp_path: pathlib.Path
     ):
-        monkeypatch.setenv("PREFECT_SERVER_API_AUTH_STRING", "admin:test")
-        with SettingsContext(profile=profile, settings=get_current_settings()):
-            create_app(ignore_cache=True)
-
-    def test_json_string_for_a_dict_setting_is_valid(self):
-        # The profile loader decodes it, so the server must not refuse it.
-        profile = Profile(
-            name="foo",
-            settings={
-                "PREFECT_SERVER_SERVICES_DB_VACUUM_EVENT_RETENTION_OVERRIDES": (
-                    '{"prefect.flow-run.heartbeat": 3600}'
-                )
-            },
+        profiles_path = tmp_path / "profiles.toml"
+        profiles_path.write_text(
+            "[profiles.foo]\nPREFECT_SERVER_API_AUTH_STRING = 12345\n"
         )
-        with SettingsContext(profile=profile, settings=get_current_settings()):
-            create_app(ignore_cache=True)
 
-    def test_ephemeral_server_is_not_started(
-        self, profile: Profile, unused_tcp_port: int
-    ):
-        server = SubprocessASGIServer(port=unused_tcp_port)
-        with SettingsContext(profile=profile, settings=get_current_settings()):
-            with pytest.raises(ValueError, match="PREFECT_SERVER_API_AUTH_STRING"):
-                server.start()
-
-        assert server.server_process is None
+        with temporary_settings({PREFECT_PROFILES_PATH: profiles_path}):
+            create_app()  # cached under the current, valid settings
+            with pytest.raises(ValidationError, match="auth_string"):
+                with use_profile("foo"):
+                    response = TestClient(create_app()).get("/api/version")
+                    pytest.fail(
+                        f"served {response.status_code} under the invalid profile"
+                    )
 
 
 class TestAuthMiddleware:

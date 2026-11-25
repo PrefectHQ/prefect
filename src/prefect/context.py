@@ -50,6 +50,7 @@ from prefect.settings.legacy import (
     Setting,
     _get_settings_fields,  # type: ignore[reportPrivateUsage]
 )
+from prefect.settings.sources import _is_profile_recovery_command
 from prefect.states import State
 from prefect.task_runners import TaskRunner
 from prefect.types import DateTime
@@ -1057,9 +1058,12 @@ def use_profile(
     try:
         new_settings = settings.copy_with_update(updates=profile_settings)
     except ValidationError:
-        # An invalid value in the profile is reported and skipped, as the profile
-        # loader does for the active profile, so switching to the profile still
-        # works. An error that no single value causes is raised as before.
+        # A command that repairs profiles reports and skips an invalid value, as
+        # the profile loader does, so `prefect --profile <name> config unset`
+        # can fix the profile. Everywhere else, and for an error that no single
+        # value causes, the error is raised.
+        if not _is_profile_recovery_command():
+            raise
         try:
             Profile(name=profile.name, settings=profile_settings).validate_settings()
         except ProfileSettingsValidationError as exc:
