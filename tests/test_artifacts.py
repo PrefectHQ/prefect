@@ -559,6 +559,58 @@ class TestCreateArtifacts:
             {"a": 3, "b": None},
         ]
 
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+    async def test_create_dict_table_artifact_with_infinity_succeeds(
+        self, client: httpx.AsyncClient, value: float
+    ):
+        my_table = {"a": [1, 3], "b": [2, value]}
+
+        @flow
+        async def my_flow():
+            return await acreate_table_artifact(
+                key=f"swiss-table-{uuid.uuid4()}",
+                table=my_table,
+                description="my-artifact-description",
+            )
+
+        artifact_id = await my_flow()
+        response = await client.get(f"/artifacts/{artifact_id}")
+        assert response.status_code == 200
+        my_artifact = schemas.core.Artifact.model_validate(response.json())
+        assert isinstance(my_artifact.data, str)
+        assert "Infinity" not in my_artifact.data
+        my_data = json.loads(my_artifact.data)
+        assert my_data == {"a": [1, 3], "b": [2, None]}
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+    async def test_create_list_table_artifact_with_infinity_succeeds(
+        self, client: httpx.AsyncClient, value: float
+    ):
+        my_table = [
+            {"a": 1, "b": 2},
+            {"a": 3, "b": value},
+        ]
+
+        @flow
+        async def my_flow():
+            return await acreate_table_artifact(
+                key=f"swiss-table-{uuid.uuid4()}",
+                table=my_table,
+                description="my-artifact-description",
+            )
+
+        artifact_id = await my_flow()
+        response = await client.get(f"/artifacts/{artifact_id}")
+        assert response.status_code == 200
+        my_artifact = schemas.core.Artifact.model_validate(response.json())
+        assert isinstance(my_artifact.data, str)
+        assert "Infinity" not in my_artifact.data
+        my_data = json.loads(my_artifact.data)
+        assert my_data == [
+            {"a": 1, "b": 2},
+            {"a": 3, "b": None},
+        ]
+
     async def test_create_progress_artifact_without_key(
         self, client: httpx.AsyncClient
     ):

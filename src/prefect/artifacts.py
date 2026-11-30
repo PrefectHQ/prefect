@@ -291,14 +291,14 @@ class TableArtifact(Artifact):
         cls, item: dict[str, Any] | list[Any] | float
     ) -> dict[str, Any] | list[Any] | int | float | None:
         """
-        Sanitize NaN values in a given item.
+        Sanitize non-finite float values (NaN, infinity) in a given item.
         The item can be a dict, list or float.
         """
         if isinstance(item, list):
             return [cls._sanitize(sub_item) for sub_item in item]
         elif isinstance(item, dict):
             return {k: cls._sanitize(v) for k, v in item.items()}
-        elif isinstance(item, float) and math.isnan(item):
+        elif isinstance(item, float) and not math.isfinite(item):
             return None
         else:
             return item
