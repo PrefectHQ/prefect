@@ -6842,7 +6842,8 @@ class TestDeployInfraOverrides:
                 "deploy ./flows/hello.py:my_flow -n test-name -p test-pool"
                 """ -jv 'subnet_ids=["a","b"]' -jv enabled=true -jv count=2"""
                 """ -jv 'label="123"' -jv 'image=foo:latest' -jv 'legacy=[a,b]'"""
-                " -jv placeholder=NaN"
+                """ -jv placeholder=NaN -jv ratio=1.5 -jv limit=1e309"""
+                """ -jv 'nested={"values":[-1e309]}'"""
             ),
             expected_code=0,
         )
@@ -6858,6 +6859,9 @@ class TestDeployInfraOverrides:
             "image": "foo:latest",
             "legacy": "[a,b]",
             "placeholder": "NaN",
+            "ratio": 1.5,
+            "limit": "1e309",
+            "nested": '{"values":[-1e309]}',
         }
 
     @pytest.mark.usefixtures("project_dir", "work_pool")

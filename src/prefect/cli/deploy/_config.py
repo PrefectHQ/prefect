@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from copy import deepcopy
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, NoReturn, Optional
 
@@ -174,6 +175,13 @@ def _reject_non_json_constant(value: str) -> NoReturn:
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not isfinite(parsed):
+        raise ValueError(f"JSON number is out of range: {value}")
+    return parsed
+
+
 def _extract_variable(variable: str) -> dict[str, Any]:
     """
     Extracts a variable from a string. Variables can be in the format
@@ -185,7 +193,11 @@ def _extract_variable(variable: str) -> dict[str, Any]:
         pass
     else:
         try:
-            value = json.loads(value, parse_constant=_reject_non_json_constant)
+            value = json.loads(
+                value,
+                parse_float=_parse_finite_float,
+                parse_constant=_reject_non_json_constant,
+            )
         except ValueError:
             pass
         return {key: value}
