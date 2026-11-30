@@ -85,10 +85,24 @@ class MigratableWorkQueue(MigratableResource[WorkQueue]):
                         name=WorkQueueFilterName(any_=["default"]),
                     ),
                 )
-                if not work_queues:
-                    raise RuntimeError("Default work queue not found at destination")
-                self.destination_work_queue = work_queues[0]
-                raise TransferSkipped("Default work queues are created with work pools")
+                if work_queues:
+                    self.destination_work_queue = work_queues[0]
+                    raise TransferSkipped(
+                        "Default work queues are created with work pools"
+                    )
+                # The destination pool renamed its default queue. Create the
+                # source-named queue so deployments that reference it still
+                # resolve instead of failing the node.
+                self.destination_work_queue = await client.create_work_queue(
+                    name=self.source_work_queue.name,
+                    description=self.source_work_queue.description,
+                    priority=self.source_work_queue.priority,
+                    concurrency_limit=self.source_work_queue.concurrency_limit,
+                    work_pool_name=self.source_work_queue.work_pool_name,
+                )
+                raise TransferSkipped(
+                    "Created the default work queue missing at destination"
+                )
 
             try:
                 self.destination_work_queue = await client.create_work_queue(

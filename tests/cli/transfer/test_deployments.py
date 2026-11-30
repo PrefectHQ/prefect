@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from prefect.cli.transfer._dag import NodeState, TransferDAG
 from prefect.cli.transfer._exceptions import TransferSkipped
 from prefect.cli.transfer._migratable_resources.deployments import MigratableDeployment
 from prefect.client.schemas.actions import DeploymentScheduleCreate
@@ -680,8 +681,6 @@ class TestMigratableDeployment:
         self, mock_get_client: MagicMock, transfer_deployment: DeploymentResponse
     ):
         """Re-running transfer when pool and deployment already exist must skip both without calling create_deployment."""
-        from prefect.cli.transfer._dag import NodeState, TransferDAG
-
         mock_client = AsyncMock()
         mock_get_client.return_value.__aenter__.return_value = mock_client
 
