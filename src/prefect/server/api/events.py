@@ -108,7 +108,7 @@ async def stream_workspace_events_out(
             logger.warning("Events subscription closed: invalid filter: %s", e)
             return await websocket.close(
                 WS_1002_PROTOCOL_ERROR,
-                reason=subscriptions.close_reason_within_limit(f"Invalid filter: {e}"),
+                reason=subscriptions._close_reason_within_limit(f"Invalid filter: {e}"),
             )
 
         filter.occurred.clamp(PREFECT_EVENTS_MAXIMUM_WEBSOCKET_BACKFILL.value())

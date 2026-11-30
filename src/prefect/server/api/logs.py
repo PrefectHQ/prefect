@@ -90,7 +90,7 @@ async def stream_logs_out(websocket: WebSocket) -> None:
             logger.warning("Logs subscription closed: invalid filter: %s", e)
             return await websocket.close(
                 WS_1002_PROTOCOL_ERROR,
-                reason=subscriptions.close_reason_within_limit(f"Invalid filter: {e}"),
+                reason=subscriptions._close_reason_within_limit(f"Invalid filter: {e}"),
             )
 
         # No backfill support for logs - only live streaming

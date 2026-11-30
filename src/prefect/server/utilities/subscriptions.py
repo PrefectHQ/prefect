@@ -18,10 +18,10 @@ logger: Logger = get_logger("prefect.server.utilities.subscriptions")
 
 # RFC 6455 section 5.5: a close frame's payload is at most 125 bytes, two of
 # which carry the status code.
-MAX_CLOSE_REASON_BYTES = 123
+_MAX_CLOSE_REASON_BYTES = 123
 
 
-def close_reason_within_limit(reason: str) -> str:
+def _close_reason_within_limit(reason: str) -> str:
     """
     Shorten a WebSocket close reason to the longest prefix that fits in a close
     frame, at most 123 bytes of UTF-8, without splitting a character.
@@ -33,9 +33,9 @@ def close_reason_within_limit(reason: str) -> str:
         `reason` unchanged if it fits, otherwise its longest fitting prefix
     """
     encoded = reason.encode("utf-8")
-    if len(encoded) <= MAX_CLOSE_REASON_BYTES:
+    if len(encoded) <= _MAX_CLOSE_REASON_BYTES:
         return reason
-    return encoded[:MAX_CLOSE_REASON_BYTES].decode("utf-8", errors="ignore")
+    return encoded[:_MAX_CLOSE_REASON_BYTES].decode("utf-8", errors="ignore")
 
 
 async def accept_prefect_socket(
