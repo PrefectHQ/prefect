@@ -4,7 +4,7 @@ import json
 import re
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, NoReturn, Optional
 
 import yaml
 from pydantic import ValidationError
@@ -170,6 +170,10 @@ def _load_deploy_configs_and_actions(
     return deploy_configs, actions
 
 
+def _reject_non_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
 def _extract_variable(variable: str) -> dict[str, Any]:
     """
     Extracts a variable from a string. Variables can be in the format
@@ -180,6 +184,10 @@ def _extract_variable(variable: str) -> dict[str, Any]:
     except ValueError:
         pass
     else:
+        try:
+            value = json.loads(value, parse_constant=_reject_non_json_constant)
+        except ValueError:
+            pass
         return {key: value}
 
     try:
