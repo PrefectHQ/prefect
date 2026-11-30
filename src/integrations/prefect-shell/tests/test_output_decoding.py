@@ -86,8 +86,25 @@ async def test_receive_lines_streams_output_without_newlines(fallback: str, text
     assert [part async for part in received] == ["done"]
 
 
-async def test_receive_lines_holds_only_an_incomplete_character():
+async def test_receive_lines_streams_the_ascii_start_of_a_line():
     data = "é".encode()
-    source = chunks(b"a" * 4096 + data[:1], data[1:] + b"b" * 4096)
+    source = chunks(b"a" * 4096 + data[:1], data[1:] + b"b" * 4096, b"\n")
     received = [text async for text in _receive_lines(source, "cp437")]
-    assert received == ["a" * 4096, "é" + "b" * 4096]
+    assert received == ["a" * 4096, "é" + "b" * 4096 + "\n"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        # cp437 "├⌐é\n": its first two bytes alone are UTF-8 "é".
+        b"\xc3\xa9\x82\n",
+        b"\xc3\xa9\x82",
+        "x├⌐é\r\n".encode("cp437") + "yé\r\n".encode(),
+    ],
+)
+async def test_receive_lines_decodes_a_split_line_like_a_whole_one(data: bytes):
+    expected = _decode_output(data, "cp437")
+    for split in range(1, len(data)):
+        source = chunks(data[:split], data[split:])
+        received = [text async for text in _receive_lines(source, "cp437")]
+        assert "".join(received) == expected, split

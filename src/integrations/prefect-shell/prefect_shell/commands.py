@@ -38,6 +38,7 @@ from prefect.utilities.processutils import open_process
 
 _SHELL_TERMINATE_GRACE_SECONDS = 5.0
 _DEFAULT_LOG_PREFIX = "PID {pid} {label}:\n"
+_MAX_HELD_BYTES = 64 * 1024
 
 
 def _is_windows_powershell(shell: str) -> bool:
@@ -84,33 +85,62 @@ async def _receive_lines(
 ) -> AsyncGenerator[str, None]:
     """Decode shell output as it is received.
 
-    Lines that have ended are decoded with `_decode_output`. The rest of a
-    chunk is decoded right away, so output without a newline is not held back,
-    keeping only the bytes of a character split across two chunks.
+    Lines that have ended are decoded with `_decode_output`. The unfinished
+    line at the end of a chunk is decoded as far as `_decode_partial_line`
+    can without a second encoding decision for the same line, so output
+    without a newline is not held back, however the pipe splits it.
     """
-    pending = b""
+    held = b""
+    decoder: Optional[codecs.IncrementalDecoder] = None
     async for chunk in source:
-        lines, newline, rest = (pending + chunk).rpartition(b"\n")
-        text = _decode_output(lines + newline, fallback)
-        partial, pending = _decode_partial_line(rest, fallback)
+        lines = (held + chunk).splitlines(keepends=True)
+        held = lines.pop() if lines and not lines[-1].endswith((b"\n", b"\r")) else b""
+        text = ""
+        for line in lines:
+            if decoder is None:
+                text += _decode_output(line, fallback)
+            else:
+                text += decoder.decode(line, final=True)
+                decoder = None
+        if decoder is None:
+            partial, held, decoder = _decode_partial_line(held, fallback)
+        else:
+            partial, held = decoder.decode(held), b""
         if text or partial:
             yield text + partial
-    if pending:
-        yield _decode_output(pending, fallback)
+    if decoder is not None:
+        text = decoder.decode(held, final=True)
+    else:
+        text = _decode_output(held, fallback)
+    if text:
+        yield text
 
 
-def _decode_partial_line(data: bytes, fallback: str) -> tuple[str, bytes]:
-    """Decode the start of a line, as UTF-8 if it is valid so far.
+def _decode_partial_line(
+    data: bytes, fallback: str
+) -> tuple[str, bytes, Optional[codecs.IncrementalDecoder]]:
+    """Decode an unfinished line as far as its encoding is settled.
 
-    Returns the text and the trailing bytes of an incomplete character.
+    Its ASCII start reads the same in UTF-8 and in the console code page, so
+    it is returned at once. Once the line is not valid UTF-8 it is decoded in
+    `fallback`, and the decoder is returned to finish the line with. Until
+    then, non-ASCII bytes are held back, because a later byte can still show
+    that the line is in `fallback`; a line held past `_MAX_HELD_BYTES` is
+    read as UTF-8 from there on.
+
+    Returns the text, the held bytes and the decoder for the rest of the line
+    once its encoding is decided.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        text = decoder.decode(data)
+        codecs.getincrementaldecoder("utf-8")().decode(data)
     except UnicodeDecodeError:
         decoder = codecs.getincrementaldecoder(fallback)(errors="replace")
-        text = decoder.decode(data)
-    return text, decoder.getstate()[0]
+        return decoder.decode(data), b"", decoder
+    ascii_end = next((i for i, byte in enumerate(data) if byte > 0x7F), len(data))
+    if len(data) - ascii_end > _MAX_HELD_BYTES:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        return decoder.decode(data), b"", decoder
+    return data[:ascii_end].decode(), data[ascii_end:], None
 
 
 def _receive_text(source: Any) -> AsyncIterable[str]:
