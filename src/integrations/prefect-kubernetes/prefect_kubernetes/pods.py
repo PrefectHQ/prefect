@@ -19,7 +19,7 @@ async def create_namespaced_pod(
     """Create a Kubernetes pod in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         new_pod: A Kubernetes `V1Pod` specification.
         namespace: The Kubernetes namespace to create this pod in.
@@ -63,7 +63,7 @@ async def delete_namespaced_pod(
     """Delete a Kubernetes pod in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         pod_name: The name of the pod to delete.
         delete_options: A Kubernetes `V1DeleteOptions` object.
@@ -108,7 +108,7 @@ async def list_namespaced_pod(
     """List all pods in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         namespace: The Kubernetes namespace to list pods from.
         **kube_kwargs: Optional extra keyword arguments to pass to the Kubernetes API.
@@ -147,7 +147,7 @@ async def patch_namespaced_pod(
     """Patch a Kubernetes pod in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         pod_name: The name of the pod to patch.
         pod_updates: A Kubernetes `V1Pod` object.
@@ -193,7 +193,7 @@ async def read_namespaced_pod(
     """Read information on a Kubernetes pod in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         pod_name: The name of the pod to read.
         namespace: The Kubernetes namespace to read this pod from.
@@ -239,7 +239,7 @@ async def read_namespaced_pod_log(
     If the pod is no longer running, logs generated up to that point will be returned.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         pod_name: The name of the pod to read logs from.
         container: The name of the container to read logs from.
@@ -304,7 +304,7 @@ async def replace_namespaced_pod(
     """Replace a Kubernetes pod in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         pod_name: The name of the pod to replace.
         new_pod: A Kubernetes `V1Pod` object.

@@ -17,7 +17,7 @@ create_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredential
 Task for creating a namespaced custom object.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -41,7 +41,7 @@ delete_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredential
 Task for deleting a namespaced custom object.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -65,7 +65,7 @@ get_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, 
 Task for reading a namespaced Kubernetes custom object.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -92,7 +92,7 @@ get_namespaced_custom_object_status(kubernetes_credentials: BaseKubernetesCreden
 Task for fetching status of a namespaced custom object.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -116,7 +116,7 @@ list_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials,
 Task for listing namespaced custom objects.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -139,7 +139,7 @@ patch_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials
 Task for patching a namespaced custom resource.
 
 **Args:**
-- `kubernetes_credentials`: KubernetesCredentials block
+- `kubernetes_credentials`: BaseKubernetesCredentials block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version
@@ -168,7 +168,7 @@ replace_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentia
 Task for replacing a namespaced custom resource.
 
 **Args:**
-- `kubernetes_credentials`: KubernetesCredentials block
+- `kubernetes_credentials`: BaseKubernetesCredentials block
 holding authentication needed to generate the required API client.
 - `group`: The custom resource object's group
 - `version`: The custom resource object's version

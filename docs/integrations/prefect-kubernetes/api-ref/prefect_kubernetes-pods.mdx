@@ -20,7 +20,7 @@ create_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, new_pod
 Create a Kubernetes pod in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `new_pod`: A Kubernetes `V1Pod` specification.
 - `namespace`: The Kubernetes namespace to create this pod in.
@@ -40,7 +40,7 @@ delete_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, pod_nam
 Delete a Kubernetes pod in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `pod_name`: The name of the pod to delete.
 - `delete_options`: A Kubernetes `V1DeleteOptions` object.
@@ -61,7 +61,7 @@ list_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, namespace
 List all pods in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `namespace`: The Kubernetes namespace to list pods from.
 - `**kube_kwargs`: Optional extra keyword arguments to pass to the Kubernetes API.
@@ -80,7 +80,7 @@ patch_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, pod_name
 Patch a Kubernetes pod in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `pod_name`: The name of the pod to patch.
 - `pod_updates`: A Kubernetes `V1Pod` object.
@@ -101,7 +101,7 @@ read_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, pod_name:
 Read information on a Kubernetes pod in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `pod_name`: The name of the pod to read.
 - `namespace`: The Kubernetes namespace to read this pod from.
@@ -124,7 +124,7 @@ If `print_func` is provided, the logs will be streamed using that function.
 If the pod is no longer running, logs generated up to that point will be returned.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `pod_name`: The name of the pod to read logs from.
 - `container`: The name of the container to read logs from.
@@ -148,7 +148,7 @@ replace_namespaced_pod(kubernetes_credentials: BaseKubernetesCredentials, pod_na
 Replace a Kubernetes pod in a given namespace.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `pod_name`: The name of the pod to replace.
 - `new_pod`: A Kubernetes `V1Pod` object.
