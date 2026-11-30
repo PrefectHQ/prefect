@@ -1,6 +1,28 @@
 ---
 title: prefect-gcp
-description: Release notes for prefect-gcp 0.6.11 through 0.6.22, including GCS bundle fixes, BigQuery dry-run fixes, and crash reporting for failed Vertex AI jobs.
+description: Release notes for prefect-gcp 0.6.11 through 0.7.0, including GCS bundle fixes, BigQuery dry-run fixes, and crash reporting for failed Vertex AI jobs.
+---
+
+## 0.7.0
+
+_Released on November 30, 2026_
+
+**Bug Fixes**
+
+- Fix dbt Cloud and Vertex AI timeout errors printing their placeholders [#23502](https://github.com/PrefectHQ/prefect/pull/23502) by [@alleyxd](https://github.com/alleyxd)
+- Stop the Cloud Run V2 worker from waiting forever on a job that failed to become ready — Cloud Run V2 jobs that can't become ready now fail fast with `RuntimeError`; set `keep_job: true` to keep the job for debugging [#23920](https://github.com/PrefectHQ/prefect/pull/23920) by [@CassianoE](https://github.com/CassianoE)
+
+**Documentation**
+
+- Fix dead and chained redirects, CLI page titles and stale links [#23941](https://github.com/PrefectHQ/prefect/pull/23941) by [@madureira-gabriel](https://github.com/madureira-gabriel)
+- Link to the docs at www.prefect.io/docs [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Drop Python 3.10 support — Python 3.10 users should stay on `prefect-gcp<0.7` or upgrade to Python 3.11+ [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Update classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Replace Sanity-hosted logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.6.22
