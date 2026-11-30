@@ -27,7 +27,7 @@ For more information, see https://www.prefect.io/docs/v3/concepts/blocks.
 ### `read_block_documents` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/block_documents.py#L57" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_block_documents(limit: int = dependencies.LimitBody(), block_documents: Optional[schemas.filters.BlockDocumentFilter] = None, block_types: Optional[schemas.filters.BlockTypeFilter] = None, block_schemas: Optional[schemas.filters.BlockSchemaFilter] = None, include_secrets: bool = Body(False, description='Whether to include sensitive values in the block document.'), sort: Optional[schemas.sorting.BlockDocumentSort] = Body(schemas.sorting.BlockDocumentSort.NAME_ASC), offset: int = Body(0, ge=0), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[schemas.core.BlockDocument]
+read_block_documents(limit: int = dependencies.LimitBody(), block_documents: schemas.filters.BlockDocumentFilter | None = None, block_types: schemas.filters.BlockTypeFilter | None = None, block_schemas: schemas.filters.BlockSchemaFilter | None = None, include_secrets: bool = Body(False, description='Whether to include sensitive values in the block document.'), sort: schemas.sorting.BlockDocumentSort | None = Body(schemas.sorting.BlockDocumentSort.NAME_ASC), offset: int | None = Body(0, ge=0), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[schemas.core.BlockDocument]
 ```
 
 
@@ -37,7 +37,7 @@ Query for block documents.
 ### `count_block_documents` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/block_documents.py#L90" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-count_block_documents(block_documents: Optional[schemas.filters.BlockDocumentFilter] = None, block_types: Optional[schemas.filters.BlockTypeFilter] = None, block_schemas: Optional[schemas.filters.BlockSchemaFilter] = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
+count_block_documents(block_documents: schemas.filters.BlockDocumentFilter | None = None, block_types: schemas.filters.BlockTypeFilter | None = None, block_schemas: schemas.filters.BlockSchemaFilter | None = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
 ```
 
 

@@ -3,6 +3,53 @@ title: 3.9
 description: Release notes for Prefect 3.9.0 and 3.9.1, including Python 3.15 support, custom state discovery and filters, and the end of Python 3.10 support.
 ---
 
+## 3.9.6 - A Slug by Any Other Name
+
+*Released on November 30, 2026*
+
+**Enhancements ➕➕**
+
+* Show Enum member names for Enum parameters by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24094](https://github.com/PrefectHQ/prefect/pull/24094)
+* Parse `Retry-After` in concurrency slot acquisition services by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24086](https://github.com/PrefectHQ/prefect/pull/24086)
+
+**Bug Fixes 🐞**
+
+* Fix `.state` of futures returned by `wait(timeout=...)` and `as_completed()` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24127](https://github.com/PrefectHQ/prefect/pull/24127)
+* Return "Schedule slugs must be unique" on SQLite for duplicate deployment schedule slugs by [@blurman-ai](https://github.com/blurman-ai) in [#23849](https://github.com/PrefectHQ/prefect/pull/23849)
+* Return "Schedule slugs must be unique" when updating a deployment schedule to a duplicate slug by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24133](https://github.com/PrefectHQ/prefect/pull/24133)
+* Support FastAPI 0.163 null filter bodies by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24099](https://github.com/PrefectHQ/prefect/pull/24099)
+* Allow block references for `$defs` block types in job variable validation by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24017](https://github.com/PrefectHQ/prefect/pull/24017)
+* Keep polling ephemeral server health when the connection is dropped during startup by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24145](https://github.com/PrefectHQ/prefect/pull/24145)
+* Acquire SQLite write lock up front for work pool updates and deletes by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24146](https://github.com/PrefectHQ/prefect/pull/24146)
+* Fix absent columns in the artifacts table by [@uinstinct](https://github.com/uinstinct) in [#23958](https://github.com/PrefectHQ/prefect/pull/23958)
+* Apply the V2 runs page's default filter before loading by [@zzstoatzz](https://github.com/zzstoatzz) in [#23908](https://github.com/PrefectHQ/prefect/pull/23908)
+* Send auth and CSRF headers with UI v2 template validation requests by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24112](https://github.com/PrefectHQ/prefect/pull/24112)
+* Show an invalid field error from `prefect init` for `--field` values without `=` by [@LuisFigueroaG](https://github.com/LuisFigueroaG) in [#23960](https://github.com/PrefectHQ/prefect/pull/23960)
+
+**Integrations & Dependencies 🤝**
+
+* Update Python dependencies, including `fastapi` `>=0.165,<0.166`; users pinning `fastapi<0.165` must raise that pin to upgrade by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24138](https://github.com/PrefectHQ/prefect/pull/24138)
+* Bump `redis` to 8.2.0 to fix docket worker spin/OOM after silent Redis connection loss; users pinning `redis<8.2` must raise that pin to upgrade by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24110](https://github.com/PrefectHQ/prefect/pull/24110)
+
+**Development & Tidiness 🧹**
+
+* Require environment approval for Docker image releases by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24096](https://github.com/PrefectHQ/prefect/pull/24096)
+* Update Docker images by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24135](https://github.com/PrefectHQ/prefect/pull/24135)
+* Update npm dependencies by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24137](https://github.com/PrefectHQ/prefect/pull/24137)
+* Update GitHub Actions by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24136](https://github.com/PrefectHQ/prefect/pull/24136)
+* Update `ruff` to v0.17.6 by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24134](https://github.com/PrefectHQ/prefect/pull/24134)
+* Update `@testing-library/jest-dom` to v8 by [@prefect-renovate](https://github.com/apps/prefect-renovate) in [#24139](https://github.com/PrefectHQ/prefect/pull/24139)
+
+**Documentation 📓**
+
+* Document the 422 response bodies the API sends in the OpenAPI schema by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23880](https://github.com/PrefectHQ/prefect/pull/23880)
+* Add a MinIO example to the flow code storage guide by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24101](https://github.com/PrefectHQ/prefect/pull/24101)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.5...3.9.6
+
+
+---
+
 ## 3.9.5 - Let sleeping schedules lie
 
 *Released on November 24, 2026*
