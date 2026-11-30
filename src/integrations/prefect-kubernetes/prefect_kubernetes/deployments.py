@@ -22,7 +22,7 @@ async def create_namespaced_deployment(
     """Create a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         new_deployment: A Kubernetes `V1Deployment` specification.
         namespace: The Kubernetes namespace to create this deployment in.
@@ -66,7 +66,7 @@ async def delete_namespaced_deployment(
     """Delete a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to delete.
         delete_options: A Kubernetes `V1DeleteOptions` object.
@@ -111,7 +111,7 @@ async def list_namespaced_deployment(
     """List all deployments in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         namespace: The Kubernetes namespace to list deployments from.
         **kube_kwargs: Optional extra keyword arguments to pass to the Kubernetes API.
@@ -151,7 +151,7 @@ async def patch_namespaced_deployment(
     """Patch a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to patch.
         deployment_updates: A Kubernetes `V1Deployment` object.
@@ -197,7 +197,7 @@ async def read_namespaced_deployment(
     """Read information on a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to read.
         namespace: The Kubernetes namespace to read this deployment from.
@@ -239,7 +239,7 @@ async def replace_namespaced_deployment(
     """Replace a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to replace.
         new_deployment: A Kubernetes `V1Deployment` object.

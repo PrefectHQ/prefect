@@ -17,7 +17,7 @@ async def create_namespaced_custom_object(
     """Task for creating a namespaced custom object.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -80,7 +80,7 @@ async def delete_namespaced_custom_object(
     """Task for deleting a namespaced custom object.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -139,7 +139,7 @@ async def get_namespaced_custom_object(
     """Task for reading a namespaced Kubernetes custom object.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -199,7 +199,7 @@ async def get_namespaced_custom_object_status(
     """Task for fetching status of a namespaced custom object.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -257,7 +257,7 @@ async def list_namespaced_custom_object(
     """Task for listing namespaced custom objects.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -313,7 +313,7 @@ async def patch_namespaced_custom_object(
     """Task for patching a namespaced custom resource.
 
     Args:
-        kubernetes_credentials: KubernetesCredentials block
+        kubernetes_credentials: BaseKubernetesCredentials block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version
@@ -386,7 +386,7 @@ async def replace_namespaced_custom_object(
     """Task for replacing a namespaced custom resource.
 
     Args:
-        kubernetes_credentials: KubernetesCredentials block
+        kubernetes_credentials: BaseKubernetesCredentials block
             holding authentication needed to generate the required API client.
         group: The custom resource object's group
         version: The custom resource object's version

@@ -13,14 +13,14 @@ Tasks for working with Kubernetes services.
 ### `create_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L12" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-create_namespaced_service(kubernetes_credentials: KubernetesCredentials, new_service: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
+create_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, new_service: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
 ```
 
 
 Create a namespaced Kubernetes service.
 
 **Args:**
-- `kubernetes_credentials`: A `KubernetesCredentials` block used to generate a
+- `kubernetes_credentials`: A `BaseKubernetesCredentials` block used to generate a
 `CoreV1Api` client.
 - `new_service`: A `V1Service` object representing the service to create.
 - `namespace`: The namespace to create the service in.
@@ -34,14 +34,14 @@ method call.
 ### `delete_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L55" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-delete_namespaced_service(kubernetes_credentials: KubernetesCredentials, service_name: str, delete_options: Optional[V1DeleteOptions] = None, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
+delete_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, service_name: str, delete_options: Optional[V1DeleteOptions] = None, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
 ```
 
 
 Delete a namespaced Kubernetes service.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `service_name`: The name of the service to delete.
 - `delete_options`: A `V1DeleteOptions` object representing the options to
@@ -56,14 +56,14 @@ delete the service with.
 ### `list_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L101" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-list_namespaced_service(kubernetes_credentials: KubernetesCredentials, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1ServiceList
+list_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1ServiceList
 ```
 
 
 List namespaced Kubernetes services.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `namespace`: The namespace to list services from.
 - `**kube_kwargs`: Optional extra keyword arguments to pass to the Kubernetes API.
@@ -75,14 +75,14 @@ authenticated Kubernetes API clients.
 ### `patch_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L139" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-patch_namespaced_service(kubernetes_credentials: KubernetesCredentials, service_name: str, service_updates: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
+patch_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, service_name: str, service_updates: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
 ```
 
 
 Patch a namespaced Kubernetes service.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `service_name`: The name of the service to patch.
 - `service_updates`: A `V1Service` object representing patches to `service_name`.
@@ -96,14 +96,14 @@ authenticated Kubernetes API clients.
 ### `read_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L186" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_namespaced_service(kubernetes_credentials: KubernetesCredentials, service_name: str, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
+read_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, service_name: str, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
 ```
 
 
 Read a namespaced Kubernetes service.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `service_name`: The name of the service to read.
 - `namespace`: The namespace to read the service from.
@@ -116,14 +116,14 @@ authenticated Kubernetes API clients.
 ### `replace_namespaced_service` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/services.py#L228" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-replace_namespaced_service(kubernetes_credentials: KubernetesCredentials, service_name: str, new_service: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
+replace_namespaced_service(kubernetes_credentials: BaseKubernetesCredentials, service_name: str, new_service: V1Service, namespace: Optional[str] = 'default', **kube_kwargs: Optional[Dict[str, Any]]) -> V1Service
 ```
 
 
 Replace a namespaced Kubernetes service.
 
 **Args:**
-- `kubernetes_credentials`: `KubernetesCredentials` block for creating
+- `kubernetes_credentials`: `BaseKubernetesCredentials` block for creating
 authenticated Kubernetes API clients.
 - `service_name`: The name of the service to replace.
 - `new_service`: A `V1Service` object representing the new service.
