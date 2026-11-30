@@ -167,6 +167,23 @@ async def test_shell_run_command_error_while_background_process_holds_stderr():
         await asyncio.wait_for(test_flow(), timeout=10)
 
 
+async def test_shell_run_command_error_keeps_only_the_end_of_large_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # An odd limit makes the kept bytes start inside a two-byte "é"
+    monkeypatch.setattr("prefect_shell.commands._STDERR_MAX_BYTES", 1001)
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="yes é | head -n 5000 >&2; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=30)
+    assert str(exc_info.value) == (
+        "Command failed with exit code 3:\n" + "\n" + "é\n" * 333
+    )
+
+
 class AsyncIter:
     def __init__(self, items: list[str]):
         self.items = items

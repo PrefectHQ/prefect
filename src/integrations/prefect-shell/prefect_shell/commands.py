@@ -27,6 +27,8 @@ from prefect.utilities.processutils import open_process
 
 _SHELL_TERMINATE_GRACE_SECONDS = 5.0
 _STDERR_DRAIN_SECONDS = 1.0
+# Only the end of stderr goes into the error message of a failed command.
+_STDERR_MAX_BYTES = 1_000_000
 _DEFAULT_LOG_PREFIX = "PID {pid} {label}:\n"
 
 
@@ -180,14 +182,21 @@ async def shell_run_command(
         shell_command = [shell, tmp.name]
 
         lines: list[str] = []
-        stderr_chunks: list[bytes] = []
+        stderr_tail = bytearray()
+        stderr_truncated = False
         async with await anyio.open_process(
             shell_command, env=current_env, cwd=cwd
         ) as process:
 
             async def read_stderr() -> None:
+                nonlocal stderr_truncated
                 async for chunk in process.stderr:
-                    stderr_chunks.append(chunk)
+                    stderr_tail.extend(chunk)
+                    # Trim only past twice the limit so each byte is moved at
+                    # most once.
+                    if len(stderr_tail) > 2 * _STDERR_MAX_BYTES:
+                        del stderr_tail[:-_STDERR_MAX_BYTES]
+                        stderr_truncated = True
 
             # Read stderr while the command runs: a command blocked writing to a
             # full stderr pipe never closes stdout or exits.
@@ -206,7 +215,14 @@ async def shell_run_command(
                 stderr_reader.cancel()
 
             if process.returncode:
-                stderr = b"".join(stderr_chunks).decode()
+                data = bytes(stderr_tail)
+                if len(data) > _STDERR_MAX_BYTES:
+                    data = data[-_STDERR_MAX_BYTES:]
+                    stderr_truncated = True
+                if stderr_truncated:
+                    # Don't start inside a multi-byte UTF-8 character.
+                    data = data.lstrip(bytes(range(0x80, 0xC0)))
+                stderr = data.decode()
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"
