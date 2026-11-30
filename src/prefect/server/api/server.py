@@ -1297,7 +1297,15 @@ class SubprocessASGIServer:
                             continue
                         try:
                             response = client.get(f"{self.api_url}/health")
-                        except httpx.ConnectError:
+                        # uvicorn only binds the port after application startup,
+                        # so until then another process that reused the port can
+                        # accept and drop the connection. Keep polling; if the port
+                        # is taken, uvicorn exits with code 3 and we pick a new one.
+                        except (
+                            httpx.ConnectError,
+                            httpx.RemoteProtocolError,
+                            httpx.ReadError,
+                        ):
                             pass
                         else:
                             if response.status_code == 200:
