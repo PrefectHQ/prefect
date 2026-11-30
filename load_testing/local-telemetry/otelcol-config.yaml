@@ -19,8 +19,8 @@ exporters:
     endpoint: "0.0.0.0:8889"
     send_timestamps: true
     metric_expiration: 180m
-    resource_to_telemetry_conversion:
-      enabled: true
+    resource_constant_labels:
+      included: ["*"]
 
 service:
   telemetry:
