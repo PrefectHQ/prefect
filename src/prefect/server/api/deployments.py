@@ -1432,12 +1432,20 @@ async def update_deployment_schedule(
 
         await _hydrate_schedule_parameters(session, [schedule])
 
-        updated = await models.deployments.update_deployment_schedule(
-            session=session,
-            deployment_id=deployment_id,
-            deployment_schedule_id=schedule_id,
-            schedule=schedule,
-        )
+        try:
+            updated = await models.deployments.update_deployment_schedule(
+                session=session,
+                deployment_id=deployment_id,
+                deployment_schedule_id=schedule_id,
+                schedule=schedule,
+            )
+        except sa.exc.IntegrityError as e:
+            if is_unique_violation(e):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    detail="Schedule slugs must be unique within a deployment.",
+                )
+            raise
 
         if not updated:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Schedule not found.")
