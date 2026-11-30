@@ -21,7 +21,7 @@ logger: Logger = get_logger("prefect.server.utilities.subscriptions")
 _MAX_CLOSE_REASON_BYTES = 123
 
 
-def _close_reason_within_limit(reason: str) -> str:
+def _close_reason_within_limit(reason: str) -> str:  # pyright: ignore[reportUnusedFunction]
     """
     Shorten a WebSocket close reason to the longest prefix that fits in a close
     frame, at most 123 bytes of UTF-8, without splitting a character.
