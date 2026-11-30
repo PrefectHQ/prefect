@@ -3,17 +3,16 @@ import { DataTable } from "@/components/ui/data-table";
 import { SearchInput } from "@/components/ui/input";
 import { createColumnHelper, useTable } from "@/lib/tanstack-table";
 
+export type TableRow = Record<string, unknown>;
+
 export type DetailTableProps = {
-	tableData: string;
+	rows: TableRow[];
 };
 
 const columnHelper = createColumnHelper<Record<string, string>>();
 
-export const DetailTable = ({ tableData }: DetailTableProps) => {
-	const rows = useMemo(
-		() => JSON.parse(tableData) as Record<string, string>[],
-		[tableData],
-	);
+export const DetailTable = ({ rows: tableRows }: DetailTableProps) => {
+	const rows = tableRows as Record<string, string>[];
 	const headers = useMemo(
 		() => [...new Set(rows.flatMap((row) => Object.keys(row)))],
 		[rows],

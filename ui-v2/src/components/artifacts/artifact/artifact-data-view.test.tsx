@@ -64,6 +64,61 @@ describe("ArtifactDataView", () => {
 	});
 
 	it.each([
+		[
+			"JSON string",
+			// What Python's `json.dumps` writes for `float("inf")` and `float("-inf")`
+			'[{"case": "positive", "value": Infinity}, {"case": "negative", "value": -Infinity}, {"case": "missing", "value": null}]',
+		],
+		[
+			"array",
+			[
+				{ case: "positive", value: Number.POSITIVE_INFINITY },
+				{ case: "negative", value: Number.NEGATIVE_INFINITY },
+				{ case: "missing", value: null },
+			],
+		],
+	])("renders infinite and null cells distinctly with %s data", (_, data) => {
+		render(
+			<ArtifactDataView
+				artifact={createFakeArtifact({ type: "table", data })}
+				fallback={<p>fallback content</p>}
+			/>,
+		);
+
+		expect(screen.queryByText("fallback content")).not.toBeInTheDocument();
+		expect(
+			screen
+				.getAllByRole("row")
+				.slice(1)
+				.map((row) =>
+					within(row)
+						.getAllByRole("cell")
+						.map((cell) => cell.textContent),
+				),
+		).toEqual([
+			["positive", "Infinity"],
+			["negative", "-Infinity"],
+			["missing", ""],
+		]);
+	});
+
+	it("keeps Infinity inside table strings as text", () => {
+		render(
+			<ArtifactDataView
+				artifact={createFakeArtifact({
+					type: "table",
+					data: '[{"note": "Infinity and \\"-Infinity\\"", "value": Infinity}]',
+				})}
+			/>,
+		);
+
+		expect(
+			screen.getByRole("cell", { name: 'Infinity and "-Infinity"' }),
+		).toBeInTheDocument();
+		expect(screen.getByRole("cell", { name: "Infinity" })).toBeInTheDocument();
+	});
+
+	it.each([
 		["JSON string", JSON.stringify([["x"], { length: "total" }])],
 		["array", [["x"], { length: "total" }]],
 	])("ignores array metadata in mixed table rows with %s data", (_, data) => {

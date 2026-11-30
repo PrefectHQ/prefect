@@ -288,17 +288,17 @@ class TableArtifact(Artifact):
 
     @classmethod
     def _sanitize(
-        cls, item: dict[str, Any] | list[Any] | tuple[Any, ...] | float
+        cls, item: dict[str, Any] | list[Any] | float
     ) -> dict[str, Any] | list[Any] | int | float | None:
         """
-        Sanitize NaN and infinite values in a given item.
-        The item can be a dict, list, tuple or float.
+        Sanitize NaN values in a given item.
+        The item can be a dict, list or float.
         """
-        if isinstance(item, (list, tuple)):
+        if isinstance(item, list):
             return [cls._sanitize(sub_item) for sub_item in item]
         elif isinstance(item, dict):
             return {k: cls._sanitize(v) for k, v in item.items()}
-        elif isinstance(item, float) and not math.isfinite(item):
+        elif isinstance(item, float) and math.isnan(item):
             return None
         else:
             return item
