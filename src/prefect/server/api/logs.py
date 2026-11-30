@@ -2,6 +2,7 @@
 Routes for interacting with log objects.
 """
 
+from logging import Logger
 from typing import Sequence
 
 from fastapi import Body, Depends, WebSocket, status
@@ -20,7 +21,7 @@ from prefect.server.schemas.sorting import LogSort
 from prefect.server.utilities import subscriptions
 from prefect.server.utilities.server import PrefectRouter
 
-logger = get_logger(__name__)
+logger: Logger = get_logger(__name__)
 
 router: PrefectRouter = PrefectRouter(prefix="/logs", tags=["Logs"])
 
