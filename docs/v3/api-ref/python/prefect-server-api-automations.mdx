@@ -40,13 +40,13 @@ delete_automation(automation_id: UUID = Path(..., alias='id'), db: PrefectDBInte
 ### `read_automations` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/automations.py#L180" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_automations(sort: AutomationSort = Body(AutomationSort.NAME_ASC), limit: int = LimitBody(), offset: int = Body(0, ge=0), automations: Optional[AutomationFilter] = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> Sequence[Automation]
+read_automations(sort: AutomationSort | None = Body(AutomationSort.NAME_ASC), limit: int = LimitBody(), offset: int = Body(0, ge=0), automations: AutomationFilter | None = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> Sequence[Automation]
 ```
 
 ### `count_automations` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/automations.py#L198" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-count_automations(automations: Optional[AutomationFilter] = Body(None, embed=True), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
+count_automations(automations: AutomationFilter | None = Body(None, embed=True), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
 ```
 
 ### `read_automation` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/automations.py#L212" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>

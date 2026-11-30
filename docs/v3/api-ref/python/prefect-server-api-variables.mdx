@@ -59,13 +59,13 @@ read_variable_by_name(name: str = Path(...), db: PrefectDBInterface = Depends(ap
 ### `read_variables` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/variables.py#L102" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_variables(limit: int = LimitBody(), offset: int = Body(0, ge=0), variables: Optional[filters.VariableFilter] = None, sort: sorting.VariableSort = Body(sorting.VariableSort.NAME_ASC), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[core.Variable]
+read_variables(limit: int = LimitBody(), offset: int = Body(0, ge=0), variables: filters.VariableFilter | None = None, sort: sorting.VariableSort | None = Body(sorting.VariableSort.NAME_ASC), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[core.Variable]
 ```
 
 ### `count_variables` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/variables.py#L120" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-count_variables(variables: Optional[filters.VariableFilter] = Body(None, embed=True), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
+count_variables(variables: filters.VariableFilter | None = Body(None, embed=True), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
 ```
 
 ### `update_variable` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/variables.py#L132" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
