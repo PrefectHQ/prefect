@@ -678,6 +678,7 @@ async def _fetch_crashed_pod_logs(
     job_name: str,
     namespace: str,
     logger: logging.Logger,
+    include_succeeded: bool = False,
 ) -> list[_ContainerLogEntry] | None:
     """Fetch container logs from crashed pods belonging to a specific job.
 
@@ -713,9 +714,15 @@ async def _fetch_crashed_pod_logs(
             # OnFailure the pod stays Running while containers crash inside
             # it, and the Job can hit its backoffLimit without the pod ever
             # reaching phase Failed.
-            candidate_pods = [
-                p for p in pods.items if getattr(p.status, "phase", None) != "Succeeded"
-            ]
+            candidate_pods = (
+                list(pods.items)
+                if include_succeeded
+                else [
+                    p
+                    for p in pods.items
+                    if getattr(p.status, "phase", None) != "Succeeded"
+                ]
+            )
             # Sort pods newest-first so the final retry attempt's logs
             # appear first and survive truncation.
             sorted_pods = sorted(
@@ -1119,6 +1126,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             job_name=name,
             namespace=kwargs["namespace"],
             logger=logger,
+            include_succeeded=job_succeeded and not current_job_failed,
         )
 
     # In the case where a flow run is rescheduled due to a SIGTERM, it will show up as another active job if the

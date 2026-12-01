@@ -2414,6 +2414,10 @@ class TestMarkFlowRunAsCrashed:
     def mock_k8s_client(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         k8s_client = AsyncMock()
         monkeypatch.setattr(
+            "prefect_kubernetes.observer.settings.observer.forward_crashed_run_logs",
+            True,
+        )
+        monkeypatch.setattr(
             "prefect_kubernetes.observer._get_kubernetes_client",
             AsyncMock(return_value=k8s_client),
         )
@@ -3103,6 +3107,55 @@ class TestMarkFlowRunAsCrashed:
         )
 
         mock_propose.assert_not_called()
+
+    async def test_fetches_succeeded_pod_logs_when_include_succeeded_enabled(
+        self,
+        monkeypatch,
+    ):
+        """Pre-start zero-exit crashes need logs from Succeeded pods."""
+        from prefect_kubernetes.observer import _fetch_crashed_pod_logs
+
+        pod = MagicMock()
+        pod.metadata.name = "succeeded-pod"
+        pod.metadata.creation_timestamp = "2026-01-01T00:00:00Z"
+        pod.status.phase = "Succeeded"
+        container = MagicMock()
+        container.name = "prefect-job"
+        pod.spec.init_containers = None
+        pod.spec.containers = [container]
+
+        pods_response = MagicMock()
+        pods_response.items = [pod]
+
+        core_client = AsyncMock()
+        core_client.list_namespaced_pod.return_value = pods_response
+        core_client.read_namespaced_pod_log.return_value = "early exit log line"
+
+        k8s_client = AsyncMock()
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.settings.observer.forward_crashed_run_logs",
+            True,
+        )
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer._get_kubernetes_client",
+            AsyncMock(return_value=k8s_client),
+        )
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.CoreV1Api",
+            MagicMock(return_value=core_client),
+        )
+
+        entries = await _fetch_crashed_pod_logs(
+            flow_run_id=str(uuid.uuid4()),
+            job_name="test-job",
+            namespace="default",
+            logger=MagicMock(),
+            include_succeeded=True,
+        )
+
+        assert entries is not None
+        assert len(entries) == 1
+        assert "early exit log line" in entries[0].lines
 
 
 class TestFetchCrashedPodLogs:
