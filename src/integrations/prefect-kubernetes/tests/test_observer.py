@@ -3279,6 +3279,38 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         assert mock_orchestration_client.read_flow_run.await_count == 3
         mock_propose.assert_not_called()
 
+    async def test_rechecks_replacement_jobs_after_wait_deadline(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        mock_get_k8s_jobs: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+    ):
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
+        )
+        replacement = V1Job(
+            metadata=V1ObjectMeta(name="replacement-job", uid="replacement-uid"),
+            status=V1JobStatus(active=1),
+        )
+        job_listings = [[]]
+        mock_get_k8s_jobs.side_effect = lambda *_, **__: (
+            job_listings.pop(0) if job_listings else [replacement]
+        )
+
+        async def sleep_past_deadline(_seconds: float) -> None:
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(observer.anyio, "sleep", sleep_past_deadline)
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
+
+        assert mock_get_k8s_jobs.await_count == 2
+        mock_propose.assert_not_called()
+
     @pytest.mark.parametrize(
         ("other_job_created_offset", "should_crash"),
         [

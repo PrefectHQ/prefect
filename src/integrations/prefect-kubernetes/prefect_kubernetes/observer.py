@@ -1190,29 +1190,31 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     #
     # If the flow run is PENDING, it's possible that the job hasn't been created yet, so we'll wait and query new state
     # to make a determination.
+    async def find_other_active_job() -> bool:
+        # Check if there are any other jobs with this flow run label
+        k8s_jobs = await _get_k8s_jobs(
+            flow_run_id, namespace=kwargs["namespace"], logger=logger
+        )
+
+        # Filter out the current job from the list. Compare by UID when
+        # available, since a replacement job can reuse the same name.
+        other_jobs = [
+            job
+            for job in k8s_jobs
+            if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
+        ]
+
+        # Check if any other job is completed or running
+        has_active = any(_is_replacement_job(job, job_created_at) for job in other_jobs)
+        logger.debug(
+            f"Other jobs status - count: {len(other_jobs)}, has_active: {has_active}"
+        )
+        return has_active
+
     has_other_active_job = False
     with anyio.move_on_after(30) as wait_scope:
         while True:
-            # Check if there are any other jobs with this flow run label
-            k8s_jobs = await _get_k8s_jobs(
-                flow_run_id, namespace=kwargs["namespace"], logger=logger
-            )
-
-            # Filter out the current job from the list. Compare by UID when
-            # available, since a replacement job can reuse the same name.
-            other_jobs = [
-                job
-                for job in k8s_jobs
-                if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
-            ]
-
-            # Check if any other job is completed or running
-            has_other_active_job = any(
-                _is_replacement_job(job, job_created_at) for job in other_jobs
-            )
-            logger.debug(
-                f"Other jobs status - count: {len(other_jobs)}, has_active: {has_other_active_job}"
-            )
+            has_other_active_job = await find_other_active_job()
 
             flow_run = await orchestration_client.read_flow_run(
                 flow_run_id=uuid.UUID(flow_run_id)
@@ -1232,7 +1234,8 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     if job_succeeded:
         if wait_scope.cancelled_caught:
-            # The deadline can fire mid-sleep, so don't act on a stale state.
+            # The deadline can fire mid-sleep, so don't act on stale checks.
+            has_other_active_job = await find_other_active_job()
             flow_run = await orchestration_client.read_flow_run(
                 flow_run_id=uuid.UUID(flow_run_id)
             )
