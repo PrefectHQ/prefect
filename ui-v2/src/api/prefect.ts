@@ -6115,6 +6115,11 @@ export interface components {
              * @description A list of deployment ids to exclude
              */
             not_any_?: string[] | null;
+            /**
+             * Lt
+             * @description Only include deployment ids less than this id
+             */
+            lt_?: string | null;
         };
         /**
          * DeploymentFilterName
@@ -6567,7 +6572,7 @@ export interface components {
          * @description Defines deployment sorting options.
          * @enum {string}
          */
-        DeploymentSort: "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
+        DeploymentSort: "ID_DESC" | "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
         /**
          * DeploymentStatus
          * @description Enumeration of deployment statuses.
@@ -7260,6 +7265,11 @@ export interface components {
              * @description A list of flow ids to exclude
              */
             not_any_?: string[] | null;
+            /**
+             * Lt
+             * @description Only include flow ids less than this id
+             */
+            lt_?: string | null;
         };
         /**
          * FlowFilterName
@@ -8377,7 +8387,7 @@ export interface components {
          * @description Defines flow sorting options.
          * @enum {string}
          */
-        FlowSort: "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
+        FlowSort: "ID_DESC" | "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
         /**
          * FlowUpdate
          * @description Data used by the Prefect REST API to update a flow.

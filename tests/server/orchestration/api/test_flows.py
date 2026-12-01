@@ -385,6 +385,96 @@ class TestReadFlows:
         assert response.json() == []
 
 
+class TestReadFlowsByIdCursor:
+    @pytest.fixture
+    async def flow_ids(self, session) -> list[UUID]:
+        ids = sorted(uuid4() for _ in range(7))
+        # names and creation order are shuffled relative to id order, so no other
+        # sort can produce id order by accident
+        name_ranks = [4, 1, 6, 0, 3, 5, 2]
+        for index in [3, 0, 5, 1, 6, 2, 4]:
+            await models.flows.create_flow(
+                session=session,
+                flow=schemas.core.Flow(
+                    id=ids[index],
+                    name=f"flow-{name_ranks[index]}",
+                    tags=["even"] if index % 2 == 0 else ["odd"],
+                ),
+            )
+        await session.commit()
+        return ids
+
+    async def test_id_desc_sorts_by_id_descending(self, flow_ids, client):
+        response = await client.post(
+            "/flows/filter", json=dict(sort=schemas.sorting.FlowSort.ID_DESC)
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(f["id"]) for f in response.json()] == sorted(
+            flow_ids, reverse=True
+        )
+
+    async def test_id_lt_cursor_pages_return_every_flow_once_in_id_order(
+        self, flow_ids, client
+    ):
+        pages: list[list[UUID]] = []
+        cursor: UUID | None = None
+        for _ in range(5):
+            response = await client.post(
+                "/flows/filter",
+                json=dict(
+                    sort=schemas.sorting.FlowSort.ID_DESC,
+                    limit=3,
+                    flows=schemas.filters.FlowFilter(
+                        id=schemas.filters.FlowFilterId(lt_=cursor)
+                    ).model_dump(mode="json"),
+                ),
+            )
+            assert response.status_code == status.HTTP_200_OK
+            page = [UUID(f["id"]) for f in response.json()]
+            if not page:
+                break
+            pages.append(page)
+            cursor = page[-1]
+
+        assert [len(page) for page in pages] == [3, 3, 1]
+        assert [id for page in pages for id in page] == sorted(flow_ids, reverse=True)
+
+    async def test_id_lt_excludes_the_cursor_and_greater_ids(self, flow_ids, client):
+        response = await client.post(
+            "/flows/filter",
+            json=dict(
+                sort=schemas.sorting.FlowSort.ID_DESC,
+                flows=schemas.filters.FlowFilter(
+                    id=schemas.filters.FlowFilterId(lt_=flow_ids[3])
+                ).model_dump(mode="json"),
+            ),
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(f["id"]) for f in response.json()] == [
+            flow_ids[2],
+            flow_ids[1],
+            flow_ids[0],
+        ]
+
+    async def test_id_lt_combines_with_other_filters(self, flow_ids, client):
+        response = await client.post(
+            "/flows/filter",
+            json=dict(
+                sort=schemas.sorting.FlowSort.ID_DESC,
+                flows=schemas.filters.FlowFilter(
+                    id=schemas.filters.FlowFilterId(lt_=flow_ids[5]),
+                    tags=schemas.filters.FlowFilterTags(all_=["even"]),
+                ).model_dump(mode="json"),
+            ),
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(f["id"]) for f in response.json()] == [
+            flow_ids[4],
+            flow_ids[2],
+            flow_ids[0],
+        ]
+
+
 class TestDeleteFlow:
     async def test_delete_flow(self, client):
         # first create a flow to delete
