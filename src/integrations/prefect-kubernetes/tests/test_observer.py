@@ -3311,6 +3311,43 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         assert mock_get_k8s_jobs.await_count == 2
         mock_propose.assert_not_called()
 
+    @pytest.mark.parametrize("other_job_created_offset", [-60, 60])
+    async def test_other_succeeded_job_does_not_suppress_crash(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        mock_get_k8s_jobs: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+        other_job_created_offset,
+    ):
+        """With the run still PENDING, another succeeded job didn't start the flow."""
+        job_created_at = state_entered_at + timedelta(seconds=1)
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
+        )
+        mock_get_k8s_jobs.return_value = [
+            V1Job(
+                metadata=V1ObjectMeta(
+                    name="other-job",
+                    uid="other-uid",
+                    creation_timestamp=job_created_at
+                    + timedelta(seconds=other_job_created_offset),
+                ),
+                status=V1JobStatus(succeeded=1),
+            )
+        ]
+
+        await _mark_flow_run_as_crashed(
+            **base_kwargs,
+            meta={
+                "creationTimestamp": job_created_at.isoformat().replace("+00:00", "Z")
+            },
+        )
+
+        mock_propose.assert_called_once()
+
     @pytest.mark.parametrize(
         ("other_job_created_offset", "should_crash"),
         [
@@ -3318,7 +3355,7 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
             pytest.param(60, False, id="replacement"),
         ],
     )
-    async def test_succeeded_job_counts_as_replacement_only_if_newer(
+    async def test_failed_job_counts_succeeded_job_only_if_newer(
         self,
         mock_orchestration_client: AsyncMock,
         mock_propose: AsyncMock,
@@ -3346,7 +3383,7 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         ]
 
         await _mark_flow_run_as_crashed(
-            **base_kwargs,
+            **{**base_kwargs, "status": {"failed": 7}},
             meta={
                 "creationTimestamp": job_created_at.isoformat().replace("+00:00", "Z")
             },

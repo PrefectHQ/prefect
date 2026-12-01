@@ -1040,13 +1040,15 @@ async def _pending_attempt_started_before(
     return entered_at < completed_at
 
 
-def _is_replacement_job(job: V1Job, current_job_created_at: DateTime | None) -> bool:
+def _is_replacement_job(
+    job: V1Job, current_job_created_at: DateTime | None, include_succeeded: bool
+) -> bool:
     """Return whether another job for the flow run is active or succeeded since."""
     if not job.status:
         return False
     if job.status.active:
         return True
-    if not job.status.succeeded:
+    if not (include_succeeded and job.status.succeeded):
         return False
     # Finished jobs are kept without a TTL, so a job created before the current one
     # may have succeeded for an earlier attempt of the flow run.
@@ -1206,8 +1208,15 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
         ]
 
-        # Check if any other job is completed or running
-        has_active = any(_is_replacement_job(job, job_created_at) for job in other_jobs)
+        # Check if any other job is completed or running. For a succeeded job, another
+        # succeeded job with the run still PENDING didn't start the flow either, and
+        # counting it would let the two jobs' handlers suppress each other.
+        has_active = any(
+            _is_replacement_job(
+                job, job_created_at, include_succeeded=not job_succeeded
+            )
+            for job in other_jobs
+        )
         logger.debug(
             f"Other jobs status - count: {len(other_jobs)}, has_active: {has_active}"
         )
