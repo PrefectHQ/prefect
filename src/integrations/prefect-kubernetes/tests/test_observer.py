@@ -2964,6 +2964,80 @@ class TestMarkFlowRunAsCrashed:
         mock_propose.assert_called_once()
         mock_send.assert_not_called()
 
+    @pytest.mark.parametrize("event_type", ["MODIFIED", "DELETED"])
+    async def test_marks_pending_run_crashed_when_job_succeeded(
+        self,
+        mock_orchestration_client: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        monkeypatch,
+        mock_read_job: AsyncMock,
+        event_type: str,
+    ):
+        """A Job that succeeded while the flow run is still PENDING never started the flow."""
+        mock_orchestration_client.read_flow_run.return_value = FlowRun(
+            id=flow_run_id,
+            name="test-flow-run",
+            flow_id=uuid.uuid4(),
+            state=State(type="PENDING", name="InfrastructurePending"),
+        )
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer._get_k8s_jobs", AsyncMock(return_value=[])
+        )
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer._fetch_crashed_pod_logs",
+            AsyncMock(return_value=[]),
+        )
+        real_move_on_after = anyio.move_on_after
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.anyio.move_on_after",
+            lambda seconds: real_move_on_after(0.01),
+        )
+        mock_read_job.side_effect = ApiException(status=404)
+        mock_propose = AsyncMock(return_value=State(type="CRASHED", name="Crashed"))
+        monkeypatch.setattr("prefect_kubernetes.observer.propose_state", mock_propose)
+
+        await _mark_flow_run_as_crashed(
+            **{
+                **base_kwargs,
+                "event": {"type": event_type},
+                "status": {"succeeded": 1},
+            }
+        )
+
+        mock_propose.assert_called_once()
+        assert (
+            mock_propose.call_args.kwargs["state"].message
+            == "Kubernetes job exited before the flow started"
+        )
+
+    async def test_skips_running_run_when_job_succeeded(
+        self,
+        mock_orchestration_client: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        monkeypatch,
+    ):
+        """A succeeded Job for an already-RUNNING flow run is normal and must not crash."""
+        mock_orchestration_client.read_flow_run.return_value = FlowRun(
+            id=flow_run_id,
+            name="test-flow-run",
+            flow_id=uuid.uuid4(),
+            state=State(type="RUNNING", name="Running"),
+        )
+        mock_propose = AsyncMock()
+        monkeypatch.setattr("prefect_kubernetes.observer.propose_state", mock_propose)
+
+        await _mark_flow_run_as_crashed(
+            **{
+                **base_kwargs,
+                "event": {"type": "MODIFIED"},
+                "status": {"succeeded": 1},
+            }
+        )
+
+        mock_propose.assert_not_called()
+
 
 class TestFetchCrashedPodLogs:
     @pytest.fixture

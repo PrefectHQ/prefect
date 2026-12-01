@@ -1042,15 +1042,17 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     # Check current job status from the event
     current_job_failed = status.get("failed", 0) > backoff_limit
+    job_succeeded = bool(status.get("succeeded"))
     # A deleted job never retries, so nothing else finalizes the run — unless it
-    # succeeded, in which case the run is already terminal (TTL sweeps land here).
+    # succeeded, in which case the run is already terminal (TTL sweeps land here),
+    # or still PENDING if the container exited 0 before the flow started.
     # Cancellation deletes jobs too, but leaves the run `CANCELLING`, which the check
     # below skips, as it now also does for a job that failed while cancelling.
-    job_deleted = event["type"] == "DELETED" and not status.get("succeeded")
+    job_deleted = event["type"] == "DELETED" and not job_succeeded
 
-    # If the job is still active or has succeeded, don't mark as crashed
-    if not (current_job_failed or job_deleted):
-        logger.debug(f"Job {name} is still active or has succeeded, skipping")
+    # If the job is still active without succeeding, skip
+    if not (current_job_failed or job_deleted or job_succeeded):
+        logger.debug(f"Job {name} is still active, skipping")
         return
 
     # Get the flow run to check its state
@@ -1068,6 +1070,12 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     if _flow_run_state_is_settled(flow_run.state):
         logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
+        return
+
+    if job_succeeded and not current_job_failed and not flow_run.state.is_pending():
+        logger.debug(
+            f"Job {name} succeeded and flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
+        )
         return
 
     uid = kwargs.get("uid")
@@ -1090,6 +1098,11 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
         if _flow_run_state_is_settled(flow_run.state):
             logger.debug(
                 f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
+            )
+            return
+        if job_succeeded and not current_job_failed and not flow_run.state.is_pending():
+            logger.debug(
+                f"Job {name} succeeded and flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
             )
             return
 
@@ -1163,14 +1176,17 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
         # Abort inherits from BaseException, so it bypasses kopf's Exception
         # handling and stops the Jobs watcher for this process. Treat it as an
         # expected no-op; let ordinary exceptions surface for kopf to retry.
+        if job_deleted:
+            crash_message = "Kubernetes job was deleted"
+        elif job_succeeded and not current_job_failed:
+            crash_message = "Kubernetes job exited before the flow started"
+        else:
+            crash_message = "No active or succeeded pods found for any job"
+
         try:
             result_state = await propose_state(
                 client=orchestration_client,
-                state=Crashed(
-                    message="Kubernetes job was deleted"
-                    if job_deleted
-                    else "No active or succeeded pods found for any job"
-                ),
+                state=Crashed(message=crash_message),
                 flow_run_id=uuid.UUID(flow_run_id),
             )
         except Abort:
