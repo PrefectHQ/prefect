@@ -1042,13 +1042,13 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     # Check current job status from the event
     current_job_failed = status.get("failed", 0) > backoff_limit
-    job_succeeded = bool(status.get("succeeded"))
+    job_succeeded = bool(status.get("succeeded")) and not status.get("active")
     # A deleted job never retries, so nothing else finalizes the run — unless it
     # succeeded, in which case the run is already terminal (TTL sweeps land here),
     # or still PENDING if the container exited 0 before the flow started.
     # Cancellation deletes jobs too, but leaves the run `CANCELLING`, which the check
     # below skips, as it now also does for a job that failed while cancelling.
-    job_deleted = event["type"] == "DELETED" and not job_succeeded
+    job_deleted = event["type"] == "DELETED" and not status.get("succeeded")
 
     # If the job is still active without succeeding, skip
     if not (current_job_failed or job_deleted or job_succeeded):
@@ -1164,6 +1164,19 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
                 f"Flow run {flow_run_id} in state {flow_run.state!r} with no other active jobs, waiting for 5 seconds before checking again"
             )
             await anyio.sleep(5)
+
+    if (
+        job_succeeded
+        and not current_job_failed
+        and (
+            _flow_run_state_is_settled(flow_run.state)
+            or not flow_run.state.is_pending()
+        )
+    ):
+        logger.debug(
+            f"Job {name} succeeded and flow run {flow_run_id} transitioned to {flow_run.state.name!r}, skipping"
+        )
+        return
 
     if not has_other_active_job:
         logger.warning(
