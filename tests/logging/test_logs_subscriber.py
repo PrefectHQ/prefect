@@ -673,6 +673,42 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
     assert reconnect_count == 4
 
 
+async def test_subscriber_backs_off_when_reconnects_keep_dropping(
+    example_log_1: Log, monkeypatch: pytest.MonkeyPatch
+):
+    """A server that accepts the connection and then drops it right away must
+    not make the client reconnect in a tight loop: a successful reconnect
+    resets the retry limit, but not the backoff."""
+    subscriber = PrefectLogsSubscriber(
+        "http://example.com",
+        reconnection_attempts=2,
+    )
+    subscriber._websocket = AsyncMock()
+    subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+
+    reconnect_count = 0
+
+    async def reconnect() -> None:
+        nonlocal reconnect_count
+        reconnect_count += 1
+        subscriber._websocket = AsyncMock()
+        if reconnect_count < 6:
+            subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+        else:
+            subscriber._websocket.recv.return_value = orjson.dumps(
+                {"type": "log", "log": example_log_1.model_dump(mode="json")}
+            )
+
+    subscriber._reconnect = reconnect
+    sleep = AsyncMock()
+    monkeypatch.setattr("prefect.logging.clients.asyncio.sleep", sleep)
+
+    assert await anext(subscriber) == example_log_1
+    assert reconnect_count == 6
+    # The first two retries are quick; every one after that waits.
+    assert sleep.await_count == 4
+
+
 def test_subscriber_sleep_logic():
     """Test that sleep logic is correct (without actually sleeping)"""
     # Just test that the sleep would be called correctly
