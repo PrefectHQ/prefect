@@ -1013,12 +1013,48 @@ def _flow_run_state_is_settled(state: State) -> bool:
     )
 
 
-def _pending_before(state: State, completed_at: DateTime | None) -> bool:
-    """Return whether `state` is a pending state entered before `completed_at`."""
+async def _pending_attempt_started_before(
+    client: PrefectClient,
+    flow_run_id: uuid.UUID,
+    state: State,
+    completed_at: DateTime | None,
+) -> bool:
+    """
+    Return whether the run is PENDING and entered PENDING before `completed_at`.
+
+    Pending substates (e.g. `InfrastructurePending`) can be proposed after the job
+    completes, so a newer current state is traced back through the state history
+    to the first state of its PENDING streak.
+    """
+    if completed_at is None or not state.is_pending():
+        return False
+    if state.timestamp < completed_at:
+        return True
+
+    entered_at = state.timestamp
+    history = await client.read_flow_run_states(flow_run_id)
+    for previous in sorted(history, key=lambda s: s.timestamp, reverse=True):
+        if not previous.is_pending():
+            break
+        entered_at = min(entered_at, previous.timestamp)
+    return entered_at < completed_at
+
+
+def _is_replacement_job(job: V1Job, current_job_created_at: DateTime | None) -> bool:
+    """Return whether another job for the flow run is active or succeeded since."""
+    if not job.status:
+        return False
+    if job.status.active:
+        return True
+    if not job.status.succeeded:
+        return False
+    # Finished jobs are kept without a TTL, so a job created before the current one
+    # may have succeeded for an earlier attempt of the flow run.
+    created_at = job.metadata.creation_timestamp if job.metadata else None
     return (
-        completed_at is not None
-        and state.is_pending()
-        and state.timestamp < completed_at
+        current_job_created_at is None
+        or created_at is None
+        or created_at >= current_job_created_at
     )
 
 
@@ -1063,16 +1099,24 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     # crashed, so a stale job can't crash a run that was resubmitted since.
     job_succeeded = bool(status.get("succeeded")) and not current_job_failed
     job_completed_at = _parse_k8s_datetime(status.get("completionTime"))
+    job_created_at = _parse_k8s_datetime(
+        (kwargs.get("meta") or {}).get("creationTimestamp")
+    )
 
     # If the job is still active, don't mark as crashed
     if not (current_job_failed or job_deleted or job_succeeded):
         logger.debug(f"Job {name} is still active, skipping")
         return
 
-    def should_skip(state: State) -> bool:
+    async def should_skip(state: State) -> bool:
         if _flow_run_state_is_settled(state):
             return True
-        return job_succeeded and not _pending_before(state, job_completed_at)
+        if not job_succeeded:
+            return False
+        assert orchestration_client is not None
+        return not await _pending_attempt_started_before(
+            orchestration_client, uuid.UUID(flow_run_id), state, job_completed_at
+        )
 
     # Get the flow run to check its state
     try:
@@ -1097,7 +1141,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     assert flow_run.state is not None, "Expected flow run state to be set"
 
-    if should_skip(flow_run.state):
+    if await should_skip(flow_run.state):
         logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
         return
 
@@ -1118,7 +1162,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             logger.debug(f"Flow run {flow_run_id} not found, skipping")
             return
         assert flow_run.state is not None, "Expected flow run state to be set"
-        if should_skip(flow_run.state):
+        if await should_skip(flow_run.state):
             logger.debug(
                 f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
             )
@@ -1147,7 +1191,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     # If the flow run is PENDING, it's possible that the job hasn't been created yet, so we'll wait and query new state
     # to make a determination.
     has_other_active_job = False
-    with anyio.move_on_after(30):
+    with anyio.move_on_after(30) as wait_scope:
         while True:
             # Check if there are any other jobs with this flow run label
             k8s_jobs = await _get_k8s_jobs(
@@ -1164,9 +1208,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
             # Check if any other job is completed or running
             has_other_active_job = any(
-                (job.status and job.status.succeeded)  # type: ignore
-                or (job.status and job.status.active and job.status.active > 0)  # type: ignore
-                for job in other_jobs
+                _is_replacement_job(job, job_created_at) for job in other_jobs
             )
             logger.debug(
                 f"Other jobs status - count: {len(other_jobs)}, has_active: {has_other_active_job}"
@@ -1179,7 +1221,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             if (
                 not flow_run.state.is_pending()
                 or has_other_active_job
-                or should_skip(flow_run.state)
+                or await should_skip(flow_run.state)
             ):
                 break
 
@@ -1188,10 +1230,18 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             )
             await anyio.sleep(5)
 
-    assert flow_run.state is not None, "Expected flow run state to be set"
-    if job_succeeded and should_skip(flow_run.state):
-        logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
-        return
+    if job_succeeded:
+        if wait_scope.cancelled_caught:
+            # The deadline can fire mid-sleep, so don't act on a stale state.
+            flow_run = await orchestration_client.read_flow_run(
+                flow_run_id=uuid.UUID(flow_run_id)
+            )
+        assert flow_run.state is not None, "Expected flow run state to be set"
+        if await should_skip(flow_run.state):
+            logger.debug(
+                f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
+            )
+            return
 
     if not has_other_active_job:
         if job_succeeded:

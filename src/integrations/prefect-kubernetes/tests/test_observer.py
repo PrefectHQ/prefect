@@ -3031,6 +3031,10 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         monkeypatch.setattr("prefect_kubernetes.observer.propose_state", propose)
         return propose
 
+    @pytest.fixture(autouse=True)
+    def empty_state_history(self, mock_orchestration_client: AsyncMock) -> None:
+        mock_orchestration_client.read_flow_run_states.return_value = []
+
     def flow_run(
         self,
         flow_run_id: uuid.UUID,
@@ -3188,6 +3192,136 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
 
         mock_propose.assert_not_called()
 
+    async def test_crashes_run_whose_pending_substate_is_newer_than_job(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+    ):
+        """A substate proposed after the job completed is still the same attempt."""
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id,
+            "PENDING",
+            "InfrastructurePending",
+            state_entered_at + timedelta(seconds=20),
+        )
+        mock_orchestration_client.read_flow_run_states.return_value = [
+            State(
+                type="SCHEDULED",
+                name="Scheduled",
+                timestamp=state_entered_at - timedelta(seconds=5),
+            ),
+            State(type="PENDING", name="Submitting", timestamp=state_entered_at),
+            State(
+                type="PENDING",
+                name="InfrastructurePending",
+                timestamp=state_entered_at + timedelta(seconds=20),
+            ),
+        ]
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
+
+        mock_propose.assert_called_once()
+
+    async def test_does_not_crash_run_resubmitted_after_job_completed(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+    ):
+        resubmitted_at = state_entered_at + timedelta(seconds=60)
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id, "PENDING", "Submitting", resubmitted_at
+        )
+        mock_orchestration_client.read_flow_run_states.return_value = [
+            State(type="PENDING", name="Submitting", timestamp=state_entered_at),
+            State(
+                type="SCHEDULED",
+                name="AwaitingRetry",
+                timestamp=resubmitted_at - timedelta(seconds=5),
+            ),
+            State(type="PENDING", name="Submitting", timestamp=resubmitted_at),
+        ]
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
+
+        mock_propose.assert_not_called()
+
+    async def test_rereads_state_after_wait_deadline(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+    ):
+        pending_run = self.flow_run(
+            flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
+        )
+        running_run = self.flow_run(flow_run_id, "RUNNING", "Running", state_entered_at)
+        reads = [pending_run, pending_run]
+        mock_orchestration_client.read_flow_run.side_effect = lambda **_: (
+            reads.pop(0) if reads else running_run
+        )
+
+        async def sleep_past_deadline(_seconds: float) -> None:
+            await asyncio.sleep(1)
+
+        monkeypatch.setattr(observer.anyio, "sleep", sleep_past_deadline)
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
+
+        assert mock_orchestration_client.read_flow_run.await_count == 3
+        mock_propose.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("other_job_created_offset", "should_crash"),
+        [
+            pytest.param(-60, True, id="earlier-attempt"),
+            pytest.param(60, False, id="replacement"),
+        ],
+    )
+    async def test_succeeded_job_counts_as_replacement_only_if_newer(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        mock_get_k8s_jobs: AsyncMock,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+        other_job_created_offset,
+        should_crash,
+    ):
+        job_created_at = state_entered_at + timedelta(seconds=1)
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
+        )
+        mock_get_k8s_jobs.return_value = [
+            V1Job(
+                metadata=V1ObjectMeta(
+                    name="other-job",
+                    uid="other-uid",
+                    creation_timestamp=job_created_at
+                    + timedelta(seconds=other_job_created_offset),
+                ),
+                status=V1JobStatus(succeeded=1),
+            )
+        ]
+
+        await _mark_flow_run_as_crashed(
+            **base_kwargs,
+            meta={
+                "creationTimestamp": job_created_at.isoformat().replace("+00:00", "Z")
+            },
+        )
+
+        assert mock_propose.called is should_crash
+
     async def test_does_not_crash_run_with_replacement_job(
         self,
         mock_orchestration_client: AsyncMock,
@@ -3244,6 +3378,15 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
             pending_run,
             moved_on_run,
             moved_on_run,
+        ]
+        mock_orchestration_client.read_flow_run_states.return_value = [
+            pending_run.state,
+            State(
+                type="SCHEDULED",
+                name="AwaitingRetry",
+                timestamp=state_entered_at + timedelta(seconds=30),
+            ),
+            moved_on_run.state,
         ]
 
         await _mark_flow_run_as_crashed(**base_kwargs)
