@@ -112,7 +112,9 @@ async def read_all_deployments_by_id(page_size: int = 200):
 ```
 
 To page through flows, use `FlowFilter(id=FlowFilterId(lt_=last_id))` with `FlowSort.ID_DESC` in `read_flows`.
-Through the REST API, send the same filter and sort in the body of `POST /flows/filter` or `POST /deployments/filter`, for example `{"deployments": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC", "limit": 200}`.
+Through the REST API, send the same filter and sort in the request body.
+For `POST /deployments/filter`, use `{"deployments": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC", "limit": 200}`.
+For `POST /flows/filter`, put the cursor under `flows` instead: `{"flows": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC", "limit": 200}`.
 
 
 ## Configure custom headers
