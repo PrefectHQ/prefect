@@ -14651,7 +14651,8 @@
                 "required": [
                     "filter"
                 ],
-                "title": "Body_count_account_events"
+                "title": "Body_count_account_events",
+                "additionalProperties": false
             },
             "Body_count_artifacts": {
                 "properties": {
@@ -14707,7 +14708,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_artifacts"
+                "title": "Body_count_artifacts",
+                "additionalProperties": false
             },
             "Body_count_automations": {
                 "properties": {
@@ -14723,7 +14725,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_automations"
+                "title": "Body_count_automations",
+                "additionalProperties": false
             },
             "Body_count_block_documents": {
                 "properties": {
@@ -14759,7 +14762,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_block_documents"
+                "title": "Body_count_block_documents",
+                "additionalProperties": false
             },
             "Body_count_deployments": {
                 "properties": {
@@ -14825,7 +14829,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_deployments"
+                "title": "Body_count_deployments",
+                "additionalProperties": false
             },
             "Body_count_deployments_by_flow": {
                 "properties": {
@@ -14909,7 +14914,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_flow_runs"
+                "title": "Body_count_flow_runs",
+                "additionalProperties": false
             },
             "Body_count_flows": {
                 "properties": {
@@ -14962,10 +14968,21 @@
                                 "type": "null"
                             }
                         ]
+                    },
+                    "work_queues": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/WorkQueueFilter"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     }
                 },
                 "type": "object",
-                "title": "Body_count_flows"
+                "title": "Body_count_flows",
+                "additionalProperties": false
             },
             "Body_count_latest_artifacts": {
                 "properties": {
@@ -15021,7 +15038,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_latest_artifacts"
+                "title": "Body_count_latest_artifacts",
+                "additionalProperties": false
             },
             "Body_count_task_runs": {
                 "properties": {
@@ -15067,7 +15085,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_task_runs"
+                "title": "Body_count_task_runs",
+                "additionalProperties": false
             },
             "Body_count_task_runs_by_flow_run": {
                 "properties": {
@@ -15101,7 +15120,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_variables"
+                "title": "Body_count_variables",
+                "additionalProperties": false
             },
             "Body_count_work_pools": {
                 "properties": {
@@ -15117,7 +15137,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_count_work_pools"
+                "title": "Body_count_work_pools",
+                "additionalProperties": false
             },
             "Body_create_flow_run_input": {
                 "properties": {
@@ -15203,7 +15224,8 @@
                 "required": [
                     "prefix"
                 ],
-                "title": "Body_filter_flow_run_input"
+                "title": "Body_filter_flow_run_input",
+                "additionalProperties": false
             },
             "Body_flow_run_history": {
                 "properties": {
@@ -15496,7 +15518,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_paginate_deployments"
+                "title": "Body_paginate_deployments",
+                "additionalProperties": false
             },
             "Body_paginate_flow_runs": {
                 "properties": {
@@ -15584,7 +15607,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_paginate_flow_runs"
+                "title": "Body_paginate_flow_runs",
+                "additionalProperties": false
             },
             "Body_paginate_flows": {
                 "properties": {
@@ -15659,10 +15683,21 @@
                         ],
                         "title": "Limit",
                         "description": "Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided."
+                    },
+                    "work_queues": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/WorkQueueFilter"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     }
                 },
                 "type": "object",
-                "title": "Body_paginate_flows"
+                "title": "Body_paginate_flows",
+                "additionalProperties": false
             },
             "Body_paginate_task_runs": {
                 "properties": {
@@ -15730,7 +15765,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_paginate_task_runs"
+                "title": "Body_paginate_task_runs",
+                "additionalProperties": false
             },
             "Body_read_all_concurrency_limits_v2": {
                 "properties": {
@@ -15754,7 +15790,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_all_concurrency_limits_v2"
+                "title": "Body_read_all_concurrency_limits_v2",
+                "additionalProperties": false
             },
             "Body_read_artifacts": {
                 "properties": {
@@ -15846,7 +15883,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_artifacts"
+                "title": "Body_read_artifacts",
+                "additionalProperties": false
             },
             "Body_read_automations": {
                 "properties": {
@@ -15891,7 +15929,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_automations"
+                "title": "Body_read_automations",
+                "additionalProperties": false
             },
             "Body_read_block_documents": {
                 "properties": {
@@ -15966,10 +16005,23 @@
                         ],
                         "title": "Limit",
                         "description": "Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided."
+                    },
+                    "block_schema_type": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Block Schema Type",
+                        "description": "Deprecated legacy block schema type parameter sent by Prefect clients."
                     }
                 },
                 "type": "object",
-                "title": "Body_read_block_documents"
+                "title": "Body_read_block_documents",
+                "additionalProperties": false
             },
             "Body_read_block_schemas": {
                 "properties": {
@@ -16003,7 +16055,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_block_schemas"
+                "title": "Body_read_block_schemas",
+                "additionalProperties": false
             },
             "Body_read_block_types": {
                 "properties": {
@@ -16047,7 +16100,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_block_types"
+                "title": "Body_read_block_types",
+                "additionalProperties": false
             },
             "Body_read_concurrency_limits": {
                 "properties": {
@@ -16071,7 +16125,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_concurrency_limits"
+                "title": "Body_read_concurrency_limits",
+                "additionalProperties": false
             },
             "Body_read_dashboard_task_run_counts": {
                 "properties": {
@@ -16228,7 +16283,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_deployments"
+                "title": "Body_read_deployments",
+                "additionalProperties": false
             },
             "Body_read_events": {
                 "properties": {
@@ -16253,7 +16309,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_events"
+                "title": "Body_read_events",
+                "additionalProperties": false
             },
             "Body_read_flow_run_history": {
                 "properties": {
@@ -16385,7 +16442,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_flow_runs"
+                "title": "Body_read_flow_runs",
+                "additionalProperties": false
             },
             "Body_read_flows": {
                 "properties": {
@@ -16467,10 +16525,21 @@
                         ],
                         "title": "Limit",
                         "description": "Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided."
+                    },
+                    "work_queues": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/components/schemas/WorkQueueFilter"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
                     }
                 },
                 "type": "object",
-                "title": "Body_read_flows"
+                "title": "Body_read_flows",
+                "additionalProperties": false
             },
             "Body_read_latest_artifacts": {
                 "properties": {
@@ -16562,7 +16631,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_latest_artifacts"
+                "title": "Body_read_latest_artifacts",
+                "additionalProperties": false
             },
             "Body_read_logs": {
                 "properties": {
@@ -16607,7 +16677,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_logs"
+                "title": "Body_read_logs",
+                "additionalProperties": false
             },
             "Body_read_saved_searches": {
                 "properties": {
@@ -16631,7 +16702,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_saved_searches"
+                "title": "Body_read_saved_searches",
+                "additionalProperties": false
             },
             "Body_read_task_run_counts_by_state": {
                 "properties": {
@@ -16752,7 +16824,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_task_runs"
+                "title": "Body_read_task_runs",
+                "additionalProperties": false
             },
             "Body_read_task_workers": {
                 "properties": {
@@ -16769,7 +16842,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_task_workers"
+                "title": "Body_read_task_workers",
+                "additionalProperties": false
             },
             "Body_read_variables": {
                 "properties": {
@@ -16814,7 +16888,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_variables"
+                "title": "Body_read_variables",
+                "additionalProperties": false
             },
             "Body_read_work_pool_concurrency_status": {
                 "properties": {
@@ -16887,7 +16962,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_work_pool_queues"
+                "title": "Body_read_work_pool_queues",
+                "additionalProperties": false
             },
             "Body_read_work_pools": {
                 "properties": {
@@ -16921,7 +16997,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_work_pools"
+                "title": "Body_read_work_pools",
+                "additionalProperties": false
             },
             "Body_read_work_queue_concurrency_status": {
                 "properties": {
@@ -17010,7 +17087,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_work_queues"
+                "title": "Body_read_work_queues",
+                "additionalProperties": false
             },
             "Body_read_workers": {
                 "properties": {
@@ -17051,7 +17129,8 @@
                     }
                 },
                 "type": "object",
-                "title": "Body_read_workers"
+                "title": "Body_read_workers",
+                "additionalProperties": false
             },
             "Body_renew_concurrency_lease": {
                 "properties": {
