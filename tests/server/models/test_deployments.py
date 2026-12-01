@@ -834,6 +834,91 @@ class TestScheduledRuns:
         db_scheduled_runs = query_result.scalars().all()
         assert len(db_scheduled_runs) == PREFECT_API_SERVICES_SCHEDULER_MIN_RUNS.value()
 
+    async def test_insert_drops_runs_generated_before_schedule_update(
+        self, deployment, session, db
+    ):
+        # Simulate the scheduler generating runs in a read session, as
+        # `_collect_flow_runs` does before the insert batches run.
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        # A concurrent schedule update deletes scheduled runs so they can be
+        # recreated from the new configuration.
+        schedule = (
+            await models.deployments.read_deployment_schedules(
+                session=session, deployment_id=deployment.id
+            )
+        )[0]
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            await models.deployments.update_deployment_schedule(
+                session=write_session,
+                deployment_id=deployment.id,
+                deployment_schedule_id=schedule.id,
+                schedule=schemas.actions.DeploymentScheduleUpdate(
+                    schedule=schemas.schedules.IntervalSchedule(
+                        interval=datetime.timedelta(hours=2)
+                    )
+                ),
+            )
+            await models.deployments._delete_scheduled_runs(
+                session=write_session,
+                deployment_id=deployment.id,
+                auto_scheduled_only=True,
+                future_only=True,
+            )
+
+        # Inserting the stale batch must not resurrect the old runs.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
+        query_result = await session.execute(
+            sa.select(orm_models.FlowRun).where(
+                orm_models.FlowRun.deployment_id == deployment.id
+            )
+        )
+        assert query_result.scalars().all() == []
+
+    async def test_insert_keeps_runs_when_deployment_is_unchanged(
+        self, deployment, session, db
+    ):
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert set(inserted) == {run["id"] for run in runs}
+
     async def test_schedule_n_runs(self, flow, deployment, session):
         scheduled_runs = await models.deployments.schedule_runs(
             session, deployment_id=deployment.id, min_runs=5
