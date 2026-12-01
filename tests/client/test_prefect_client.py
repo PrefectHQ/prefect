@@ -52,6 +52,7 @@ from prefect.client.schemas.filters import (
     DeploymentFilterId,
     DeploymentFilterTags,
     FlowFilter,
+    FlowFilterId,
     FlowRunFilter,
     FlowRunFilterTags,
     LogFilter,
@@ -76,6 +77,7 @@ from prefect.client.schemas.responses import (
     SetStateStatus,
 )
 from prefect.client.schemas.schedules import CronSchedule, IntervalSchedule
+from prefect.client.schemas.sorting import DeploymentSort, FlowSort
 from prefect.client.utilities import inject_client
 from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
@@ -978,6 +980,36 @@ async def test_read_deployments_with_id_not_any_filter(prefect_client):
     assert all(dep_id in found_ids for dep_id in deployment_ids)
 
 
+async def test_read_deployments_pages_by_id_cursor(prefect_client: PrefectClient):
+    @flow
+    def test_flow():
+        pass
+
+    flow_id = await prefect_client.create_flow(test_flow)
+    deployment_ids = [
+        await prefect_client.create_deployment(
+            flow_id=flow_id, name=f"cursor-deployment-{i}"
+        )
+        for i in range(5)
+    ]
+
+    pages: list[list[UUID]] = []
+    cursor: UUID | None = None
+    for _ in range(len(deployment_ids) + 1):
+        page = await prefect_client.read_deployments(
+            deployment_filter=DeploymentFilter(id=DeploymentFilterId(lt_=cursor)),
+            sort=DeploymentSort.ID_DESC,
+            limit=2,
+        )
+        if not page:
+            break
+        pages.append([deployment.id for deployment in page])
+        cursor = page[-1].id
+
+    expected = sorted(deployment_ids, reverse=True)
+    assert pages == [expected[0:2], expected[2:4], expected[4:5]]
+
+
 async def test_create_then_delete_deployment(prefect_client):
     @flow
     def foo():
@@ -1270,6 +1302,33 @@ async def test_read_flows_with_filter(prefect_client):
     assert len(flows) == 2
     assert all(isinstance(flow, Flow) for flow in flows)
     assert {flow.id for flow in flows} == {flow_id_1, flow_id_2}
+
+
+async def test_read_flows_pages_by_id_cursor(prefect_client: PrefectClient):
+    flow_ids: list[UUID] = []
+    for i in range(5):
+
+        @flow(name=f"cursor-flow-{i}")
+        def cursor_flow():
+            pass
+
+        flow_ids.append(await prefect_client.create_flow(cursor_flow))
+
+    pages: list[list[UUID]] = []
+    cursor: UUID | None = None
+    for _ in range(len(flow_ids) + 1):
+        page = await prefect_client.read_flows(
+            flow_filter=FlowFilter(id=FlowFilterId(lt_=cursor)),
+            sort=FlowSort.ID_DESC,
+            limit=2,
+        )
+        if not page:
+            break
+        pages.append([flow.id for flow in page])
+        cursor = page[-1].id
+
+    expected = sorted(flow_ids, reverse=True)
+    assert pages == [expected[0:2], expected[2:4], expected[4:5]]
 
 
 async def test_read_flow_by_name(prefect_client):
