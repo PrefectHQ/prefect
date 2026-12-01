@@ -109,6 +109,64 @@ def test_push_to_s3(s3_setup, tmp_files, mock_aws_credentials):
     assert set(object_keys) == set(expected_keys)
 
 
+@pytest.mark.parametrize("cleanup_options", [{}, {"delete_stale_files": True}])
+def test_push_to_s3_stale_files(
+    s3_setup, tmp_files, mock_aws_credentials, monkeypatch, cleanup_options
+):
+    s3, bucket = s3_setup
+    folder = "deployments/my-project"
+    stale_keys = {f"{folder}/old.py", f"{folder}/testdir1/testfile4.txt"}
+    preserved_keys = {f"{folder}-other/old.py", folder, f"{folder}/empty-dir/"}
+    for key in stale_keys | preserved_keys:
+        s3.put_object(Bucket=bucket, Key=key, Body=b"old")
+
+    monkeypatch.chdir(tmp_files)
+    result = push_to_s3(bucket, f"{folder}/", **cleanup_options)
+
+    assert result == {"bucket": bucket, "folder": f"{folder}/"}
+    expected_keys = preserved_keys | {
+        f"{folder}/testfile1.txt",
+        f"{folder}/testfile2.txt",
+        f"{folder}/testfile3.txt",
+        f"{folder}/testdir2/testfile5.txt",
+    }
+    if not cleanup_options:
+        expected_keys |= stale_keys
+    assert {obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket)["Contents"]} == (
+        expected_keys
+    )
+
+
+def test_push_to_s3_cleanup_empty_local_directory(
+    s3_setup, tmp_path, mock_aws_credentials, monkeypatch
+):
+    s3, bucket = s3_setup
+    s3.put_object(Bucket=bucket, Key="deployment/old.py", Body=b"old")
+    monkeypatch.chdir(tmp_path)
+
+    push_to_s3(bucket, "deployment", delete_stale_files=True)
+    assert s3.list_objects_v2(Bucket=bucket)["KeyCount"] == 0
+    push_to_s3(bucket, "deployment", delete_stale_files=True)
+
+
+def test_push_to_s3_cleanup_requires_folder():
+    with pytest.raises(ValueError, match="requires a non-empty folder"):
+        push_to_s3("my-bucket", "", delete_stale_files=True)
+
+
+def test_push_to_s3_cleanup_skipped_on_upload_failure(tmp_files, monkeypatch):
+    monkeypatch.chdir(tmp_files)
+    with patch("prefect_aws.deployments.steps.get_s3_client") as get_client:
+        s3 = get_client.return_value
+        s3.upload_file.side_effect = RuntimeError("upload failed")
+
+        with pytest.raises(RuntimeError, match="upload failed"):
+            push_to_s3("my-bucket", "deployment", delete_stale_files=True)
+
+        s3.get_paginator.assert_not_called()
+        s3.delete_object.assert_not_called()
+
+
 @pytest.mark.windows
 def test_push_to_s3_as_posix(s3_setup, tmp_files_win, mock_aws_credentials):
     s3, bucket_name = s3_setup

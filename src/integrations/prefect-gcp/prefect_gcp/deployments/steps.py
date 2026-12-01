@@ -37,6 +37,7 @@ def push_to_gcs(
     project: Optional[str] = None,
     credentials: Optional[Dict] = None,
     ignore_file=".prefectignore",
+    delete_stale_files: bool = False,
 ) -> PushToGcsOutput:
     """
     Pushes the contents of the current working directory to a GCS bucket,
@@ -51,6 +52,10 @@ def push_to_gcs(
             used for authentication. If not provided, the application default
             credentials will be used.
         ignore_file: The name of the file containing ignore patterns.
+        delete_stale_files: After uploading, delete files under `folder` that were
+            not uploaded, including files excluded by `ignore_file`. Defaults to
+            `False`. Enable only for a non-empty folder dedicated to this deployment.
+            Requires permission to list and delete objects.
 
     Returns:
         A dictionary containing the bucket and folder where files were uploaded.
@@ -88,7 +93,21 @@ def push_to_gcs(
                     service_account_file: /path/to/service_account.json
         ```
 
+        Sync a dedicated folder in `prefect.yaml`:
+        ```yaml
+        push:
+            - prefect_gcp.deployments.steps.push_to_gcs:
+                requires: prefect-gcp
+                bucket: my-bucket
+                folder: my-project
+                delete_stale_files: true
+        ```
+
     """
+    folder_path = Path(folder)
+    if delete_stale_files and folder_path == Path("."):
+        raise ValueError("delete_stale_files requires a non-empty folder")
+
     project = credentials.get("project") if credentials else None
 
     gcp_creds = None
@@ -117,6 +136,7 @@ def push_to_gcs(
             ignore_patterns = f.readlines()
         included_files = filter_files(str(local_path), ignore_patterns)
 
+    uploaded_keys: set[str] = set()
     for local_file_path in local_path.expanduser().rglob("*"):
         relative_local_file_path = local_file_path.relative_to(local_path)
         if (
@@ -125,10 +145,18 @@ def push_to_gcs(
         ):
             continue
         elif not local_file_path.is_dir():
-            remote_file_path = (folder / relative_local_file_path).as_posix()
+            remote_key = (folder_path / relative_local_file_path).as_posix()
 
-            blob_resource = bucket_resource.blob(remote_file_path)
+            blob_resource = bucket_resource.blob(remote_key)
             blob_resource.upload_from_filename(local_file_path)
+            if delete_stale_files:
+                uploaded_keys.add(remote_key)
+
+    if delete_stale_files:
+        prefix = f"{folder_path.as_posix().rstrip('/')}/"
+        for blob in storage_client.list_blobs(bucket, prefix=prefix):
+            if blob.name not in uploaded_keys and not blob.name.endswith("/"):
+                blob.delete()
 
     return {
         "bucket": bucket,
