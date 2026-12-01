@@ -1173,18 +1173,23 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             )
             await anyio.sleep(5)
 
-    if (
-        job_succeeded
-        and not current_job_failed
-        and (
+    if job_succeeded and not current_job_failed and not has_other_active_job:
+        try:
+            flow_run = await orchestration_client.read_flow_run(
+                flow_run_id=uuid.UUID(flow_run_id)
+            )
+        except ObjectNotFound:
+            logger.debug(f"Flow run {flow_run_id} not found, skipping")
+            return
+        assert flow_run.state is not None, "Expected flow run state to be set"
+        if (
             _flow_run_state_is_settled(flow_run.state)
             or not flow_run.state.is_pending()
-        )
-    ):
-        logger.debug(
-            f"Job {name} succeeded and flow run {flow_run_id} transitioned to {flow_run.state.name!r}, skipping"
-        )
-        return
+        ):
+            logger.debug(
+                f"Job {name} succeeded and flow run {flow_run_id} transitioned to {flow_run.state.name!r}, skipping"
+            )
+            return
 
     if not has_other_active_job:
         logger.warning(
