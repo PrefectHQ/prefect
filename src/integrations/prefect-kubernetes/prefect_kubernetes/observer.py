@@ -1040,23 +1040,18 @@ async def _pending_attempt_started_before(
     return entered_at < completed_at
 
 
-def _is_replacement_job(
-    job: V1Job, current_job_created_at: DateTime | None, include_succeeded: bool
-) -> bool:
-    """Return whether another job for the flow run is active or succeeded since."""
-    if not job.status:
-        return False
-    if job.status.active:
+def _is_replacement_job(job: V1Job) -> bool:
+    """Return whether another job for the flow run may still run it."""
+    status = job.status
+    if status is None or status.active:
         return True
-    if not (include_succeeded and job.status.succeeded):
+    # A job between pod retries has no active pod but isn't finished. A finished
+    # job can't take over: with the run still PENDING, it didn't start the flow.
+    if status.succeeded or status.completion_time:
         return False
-    # Finished jobs are kept without a TTL, so a job created before the current one
-    # may have succeeded for an earlier attempt of the flow run.
-    created_at = job.metadata.creation_timestamp if job.metadata else None
-    return (
-        current_job_created_at is None
-        or created_at is None
-        or created_at >= current_job_created_at
+    return not any(
+        condition.type in ("Complete", "Failed") and condition.status == "True"
+        for condition in status.conditions or []
     )
 
 
@@ -1101,9 +1096,6 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     # crashed, so a stale job can't crash a run that was resubmitted since.
     job_succeeded = bool(status.get("succeeded")) and not current_job_failed
     job_completed_at = _parse_k8s_datetime(status.get("completionTime"))
-    job_created_at = _parse_k8s_datetime(
-        (kwargs.get("meta") or {}).get("creationTimestamp")
-    )
 
     # If the job is still active, don't mark as crashed
     if not (current_job_failed or job_deleted or job_succeeded):
@@ -1208,15 +1200,8 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
         ]
 
-        # Check if any other job is completed or running. For a succeeded job, another
-        # succeeded job with the run still PENDING didn't start the flow either, and
-        # counting it would let the two jobs' handlers suppress each other.
-        has_active = any(
-            _is_replacement_job(
-                job, job_created_at, include_succeeded=not job_succeeded
-            )
-            for job in other_jobs
-        )
+        # Check if any other job is still running or about to run
+        has_active = any(_is_replacement_job(job) for job in other_jobs)
         logger.debug(
             f"Other jobs status - count: {len(other_jobs)}, has_active: {has_active}"
         )
@@ -1243,19 +1228,16 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             )
             await anyio.sleep(5)
 
-    if job_succeeded:
-        if wait_scope.cancelled_caught:
-            # The deadline can fire mid-sleep, so don't act on stale checks.
-            has_other_active_job = await find_other_active_job()
-            flow_run = await orchestration_client.read_flow_run(
-                flow_run_id=uuid.UUID(flow_run_id)
-            )
-        assert flow_run.state is not None, "Expected flow run state to be set"
-        if await should_skip(flow_run.state):
-            logger.debug(
-                f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
-            )
-            return
+    if job_succeeded and wait_scope.cancelled_caught:
+        # The deadline can fire mid-sleep, so don't act on stale checks.
+        has_other_active_job = await find_other_active_job()
+        flow_run = await orchestration_client.read_flow_run(
+            flow_run_id=uuid.UUID(flow_run_id)
+        )
+    assert flow_run.state is not None, "Expected flow run state to be set"
+    if await should_skip(flow_run.state):
+        logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
+        return
 
     if not has_other_active_job:
         if job_succeeded:

@@ -19,7 +19,7 @@ from kopf._cogs.clients import auth as kopf_auth
 from kopf._cogs.clients import fetching as kopf_fetching
 from kopf._cogs.clients import watching as kopf_watching
 from kopf._cogs.structs import credentials as kopf_credentials
-from kubernetes_asyncio.client import V1Job, V1JobStatus, V1ObjectMeta
+from kubernetes_asyncio.client import V1Job, V1JobCondition, V1JobStatus, V1ObjectMeta
 from kubernetes_asyncio.client.exceptions import ApiException
 from prefect_kubernetes import observer
 from prefect_kubernetes._logging import KopfObjectJsonFormatter
@@ -3311,7 +3311,13 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         assert mock_get_k8s_jobs.await_count == 2
         mock_propose.assert_not_called()
 
-    @pytest.mark.parametrize("other_job_created_offset", [-60, 60])
+    @pytest.mark.parametrize(
+        "current_job_status",
+        [
+            pytest.param(None, id="succeeded"),
+            pytest.param({"failed": 7}, id="failed"),
+        ],
+    )
     async def test_other_succeeded_job_does_not_suppress_crash(
         self,
         mock_orchestration_client: AsyncMock,
@@ -3320,42 +3326,42 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         flow_run_id,
         base_kwargs,
         state_entered_at,
-        other_job_created_offset,
+        current_job_status,
     ):
         """With the run still PENDING, another succeeded job didn't start the flow."""
-        job_created_at = state_entered_at + timedelta(seconds=1)
         mock_orchestration_client.read_flow_run.return_value = self.flow_run(
             flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
         )
         mock_get_k8s_jobs.return_value = [
             V1Job(
-                metadata=V1ObjectMeta(
-                    name="other-job",
-                    uid="other-uid",
-                    creation_timestamp=job_created_at
-                    + timedelta(seconds=other_job_created_offset),
-                ),
+                metadata=V1ObjectMeta(name="other-job", uid="other-uid"),
                 status=V1JobStatus(succeeded=1),
             )
         ]
 
-        await _mark_flow_run_as_crashed(
-            **base_kwargs,
-            meta={
-                "creationTimestamp": job_created_at.isoformat().replace("+00:00", "Z")
-            },
-        )
+        if current_job_status is not None:
+            base_kwargs = {**base_kwargs, "status": current_job_status}
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
 
         mock_propose.assert_called_once()
 
     @pytest.mark.parametrize(
-        ("other_job_created_offset", "should_crash"),
+        ("other_job_status", "should_crash"),
         [
-            pytest.param(-60, True, id="earlier-attempt"),
-            pytest.param(60, False, id="replacement"),
+            pytest.param(None, False, id="just-created"),
+            pytest.param(V1JobStatus(failed=1), False, id="between-pod-retries"),
+            pytest.param(
+                V1JobStatus(
+                    failed=7,
+                    conditions=[V1JobCondition(type="Failed", status="True")],
+                ),
+                True,
+                id="failed",
+            ),
         ],
     )
-    async def test_failed_job_counts_succeeded_job_only_if_newer(
+    async def test_unfinished_job_counts_as_replacement(
         self,
         mock_orchestration_client: AsyncMock,
         mock_propose: AsyncMock,
@@ -3363,31 +3369,20 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         flow_run_id,
         base_kwargs,
         state_entered_at,
-        other_job_created_offset,
+        other_job_status,
         should_crash,
     ):
-        job_created_at = state_entered_at + timedelta(seconds=1)
         mock_orchestration_client.read_flow_run.return_value = self.flow_run(
             flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
         )
         mock_get_k8s_jobs.return_value = [
             V1Job(
-                metadata=V1ObjectMeta(
-                    name="other-job",
-                    uid="other-uid",
-                    creation_timestamp=job_created_at
-                    + timedelta(seconds=other_job_created_offset),
-                ),
-                status=V1JobStatus(succeeded=1),
+                metadata=V1ObjectMeta(name="other-job", uid="other-uid"),
+                status=other_job_status,
             )
         ]
 
-        await _mark_flow_run_as_crashed(
-            **{**base_kwargs, "status": {"failed": 7}},
-            meta={
-                "creationTimestamp": job_created_at.isoformat().replace("+00:00", "Z")
-            },
-        )
+        await _mark_flow_run_as_crashed(**base_kwargs)
 
         assert mock_propose.called is should_crash
 
