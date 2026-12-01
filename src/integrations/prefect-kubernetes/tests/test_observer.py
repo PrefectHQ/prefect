@@ -3425,6 +3425,37 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
 
         mock_propose.assert_not_called()
 
+    async def test_initial_list_event_reads_state_history_under_semaphore(
+        self,
+        mock_orchestration_client: AsyncMock,
+        mock_propose: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+    ):
+        semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer._startup_event_semaphore", semaphore
+        )
+        mock_orchestration_client.read_flow_run.return_value = self.flow_run(
+            flow_run_id,
+            "PENDING",
+            "InfrastructurePending",
+            state_entered_at + timedelta(seconds=60),
+        )
+
+        async def read_states(*_: Any, **__: Any) -> list[State]:
+            assert semaphore.locked()
+            return []
+
+        mock_orchestration_client.read_flow_run_states.side_effect = read_states
+
+        await _mark_flow_run_as_crashed(**{**base_kwargs, "event": {"type": None}})
+
+        mock_orchestration_client.read_flow_run_states.assert_awaited_once()
+        mock_propose.assert_not_called()
+
     async def test_initial_list_event_is_throttled_by_startup_semaphore(
         self,
         mock_orchestration_client: AsyncMock,

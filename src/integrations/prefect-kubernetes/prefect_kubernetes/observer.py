@@ -8,7 +8,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any, cast
@@ -1118,32 +1118,34 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             orchestration_client, uuid.UUID(flow_run_id), state, job_completed_at
         )
 
+    if orchestration_client is None:
+        raise RuntimeError("Orchestration client not initialized")
+
+    # Initial list events arrive for every existing job on startup, so limit
+    # concurrent API calls for the initial check as the pod handler does.
+    startup_limit: AbstractAsyncContextManager[Any] = nullcontext()
+    if event["type"] is None:
+        if _startup_event_semaphore is None:
+            raise RuntimeError("Startup event semaphore not initialized")
+        startup_limit = _startup_event_semaphore
+
     # Get the flow run to check its state
-    try:
-        if orchestration_client is None:
-            raise RuntimeError("Orchestration client not initialized")
-        if event["type"] is None:
-            # Initial list events arrive for every existing job on startup, so
-            # limit concurrent API calls as the pod handler does.
-            if _startup_event_semaphore is None:
-                raise RuntimeError("Startup event semaphore not initialized")
-            async with _startup_event_semaphore:
-                flow_run = await orchestration_client.read_flow_run(
-                    flow_run_id=uuid.UUID(flow_run_id)
-                )
-        else:
+    async with startup_limit:
+        try:
             flow_run = await orchestration_client.read_flow_run(
                 flow_run_id=uuid.UUID(flow_run_id)
             )
-    except ObjectNotFound:
-        logger.debug(f"Flow run {flow_run_id} not found, skipping")
-        return
+        except ObjectNotFound:
+            logger.debug(f"Flow run {flow_run_id} not found, skipping")
+            return
 
-    assert flow_run.state is not None, "Expected flow run state to be set"
+        assert flow_run.state is not None, "Expected flow run state to be set"
 
-    if await should_skip(flow_run.state):
-        logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
-        return
+        if await should_skip(flow_run.state):
+            logger.debug(
+                f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
+            )
+            return
 
     uid = kwargs.get("uid")
     if event["type"] == "DELETED":
