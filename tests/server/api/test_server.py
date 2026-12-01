@@ -1531,6 +1531,31 @@ class TestSubprocessASGIServer:
 
         assert popen_mock.call_count == 1
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectError("connection refused"),
+            httpx.RemoteProtocolError(
+                "Server disconnected without sending a response."
+            ),
+            httpx.ReadError("connection reset"),
+        ],
+    )
+    def test_start_retries_health_check_on_transient_connection_errors(
+        self, respx_mock, monkeypatch, error: httpx.TransportError
+    ):
+        monkeypatch.setattr(SubprocessASGIServer, "_instances", {})
+        popen_mock = MagicMock()
+        popen_mock.return_value.poll.return_value = None
+        monkeypatch.setattr("prefect.server.api.server.subprocess.Popen", popen_mock)
+        health_route = respx_mock.get("http://127.0.0.1:8000/api/health")
+        health_route.side_effect = [error, httpx.Response(status_code=200)]
+        server = SubprocessASGIServer(port=8000)
+        server.start()
+
+        assert server.running
+        assert health_route.call_count == 2
+
     def test_address_returns_correct_address(self):
         server = SubprocessASGIServer(port=8000)
         assert server.address == "http://127.0.0.1:8000"

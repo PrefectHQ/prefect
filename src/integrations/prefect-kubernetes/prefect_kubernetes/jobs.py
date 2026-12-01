@@ -44,7 +44,7 @@ async def create_namespaced_job(
     """Task for creating a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         new_job: A Kubernetes `V1Job` specification.
         namespace: The Kubernetes namespace to create this job in.
@@ -89,7 +89,7 @@ async def delete_namespaced_job(
     """Task for deleting a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to delete.
         delete_options: A Kubernetes `V1DeleteOptions` object.
@@ -137,7 +137,7 @@ async def list_namespaced_job(
     """Task for listing namespaced Kubernetes jobs.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         namespace: The Kubernetes namespace to list jobs from.
         **kube_kwargs: Optional extra keyword arguments to pass to the
@@ -179,7 +179,7 @@ async def patch_namespaced_job(
     """Task for patching a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: KubernetesCredentials block
+        kubernetes_credentials: BaseKubernetesCredentials block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to patch.
         job_updates: A Kubernetes `V1Job` specification.
@@ -231,7 +231,7 @@ async def read_namespaced_job(
     """Task for reading a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to read.
         namespace: The Kubernetes namespace to read this job in.
@@ -278,7 +278,7 @@ async def replace_namespaced_job(
     """Task for replacing a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to replace.
         new_job: A Kubernetes `V1Job` specification.
@@ -324,7 +324,7 @@ async def read_namespaced_job_status(
     """Task for fetching status of a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to fetch status for.
         namespace: The Kubernetes namespace to fetch status of job in.

@@ -261,7 +261,8 @@ async def deploy(
             json_list=False,
             help=(
                 "One or more job variable overrides for the work pool provided in the"
-                " format of key=value string or a JSON object"
+                " format of key=value or a JSON object. In key=value, the value is"
+                " parsed as JSON when possible and otherwise kept as a string."
             ),
         ),
     ] = None,

@@ -6830,6 +6830,40 @@ class TestDeployInfraOverrides:
             "resources": {"limits": {"cpu": 1}},
         }
 
+    async def test_uses_json_job_variable_values(
+        self,
+        project_dir: Path,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                "deploy ./flows/hello.py:my_flow -n test-name -p test-pool"
+                """ -jv 'subnet_ids=["a","b"]' -jv enabled=true -jv count=2"""
+                """ -jv 'label="123"' -jv 'image=foo:latest' -jv 'legacy=[a,b]'"""
+                """ -jv placeholder=NaN -jv ratio=1.5 -jv limit=1e309"""
+                """ -jv 'nested={"values":[-1e309]}'"""
+            ),
+            expected_code=0,
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.job_variables == {
+            "subnet_ids": ["a", "b"],
+            "enabled": True,
+            "count": 2,
+            "label": "123",
+            "image": "foo:latest",
+            "legacy": "[a,b]",
+            "placeholder": "NaN",
+            "ratio": 1.5,
+            "limit": "1e309",
+            "nested": '{"values":[-1e309]}',
+        }
+
     @pytest.mark.usefixtures("project_dir", "work_pool")
     async def test_rejects_json_strings(self):
         await run_sync_in_worker_thread(
