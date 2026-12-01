@@ -39,6 +39,7 @@ def push_to_s3(
     credentials: Optional[dict[str, Any]] = None,
     client_parameters: Optional[dict[str, Any]] = None,
     ignore_file: Optional[str] = ".prefectignore",
+    delete_stale_files: bool = False,
 ) -> PushToS3Output:
     """
     Pushes the contents of the current working directory to an S3 bucket,
@@ -53,6 +54,10 @@ def push_to_s3(
         client_parameters: A dictionary of additional parameters to pass to the boto3
             client.
         ignore_file: The name of the file containing ignore patterns.
+        delete_stale_files: After uploading, delete files under `folder` that were
+            not uploaded, including files excluded by `ignore_file`. Defaults to
+            `False`. Enable only for a non-empty folder dedicated to this deployment.
+            Requires permission to list and delete objects.
 
     Returns:
         A dictionary containing the bucket and folder where files were uploaded.
@@ -77,7 +82,21 @@ def push_to_s3(
                 credentials: "{{ prefect.blocks.aws-credentials.dev-credentials }}"
         ```
 
+        Sync a dedicated folder in `prefect.yaml`:
+        ```yaml
+        push:
+            - prefect_aws.deployments.steps.push_to_s3:
+                requires: prefect-aws
+                bucket: my-bucket
+                folder: my-project
+                delete_stale_files: true
+        ```
+
     """
+    folder_path = Path(folder)
+    if delete_stale_files and folder_path == Path("."):
+        raise ValueError("delete_stale_files requires a non-empty folder")
+
     s3 = get_s3_client(credentials=credentials, client_parameters=client_parameters)
 
     local_path = Path.cwd()
@@ -89,6 +108,7 @@ def push_to_s3(
 
         included_files = filter_files(str(local_path), ignore_patterns)
 
+    uploaded_keys: set[str] = set()
     for local_file_path in local_path.expanduser().rglob("*"):
         if (
             included_files is not None
@@ -96,10 +116,21 @@ def push_to_s3(
         ):
             continue
         elif not local_file_path.is_dir():
-            remote_file_path = Path(folder) / local_file_path.relative_to(local_path)
-            s3.upload_file(
-                str(local_file_path), bucket, str(remote_file_path.as_posix())
-            )
+            remote_key = (
+                folder_path / local_file_path.relative_to(local_path)
+            ).as_posix()
+            s3.upload_file(str(local_file_path), bucket, remote_key)
+            if delete_stale_files:
+                uploaded_keys.add(remote_key)
+
+    if delete_stale_files:
+        prefix = f"{folder_path.as_posix().rstrip('/')}/"
+        paginator = s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents", []):
+                key = obj["Key"]
+                if key not in uploaded_keys and not key.endswith("/"):
+                    s3.delete_object(Bucket=bucket, Key=key)
 
     return {
         "bucket": bucket,

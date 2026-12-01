@@ -125,6 +125,79 @@ def test_push_to_gcs(gcs_setup, tmp_files, mock_credentials):
     }
 
 
+@pytest.mark.parametrize("cleanup_options", [{}, {"delete_stale_files": True}])
+def test_push_to_gcs_stale_files(gcs_setup, tmp_files, monkeypatch, cleanup_options):
+    storage_client, mocked_bucket, _ = gcs_setup
+    bucket = "my-test-bucket"
+    folder = "deployments/my-project"
+    stale_keys = {f"{folder}/old.py", f"{folder}/testdir1/testfile4.txt"}
+    preserved_keys = {
+        f"{folder}-other/old.py",
+        folder,
+        f"{folder}/empty-dir/",
+        f"{folder}/testfile1.txt",
+        f"{folder}/testdir2/testfile5.txt",
+    }
+    blobs = {key: MagicMock() for key in stale_keys | preserved_keys}
+    for key, blob in blobs.items():
+        blob.name = key
+    storage_client.list_blobs.side_effect = lambda bucket, prefix: (
+        blob for key, blob in blobs.items() if key.startswith(prefix)
+    )
+    monkeypatch.chdir(tmp_files)
+
+    result = push_to_gcs(bucket, f"{folder}/", **cleanup_options)
+
+    assert result == {"bucket": bucket, "folder": f"{folder}/"}
+    assert {call.args[0] for call in mocked_bucket.blob.call_args_list} == {
+        f"{folder}/testfile1.txt",
+        f"{folder}/testfile2.txt",
+        f"{folder}/testfile3.txt",
+        f"{folder}/testdir2/testfile5.txt",
+    }
+    if cleanup_options:
+        storage_client.list_blobs.assert_called_once_with(bucket, prefix=f"{folder}/")
+        for key in stale_keys:
+            blobs[key].delete.assert_called_once_with()
+    else:
+        storage_client.list_blobs.assert_not_called()
+        preserved_keys |= stale_keys
+    for key in preserved_keys:
+        blobs[key].delete.assert_not_called()
+
+
+def test_push_to_gcs_cleanup_empty_local_directory(gcs_setup, tmp_path, monkeypatch):
+    storage_client, mocked_bucket, _ = gcs_setup
+    stale_blob = MagicMock()
+    stale_blob.name = "deployment/old.py"
+    storage_client.list_blobs.side_effect = [[stale_blob], []]
+    monkeypatch.chdir(tmp_path)
+
+    push_to_gcs("my-bucket", "deployment", delete_stale_files=True)
+    push_to_gcs("my-bucket", "deployment", delete_stale_files=True)
+
+    stale_blob.delete.assert_called_once_with()
+    mocked_bucket.blob.assert_not_called()
+
+
+def test_push_to_gcs_cleanup_requires_folder():
+    with pytest.raises(ValueError, match="requires a non-empty folder"):
+        push_to_gcs("my-bucket", "", delete_stale_files=True)
+
+
+def test_push_to_gcs_cleanup_skipped_on_upload_failure(
+    gcs_setup, tmp_files, monkeypatch
+):
+    storage_client, _, mocked_blob = gcs_setup
+    mocked_blob.upload_from_filename.side_effect = RuntimeError("upload failed")
+    monkeypatch.chdir(tmp_files)
+
+    with pytest.raises(RuntimeError, match="upload failed"):
+        push_to_gcs("my-bucket", "deployment", delete_stale_files=True)
+
+    storage_client.list_blobs.assert_not_called()
+
+
 def test_pull_from_gcs(gcs_setup, tmp_path, mock_credentials):
     mocked_storage_client, mocked_bucket, mocked_blob = gcs_setup
 
