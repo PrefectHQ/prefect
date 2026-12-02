@@ -25,7 +25,7 @@ See [the `project.optional-dependencies` section of `pyproject.toml`](https://gi
 
 ## Register blocks from an integration
 
-Once the package is installed, [register the blocks](/v3/develop/blocks/#registering-blocks-for-use-in-the-prefect-ui) within the integration to view them in the Prefect Cloud UI:
+Once the package is installed, [register the blocks](/v3/advanced/custom-blocks#register-custom-blocks) within the integration to view them in the Prefect Cloud UI:
 
 For example, to register the blocks available in `prefect-aws`:
 
@@ -33,7 +33,7 @@ For example, to register the blocks available in `prefect-aws`:
 prefect block register -m prefect_aws
 ```
 
-To use a block's `load` method, you must have a block [saved](/v3/develop/blocks/#saving-blocks). [Learn more about blocks](/v3/develop/blocks).
+To use a block's `load` method, you must have a block [saved](/v3/concepts/blocks#block-document). [Learn more about blocks](/v3/advanced/custom-blocks).
 
 ## Use tasks and flows from an Integration
 

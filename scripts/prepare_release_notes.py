@@ -14,6 +14,8 @@ The script will:
 - Generate release notes from merged PRs since the last release
 - Apply formatting transformations (remove New Contributors, convert headers to bold)
 - Add the release notes to the appropriate minor version page (e.g., version-3-5.mdx)
+- Keep the page's frontmatter description in step with the versions it covers,
+  since llms.txt shows that description to coding agents
 - Update docs.json to include the new page if needed
 - Open the file in your $EDITOR for review
 
@@ -342,6 +344,56 @@ def format_release_notes(release_info: dict, version: str) -> str:
     return f"{patch_title}\n\n*Released on {formatted_date}*\n\n{body}\n"
 
 
+VERSION_RANGE_PATTERN = re.compile(
+    r"(Release notes for Prefect )(\d+\.\d+\.\d+)(?:(?: through | and )(\d+\.\d+\.\d+))?"
+)
+
+
+def update_description_version_range(content: str, minor_version: str) -> str:
+    """Make the frontmatter description name every release on the page.
+
+    The description is what llms.txt and search results show for the page, so
+    "Release notes for Prefect 3.9.0 and 3.9.1" goes stale as soon as 3.9.2
+    is added. The range is rebuilt from the release headings on the page.
+    """
+    if not content.startswith("---\n"):
+        return content
+    end = content.find("\n---", 4)
+    if end == -1:
+        return content
+    frontmatter, body = content[:end], content[end:]
+
+    releases = sorted(
+        {
+            parse_version(v)
+            for v in re.findall(
+                rf"^## ({re.escape(minor_version)}\.\d+)\b", body, flags=re.MULTILINE
+            )
+        }
+    )
+    if not releases:
+        return content
+    first = ".".join(map(str, releases[0]))
+    last = ".".join(map(str, releases[-1]))
+    if len(releases) == 1:
+        version_range = first
+    elif len(releases) == 2:
+        version_range = f"{first} and {last}"
+    else:
+        version_range = f"{first} through {last}"
+
+    lines = frontmatter.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("description:"):
+            lines[i] = VERSION_RANGE_PATTERN.sub(
+                lambda m: f"{m.group(1)}{version_range}", line, count=1
+            )
+            break
+    else:
+        lines.append(f"description: Release notes for Prefect {version_range}.")
+    return "\n".join(lines) + body
+
+
 def update_minor_version_page(minor_version: str, new_release: str, release_info: dict):
     """Update or create the minor version release notes page."""
     base_dir = Path("docs/v3/release-notes/oss")
@@ -380,6 +432,7 @@ def update_minor_version_page(minor_version: str, new_release: str, release_info
         # Create new page
         updated_content = f"""---
 title: {minor_version}
+description: Release notes for Prefect {new_release}.
 ---
 
 {new_content}
@@ -387,6 +440,8 @@ title: {minor_version}
 ---
 
 """
+
+    updated_content = update_description_version_range(updated_content, minor_version)
 
     # Write the updated content
     with open(filepath, "w") as f:

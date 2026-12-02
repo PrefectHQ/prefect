@@ -24,7 +24,7 @@ The ideal choice depends on your team's needs and tools.
 In the examples below, we show how to create a deployment configured to run on [dynamic infrastructure](/v3/concepts/work-pools) for each of these storage options. 
 
 ## Deployment creation options
-As detailed in the [Deployment overview](/v3/deploy), you can create a deployment in one of two main ways:
+As detailed in the [Deployment overview](/v3/concepts/deployments), you can create a deployment in one of two main ways:
 
 - [Python code with the `flow.deploy` method](/v3/how-to-guides/deployments/deploy-via-python)
 
@@ -119,7 +119,7 @@ For a public repository, you can use the repository URL directly.
 
 If you are using a private repository and are authenticated in your environment at deployment creation and deployment execution, you can use the repository URL directly.
 
-Alternatively, for a private repository, you can create a `Secret` block or `git`-platform-specific credentials [block](/v3/develop/blocks/) to store your credentials:
+Alternatively, for a private repository, you can create a `Secret` block or `git`-platform-specific credentials [block](/v3/advanced/custom-blocks) to store your credentials:
 
 - [`GitHubCredentials`](https://www.prefect.io/docs/integrations/prefect-github/)
 - [`BitBucketCredentials`](https://www.prefect.io/docs/integrations/prefect-bitbucket/)

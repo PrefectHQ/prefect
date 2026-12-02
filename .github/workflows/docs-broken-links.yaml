@@ -6,14 +6,18 @@ on:
   pull_request:
     paths:
       - .github/workflows/docs-broken-links.yaml
+      - scripts/check_docs_redirected_links.py
       - "docs/**"
+      - "examples/**"
 
   push:
     branches:
       - main
     paths:
       - .github/workflows/docs-broken-links.yaml
+      - scripts/check_docs_redirected_links.py
       - "docs/**"
+      - "examples/**"
 
 permissions:
   contents: read
@@ -49,6 +53,9 @@ jobs:
 
       - name: Set up just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+
+      - name: Check for links to redirected URLs
+        run: python3 scripts/check_docs_redirected_links.py
 
       - name: Check for broken links
         working-directory: docs

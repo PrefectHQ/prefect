@@ -123,8 +123,8 @@ Additionally you can run your workflow manually from the UI or CLI. You can even
 
 > [!TIP]
 > Where to go next - check out our [documentation](https://www.prefect.io/docs/v3/get-started/index?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none) to learn more about:
-> - [Deploying flows to production environments](https://www.prefect.io/docs/v3/deploy?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
-> - [Adding error handling and retries](https://www.prefect.io/docs/v3/develop/write-tasks#retries?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
+> - [Deploying flows to production environments](https://www.prefect.io/docs/v3/concepts/deployments?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
+> - [Adding error handling and retries](https://www.prefect.io/docs/v3/how-to-guides/workflows/retries?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
 > - [Integrating with your existing tools](https://www.prefect.io/docs/integrations/integrations?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
 > - [Setting up team collaboration features](https://www.prefect.io/docs/v3/manage/cloud/manage-users/manage-teams#manage-teams?utm_source=oss&utm_medium=oss&utm_campaign=oss_gh_repo&utm_term=none&utm_content=none)
 
