@@ -1990,6 +1990,33 @@ class TestPrefectConsoleHandler:
         assert plain_output.count("\nTraceback (most recent call last):\n") == 2
         assert plain_output.count("ValueError: oh my") == 2
 
+    @pytest.mark.parametrize("colors", [True, False])
+    def test_rich_tracebacks_respect_console_colors(
+        self, colors: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "prefect.logging.handlers.Console",
+            partial(
+                Console, force_terminal=True, color_system="standard", no_color=False
+            ),
+        )
+        stream = StringIO()
+        with temporary_settings({PREFECT_LOGGING_COLORS: colors}):
+            handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(logger, "handlers", [handler])
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        output = stream.getvalue()
+        assert "Traceback" in output
+        assert "oh my" in output
+        assert ("\x1b[" in output) is colors
+
     @pytest.mark.parametrize("enabled", ["true", "false"])
     def test_rich_tracebacks_can_be_configured_by_env(
         self, enabled: str, monkeypatch: pytest.MonkeyPatch

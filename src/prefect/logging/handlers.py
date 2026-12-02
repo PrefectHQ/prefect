@@ -16,6 +16,7 @@ import orjson
 from pydantic import TypeAdapter
 from rich.console import Console
 from rich.highlighter import Highlighter, NullHighlighter
+from rich.segment import Segment, Segments
 from rich.theme import Theme
 from rich.traceback import Traceback
 from typing_extensions import Self
@@ -440,9 +441,9 @@ class PrefectConsoleHandler(StreamHandler):
         )
         self._tracebacks_extra_lines = int(tracebacks_extra_lines)
 
-        styled_console = PREFECT_LOGGING_COLORS.value()
+        self._styled_console = PREFECT_LOGGING_COLORS.value()
         markup_console = PREFECT_LOGGING_MARKUP.value()
-        if styled_console:
+        if self._styled_console:
             highlighter_instance = highlighter()
             theme = Theme(styles, inherit=False)
         else:
@@ -486,7 +487,11 @@ class PrefectConsoleHandler(StreamHandler):
                 with self.console:
                     self.console.print(self.format(message_record), soft_wrap=True)
                     with self.console.use_theme(Theme()):
-                        self.console.print(traceback)
+                        if self._styled_console:
+                            self.console.print(traceback)
+                        else:
+                            segments = self.console.render(traceback)
+                            self.console.print(Segments(Segment.strip_styles(segments)))
             else:
                 self.console.print(self.format(record), soft_wrap=True)
         except RecursionError:
