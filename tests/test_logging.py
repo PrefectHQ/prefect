@@ -2050,6 +2050,27 @@ class TestPrefectConsoleHandler:
         assert "ValueError: oh my\n" in output
         assert output.endswith("This log still works\n")
 
+    def test_rich_tracebacks_preserve_json_exceptions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        stream = StringIO()
+        handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+        handler.setFormatter(JsonFormatter("default", None, "%"))
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(logger, "handlers", [handler])
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        record = json.loads(stream.getvalue())
+        assert record["msg"] == "Helpful context!"
+        assert record["exc_info"]["type"] == "ValueError"
+        assert record["exc_info"]["message"] == "oh my"
+        assert 'raise ValueError("oh my")' in record["exc_info"]["traceback"]
+
     @pytest.mark.parametrize("colors", [True, False])
     def test_rich_tracebacks_respect_console_colors(
         self, colors: bool, monkeypatch: pytest.MonkeyPatch

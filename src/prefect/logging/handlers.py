@@ -29,6 +29,7 @@ from prefect.client.base import ServerType, determine_server_type
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.actions import LogCreate
 from prefect.exceptions import MissingContextError
+from prefect.logging.formatters import JsonFormatter
 from prefect.logging.highlighters import PrefectConsoleHighlighter
 from prefect.settings import (
     PREFECT_API_URL,
@@ -483,6 +484,7 @@ class PrefectConsoleHandler(StreamHandler):
                 self._rich_tracebacks
                 and exc_info
                 and exc_info[0] is not None
+                and not isinstance(self.formatter, JsonFormatter)
                 and not self.console.options.ascii_only
             ):
                 traceback = self._render_traceback(*exc_info)
