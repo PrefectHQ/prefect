@@ -1089,11 +1089,19 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                 and parent_task_run.state.is_completed()
                 and loaded_flow_run.state is not None
                 and loaded_flow_run.state.is_completed()
-                and loaded_flow_run.state.data is None
             ):
-                # Without a persisted result the child must execute again. A
-                # fresh run preserves its history and restores its retry budget.
-                return None
+                if loaded_flow_run.state.data is None:
+                    # Without a persisted result the child must execute again. A
+                    # fresh run preserves its history and restores its retry budget.
+                    return None
+                if loaded_flow_run.parameters != self.flow.serialize_parameters(
+                    self.parameters or {}
+                ):
+                    # When concurrent or reordered direct subflow calls collide on
+                    # a positional tracking key during a retry, do not reuse a
+                    # completed subflow run that was executed with different
+                    # parameters (#18601).
+                    return None
 
             # Keep the previous state available when reusing a finished run.
             if parent_task_run.state.is_final():
@@ -1872,11 +1880,19 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                 and parent_task_run.state.is_completed()
                 and loaded_flow_run.state is not None
                 and loaded_flow_run.state.is_completed()
-                and loaded_flow_run.state.data is None
             ):
-                # Without a persisted result the child must execute again. A
-                # fresh run preserves its history and restores its retry budget.
-                return None
+                if loaded_flow_run.state.data is None:
+                    # Without a persisted result the child must execute again. A
+                    # fresh run preserves its history and restores its retry budget.
+                    return None
+                if loaded_flow_run.parameters != self.flow.serialize_parameters(
+                    self.parameters or {}
+                ):
+                    # When concurrent or reordered direct subflow calls collide on
+                    # a positional tracking key during a retry, do not reuse a
+                    # completed subflow run that was executed with different
+                    # parameters (#18601).
+                    return None
 
             # Keep the previous state available when reusing a finished run.
             if parent_task_run.state.is_final():

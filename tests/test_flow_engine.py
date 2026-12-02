@@ -2745,6 +2745,149 @@ class TestSubflowDynamicKeyRace:
             f"Expected stable key '0', got: {task_run.dynamic_key}"
         )
 
+    async def test_direct_async_subflow_reordered_on_retry_does_not_reuse_wrong_result(
+        self,
+    ):
+        """Regression test for #18601: when concurrent direct async subflows
+        arrive in a different order on parent retry, a subflow landing on a
+        sibling's completed positional tracking key must not reuse that
+        sibling's persisted result when parameters do not match."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+        first_entered: asyncio.Event
+
+        @flow(persist_result=True)
+        async def child(item: str) -> str:
+            executions.append((attempt, item))
+            first_entered.set()
+            if attempt == 1 and item == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        async def parent() -> dict[str, str]:
+            nonlocal attempt, first_entered
+            attempt += 1
+            first_entered = asyncio.Event()
+
+            async def run_item(item: str, wait_first: bool) -> str:
+                if wait_first:
+                    await first_entered.wait()
+                return await child(item)
+
+            if attempt == 1:
+                # Attempt 1: C acquires key "0" (fails), A acquires key "1" (completes).
+                res_c, res_a = await asyncio.gather(
+                    run_item("C", wait_first=False),
+                    run_item("A", wait_first=True),
+                    return_exceptions=True,
+                )
+                if isinstance(res_c, BaseException):
+                    raise res_c
+                assert not isinstance(res_a, BaseException)
+                return {"A": res_a, "C": res_c}
+            else:
+                # Attempt 2: reversed order — A acquires key "0", C acquires key "1"
+                # (which holds A's completed subflow run from Attempt 1).
+                res_a, res_c = await asyncio.gather(
+                    run_item("A", wait_first=False),
+                    run_item("C", wait_first=True),
+                )
+                return {"A": res_a, "C": res_c}
+
+        result = await parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions, (
+            "child('C') was skipped and reused child('A')'s result"
+        )
+
+    async def test_direct_async_subflow_always_failing_not_masked_by_reordered_retry(
+        self,
+    ):
+        """Regression test for #18601: a direct async subflow that always fails
+        must not silently succeed on retry by adopting a sibling's completed
+        persisted result when arrival order flips."""
+        attempt = 0
+        first_entered: asyncio.Event
+
+        @flow(persist_result=True)
+        async def child(item: str) -> str:
+            first_entered.set()
+            if item == "C":
+                raise ValueError("permanent failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        async def parent() -> dict[str, str]:
+            nonlocal attempt, first_entered
+            attempt += 1
+            first_entered = asyncio.Event()
+
+            async def run_item(item: str, wait_first: bool) -> str:
+                if wait_first:
+                    await first_entered.wait()
+                return await child(item)
+
+            if attempt == 1:
+                res_c, res_a = await asyncio.gather(
+                    run_item("C", wait_first=False),
+                    run_item("A", wait_first=True),
+                    return_exceptions=True,
+                )
+                if isinstance(res_c, BaseException):
+                    raise res_c
+                assert not isinstance(res_a, BaseException)
+                return {"A": res_a, "C": res_c}
+            else:
+                res_a, res_c = await asyncio.gather(
+                    run_item("A", wait_first=False),
+                    run_item("C", wait_first=True),
+                )
+                return {"A": res_a, "C": res_c}
+
+        with pytest.raises(ValueError, match="permanent failure for C"):
+            await parent()
+
+        assert attempt == 2
+
+    def test_direct_sync_subflow_reordered_on_retry_does_not_reuse_wrong_result(
+        self,
+    ):
+        """Sync counterpart for #18601: reordered direct sync subflow calls on
+        retry must not reuse a completed subflow run with different parameters."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(item: str) -> str:
+            executions.append((attempt, item))
+            if attempt == 1 and item == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> dict[str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                # Attempt 1: A completes at key "0", then C fails at key "1".
+                res_a = child("A")
+                res_c = child("C")
+                return {"A": res_a, "C": res_c}
+            else:
+                # Attempt 2: C called first (hits key "0", which belongs to A).
+                res_c = child("C")
+                res_a = child("A")
+                return {"A": res_a, "C": res_c}
+
+        result = parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions
+
 
 class TestFlowCrashDetection:
     @pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])
