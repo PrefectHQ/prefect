@@ -363,14 +363,19 @@ def update_description_version_range(content: str, minor_version: str) -> str:
         return content
     frontmatter, body = content[:end], content[end:]
 
-    releases = sorted(
-        {
-            parse_version(v)
-            for v in re.findall(
-                rf"^## ({re.escape(minor_version)}\.\d+)\b", body, flags=re.MULTILINE
-            )
-        }
-    )
+    heading = re.compile(rf"^## ({re.escape(minor_version)}\.\d+)\b")
+    found: set[tuple[int, int, int]] = set()
+    in_fence = False
+    for line in body.split("\n"):
+        # Release bodies can quote Markdown from PR descriptions, so a "## 3.9.x"
+        # line inside a fenced code block is not a release heading.
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        match = None if in_fence else heading.match(line)
+        if match:
+            found.add(parse_version(match.group(1)))
+    releases = sorted(found)
     if not releases:
         return content
     first = ".".join(map(str, releases[0]))

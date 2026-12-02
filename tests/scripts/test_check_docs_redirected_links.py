@@ -114,3 +114,13 @@ def test_reports_fixed_destination_for_wildcard_redirect(
     out = capsys.readouterr().out
     assert "/api-ref/prefect/blocks redirects to /v3/api-ref/python\n" in out
     assert "/latest/concepts/flows redirects to /v3/concepts/flows\n" in out
+
+
+def test_flags_reference_style_link_definition(
+    check: Callable[[Path], int], repo: Path
+):
+    (repo / "docs" / "page.mdx").write_text(
+        "See [tasks][old].\n\n[old]: /v3/develop/write-tasks\n"
+    )
+
+    assert check(repo) == 1

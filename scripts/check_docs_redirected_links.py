@@ -27,9 +27,10 @@ from pathlib import Path
 DOCS_DIR = Path("docs")
 DOCS_URL = "https://www.prefect.io/docs"
 
-# Matches a docs path in a Markdown link, an href, or an absolute docs URL.
+# Matches a docs path in a Markdown link, a reference-style link definition
+# (`[old]: /v3/...`), an href, or an absolute docs URL.
 LINK_PATTERN = re.compile(
-    r"(?:\]\(|href=[\"']|"
+    r"(?:\]\(|^\s*\[[^\]]+\]:\s*<?|href=[\"']|"
     + re.escape(DOCS_URL)
     + r")(/[A-Za-z0-9_\-][A-Za-z0-9_./\-]*)"
 )

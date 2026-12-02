@@ -96,3 +96,14 @@ def test_ignores_versions_mentioned_in_the_body(
     updated = update_description_version_range(content, "3.9")
 
     assert "description: Release notes for Prefect 3.9.0." in updated
+
+
+def test_ignores_release_like_headings_in_code_blocks(
+    update_description_version_range: Callable[[str, str], str],
+):
+    content = page("Release notes for Prefect 3.9.0 and 3.9.1.", "3.9.1", "3.9.0")
+    content += "\n```markdown\n## 3.9.99 - Example from a PR description\n```\n"
+
+    updated = update_description_version_range(content, "3.9")
+
+    assert "description: Release notes for Prefect 3.9.0 and 3.9.1." in updated
