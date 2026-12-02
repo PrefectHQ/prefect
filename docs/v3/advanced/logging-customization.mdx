@@ -90,6 +90,19 @@ The resulting messages, using the flow run ID instead of name, look like this:
 'othertask-1c085beb-3' for task 'othertask'
 ```
 
+### Rich tracebacks
+
+Prefect prints plain-text tracebacks by default. To use [Rich tracebacks](https://rich.readthedocs.io/en/stable/traceback.html) for exceptions logged to the console, set this environment variable before starting Prefect:
+
+```bash
+export PREFECT_LOGGING_HANDLERS_CONSOLE_RICH_TRACEBACKS=true
+```
+
+With a custom `logging.yml`, set `rich_tracebacks: true` on the handler that uses `prefect.logging.handlers.PrefectConsoleHandler`.
+You can also set `tracebacks_word_wrap: true` to wrap long source lines or set `tracebacks_extra_lines` to control the number of surrounding source lines shown (three by default).
+Console streams without Unicode support still use plain-text tracebacks.
+These options do not change exceptions logged with Prefect's JSON formatter or tracebacks sent to the Prefect API.
+
 ### Styles
 
 By default, Prefect highlights specific keywords in the console logs with a variety of colors.
