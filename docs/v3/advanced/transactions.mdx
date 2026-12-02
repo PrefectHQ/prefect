@@ -136,7 +136,7 @@ Each task already runs in a transaction. To pass data from a task to its
 transaction with `get_transaction()`:
 
 ```python
-from prefect import task
+from prefect import flow, task
 from prefect.transactions import get_transaction
 
 
@@ -148,6 +148,14 @@ def stage_data():
 @stage_data.on_commit
 def confirm_record(txn):
     print(txn.get("record_id"))
+
+
+@flow
+def example():
+    stage_data()
+
+
+example()
 ```
 
 A `with transaction()` block **inside** the task creates a child
