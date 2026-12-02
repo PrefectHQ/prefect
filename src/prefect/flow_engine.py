@@ -495,25 +495,34 @@ class BaseFlowRunEngine(Generic[P, R]):
             self.flow.task_runner.cancel_all()  # type: ignore
 
     def _subflow_parameters_match(self, loaded_parameters: dict[str, Any]) -> bool:
-        """Return whether ``loaded_parameters`` (as stored in the backend) is
-        guaranteed to match ``self.parameters``.
+        """Return whether `loaded_parameters` (as stored in the backend) is
+        guaranteed to match `self.parameters`.
 
-        Returns ``False`` when any parameter cannot be losslessly compared via
-        JSON (e.g. ``PrefectFuture``, ``State``, or unserializable objects whose
+        Returns `False` when any parameter cannot be losslessly compared via
+        JSON (e.g. `PrefectFuture`, `State`, or unserializable objects whose
         stored representation is a type-only placeholder) or when the canonical
         JSON round-tripped representations differ.
         """
         from fastapi.encoders import jsonable_encoder
 
-        def _has_lossy_value(obj: Any) -> bool:
+        def _has_lossy_value(obj: Any, seen: set[int]) -> bool:
             if isinstance(obj, (PrefectFuture, State)):
                 return True
-            if isinstance(obj, Mapping):
-                return any(
-                    _has_lossy_value(k) or _has_lossy_value(v) for k, v in obj.items()
-                )
-            if isinstance(obj, (list, tuple, set, frozenset)):
-                return any(_has_lossy_value(v) for v in obj)
+            if isinstance(obj, (Mapping, list, tuple, set, frozenset)):
+                obj_id = id(obj)
+                if obj_id in seen:
+                    # Cyclic containers cannot be losslessly JSON-serialized.
+                    return True
+                seen.add(obj_id)
+                try:
+                    if isinstance(obj, Mapping):
+                        return any(
+                            _has_lossy_value(k, seen) or _has_lossy_value(v, seen)
+                            for k, v in obj.items()
+                        )
+                    return any(_has_lossy_value(v, seen) for v in obj)
+                finally:
+                    seen.remove(obj_id)
             return False
 
         parameters = self.parameters or {}
@@ -527,7 +536,7 @@ class BaseFlowRunEngine(Generic[P, R]):
                 self.flow.fn, "__prefect_cls__", None
             ):
                 continue
-            if _has_lossy_value(value):
+            if _has_lossy_value(value, set()):
                 # Futures and States are stored as type-only placeholders
                 # ("<PrefectFuture>" / "<State>") and cannot prove equality.
                 return False
