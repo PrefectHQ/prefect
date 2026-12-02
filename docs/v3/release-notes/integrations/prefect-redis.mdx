@@ -1,6 +1,22 @@
 ---
 title: prefect-redis
-description: Release notes for prefect-redis 0.2.4 through 0.3.2, including Redis Sentinel support, the end of Python 3.10 support, and Redis messaging, stream trimming, and locking fixes.
+description: Release notes for prefect-redis 0.2.4 through 0.4.0, including the redis 8.2 minimum, Redis Sentinel support, the end of Python 3.10 support, and Redis messaging, stream trimming, and locking fixes.
+---
+
+## 0.4.0
+
+_Released on December 02, 2026_
+
+**Breaking Changes**
+
+- Require `redis>=8.2.0` [#24110](https://github.com/PrefectHQ/prefect/pull/24110) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+  If you pin `redis` below 8.2, upgrade it when installing `prefect-redis` 0.4.0.
+
+**Enhancements**
+
+- Cache Redis messaging publisher settings; settings are now read once per process — call `clear_cached_clients()` to pick up changes mid-process [#23956](https://github.com/PrefectHQ/prefect/pull/23956) by [@fatih-acar](https://github.com/fatih-acar)
+
 ---
 
 ## 0.3.2
