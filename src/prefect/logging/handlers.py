@@ -8,12 +8,16 @@ import traceback
 import uuid
 import warnings
 from contextlib import asynccontextmanager
+from copy import copy
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Dict, TextIO, Type, cast
 
 import orjson
+from pydantic import TypeAdapter
 from rich.console import Console
 from rich.highlighter import Highlighter, NullHighlighter
 from rich.theme import Theme
+from rich.traceback import Traceback
 from typing_extensions import Self
 
 from prefect._internal.concurrency.api import create_call, from_sync
@@ -404,6 +408,10 @@ class PrefectConsoleHandler(StreamHandler):
         highlighter: type[Highlighter] = PrefectConsoleHighlighter,
         styles: dict[str, str] | None = None,
         level: int | str = logging.NOTSET,
+        *,
+        rich_tracebacks: bool | str = False,
+        tracebacks_word_wrap: bool | str = False,
+        tracebacks_extra_lines: int | str = 3,
     ):
         """
         The default console handler for Prefect, which highlights log levels,
@@ -413,8 +421,24 @@ class PrefectConsoleHandler(StreamHandler):
         Highlighting can be toggled on/off with the PREFECT_LOGGING_COLORS setting.
         For finer control, use logging.yml to add or remove styles, and/or
         adjust colors.
+
+        Set `rich_tracebacks` to render exceptions with Rich instead of the
+        formatter's plain-text traceback. Use `tracebacks_word_wrap` and
+        `tracebacks_extra_lines` to control source line wrapping and context.
         """
         super().__init__(stream=stream)
+
+        self._rich_tracebacks = (
+            TypeAdapter(bool).validate_python(rich_tracebacks)
+            if isinstance(rich_tracebacks, str)
+            else rich_tracebacks
+        )
+        self._tracebacks_word_wrap = (
+            TypeAdapter(bool).validate_python(tracebacks_word_wrap)
+            if isinstance(tracebacks_word_wrap, str)
+            else tracebacks_word_wrap
+        )
+        self._tracebacks_extra_lines = int(tracebacks_extra_lines)
 
         styled_console = PREFECT_LOGGING_COLORS.value()
         markup_console = PREFECT_LOGGING_MARKUP.value()
@@ -437,10 +461,34 @@ class PrefectConsoleHandler(StreamHandler):
             markup=markup_console,
         )
 
+    def _render_traceback(
+        self,
+        exc_type: type[BaseException],
+        exc_value: BaseException,
+        exc_traceback: TracebackType | None,
+    ) -> Traceback:
+        return Traceback.from_exception(
+            exc_type,
+            exc_value,
+            exc_traceback,
+            word_wrap=self._tracebacks_word_wrap,
+            extra_lines=self._tracebacks_extra_lines,
+        )
+
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            message = self.format(record)
-            self.console.print(message, soft_wrap=True)
+            exc_info = record.exc_info
+            if self._rich_tracebacks and exc_info and exc_info[0] is not None:
+                traceback = self._render_traceback(*exc_info)
+                message_record = copy(record)
+                message_record.exc_info = None
+                message_record.exc_text = None
+                with self.console:
+                    self.console.print(self.format(message_record), soft_wrap=True)
+                    with self.console.use_theme(Theme()):
+                        self.console.print(traceback)
+            else:
+                self.console.print(self.format(record), soft_wrap=True)
         except RecursionError:
             # This was copied over from logging.StreamHandler().emit()
             # https://bugs.python.org/issue36272

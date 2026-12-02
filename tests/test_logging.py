@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import subprocess
 import sys
 import threading
 import time
@@ -1954,8 +1955,69 @@ class TestPrefectConsoleHandler:
         _, stderr = capsys.readouterr()
         assert "Helpful context!" in stderr
         assert "Traceback" in stderr
+        assert "\nTraceback (most recent call last):\n" in stderr
         assert 'raise ValueError("oh my")' in stderr
         assert "ValueError: oh my" in stderr
+
+    def test_rich_traceback_keeps_exception_available_to_other_handlers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        rich_stream, plain_stream = StringIO(), StringIO()
+        rich_handler = PrefectConsoleHandler(
+            stream=rich_stream, rich_tracebacks=True, tracebacks_extra_lines=0
+        )
+        rich_handler.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))
+        plain_handler = logging.StreamHandler(plain_stream)
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(
+            logger, "handlers", [plain_handler, rich_handler, plain_handler]
+        )
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        rich_output = rich_stream.getvalue()
+        assert rich_output.startswith("ERROR | Helpful context!\n")
+        assert "╭" in rich_output
+        assert rich_output.count("Traceback (most recent call last)") == 1
+        assert "ValueError: oh my" in rich_output
+        assert 'logger.exception("Helpful context!")' not in rich_output
+
+        plain_output = plain_stream.getvalue()
+        assert plain_output.count("\nTraceback (most recent call last):\n") == 2
+        assert plain_output.count("ValueError: oh my") == 2
+
+    @pytest.mark.parametrize("enabled", ["true", "false"])
+    def test_rich_tracebacks_can_be_configured_by_env(
+        self, enabled: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_RICH_TRACEBACKS", enabled)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from prefect.logging.configuration import setup_logging
+from prefect.logging.loggers import get_logger
+
+setup_logging()
+try:
+    raise ValueError("configuration failure")
+except ValueError:
+    get_logger("traceback-test").exception("Helpful context!")
+""",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert "Helpful context!" in result.stderr
+        assert "ValueError: configuration failure" in result.stderr
+        assert ("╭" in result.stderr) is (enabled == "true")
 
     def test_does_not_word_wrap_or_crop_messages(
         self, capsys: pytest.CaptureFixture[str]
