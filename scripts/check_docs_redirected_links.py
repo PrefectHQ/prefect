@@ -35,11 +35,16 @@ LINK_PATTERN = re.compile(
 )
 
 
-def load_redirects(docs_json: Path) -> tuple[dict[str, str], list[tuple[str, str]]]:
+# A wildcard redirect: the source prefix, the destination, and whether the
+# destination carries `:slug*` (so the matched rest of the path is appended).
+PrefixRedirect = tuple[str, str, bool]
+
+
+def load_redirects(docs_json: Path) -> tuple[dict[str, str], list[PrefixRedirect]]:
     """Return exact redirects and wildcard (`:slug*`) prefix redirects."""
     config = json.loads(docs_json.read_text())
     exact: dict[str, str] = {}
-    prefixes: list[tuple[str, str]] = []
+    prefixes: list[PrefixRedirect] = []
     for redirect in config.get("redirects", []):
         # A few sources in docs.json are written without the leading slash
         # (e.g. "v3/manage/cloud/connect-to-cloud"); links always have one.
@@ -47,7 +52,11 @@ def load_redirects(docs_json: Path) -> tuple[dict[str, str], list[tuple[str, str
         destination = redirect["destination"]
         if source.endswith("/:slug*"):
             prefixes.append(
-                (source.removesuffix(":slug*"), destination.removesuffix(":slug*"))
+                (
+                    source.removesuffix(":slug*"),
+                    destination.removesuffix(":slug*"),
+                    destination.endswith(":slug*"),
+                )
             )
         elif ":" not in source:
             exact[source] = destination
@@ -57,21 +66,23 @@ def load_redirects(docs_json: Path) -> tuple[dict[str, str], list[tuple[str, str
 def find_redirected_links(
     paths: list[Path],
     exact: dict[str, str],
-    prefixes: list[tuple[str, str]],
+    prefixes: list[PrefixRedirect],
 ) -> list[tuple[Path, int, str, str]]:
     problems: list[tuple[Path, int, str, str]] = []
     for path in paths:
         for line_number, line in enumerate(path.read_text().splitlines(), start=1):
             for match in LINK_PATTERN.finditer(line):
-                link = match.group(1).rstrip("/").removesuffix(".mdx")
+                # A bare URL can end a sentence, so trailing punctuation is
+                # not part of the path.
+                link = match.group(1).rstrip(".,;:").rstrip("/").removesuffix(".mdx")
                 if link in exact:
                     problems.append((path, line_number, link, exact[link]))
                     continue
-                for source, destination in prefixes:
+                for source, destination, keeps_rest in prefixes:
                     if link.startswith(source):
-                        problems.append(
-                            (path, line_number, link, destination + link[len(source) :])
-                        )
+                        if keeps_rest:
+                            destination += link[len(source) :]
+                        problems.append((path, line_number, link, destination))
                         break
     return problems
 

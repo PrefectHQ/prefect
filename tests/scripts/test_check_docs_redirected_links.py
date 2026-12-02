@@ -89,3 +89,28 @@ def test_matches_redirect_sources_written_without_leading_slash(
     )
 
     assert check(repo) == 1
+
+
+def test_ignores_punctuation_after_a_bare_url(check: Callable[[Path], int], repo: Path):
+    (repo / "README.md").write_text(f"Learn more at {OLD_URL}.\n")
+
+    assert check(repo) == 1
+
+
+def test_reports_fixed_destination_for_wildcard_redirect(
+    check: Callable[[Path], int], repo: Path, capsys: pytest.CaptureFixture[str]
+):
+    config = json.loads((repo / "docs" / "docs.json").read_text())
+    config["redirects"] += [
+        {"source": "/api-ref/prefect/:slug*", "destination": "/v3/api-ref/python"},
+        {"source": "/latest/:slug*", "destination": "/v3/:slug*"},
+    ]
+    (repo / "docs" / "docs.json").write_text(json.dumps(config))
+    (repo / "docs" / "page.mdx").write_text(
+        "See [blocks](/api-ref/prefect/blocks) and [flows](/latest/concepts/flows).\n"
+    )
+
+    assert check(repo) == 1
+    out = capsys.readouterr().out
+    assert "/api-ref/prefect/blocks redirects to /v3/api-ref/python\n" in out
+    assert "/latest/concepts/flows redirects to /v3/concepts/flows\n" in out
