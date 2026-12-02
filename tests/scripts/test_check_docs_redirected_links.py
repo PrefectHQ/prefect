@@ -124,3 +124,14 @@ def test_flags_reference_style_link_definition(
     )
 
     assert check(repo) == 1
+
+
+def test_flags_link_destination_on_the_next_line(
+    check: Callable[[Path], int], repo: Path, capsys: pytest.CaptureFixture[str]
+):
+    (repo / "docs" / "page.mdx").write_text(
+        "Intro.\nSee the [tasks guide](\n/v3/develop/write-tasks) for more.\n"
+    )
+
+    assert check(repo) == 1
+    assert "page.mdx:3:" in capsys.readouterr().out

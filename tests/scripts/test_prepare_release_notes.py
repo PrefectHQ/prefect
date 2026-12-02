@@ -107,3 +107,16 @@ def test_ignores_release_like_headings_in_code_blocks(
     updated = update_description_version_range(content, "3.9")
 
     assert "description: Release notes for Prefect 3.9.0 and 3.9.1." in updated
+
+
+def test_nested_shorter_fence_does_not_close_outer_fence(
+    update_description_version_range: Callable[[str, str], str],
+):
+    content = page("Release notes for Prefect 3.9.0 and 3.9.1.", "3.9.1", "3.9.0")
+    content += (
+        "\n````markdown\n```\n## 3.9.98 - Quoted\n```\n## 3.9.99 - Quoted\n````\n"
+    )
+
+    updated = update_description_version_range(content, "3.9")
+
+    assert "description: Release notes for Prefect 3.9.0 and 3.9.1." in updated

@@ -29,10 +29,13 @@ DOCS_URL = "https://www.prefect.io/docs"
 
 # Matches a docs path in a Markdown link, a reference-style link definition
 # (`[old]: /v3/...`), an href, or an absolute docs URL.
+# The whole file is scanned at once, so a link whose destination starts on the
+# next line (`[text](\n/v3/...)`) is matched too.
 LINK_PATTERN = re.compile(
-    r"(?:\]\(|^\s*\[[^\]]+\]:\s*<?|href=[\"']|"
+    r"(?:\]\(\s*<?|^[ \t]*\[[^\]\n]+\]:[ \t]*<?|href=[\"']|"
     + re.escape(DOCS_URL)
-    + r")(/[A-Za-z0-9_\-][A-Za-z0-9_./\-]*)"
+    + r")(/[A-Za-z0-9_\-][A-Za-z0-9_./\-]*)",
+    re.MULTILINE,
 )
 
 
@@ -71,20 +74,21 @@ def find_redirected_links(
 ) -> list[tuple[Path, int, str, str]]:
     problems: list[tuple[Path, int, str, str]] = []
     for path in paths:
-        for line_number, line in enumerate(path.read_text().splitlines(), start=1):
-            for match in LINK_PATTERN.finditer(line):
-                # A bare URL can end a sentence, so trailing punctuation is
-                # not part of the path.
-                link = match.group(1).rstrip(".,;:").rstrip("/").removesuffix(".mdx")
-                if link in exact:
-                    problems.append((path, line_number, link, exact[link]))
-                    continue
-                for source, destination, keeps_rest in prefixes:
-                    if link.startswith(source):
-                        if keeps_rest:
-                            destination += link[len(source) :]
-                        problems.append((path, line_number, link, destination))
-                        break
+        text = path.read_text()
+        for match in LINK_PATTERN.finditer(text):
+            line_number = text.count("\n", 0, match.start(1)) + 1
+            # A bare URL can end a sentence, so trailing punctuation is not
+            # part of the path.
+            link = match.group(1).rstrip(".,;:").rstrip("/").removesuffix(".mdx")
+            if link in exact:
+                problems.append((path, line_number, link, exact[link]))
+                continue
+            for source, destination, keeps_rest in prefixes:
+                if link.startswith(source):
+                    if keeps_rest:
+                        destination += link[len(source) :]
+                    problems.append((path, line_number, link, destination))
+                    break
     return problems
 
 

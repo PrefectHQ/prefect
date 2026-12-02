@@ -365,14 +365,26 @@ def update_description_version_range(content: str, minor_version: str) -> str:
 
     heading = re.compile(rf"^## ({re.escape(minor_version)}\.\d+)\b")
     found: set[tuple[int, int, int]] = set()
-    in_fence = False
+    fence_pattern = re.compile(r"^\s*(`{3,}|~{3,})")
+    open_fence: str | None = None
     for line in body.split("\n"):
         # Release bodies can quote Markdown from PR descriptions, so a "## 3.9.x"
-        # line inside a fenced code block is not a release heading.
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
+        # line inside a fenced code block is not a release heading. A fence only
+        # closes on the same character repeated at least as many times, so a
+        # ``` block quoted inside a ```` block stays inside it.
+        fence = fence_pattern.match(line)
+        if fence:
+            marker = fence.group(1)
+            if open_fence is None:
+                open_fence = marker
+            elif (
+                marker[0] == open_fence[0]
+                and len(marker) >= len(open_fence)
+                and not line.strip()[len(marker) :]
+            ):
+                open_fence = None
             continue
-        match = None if in_fence else heading.match(line)
+        match = None if open_fence else heading.match(line)
         if match:
             found.add(parse_version(match.group(1)))
     releases = sorted(found)
