@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/docs-broken-links.yaml
       - scripts/check_docs_redirected_links.py
+      - README.md
       - "docs/**"
       - "examples/**"
 
@@ -16,6 +17,7 @@ on:
     paths:
       - .github/workflows/docs-broken-links.yaml
       - scripts/check_docs_redirected_links.py
+      - README.md
       - "docs/**"
       - "examples/**"
 

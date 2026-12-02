@@ -14,9 +14,9 @@ Run from the repository root:
     python scripts/check_docs_redirected_links.py
 
 It reads the `redirects` in docs/docs.json and checks the links in
-docs/**/*.mdx and the example sources in examples/*.py, which generate the
-example pages. Each link whose path is a redirect source is printed with the
-page it redirects to, and the script exits 1.
+docs/**/*.mdx, the example sources in examples/*.py (which generate the example
+pages) and the root README.md. Each link whose path is a redirect source is
+printed with the page it redirects to, and the script exits 1.
 """
 
 import json
@@ -74,10 +74,19 @@ def find_redirected_links(
     return problems
 
 
-def main() -> int:
-    exact, prefixes = load_redirects(DOCS_DIR / "docs.json")
-    paths = sorted(DOCS_DIR.rglob("*.mdx")) + sorted(Path("examples").glob("*.py"))
-    problems = find_redirected_links(paths, exact, prefixes)
+def files_to_check(root: Path) -> list[Path]:
+    """The docs pages, the example sources and the root README."""
+    paths = sorted((root / DOCS_DIR).rglob("*.mdx"))
+    paths += sorted((root / "examples").glob("*.py"))
+    readme = root / "README.md"
+    if readme.exists():
+        paths.append(readme)
+    return paths
+
+
+def main(root: Path = Path(".")) -> int:
+    exact, prefixes = load_redirects(root / DOCS_DIR / "docs.json")
+    problems = find_redirected_links(files_to_check(root), exact, prefixes)
 
     for path, line_number, link, destination in problems:
         print(f"{path}:{line_number}: {link} redirects to {destination}")
