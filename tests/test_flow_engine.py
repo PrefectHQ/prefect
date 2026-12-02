@@ -2888,6 +2888,72 @@ class TestSubflowDynamicKeyRace:
         assert result == {"A": "result-A", "C": "result-C"}
         assert (2, "C") in executions
 
+    def test_direct_subflow_retry_with_non_string_dict_keys_preserves_reuse(self):
+        """Non-string dict keys (e.g. {1: 'x'}) round-trip through JSON as
+        string keys in the backend; retry optimization must still recognize
+        identical parameters and reuse the completed subflow run."""
+        executions = 0
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(mapping: dict[int, str]) -> str:
+            nonlocal executions
+            executions += 1
+            return mapping[1]
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            value = child({1: "x"})
+            if attempt == 1:
+                raise ValueError("fail after child")
+            return value
+
+        assert parent() == "x"
+        assert attempt == 2
+        assert executions == 1
+
+    def test_direct_subflow_reordered_with_lossy_parameters_does_not_reuse(self):
+        """Subflows passed PrefectFuture or unserializable objects (which
+        serialize to type-only placeholders) must not falsely match a sibling's
+        completed subflow run on a reordered retry."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        class Unserializable:
+            def __init__(self, label: str) -> None:
+                self.label = label
+
+            def __reduce__(self):
+                raise TypeError("cannot serialize")
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(box: Unserializable) -> str:
+            executions.append((attempt, box.label))
+            if attempt == 1 and box.label == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{box.label}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> dict[str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                res_a = child(Unserializable("A"))
+                res_c = child(Unserializable("C"))
+                return {"A": res_a, "C": res_c}
+            else:
+                res_c = child(Unserializable("C"))
+                res_a = child(Unserializable("A"))
+                return {"A": res_a, "C": res_c}
+
+        result = parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions
+
 
 class TestFlowCrashDetection:
     @pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])

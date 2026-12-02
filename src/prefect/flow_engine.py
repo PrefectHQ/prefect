@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import datetime
+import json
 import logging
 import multiprocessing
 import multiprocessing.context
@@ -492,6 +493,60 @@ class BaseFlowRunEngine(Generic[P, R]):
     def cancel_all_tasks(self) -> None:
         if hasattr(self.flow.task_runner, "cancel_all"):
             self.flow.task_runner.cancel_all()  # type: ignore
+
+    def _subflow_parameters_match(self, loaded_parameters: dict[str, Any]) -> bool:
+        """Return whether ``loaded_parameters`` (as stored in the backend) is
+        guaranteed to match ``self.parameters``.
+
+        Returns ``False`` when any parameter cannot be losslessly compared via
+        JSON (e.g. ``PrefectFuture``, ``State``, or unserializable objects whose
+        stored representation is a type-only placeholder) or when the canonical
+        JSON round-tripped representations differ.
+        """
+        from fastapi.encoders import jsonable_encoder
+
+        def _has_lossy_value(obj: Any) -> bool:
+            if isinstance(obj, (PrefectFuture, State)):
+                return True
+            if isinstance(obj, Mapping):
+                return any(
+                    _has_lossy_value(k) or _has_lossy_value(v) for k, v in obj.items()
+                )
+            if isinstance(obj, (list, tuple, set, frozenset)):
+                return any(_has_lossy_value(v) for v in obj)
+            return False
+
+        parameters = self.parameters or {}
+        comparable: dict[str, Any] = {}
+        for key, value in parameters.items():
+            if self.flow.ismethod and value is getattr(
+                self.flow.fn, "__prefect_self__", None
+            ):
+                continue
+            if self.flow.isclassmethod and value is getattr(
+                self.flow.fn, "__prefect_cls__", None
+            ):
+                continue
+            if _has_lossy_value(value):
+                # Futures and States are stored as type-only placeholders
+                # ("<PrefectFuture>" / "<State>") and cannot prove equality.
+                return False
+            try:
+                encoded = jsonable_encoder(value)
+                # Normalize through JSON so non-string dict keys (e.g. {1: "x"})
+                # match the backend-loaded representation ({"1": "x"}).
+                comparable[key] = json.loads(json.dumps(encoded))
+            except Exception:
+                # Unserializable values are stored as type-only placeholders
+                # ("<TypeName>") and cannot prove equality.
+                return False
+
+        try:
+            normalized_loaded = json.loads(json.dumps(loaded_parameters))
+        except Exception:
+            return False
+
+        return normalized_loaded == comparable
 
     def _capture_state_report(self, state: State) -> None:
         if (
@@ -1094,13 +1149,11 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                     # Without a persisted result the child must execute again. A
                     # fresh run preserves its history and restores its retry budget.
                     return None
-                if loaded_flow_run.parameters != self.flow.serialize_parameters(
-                    self.parameters or {}
-                ):
+                if not self._subflow_parameters_match(loaded_flow_run.parameters):
                     # When concurrent or reordered direct subflow calls collide on
                     # a positional tracking key during a retry, do not reuse a
-                    # completed subflow run that was executed with different
-                    # parameters (#18601).
+                    # completed subflow run whose parameters cannot be confirmed
+                    # to match (#18601).
                     return None
 
             # Keep the previous state available when reusing a finished run.
@@ -1885,13 +1938,11 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                     # Without a persisted result the child must execute again. A
                     # fresh run preserves its history and restores its retry budget.
                     return None
-                if loaded_flow_run.parameters != self.flow.serialize_parameters(
-                    self.parameters or {}
-                ):
+                if not self._subflow_parameters_match(loaded_flow_run.parameters):
                     # When concurrent or reordered direct subflow calls collide on
                     # a positional tracking key during a retry, do not reuse a
-                    # completed subflow run that was executed with different
-                    # parameters (#18601).
+                    # completed subflow run whose parameters cannot be confirmed
+                    # to match (#18601).
                     return None
 
             # Keep the previous state available when reusing a finished run.
