@@ -71,3 +71,21 @@ def test_flags_redirected_link_in_example_source(
     (repo / "examples" / "example.py").write_text(f"# [tasks]({OLD_URL})\n")
 
     assert check(repo) == 1
+
+
+def test_matches_redirect_sources_written_without_leading_slash(
+    check: Callable[[Path], int], repo: Path
+):
+    config = json.loads((repo / "docs" / "docs.json").read_text())
+    config["redirects"].append(
+        {
+            "source": "v3/manage/cloud/connect-to-cloud",
+            "destination": "/v3/how-to-guides/cloud/connect-to-cloud",
+        }
+    )
+    (repo / "docs" / "docs.json").write_text(json.dumps(config))
+    (repo / "docs" / "page.mdx").write_text(
+        "See [Cloud](/v3/manage/cloud/connect-to-cloud/).\n"
+    )
+
+    assert check(repo) == 1

@@ -41,7 +41,9 @@ def load_redirects(docs_json: Path) -> tuple[dict[str, str], list[tuple[str, str
     exact: dict[str, str] = {}
     prefixes: list[tuple[str, str]] = []
     for redirect in config.get("redirects", []):
-        source = redirect["source"].rstrip("/")
+        # A few sources in docs.json are written without the leading slash
+        # (e.g. "v3/manage/cloud/connect-to-cloud"); links always have one.
+        source = "/" + redirect["source"].strip("/")
         destination = redirect["destination"]
         if source.endswith("/:slug*"):
             prefixes.append(
