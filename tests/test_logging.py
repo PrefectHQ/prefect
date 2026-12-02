@@ -242,6 +242,42 @@ def test_setup_logging_uses_env_var_overrides(
     dictConfigMock.assert_called_once_with(expected_config)
 
 
+def test_default_console_class_override_accepts_existing_handler(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv(
+        "PREFECT_LOGGING_HANDLERS_CONSOLE_CLASS", "__main__.ReplacementConsoleHandler"
+    )
+    monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_RICH_TRACEBACKS", "true")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import logging
+from prefect.logging.configuration import setup_logging
+from prefect.logging.loggers import get_logger
+
+class ReplacementConsoleHandler(logging.StreamHandler):
+    def __init__(self, stream=None, styles=None):
+        super().__init__(stream)
+
+setup_logging()
+assert any(
+    isinstance(handler, ReplacementConsoleHandler)
+    for handler in logging.getLogger().handlers
+)
+get_logger("console-override").warning("Configured console")
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "prefect.console-override - Configured console" in result.stderr
+
+
 def test_setup_logging_preserves_existing_root_logger_configuration(
     dictConfigMock: MagicMock,
 ):
