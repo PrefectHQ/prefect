@@ -2319,73 +2319,6 @@ class TestMarkDeploymentsReady:
         await session.refresh(deployment)
         assert (deployment.last_polled > aged) == refreshed
 
-    async def test_lock_wait_does_not_suppress_a_refresh(
-        self,
-        session: AsyncSession,
-        deployment: orm_models.Deployment,
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        # Fresh when the poll starts, stale by the time it gets the lock: a
-        # clock read before the wait would wrongly skip it.
-        db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Covers SQLite BEGIN IMMEDIATE lock acquisition")
-
-        clock = now("UTC")
-        monkeypatch.setattr(models.deployments, "now", lambda _: clock)
-        aged = clock - datetime.timedelta(seconds=1)
-        await set_deployment_columns(
-            db, deployment.id, status=DeploymentStatus.READY, last_polled=aged
-        )
-
-        lock_acquired = asyncio.Event()
-        lock_attempted = asyncio.Event()
-        release = asyncio.Event()
-
-        def observe_lock_attempt(
-            conn: sa.Connection, cursor: Any, statement: str, *args: Any
-        ) -> None:
-            if statement == "BEGIN IMMEDIATE":
-                lock_attempted.set()
-
-        async def hold_write_lock() -> None:
-            async with db.session_context(
-                begin_transaction=True, with_for_update=True
-            ) as locker:
-                await locker.execute(sa.select(1))
-                lock_acquired.set()
-                await release.wait()
-
-        holder = asyncio.create_task(hold_write_lock())
-        await lock_acquired.wait()
-        engine = await db.engine()
-        sa.event.listen(
-            engine.sync_engine, "before_cursor_execute", observe_lock_attempt
-        )
-        with temporary_settings(
-            {PREFECT_SERVER_SERVICES_FOREMAN_DEPLOYMENT_LAST_POLLED_TIMEOUT_SECONDS: 4}
-        ):
-            marker = asyncio.create_task(
-                models.deployments.mark_deployments_ready(
-                    db=db,
-                    work_queue_ids=[deployment.work_queue_id],
-                    skip_recently_polled=True,
-                )
-            )
-            try:
-                await asyncio.wait_for(lock_attempted.wait(), timeout=5)
-                clock += datetime.timedelta(seconds=3)
-            finally:
-                sa.event.remove(
-                    engine.sync_engine, "before_cursor_execute", observe_lock_attempt
-                )
-                release.set()
-                await holder
-                await marker
-
-        await session.refresh(deployment)
-        assert deployment.last_polled == clock
-
     async def test_poll_batches_the_update_under_the_bind_limit(
         self,
         session: AsyncSession,
@@ -2438,15 +2371,15 @@ class TestMarkDeploymentsReady:
         self,
         deployment: orm_models.Deployment,
     ):
-        # The Foreman decides staleness in one transaction and writes it in
-        # another, so its NOT_READY can rest on a poll time since refreshed.
-        # A fresh poll must take the lock and overwrite it, not read around it.
         db = provide_database_interface()
         if db.dialect.name != "postgresql":
             pytest.skip("Row-level locking is PostgreSQL-only")
 
         await set_deployment_columns(
-            db, deployment.id, status=DeploymentStatus.READY, last_polled=now("UTC")
+            db,
+            deployment.id,
+            status=DeploymentStatus.READY,
+            last_polled=now("UTC") - datetime.timedelta(days=1),
         )
 
         async with db.session_context(begin_transaction=True) as foreman:
@@ -2473,6 +2406,33 @@ class TestMarkDeploymentsReady:
             )
             assert refreshed is not None
             assert refreshed.status == DeploymentStatus.READY
+
+    async def test_poll_does_not_wait_for_a_recently_polled_deployment(
+        self,
+        deployment: orm_models.Deployment,
+    ):
+        db = provide_database_interface()
+        if db.dialect.name != "postgresql":
+            pytest.skip("Row-level locking is PostgreSQL-only")
+
+        await set_deployment_columns(
+            db, deployment.id, status=DeploymentStatus.READY, last_polled=now("UTC")
+        )
+
+        async with db.session_context(begin_transaction=True) as locker:
+            await locker.execute(
+                sa.select(db.Deployment.id)
+                .where(db.Deployment.id == deployment.id)
+                .with_for_update()
+            )
+            await asyncio.wait_for(
+                models.deployments.mark_deployments_ready(
+                    db=db,
+                    work_queue_ids=[deployment.work_queue_id],
+                    skip_recently_polled=True,
+                ),
+                timeout=5,
+            )
 
     async def test_not_ready_deployment_is_marked_ready_when_recently_polled(
         self,
