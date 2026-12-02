@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 from uuid import uuid4
 
 import pytest
@@ -634,6 +634,62 @@ class TestForeman:
                 )
                 await session.refresh(deployment)
                 assert deployment.status == expected
+
+    async def test_deployment_polled_after_the_staleness_read_stays_ready(
+        self,
+        db: PrefectDBInterface,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await create_deployment_with_old_last_polled_time(session)
+
+        async def poll_then_mark_not_ready(**kwargs: Any) -> None:
+            await models.deployments.mark_deployments_ready(
+                db=db, deployment_ids=[deployment.id]
+            )
+            await models.deployments.mark_deployments_not_ready(**kwargs)
+
+        monkeypatch.setattr(
+            foreman, "mark_deployments_not_ready", poll_then_mark_not_ready
+        )
+        await foreman._mark_deployments_as_not_ready(
+            db=db, deployment_last_polled_timeout_seconds=60
+        )
+
+        await session.refresh(deployment)
+        assert deployment.status == DeploymentStatus.READY
+
+    async def test_stale_deployments_are_marked_not_ready_under_the_bind_limit(
+        self,
+        db: PrefectDBInterface,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployments = [
+            await create_deployment_with_old_last_polled_time(session, suffix=str(i))
+            for i in range(3)
+        ]
+        limit = 4
+        monkeypatch.setattr(foreman, "get_max_query_parameters", lambda: limit)
+        bind_counts: list[int] = []
+
+        def record(conn, cursor, statement, parameters, *args, **kwargs):
+            if statement.startswith("WITH locked"):
+                bind_counts.append(len(parameters))
+
+        engine = await db.engine()
+        sa.event.listen(engine.sync_engine, "before_cursor_execute", record)
+        try:
+            await foreman._mark_deployments_as_not_ready(
+                db=db, deployment_last_polled_timeout_seconds=60
+            )
+        finally:
+            sa.event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+        assert max(bind_counts) <= limit
+        for deployment in deployments:
+            await session.refresh(deployment)
+            assert deployment.status == DeploymentStatus.NOT_READY
 
     async def test_foreman_with_no_deployments_to_update(self):
         # Count only events emitted by the foreman run, not fixture creation
