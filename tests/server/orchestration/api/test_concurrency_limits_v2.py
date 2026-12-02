@@ -1355,6 +1355,112 @@ async def test_decrement_concurrency_limit_with_lease(
     assert refreshed_limit.json()["active_slots"] == 0
 
 
+@pytest.mark.usefixtures("use_filesystem_lease_storage")
+async def test_decrement_with_lease_after_limit_disabled_returns_slot(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="disabled-while-held",
+            limit=1,
+            active=True,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+    lease_id = response.json()["lease_id"]
+
+    # Disable the limit while a holder still holds the slot.
+    patch_resp = await client.patch(
+        f"/v2/concurrency_limits/{limit.id}", json={"active": False}
+    )
+    assert patch_resp.status_code == 204
+
+    release_resp = await client.post(
+        "/v2/concurrency_limits/decrement-with-lease",
+        json={"lease_id": lease_id},
+    )
+    assert release_resp.status_code == 204
+    assert await get_concurrency_lease_storage().read_lease(lease_id) is None
+
+    # Re-enable the limit and verify the slot was returned and can be acquired.
+    enable_resp = await client.patch(
+        f"/v2/concurrency_limits/{limit.id}", json={"active": True}
+    )
+    assert enable_resp.status_code == 204
+
+    refreshed = await client.get(f"/v2/concurrency_limits/{limit.id}")
+    assert refreshed.status_code == 200
+    assert refreshed.json()["active_slots"] == 0
+
+    reacquire_resp = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert reacquire_resp.status_code == 200
+
+
+async def test_decrement_without_lease_after_limit_disabled_returns_slot(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="disabled-without-lease",
+            limit=1,
+            active=True,
+        ),
+    )
+    inactive_empty = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="already-inactive-empty",
+            limit=1,
+            active=False,
+            active_slots=0,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    await session.commit()
+
+    inc_resp = await client.post(
+        "/v2/concurrency_limits/increment",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert inc_resp.status_code == 200
+
+    await client.patch(f"/v2/concurrency_limits/{limit.id}", json={"active": False})
+
+    dec_resp = await client.post(
+        "/v2/concurrency_limits/decrement",
+        json={
+            "names": [limit.name, inactive_empty.name],
+            "slots": 1,
+            "occupancy_seconds": 10.0,
+        },
+    )
+    assert dec_resp.status_code == 200
+
+    await client.patch(f"/v2/concurrency_limits/{limit.id}", json={"active": True})
+    refreshed = await client.get(f"/v2/concurrency_limits/{limit.id}")
+    assert refreshed.json()["active_slots"] == 0
+
+    untouched = await read_concurrency_limit(
+        session=session, concurrency_limit_id=inactive_empty.id
+    )
+    assert untouched
+    assert untouched.active_slots == 0
+    assert untouched.avg_slot_occupancy_seconds == 2.0
+
+
 async def test_renew_concurrency_lease(
     expiring_concurrency_lease: ResourceLease[ConcurrencyLimitLeaseMetadata],
     client: AsyncClient,

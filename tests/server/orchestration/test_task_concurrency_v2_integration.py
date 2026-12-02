@@ -786,3 +786,55 @@ class TestReleaseTaskConcurrencySlotsV2Integration:
 
         # Should be told to wait since capacity is already reached
         assert ctx.response_status == SetStateStatus.WAIT
+
+    async def test_v2_release_succeeds_when_limit_disabled_while_held(
+        self,
+        session: AsyncSession,
+        initialize_orchestration: Callable[..., Any],
+    ) -> None:
+        """Releasing a held task-tag lease succeeds and frees the slot when disabled."""
+        v2_limit = await self.create_v2_concurrency_limit(
+            session, "disabled-mid-run", 1
+        )
+
+        running_transition = (states.StateType.PENDING, states.StateType.RUNNING)
+        completed_transition = (states.StateType.RUNNING, states.StateType.COMPLETED)
+
+        ctx1 = await initialize_orchestration(
+            session, "task", *running_transition, run_tags=["disabled-mid-run"]
+        )
+        async with contextlib.AsyncExitStack() as stack:
+            ctx1 = await stack.enter_async_context(
+                SecureTaskConcurrencySlots(ctx1, *running_transition)
+            )
+            await ctx1.validate_proposed_state()
+
+        assert ctx1.response_status == SetStateStatus.ACCEPT
+        await session.refresh(v2_limit)
+        assert v2_limit.active_slots == 1
+
+        # Disable the tag limit while the task run holds its lease.
+        await concurrency_limits_v2.update_concurrency_limit(
+            session=session,
+            concurrency_limit=actions.ConcurrencyLimitV2Update(active=False),
+            concurrency_limit_id=v2_limit.id,
+        )
+        await session.flush()
+
+        ctx2 = await initialize_orchestration(
+            session,
+            "task",
+            *completed_transition,
+            run_override=ctx1.run,
+            run_tags=["disabled-mid-run"],
+        )
+        ctx2.validated_state = states.State(type=states.StateType.COMPLETED)
+
+        async with contextlib.AsyncExitStack() as stack:
+            ctx2 = await stack.enter_async_context(
+                ReleaseTaskConcurrencySlots(ctx2, *completed_transition)
+            )
+
+        await session.refresh(v2_limit)
+        assert v2_limit.active_slots == 0
+        assert v2_limit.active is False

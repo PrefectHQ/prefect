@@ -297,6 +297,41 @@ class TestRevokeExpiredLease:
         # Verify lease was not processed due to missing metadata
         assert len(lease_storage.leases) == 1  # Lease should still exist
 
+    async def test_revoke_expired_lease_when_limit_disabled(
+        self, lease_storage, concurrency_limit, session: AsyncSession
+    ):
+        """Expired leases still return their held slots if the limit is disabled."""
+        from prefect.server.models.concurrency_limits_v2 import update_concurrency_limit
+        from prefect.server.schemas.actions import ConcurrencyLimitV2Update
+
+        limit_id, limit_name = concurrency_limit.id, concurrency_limit.name
+        await bulk_increment_active_slots(session, [limit_id], 2)
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=False),
+            concurrency_limit_id=limit_id,
+        )
+        await session.commit()
+
+        lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=2),
+        )
+
+        await revoke_expired_lease(
+            lease.id,
+            db=provide_database_interface(),
+            lease_storage=lease_storage,
+        )
+
+        assert len(lease_storage.leases) == 0
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        assert len(limits) == 1
+        assert limits[0].active_slots == 0
+        assert limits[0].active is False
+
 
 class TestMonitorExpiredLeases:
     @pytest.fixture
