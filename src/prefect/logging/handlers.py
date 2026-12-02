@@ -479,7 +479,12 @@ class PrefectConsoleHandler(StreamHandler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             exc_info = record.exc_info
-            if self._rich_tracebacks and exc_info and exc_info[0] is not None:
+            if (
+                self._rich_tracebacks
+                and exc_info
+                and exc_info[0] is not None
+                and not self.console.options.ascii_only
+            ):
                 traceback = self._render_traceback(*exc_info)
                 message_record = copy(record)
                 message_record.exc_info = None

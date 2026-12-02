@@ -12,7 +12,7 @@ from collections import ChainMap
 from contextlib import nullcontext
 from datetime import datetime
 from functools import partial
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Generator
 from unittest import mock
@@ -2025,6 +2025,30 @@ class TestPrefectConsoleHandler:
         plain_output = plain_stream.getvalue()
         assert plain_output.count("\nTraceback (most recent call last):\n") == 2
         assert plain_output.count("ValueError: oh my") == 2
+
+    def test_rich_tracebacks_fall_back_on_ascii_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        buffer = BytesIO()
+        with TextIOWrapper(buffer, encoding="ascii", errors="strict") as stream:
+            handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+            logger = get_logger(uuid.uuid4().hex)
+            monkeypatch.setattr(logger, "handlers", [handler])
+            monkeypatch.setattr(logger, "propagate", False)
+
+            try:
+                raise ValueError("oh my")
+            except ValueError:
+                logger.exception("Helpful context!")
+            logger.warning("This log still works")
+
+            output = buffer.getvalue().decode("ascii")
+
+        assert output.startswith(
+            "Helpful context!\nTraceback (most recent call last):\n"
+        )
+        assert "ValueError: oh my\n" in output
+        assert output.endswith("This log still works\n")
 
     @pytest.mark.parametrize("colors", [True, False])
     def test_rich_tracebacks_respect_console_colors(
