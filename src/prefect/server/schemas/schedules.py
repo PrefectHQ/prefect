@@ -32,6 +32,7 @@ from typing_extensions import TypeAlias
 from whenever import Instant, ZonedDateTime
 
 from prefect._internal.schemas.validators import (
+    _parse_rrule_with_anchor,
     default_timezone,
     validate_cron_string,
     validate_rrule_string,
@@ -900,11 +901,7 @@ class RRuleSchedule(PrefectBaseModel):
         Since rrule doesn't properly serialize/deserialize timezones, we localize dates
         here
         """
-        rrule = dateutil.rrule.rrulestr(
-            self.rrule,
-            dtstart=DEFAULT_ANCHOR_DATE,
-            cache=True,
-        )
+        rrule = _parse_rrule_with_anchor(self.rrule, DEFAULT_ANCHOR_DATE)
         timezone = dateutil.tz.gettz(self.timezone)
         if isinstance(rrule, dateutil.rrule.rrule):
             kwargs = dict(dtstart=rrule._dtstart.replace(tzinfo=timezone))

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import dateutil.rrule
 import jsonschema
 import referencing.exceptions
 
@@ -292,8 +293,6 @@ MAX_RRULE_LENGTH = 6500
 
 
 def validate_rrule_string(v: str) -> str:
-    import dateutil.rrule
-
     # attempt to parse the rrule string as an rrule object
     # this will error if the string is invalid
     try:
@@ -308,6 +307,28 @@ def validate_rrule_string(v: str) -> str:
             f"Max length is {MAX_RRULE_LENGTH}, got {len(v)}"
         )
     return v
+
+
+def _parse_rrule_with_anchor(
+    value: str, anchor: datetime.date
+) -> dateutil.rrule.rrule | dateutil.rrule.rruleset:
+    """Parse an RRULE string using `anchor` as the implicit `DTSTART`.
+
+    When a rule omits `DTSTART` but specifies a UTC `UNTIL`, retry with a
+    UTC-aware anchor on the same calendar date so `dateutil.rrule.rrulestr`
+    succeeds before the schedule applies its own wall-clock timezone.
+    """
+    try:
+        return dateutil.rrule.rrulestr(value, dtstart=anchor, cache=True)
+    except ValueError:
+        rule = value.upper()
+        if "DTSTART" in rule or "UNTIL=" not in rule:
+            raise
+
+        # An aware UNTIL needs an aware implicit DTSTART. Keep the same anchor
+        # date and let the schedule apply its wall-clock timezone after parsing.
+        aware_anchor = datetime.datetime.combine(anchor, datetime.time(), datetime.UTC)
+        return dateutil.rrule.rrulestr(value, dtstart=aware_anchor, cache=True)
 
 
 # RRule's implicit anchor when no DTSTART is supplied. Kept for backward
