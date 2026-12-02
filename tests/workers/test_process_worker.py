@@ -1386,3 +1386,63 @@ async def test_submit_adhoc_run_runs_crashed_hooks_once(
     assert flow_run.state is not None
     assert flow_run.state.is_crashed()
     assert hook_marker.read_text().splitlines() == ["ran"]
+
+
+async def test_process_worker_drains_active_runs_on_sigterm(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """ProcessWorker stops polling on SIGTERM and waits for active runs to finish."""
+    import asyncio
+    import signal
+
+    assert ProcessWorker._drain_on_sigterm is True
+
+    registered_handlers: dict[int, Any] = {}
+    removed_signals: list[int] = []
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop,
+        "add_signal_handler",
+        lambda sig, cb, *args: registered_handlers.__setitem__(sig, cb),
+    )
+    monkeypatch.setattr(
+        loop,
+        "remove_signal_handler",
+        lambda sig: removed_signals.append(sig) or True,
+    )
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    run_started = anyio.Event()
+    run_finished = anyio.Event()
+
+    worker = ProcessWorker(work_pool_name=process_work_pool.name)
+
+    async def fake_poll() -> None:
+        if not run_started.is_set():
+            assert worker._runs_task_group is not None
+
+            async def active_run() -> None:
+                run_started.set()
+                await anyio.sleep(0.15)
+                run_finished.set()
+
+            worker._runs_task_group.start_soon(active_run)
+            await run_started.wait()
+            # Simulate SIGTERM arriving while active_run is in flight
+            registered_handlers[signal.SIGTERM]()
+        await anyio.sleep(10)
+
+    monkeypatch.setattr(worker, "get_and_submit_flow_runs", fake_poll)
+    monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+
+    await worker.start(run_once=False)
+
+    assert run_started.is_set()
+    assert run_finished.is_set()
+    assert signal.SIGTERM in removed_signals

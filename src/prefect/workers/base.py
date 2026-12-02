@@ -6,6 +6,8 @@ import copy
 import datetime
 import logging
 import os
+import signal
+import sys
 import uuid
 import warnings
 from contextlib import AsyncExitStack, ExitStack
@@ -638,6 +640,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
     _documentation_url = ""
     _logo_url = ""
     _description = ""
+    _drain_on_sigterm: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -899,24 +902,54 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
                 async with anyio.create_task_group() as loops_task_group:
-                    if run_once:
+                    sigterm_registered = False
+                    prev_sigterm_handler: Any = None
+                    if self._drain_on_sigterm and sys.platform != "win32":
+                        loop = asyncio.get_running_loop()
 
-                        async def run_once_services() -> None:
-                            # A one-shot poll needs the work-pool configuration
-                            # produced by the one-shot synchronization attempt.
-                            await sync_service()
-                            await polling_service()
+                        def _on_sigterm() -> None:
+                            self._logger.info(
+                                "SIGTERM received; stopping polling and waiting for "
+                                "active flow runs to complete..."
+                            )
+                            loops_task_group.cancel_scope.cancel()
 
-                        loops_task_group.start_soon(run_once_services)
-                    else:
-                        loops_task_group.start_soon(polling_service)
-                        loops_task_group.start_soon(sync_service)
+                        try:
+                            prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
+                            loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+                            sigterm_registered = True
+                        except (NotImplementedError, RuntimeError, ValueError):
+                            sigterm_registered = False
 
-                    self._started_event = await self._emit_worker_started_event()
+                    try:
+                        if run_once:
 
-                    start_client_metrics_server()
+                            async def run_once_services() -> None:
+                                # A one-shot poll needs the work-pool configuration
+                                # produced by the one-shot synchronization attempt.
+                                await sync_service()
+                                await polling_service()
 
-                    printer(f"Worker {worker.name!r} started!")
+                            loops_task_group.start_soon(run_once_services)
+                        else:
+                            loops_task_group.start_soon(polling_service)
+                            loops_task_group.start_soon(sync_service)
+
+                        self._started_event = await self._emit_worker_started_event()
+
+                        start_client_metrics_server()
+
+                        printer(f"Worker {worker.name!r} started!")
+                    finally:
+                        if sigterm_registered:
+                            try:
+                                asyncio.get_running_loop().remove_signal_handler(
+                                    signal.SIGTERM
+                                )
+                                if prev_sigterm_handler is not None:
+                                    signal.signal(signal.SIGTERM, prev_sigterm_handler)
+                            except (NotImplementedError, RuntimeError, ValueError):
+                                pass
 
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
