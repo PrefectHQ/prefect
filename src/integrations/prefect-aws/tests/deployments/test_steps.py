@@ -109,7 +109,9 @@ def test_push_to_s3(s3_setup, tmp_files, mock_aws_credentials):
     assert set(object_keys) == set(expected_keys)
 
 
-@pytest.mark.parametrize("cleanup_options", [{}, {"delete_stale_files": True}])
+@pytest.mark.parametrize(
+    "cleanup_options", [{}, {"delete_stale_files": False}, {"delete_stale_files": True}]
+)
 def test_push_to_s3_stale_files(
     s3_setup, tmp_files, mock_aws_credentials, monkeypatch, cleanup_options
 ):
@@ -130,11 +132,28 @@ def test_push_to_s3_stale_files(
         f"{folder}/testfile3.txt",
         f"{folder}/testdir2/testfile5.txt",
     }
-    if not cleanup_options:
+    if not cleanup_options.get("delete_stale_files"):
         expected_keys |= stale_keys
     assert {obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket)["Contents"]} == (
         expected_keys
     )
+
+
+@pytest.mark.parametrize("delete_stale_files", ["false", "true", 0, 1, None])
+def test_push_to_s3_rejects_non_boolean_cleanup(
+    s3_setup, tmp_files, mock_aws_credentials, monkeypatch, delete_stale_files
+):
+    s3, bucket = s3_setup
+    stale_key = "deployment/old.py"
+    s3.put_object(Bucket=bucket, Key=stale_key, Body=b"old")
+    monkeypatch.chdir(tmp_files)
+
+    with pytest.raises(TypeError, match="delete_stale_files must be a boolean"):
+        push_to_s3(bucket, "deployment", delete_stale_files=delete_stale_files)
+
+    assert [obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket)["Contents"]] == [
+        stale_key
+    ]
 
 
 def test_push_to_s3_cleanup_empty_local_directory(
