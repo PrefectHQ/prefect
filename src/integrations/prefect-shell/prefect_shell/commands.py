@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import os
 import signal
@@ -184,12 +185,13 @@ async def shell_run_command(
         lines: list[str] = []
         stderr_tail = bytearray()
         stderr_truncated = False
+        stderr_complete = False
         async with await anyio.open_process(
             shell_command, env=current_env, cwd=cwd
         ) as process:
 
             async def read_stderr() -> None:
-                nonlocal stderr_truncated
+                nonlocal stderr_truncated, stderr_complete
                 async for chunk in process.stderr:
                     stderr_tail.extend(chunk)
                     # Trim only past twice the limit so each byte is moved at
@@ -197,6 +199,7 @@ async def shell_run_command(
                     if len(stderr_tail) > 2 * _STDERR_MAX_BYTES:
                         del stderr_tail[:-_STDERR_MAX_BYTES]
                         stderr_truncated = True
+                stderr_complete = True
 
             # Read stderr while the command runs: a command blocked writing to a
             # full stderr pipe never closes stdout or exits.
@@ -222,7 +225,11 @@ async def shell_run_command(
                 if stderr_truncated:
                     # Don't start inside a multi-byte UTF-8 character.
                     data = data.lstrip(bytes(range(0x80, 0xC0)))
-                stderr = data.decode()
+                # Reading can stop at the drain deadline inside a multi-byte
+                # UTF-8 character; leave that partial character out.
+                stderr = codecs.getincrementaldecoder("utf-8")().decode(
+                    data, final=stderr_complete
+                )
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"
