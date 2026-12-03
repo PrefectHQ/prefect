@@ -1,7 +1,17 @@
 ---
 title: prefect-gcp release notes
 sidebarTitle: prefect-gcp
-description: Release notes for prefect-gcp 0.6.11 through 0.7.0, including GCS bundle fixes, BigQuery dry-run fixes, and crash reporting for failed Vertex AI jobs.
+description: Release notes for prefect-gcp 0.6.11 through 0.7.1, including opt-in stale-file cleanup for GCS deployment pushes.
+---
+
+## 0.7.1
+
+_Released on December 03, 2026_
+
+**Features**
+
+- Add opt-in `delete_stale_files` cleanup to `push_to_gcs`; it must be an unquoted YAML boolean, also deletes files excluded by the ignore file, clears the whole prefix when the source is empty, and requires list and delete permissions [#24165](https://github.com/PrefectHQ/prefect/pull/24165) and [#24194](https://github.com/PrefectHQ/prefect/pull/24194) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.7.0
