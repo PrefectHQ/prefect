@@ -503,7 +503,10 @@ class BaseFlowRunEngine(Generic[P, R]):
         """
 
         def _is_lossless(value: Any, seen: set[int]) -> bool:
-            if type(value) in (str, int, bool, type(None)):
+            if type(value) is str:
+                # Prefect records unserializable inputs as "<TypeName>".
+                return not (value.startswith("<") and value.endswith(">"))
+            if type(value) in (int, bool, type(None)):
                 return True
             if type(value) is float:
                 return math.isfinite(value)
