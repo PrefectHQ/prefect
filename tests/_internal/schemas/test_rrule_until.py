@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import dateutil.rrule
@@ -12,9 +12,14 @@ from prefect.client.schemas.actions import (
     DeploymentScheduleCreate as ClientDeploymentScheduleCreate,
 )
 from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+from prefect.server.models.deployments import (
+    _active_states,  # pyright: ignore[reportPrivateUsage]
+    _without_generated_dtstart,  # pyright: ignore[reportPrivateUsage]
+)
 from prefect.server.schemas.actions import (
     DeploymentScheduleCreate as ServerDeploymentScheduleCreate,
 )
+from prefect.server.schemas.core import DeploymentSchedule
 from prefect.server.schemas.schedules import RRuleSchedule as ServerRRuleSchedule
 
 
@@ -102,3 +107,29 @@ def test_deployment_schedule_create_normalizes_utc_until_with_bounded_cache(
     upcoming = list(rr.xafter(datetime.now(UTC), count=20))
     assert len(upcoming) == 20
     assert len(rr._cache) < 200  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("timezone", ["UTC", "America/Chicago"])
+def test_redeploy_preserves_paused_state_for_utc_until_schedule(timezone: str):
+    now = datetime.now(UTC)
+    until_year = now.year + 5
+    rule = f"FREQ=MINUTELY;UNTIL={until_year}0101T000000Z"
+
+    existing_rrule = normalize_rrule_string(
+        rule, now=now - timedelta(minutes=10), timezone=timezone
+    )
+    existing = DeploymentSchedule(
+        schedule=ServerRRuleSchedule(rrule=existing_rrule, timezone=timezone),
+        active=False,
+    )
+    redeployed = ServerDeploymentScheduleCreate(
+        schedule=ServerRRuleSchedule(rrule=rule, timezone=timezone)
+    )
+    assert redeployed.schedule.rrule != existing_rrule
+
+    assert _active_states([redeployed], [existing]) == [False]
+
+
+def test_without_generated_dtstart_keeps_explicit_utc_dtstart_without_utc_until():
+    explicit = "DTSTART:20260406T123000Z\nFREQ=MINUTELY;INTERVAL=5"
+    assert _without_generated_dtstart(explicit, "UTC") == explicit
