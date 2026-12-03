@@ -265,7 +265,7 @@ def format_release_notes(
 
                 # Create PR link and author link
                 pr_link = f"[#{pr_number}](https://github.com/PrefectHQ/prefect/pull/{pr_number})"
-                author_link = f"[@{author}](https://github.com/{author})"
+                author_link = format_author_link(author)
 
                 notes.append(f"- {title} {pr_link} by {author_link}")
             notes.append("")  # Blank line after section
@@ -273,6 +273,18 @@ def format_release_notes(
     body = "\n".join(notes).strip() + "\n"
 
     return body
+
+
+def format_author_link(login: str) -> str:
+    """Link a PR author's GitHub profile.
+
+    `gh` reports bot authors as `app/<name>`, and their profiles live under
+    `https://github.com/apps/<name>`.
+    """
+    if login.startswith("app/"):
+        name = login.removeprefix("app/")
+        return f"[@{name}](https://github.com/apps/{name})"
+    return f"[@{login}](https://github.com/{login})"
 
 
 def format_pr_title(title: str) -> str:
