@@ -26,6 +26,7 @@ from websockets.exceptions import (
 
 from prefect._internal.version_checking import check_server_version
 from prefect._internal.websockets import (
+    basic_auth_token,
     create_ssl_context_for_websocket,
     websocket_connect,
 )
@@ -196,17 +197,23 @@ class PrefectLogsSubscriber:
         self._filter = filter or LogFilter()  # type: ignore[call-arg]
         self._seen_logs = TTLCache(maxsize=SEEN_LOGS_SIZE, ttl=SEEN_LOGS_TTL)
 
-        socket_url = logs_out_socket_from_api_url(api_url)
+        self._socket_url = logs_out_socket_from_api_url(api_url)
 
-        logger.debug("Connecting to %s", socket_url)
+        logger.debug("Connecting to %s", self._socket_url)
 
         # Configure SSL context for the connection
-        ssl_context = create_ssl_context_for_websocket(socket_url)
+        ssl_context = create_ssl_context_for_websocket(self._socket_url)
         connect_kwargs: dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
         if ssl_context:
             connect_kwargs["ssl"] = ssl_context
-
-        self._connect = websocket_connect(socket_url, **connect_kwargs)
+        if self._auth_token:
+            # Servers and proxies that require basic authentication reject the
+            # HTTP upgrade request before the "prefect" subprotocol auth
+            # handshake can run, so also send the credentials as a header.
+            connect_kwargs["additional_headers"] = {
+                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
+            }
+        self._connect = websocket_connect(self._socket_url, **connect_kwargs)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -399,3 +406,9 @@ class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
         )
 
         self._api_key = api_key
+        # Cloud authenticates with the API key in the "prefect" subprotocol auth
+        # handshake, so don't send the self-hosted basic auth header.
+        self._connect = websocket_connect(
+            self._socket_url,
+            subprotocols=[Subprotocol("prefect")],
+        )

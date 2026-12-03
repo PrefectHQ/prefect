@@ -1,6 +1,5 @@
 import abc
 import asyncio
-import base64
 from datetime import timedelta
 from types import TracebackType
 from typing import (
@@ -31,7 +30,7 @@ from websockets.exceptions import (
 
 import prefect.types._datetime
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.websockets import basic_auth_token, websocket_connect
 from prefect.events.schemas.events import Event
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -253,11 +252,6 @@ class AssertingEventsClient(EventsClient):
         return self
 
 
-def _basic_auth_token(auth_string: str) -> str:
-    """Encode an auth string of the form 'user:password' for basic authentication"""
-    return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
-
-
 def _get_api_url_and_key(
     api_url: Optional[str], api_key: Optional[str]
 ) -> Tuple[str, str]:
@@ -315,7 +309,7 @@ class PrefectEventsClient(EventsClient):
             # HTTP upgrade request before the "prefect" subprotocol auth
             # handshake can run, so also send the credentials as a header.
             connect_kwargs["additional_headers"] = {
-                "Authorization": f"Basic {_basic_auth_token(self._auth_token)}"
+                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
             }
         self._connect = websocket_connect(self._events_socket_url, **connect_kwargs)
         self._websocket = None
@@ -751,14 +745,19 @@ class PrefectEventSubscriber:
         self._seen_events = TTLCache(maxsize=SEEN_EVENTS_SIZE, ttl=SEEN_EVENTS_TTL)
         self._backfill_since = None
 
-        socket_url = events_out_socket_from_api_url(api_url)
+        self._socket_url = events_out_socket_from_api_url(api_url)
 
-        logger.debug("Connecting to %s", socket_url)
+        logger.debug("Connecting to %s", self._socket_url)
 
-        self._connect = websocket_connect(
-            socket_url,
-            subprotocols=[Subprotocol("prefect")],
-        )
+        connect_kwargs: Dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
+        if self._auth_token:
+            # Servers and proxies that require basic authentication reject the
+            # HTTP upgrade request before the "prefect" subprotocol auth
+            # handshake can run, so also send the credentials as a header.
+            connect_kwargs["additional_headers"] = {
+                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
+            }
+        self._connect = websocket_connect(self._socket_url, **connect_kwargs)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -977,6 +976,12 @@ class PrefectCloudEventSubscriber(PrefectEventSubscriber):
         )
 
         self._api_key = api_key
+        # Cloud authenticates with the API key in the "prefect" subprotocol auth
+        # handshake, so don't send the self-hosted basic auth header.
+        self._connect = websocket_connect(
+            self._socket_url,
+            subprotocols=[Subprotocol("prefect")],
+        )
 
 
 class PrefectCloudAccountEventSubscriber(PrefectCloudEventSubscriber):

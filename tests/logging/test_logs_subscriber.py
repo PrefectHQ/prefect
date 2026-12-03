@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 from typing import Optional, Type
@@ -854,3 +855,43 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
     assert log_recorder.connections == 1
     assert websocket is not None
     assert websocket.state is WebsocketState.CLOSED
+
+
+def test_subscriber_sends_basic_auth_header():
+    """The handshake carries the auth string as a basic auth header so that servers
+    and proxies that authenticate the upgrade request accept the connection"""
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = PrefectLogsSubscriber()
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert subscriber._connect.additional_headers == {"Authorization": f"Basic {token}"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectLogsSubscriber()
+
+    assert not subscriber._connect.additional_headers
+
+
+def test_cloud_subscriber_omits_basic_auth_header():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api/accounts/1/workspaces/2",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = PrefectCloudLogsSubscriber()
+
+    assert not subscriber._connect.additional_headers

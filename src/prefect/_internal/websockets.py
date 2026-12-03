@@ -5,6 +5,7 @@ This module provides shared WebSocket proxy connection logic and SSL configurati
 to avoid duplication between events and logs clients.
 """
 
+import base64
 import ssl
 import warnings
 from functools import wraps
@@ -38,6 +39,11 @@ def create_ssl_context_for_websocket(uri: str) -> Optional[ssl.SSLContext]:
         if not cert_file:
             cert_file = certifi.where()
         return ssl.create_default_context(cafile=cert_file)
+
+
+def basic_auth_token(auth_string: str) -> str:
+    """Encode an auth string of the form 'user:password' for basic authentication"""
+    return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
 
 
 @wraps(connect)

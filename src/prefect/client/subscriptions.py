@@ -11,7 +11,7 @@ from starlette.status import WS_1008_POLICY_VIOLATION
 from typing_extensions import Self
 
 from prefect._internal.schemas.bases import IDBaseModel
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.websockets import basic_auth_token, websocket_connect
 from prefect.logging import get_logger
 from prefect.settings import get_current_settings
 
@@ -36,10 +36,17 @@ class Subscription(Generic[S]):
 
         self.keys: list[str] = list(keys)
 
-        self._connect = websocket_connect(
-            self.subscription_url,
-            subprotocols=[websockets.Subprotocol("prefect")],
-        )
+        connect_kwargs: dict[str, Any] = {
+            "subprotocols": [websockets.Subprotocol("prefect")]
+        }
+        auth_string = get_current_settings().api.auth_string
+        if auth_string:
+            # Servers and proxies that require basic authentication reject the
+            # HTTP upgrade request before the "prefect" subprotocol auth
+            # handshake can run, so also send the credentials as a header.
+            token = basic_auth_token(auth_string.get_secret_value())
+            connect_kwargs["additional_headers"] = {"Authorization": f"Basic {token}"}
+        self._connect = websocket_connect(self.subscription_url, **connect_kwargs)
         self._websocket = None
 
     def __aiter__(self) -> Self:
