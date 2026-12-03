@@ -548,8 +548,14 @@ class BaseFlowRunEngine(Generic[P, R]):
                 ):
                     continue
                 comparable[key] = value
-            if not _is_lossless(comparable, set()) or not _is_lossless(
-                loaded_parameters, set()
+            # Parameter names come from signature binding; only keys inside
+            # argument values can have lost their type in JSON transport.
+            if not all(
+                type(key) is str and _is_lossless(value, set())
+                for key, value in comparable.items()
+            ) or not all(
+                type(key) is str and _is_lossless(value, set())
+                for key, value in loaded_parameters.items()
             ):
                 return False
             return json.dumps(
