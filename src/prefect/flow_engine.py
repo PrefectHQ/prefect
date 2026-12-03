@@ -5,6 +5,7 @@ import contextvars
 import datetime
 import json
 import logging
+import math
 import multiprocessing
 import multiprocessing.context
 import os
@@ -495,67 +496,64 @@ class BaseFlowRunEngine(Generic[P, R]):
             self.flow.task_runner.cancel_all()  # type: ignore
 
     def _subflow_parameters_match(self, loaded_parameters: dict[str, Any]) -> bool:
-        """Return whether `loaded_parameters` (as stored in the backend) is
-        guaranteed to match `self.parameters`.
+        """Compare retry parameters only when their stored JSON is unambiguous.
 
-        Returns `False` when any parameter cannot be losslessly compared via
-        JSON (e.g. `PrefectFuture`, `State`, or unserializable objects whose
-        stored representation is a type-only placeholder) or when the canonical
-        JSON round-tripped representations differ.
+        JSON transport loses container and key types, so a completed child
+        cannot safely be reused for values that do not round-trip exactly.
         """
-        from fastapi.encoders import jsonable_encoder
 
-        def _has_lossy_value(obj: Any, seen: set[int]) -> bool:
-            if isinstance(obj, (PrefectFuture, State)):
+        def _is_lossless(value: Any, seen: set[int]) -> bool:
+            if type(value) in (str, int, bool, type(None)):
                 return True
-            if isinstance(obj, (Mapping, list, tuple, set, frozenset)):
-                obj_id = id(obj)
-                if obj_id in seen:
-                    # Cyclic containers cannot be losslessly JSON-serialized.
-                    return True
-                seen.add(obj_id)
-                try:
-                    if isinstance(obj, Mapping):
-                        return any(
-                            _has_lossy_value(k, seen) or _has_lossy_value(v, seen)
-                            for k, v in obj.items()
-                        )
-                    return any(_has_lossy_value(v, seen) for v in obj)
-                finally:
-                    seen.remove(obj_id)
-            return False
-
-        parameters = self.parameters or {}
-        comparable: dict[str, Any] = {}
-        for key, value in parameters.items():
-            if self.flow.ismethod and value is getattr(
-                self.flow.fn, "__prefect_self__", None
-            ):
-                continue
-            if self.flow.isclassmethod and value is getattr(
-                self.flow.fn, "__prefect_cls__", None
-            ):
-                continue
-            if _has_lossy_value(value, set()):
-                # Futures and States are stored as type-only placeholders
-                # ("<PrefectFuture>" / "<State>") and cannot prove equality.
+            if type(value) is float:
+                return math.isfinite(value)
+            if type(value) not in (dict, list):
                 return False
+            if id(value) in seen:
+                return False
+            seen.add(id(value))
             try:
-                encoded = jsonable_encoder(value)
-                # Normalize through JSON so non-string dict keys (e.g. {1: "x"})
-                # match the backend-loaded representation ({"1": "x"}).
-                comparable[key] = json.loads(json.dumps(encoded))
-            except Exception:
-                # Unserializable values are stored as type-only placeholders
-                # ("<TypeName>") and cannot prove equality.
+                if type(value) is list:
+                    return all(_is_lossless(item, seen) for item in value)
+                return all(
+                    type(key) is str
+                    and key.lower() not in ("true", "false", "null")
+                    and not _looks_numeric(key)
+                    and _is_lossless(item, seen)
+                    for key, item in value.items()
+                )
+            finally:
+                seen.remove(id(value))
+
+        def _looks_numeric(key: str) -> bool:
+            try:
+                float(key)
+            except ValueError:
                 return False
+            return True
 
         try:
-            normalized_loaded = json.loads(json.dumps(loaded_parameters))
+            comparable = {}
+            for key, value in (self.parameters or {}).items():
+                if self.flow.ismethod and value is getattr(
+                    self.flow.fn, "__prefect_self__", None
+                ):
+                    continue
+                if self.flow.isclassmethod and value is getattr(
+                    self.flow.fn, "__prefect_cls__", None
+                ):
+                    continue
+                comparable[key] = value
+            if not _is_lossless(comparable, set()) or not _is_lossless(
+                loaded_parameters, set()
+            ):
+                return False
+            return json.dumps(
+                comparable, sort_keys=True, allow_nan=False
+            ) == json.dumps(loaded_parameters, sort_keys=True, allow_nan=False)
         except Exception:
+            # A failed comparison must execute a fresh child, not fail the retry.
             return False
-
-        return normalized_loaded == comparable
 
     def _select_reusable_subflow_run(
         self,
@@ -565,12 +563,12 @@ class BaseFlowRunEngine(Generic[P, R]):
     ) -> FlowRun | None:
         assert isinstance(parent_task_run.state, State)
         for loaded_flow_run in flow_runs:
-            if (
-                rerunning
-                and parent_task_run.state.is_completed()
-                and loaded_flow_run.state is not None
-                and loaded_flow_run.state.is_completed()
-            ):
+            if rerunning and parent_task_run.state.is_completed():
+                if (
+                    loaded_flow_run.state is None
+                    or not loaded_flow_run.state.is_completed()
+                ):
+                    continue
                 if loaded_flow_run.state.data is None:
                     # Without a persisted result the child must execute again. A
                     # fresh run preserves its history and restores its retry budget.
