@@ -630,9 +630,34 @@ FR = TypeVar("FR")  # used to capture the return type of a flow
 
 
 # Workers sharing an event loop must all drain on one SIGTERM registration.
-_worker_sigterm_handlers: dict[
-    asyncio.AbstractEventLoop, tuple[set[anyio.CancelScope], Any, Any]
-] = {}
+_worker_sigterm_handlers: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
+
+
+def _restore_sigterm_handler(
+    loop: asyncio.AbstractEventLoop,
+    previous_loop_handler: Any,
+    previous_handler: Any,
+) -> None:
+    try:
+        if previous_loop_handler is not None:
+            if isinstance(previous_loop_handler, asyncio.Handle):
+                loop.add_signal_handler(
+                    signal.SIGTERM,
+                    previous_loop_handler._context.run,
+                    previous_loop_handler._callback,
+                    *previous_loop_handler._args,
+                )
+            else:
+                loop.add_signal_handler(
+                    signal.SIGTERM,
+                    previous_loop_handler._callback,
+                    *previous_loop_handler._args,
+                )
+        else:
+            loop.remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, previous_handler)
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
 
 
 @register_base_type
@@ -912,7 +937,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     if self._drain_on_sigterm and sys.platform != "win32":
                         loop = asyncio.get_running_loop()
                         if loop in _worker_sigterm_handlers:
-                            _worker_sigterm_handlers[loop][0].add(
+                            _worker_sigterm_handlers[loop]["scopes"].add(
                                 loops_task_group.cancel_scope
                             )
                             sigterm_registered = True
@@ -924,6 +949,12 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 loop, "_signal_handlers", {}
                             ).get(signal.SIGTERM)
                             previous_handler = signal.getsignal(signal.SIGTERM)
+                            entry: dict[str, Any] = {
+                                "scopes": scopes,
+                                "previous_loop_handler": previous_loop_handler,
+                                "previous_handler": previous_handler,
+                                "restored": False,
+                            }
 
                             def _on_sigterm() -> None:
                                 self._logger.info(
@@ -932,14 +963,18 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 )
                                 for scope in tuple(scopes):
                                     scope.cancel()
+                                # Restore the previous SIGTERM handler so a subsequent
+                                # SIGTERM escalates (e.g. CLI SIGINT/SIGKILL) instead of
+                                # re-cancelling the already-cancelled polling scope.
+                                if not entry["restored"]:
+                                    entry["restored"] = True
+                                    _restore_sigterm_handler(
+                                        loop, previous_loop_handler, previous_handler
+                                    )
 
                             try:
                                 loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
-                                _worker_sigterm_handlers[loop] = (
-                                    scopes,
-                                    previous_loop_handler,
-                                    previous_handler,
-                                )
+                                _worker_sigterm_handlers[loop] = entry
                                 sigterm_registered = True
                             except (NotImplementedError, RuntimeError, ValueError):
                                 pass
@@ -973,32 +1008,17 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         await anyio.sleep(0.1)
         finally:
             if sigterm_registered:
-                scopes, previous_loop_handler, previous_handler = (
-                    _worker_sigterm_handlers[loop]
-                )
-                scopes.discard(loops_task_group.cancel_scope)
-                if not scopes:
+                entry = _worker_sigterm_handlers[loop]
+                entry["scopes"].discard(loops_task_group.cancel_scope)
+                if not entry["scopes"]:
                     del _worker_sigterm_handlers[loop]
-                    try:
-                        if previous_loop_handler is not None:
-                            if isinstance(previous_loop_handler, asyncio.Handle):
-                                loop.add_signal_handler(
-                                    signal.SIGTERM,
-                                    previous_loop_handler._context.run,
-                                    previous_loop_handler._callback,
-                                    *previous_loop_handler._args,
-                                )
-                            else:
-                                loop.add_signal_handler(
-                                    signal.SIGTERM,
-                                    previous_loop_handler._callback,
-                                    *previous_loop_handler._args,
-                                )
-                        else:
-                            loop.remove_signal_handler(signal.SIGTERM)
-                            signal.signal(signal.SIGTERM, previous_handler)
-                    except (NotImplementedError, RuntimeError, ValueError):
-                        pass
+                    if not entry["restored"]:
+                        entry["restored"] = True
+                        _restore_sigterm_handler(
+                            loop,
+                            entry["previous_loop_handler"],
+                            entry["previous_handler"],
+                        )
             stop_client_metrics_server()
             healthcheck_stack.close()
 
