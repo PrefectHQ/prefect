@@ -969,6 +969,14 @@ class TestGetFromDict:
             ({"a": [1, 2, 3]}, "a[-1]", 3, None),
             ({"a": [1, 2, 3]}, "a.-1", 3, None),
             ({"a": [{"b": 1}]}, "a[0].b", 1, None),
+            ({"matrix": [[1, 2], [3, 4]]}, "matrix[1][0]", 3, None),
+            ({"a": [{"b": [10, 20]}]}, "a[0].b[1]", 20, None),
+            ([{"a": 1}], "[0].a", 1, None),
+            ([[1, 2], [3, 4]], "[1][0]", 3, None),
+            ({"a": [{"b": 1}]}, "a.[0].b", 1, None),
+            ({"": {"a": 1}}, ".a", 1, None),
+            ({"a": {"": 1}}, "a.", 1, None),
+            ({"": 1}, "", 1, None),
         ],
     )
     def test_get_from_dict(self, dct, keys, expected, default):

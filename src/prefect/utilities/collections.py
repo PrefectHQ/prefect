@@ -658,6 +658,43 @@ def _canonical_int_or_key(key: Any) -> Any:
     return key
 
 
+def _split_key_path(keys: str) -> list[str]:
+    """Split a dot- and bracket-delimited key path into path segments."""
+    if not keys:
+        return [""]
+    parts: list[str] = []
+    i = 0
+    n = len(keys)
+    while i < n:
+        if keys[i] == "[":
+            end = keys.find("]", i + 1)
+            if end == -1:
+                parts.append(keys[i + 1 :])
+                break
+            parts.append(keys[i + 1 : end])
+            i = end + 1
+            if i < n and keys[i] == ".":
+                i += 1
+                if i == n:
+                    parts.append("")
+        else:
+            dot = keys.find(".", i)
+            bracket = keys.find("[", i)
+            stops = [pos for pos in (dot, bracket) if pos != -1]
+            if not stops:
+                parts.append(keys[i:])
+                break
+            stop = min(stops)
+            parts.append(keys[i:stop])
+            if keys[stop] == ".":
+                i = stop + 1
+                if i == n:
+                    parts.append("")
+            else:
+                i = stop
+    return parts
+
+
 @overload
 def get_from_dict(
     dct: NestedDict[str, VT], keys: Union[str, list[str]], default: None = None
@@ -705,7 +742,7 @@ def get_from_dict(
     ```
     """
     if isinstance(keys, str):
-        keys = keys.replace("[", ".").replace("]", "").split(".")
+        keys = _split_key_path(keys)
     value = dct
     try:
         for key in keys:
@@ -749,7 +786,7 @@ def set_in_dict(
         KeyError: If the key path exists and is not a dictionary.
     """
     if isinstance(keys, str):
-        keys = keys.replace("[", ".").replace("]", "").split(".")
+        keys = _split_key_path(keys)
     for k in keys[:-1]:
         if not isinstance(dct.get(k, {}), dict):
             raise TypeError(f"Key path exists and contains a non-dict value: {keys}")
