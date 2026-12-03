@@ -29,7 +29,8 @@ deactivate the schedule.
 This is useful to keep the schedule configuration but temporarily stop the schedule from creating new flow runs.
 If you leave `active` unset, redeploying keeps an existing schedule's state, so a schedule that you paused stays paused.
 Schedules without a `slug` count as existing when their definition and parameters are unchanged.
-Likewise, if you leave the deployment's `paused` property unset, redeploying keeps a paused deployment paused.
+Likewise, if you leave the deployment's `paused` property unset, redeploying with `prefect deploy` or `deploy()` keeps a paused deployment paused.
+Served deployments are the exception: when `serve()` starts, it resumes its deployments unless you set `paused=True`.
 </Tip>
 
 ### Cron
