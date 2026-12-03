@@ -2986,7 +2986,9 @@ class TestSubflowDynamicKeyRace:
             is None
         )
 
-    def test_direct_subflow_reuses_earlier_matching_attached_run_across_three_attempts(self):
+    def test_direct_subflow_reuses_earlier_matching_attached_run_across_three_attempts(
+        self,
+    ):
         """Attempt 1 completes A at key '0', attempt 2 completes C at key '0'
         (attaching a second run to the same tracking task), and attempt 3
         calls A again; it must reuse A's completed run from attempt 1."""
