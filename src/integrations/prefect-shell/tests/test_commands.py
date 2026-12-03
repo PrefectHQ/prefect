@@ -184,6 +184,20 @@ async def test_shell_run_command_error_keeps_only_the_end_of_large_stderr(
     )
 
 
+async def test_shell_run_command_error_when_stderr_drain_ends_inside_a_character():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # A background process writes the first byte of "é", then the second
+        # one only after the stderr drain window has ended
+        return await shell_run_command(
+            command="(printf 'oops \\xc3'; sleep 3; printf '\\xa9\\n') >&2 & exit 3"
+        )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\noops "
+
+
 class AsyncIter:
     def __init__(self, items: list[str]):
         self.items = items
