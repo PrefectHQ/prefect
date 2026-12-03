@@ -27174,9 +27174,11 @@
                     },
                     "url": {
                         "type": "string",
+                        "format": "password",
                         "title": "Url",
-                        "description": "The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1).",
+                        "description": "The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1). Prefect masks this URL in settings output by default.",
                         "default": "memory://",
+                        "writeOnly": true,
                         "supported_environment_variables": [
                             "PREFECT_SERVER_DOCKET_URL"
                         ]

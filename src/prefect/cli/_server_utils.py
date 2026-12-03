@@ -413,7 +413,7 @@ async def _run_all_services() -> None:
     from prefect.server.services.base import Service
     from prefect.settings.context import get_current_settings
 
-    docket_url = get_current_settings().server.docket.url
+    docket_url = get_current_settings().server.docket.url.get_secret_value()
 
     async with Docket(
         name="prefect", url=docket_url, execution_ttl=timedelta(0)
