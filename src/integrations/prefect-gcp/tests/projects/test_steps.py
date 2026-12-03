@@ -125,7 +125,9 @@ def test_push_to_gcs(gcs_setup, tmp_files, mock_credentials):
     }
 
 
-@pytest.mark.parametrize("cleanup_options", [{}, {"delete_stale_files": True}])
+@pytest.mark.parametrize(
+    "cleanup_options", [{}, {"delete_stale_files": False}, {"delete_stale_files": True}]
+)
 def test_push_to_gcs_stale_files(gcs_setup, tmp_files, monkeypatch, cleanup_options):
     storage_client, mocked_bucket, _ = gcs_setup
     bucket = "my-test-bucket"
@@ -155,7 +157,7 @@ def test_push_to_gcs_stale_files(gcs_setup, tmp_files, monkeypatch, cleanup_opti
         f"{folder}/testfile3.txt",
         f"{folder}/testdir2/testfile5.txt",
     }
-    if cleanup_options:
+    if cleanup_options.get("delete_stale_files"):
         storage_client.list_blobs.assert_called_once_with(bucket, prefix=f"{folder}/")
         for key in stale_keys:
             blobs[key].delete.assert_called_once_with()
@@ -164,6 +166,23 @@ def test_push_to_gcs_stale_files(gcs_setup, tmp_files, monkeypatch, cleanup_opti
         preserved_keys |= stale_keys
     for key in preserved_keys:
         blobs[key].delete.assert_not_called()
+
+
+@pytest.mark.parametrize("delete_stale_files", ["false", "true", 0, 1, None])
+def test_push_to_gcs_rejects_non_boolean_cleanup(
+    gcs_setup, tmp_files, monkeypatch, delete_stale_files
+):
+    storage_client, _, upload_blob = gcs_setup
+    stale_blob = MagicMock()
+    stale_blob.name = "deployment/old.py"
+    storage_client.list_blobs.return_value = [stale_blob]
+    monkeypatch.chdir(tmp_files)
+
+    with pytest.raises(TypeError, match="delete_stale_files must be a boolean"):
+        push_to_gcs("my-bucket", "deployment", delete_stale_files=delete_stale_files)
+
+    upload_blob.upload_from_filename.assert_not_called()
+    stale_blob.delete.assert_not_called()
 
 
 def test_push_to_gcs_cleanup_empty_local_directory(gcs_setup, tmp_path, monkeypatch):

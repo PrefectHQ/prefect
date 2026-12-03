@@ -54,7 +54,8 @@ def push_to_gcs(
         ignore_file: The name of the file containing ignore patterns.
         delete_stale_files: After uploading, delete files under `folder` that were
             not uploaded, including files excluded by `ignore_file`. Defaults to
-            `False`. Enable only for a non-empty folder dedicated to this deployment.
+            `False`. Must be a boolean (unquoted `true` or `false` in YAML).
+            Enable only for a non-empty folder dedicated to this deployment.
             Requires permission to list and delete objects.
 
     Returns:
@@ -104,6 +105,11 @@ def push_to_gcs(
         ```
 
     """
+    if not isinstance(delete_stale_files, bool):
+        raise TypeError(
+            f"delete_stale_files must be a boolean, got {type(delete_stale_files).__name__}"
+        )
+
     folder_path = Path(folder)
     if delete_stale_files and folder_path == Path("."):
         raise ValueError("delete_stale_files requires a non-empty folder")
