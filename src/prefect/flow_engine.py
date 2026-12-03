@@ -584,22 +584,13 @@ class BaseFlowRunEngine(Generic[P, R]):
                     # fresh run preserves its history and restores its retry budget.
                     continue
 
-                # An old run may have stored a tuple as a JSON list. Only a
-                # creation-time assertion about the original inputs can
-                # establish that a stored list really was a list.
-                def contains_list(value: Any) -> bool:
-                    if type(value) is list:
-                        return True
-                    if type(value) is dict:
-                        return any(contains_list(item) for item in value.values())
-                    return False
-
-                original_lossless = (
-                    getattr(loaded_flow_run, "context", None) or {}
-                ).get("_prefect_subflow_retry_parameters_lossless")
-                if original_lossless is False or (
-                    contains_list(loaded_flow_run.parameters)
-                    and original_lossless is not True
+                # Historical runs have no evidence that serialization preserved
+                # their original types or keys. Retry them conservatively.
+                if (
+                    (getattr(loaded_flow_run, "context", None) or {}).get(
+                        "_prefect_subflow_retry_parameters_lossless"
+                    )
+                    is not True
                 ):
                     continue
                 if not self._subflow_parameters_match(loaded_flow_run.parameters):
