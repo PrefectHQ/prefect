@@ -1,9 +1,13 @@
-from datetime import UTC, date, datetime, timedelta
+import datetime as datetime_module
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import dateutil.rrule
 import pytest
 
+import prefect._internal.schemas.validators as validators_module
+import prefect.server.models.deployments as deployments_module
 from prefect._internal.schemas.validators import (
     normalize_rrule_string,
     validate_rrule_string,
@@ -21,6 +25,21 @@ from prefect.server.schemas.actions import (
 )
 from prefect.server.schemas.core import DeploymentSchedule
 from prefect.server.schemas.schedules import RRuleSchedule as ServerRRuleSchedule
+
+
+def _freeze_now(monkeypatch: pytest.MonkeyPatch, fixed_now: datetime) -> None:
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    frozen_datetime = SimpleNamespace(
+        **{**vars(datetime_module), "datetime": _FrozenDateTime}
+    )
+    monkeypatch.setattr(deployments_module, "datetime", frozen_datetime)
+    monkeypatch.setattr(validators_module, "datetime", frozen_datetime)
 
 
 @pytest.mark.parametrize("schedule_class", [ClientRRuleSchedule, ServerRRuleSchedule])
@@ -92,31 +111,35 @@ def test_normalize_rrule_string_utc_until_preserves_local_wall_clock(
 def test_deployment_schedule_create_normalizes_utc_until_with_bounded_cache(
     create_class: type[ClientDeploymentScheduleCreate | ServerDeploymentScheduleCreate],
     schedule_class: type[ClientRRuleSchedule | ServerRRuleSchedule],
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    until_year = datetime.now(UTC).year + 5
-    rule = f"FREQ=MINUTELY;UNTIL={until_year}0101T000000Z"
+    fixed_now = datetime(2026, 7, 7, 13, 54, tzinfo=UTC)
+    _freeze_now(monkeypatch, fixed_now)
+
+    rule = "FREQ=MINUTELY;UNTIL=20300101T000000Z"
     created = create_class(schedule=schedule_class(rrule=rule))
     assert isinstance(created.schedule, schedule_class)
 
     first_line = created.schedule.rrule.splitlines()[0]
-    assert first_line.startswith("DTSTART:")
-    assert first_line.endswith("Z")
+    assert first_line == "DTSTART:20260707T135400Z"
 
     rr = created.schedule.to_rrule()
     assert isinstance(rr, dateutil.rrule.rrule)
-    upcoming = list(rr.xafter(datetime.now(UTC), count=20))
+    upcoming = list(rr.xafter(fixed_now, count=20))
     assert len(upcoming) == 20
     assert len(rr._cache) < 200  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize("timezone", ["UTC", "America/Chicago"])
-def test_redeploy_preserves_paused_state_for_utc_until_schedule(timezone: str):
-    now = datetime.now(UTC)
-    until_year = now.year + 5
-    rule = f"FREQ=MINUTELY;UNTIL={until_year}0101T000000Z"
+def test_redeploy_preserves_paused_state_for_utc_until_schedule(
+    timezone: str, monkeypatch: pytest.MonkeyPatch
+):
+    fixed_now = datetime(2026, 7, 7, 13, 54, tzinfo=UTC)
+    _freeze_now(monkeypatch, fixed_now)
 
+    rule = "FREQ=MINUTELY;UNTIL=20300101T000000Z"
     existing_rrule = normalize_rrule_string(
-        rule, now=now - timedelta(minutes=10), timezone=timezone
+        rule, now=fixed_now - timedelta(minutes=10), timezone=timezone
     )
     existing = DeploymentSchedule(
         schedule=ServerRRuleSchedule(rrule=existing_rrule, timezone=timezone),
@@ -130,6 +153,9 @@ def test_redeploy_preserves_paused_state_for_utc_until_schedule(timezone: str):
     assert _active_states([redeployed], [existing]) == [False]
 
 
-def test_without_generated_dtstart_keeps_explicit_utc_dtstart_without_utc_until():
+def test_without_generated_dtstart_keeps_explicit_utc_dtstart_without_utc_until(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _freeze_now(monkeypatch, datetime(2026, 7, 7, 13, 54, tzinfo=UTC))
     explicit = "DTSTART:20260406T123000Z\nFREQ=MINUTELY;INTERVAL=5"
     assert _without_generated_dtstart(explicit, "UTC") == explicit
