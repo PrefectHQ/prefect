@@ -629,13 +629,13 @@ R = TypeVar("R", bound=BaseWorkerResult)
 FR = TypeVar("FR")  # used to capture the return type of a flow
 
 
-@register_base_type
 # Workers sharing an event loop must all drain on one SIGTERM registration.
 _worker_sigterm_handlers: dict[
     asyncio.AbstractEventLoop, tuple[set[anyio.CancelScope], Any, Any]
 ] = {}
 
 
+@register_base_type
 class BaseWorker(abc.ABC, Generic[C, V, R]):
     type: str
     job_configuration: Type[C] = BaseJobConfiguration  # type: ignore
