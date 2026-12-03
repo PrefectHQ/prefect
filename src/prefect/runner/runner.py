@@ -297,6 +297,10 @@ class Runner:
         Args:
             deployment: A deployment for the runner to register.
         """
+        # Resume deployments paused by `pause_on_shutdown` unless the caller
+        # explicitly set `paused`.
+        if deployment.paused is None:
+            deployment.paused = False
         deployment_id = await deployment.aapply()
         storage = deployment.storage
         if storage is not None:

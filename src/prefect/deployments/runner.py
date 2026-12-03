@@ -69,7 +69,6 @@ from prefect._experimental.sla.objects import SlaTypes
 from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect._internal.concurrency.api import create_call, from_async
 from prefect._internal.schemas.validators import (
-    reconcile_paused_deployment,
     reconcile_schedules_runner,
 )
 from prefect._internal.versioning import VersionType, get_inferred_version_info
@@ -417,11 +416,6 @@ class RunnerDeployment(BaseModel):
                     self.parameters[key] = raw_value
 
         return self
-
-    @model_validator(mode="before")
-    @classmethod
-    def reconcile_paused(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return reconcile_paused_deployment(values)
 
     @model_validator(mode="before")
     @classmethod

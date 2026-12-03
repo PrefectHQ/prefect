@@ -267,6 +267,7 @@ class DeploymentClient(BaseClient):
         deployment: "DeploymentUpdate",
     ) -> None:
         exclude_if_none = [
+            "paused",
             "version_info",
         ]
 
@@ -987,6 +988,7 @@ class DeploymentAsyncClient(BaseAsyncClient):
         deployment: "DeploymentUpdate",
     ) -> None:
         exclude_if_none = [
+            "paused",
             "version_info",
         ]
 

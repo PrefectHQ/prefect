@@ -3526,6 +3526,60 @@ class TestSchedules:
             assert deployment.schedules[0].active is True
 
     @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        "paused_config, expected_paused",
+        [
+            pytest.param({}, True, id="omitted"),
+            pytest.param({"paused": None}, True, id="null"),
+            pytest.param({"paused": True}, True, id="true"),
+            pytest.param({"paused": False}, False, id="false"),
+        ],
+    )
+    async def test_redeploy_existing_paused_deployment(
+        self,
+        prefect_client: PrefectClient,
+        work_pool: WorkPool,
+        paused_config: dict[str, Any],
+        expected_paused: bool,
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24189"""
+        config = {
+            "build": [],
+            "push": [],
+            "pull": [],
+            "deployments": [
+                {
+                    "name": "test-name",
+                    "entrypoint": "flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                }
+            ],
+        }
+        prefect_file = Path("prefect.yaml")
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.paused is False
+        await prefect_client.pause_deployment(deployment.id)
+
+        config["deployments"][0].update(paused_config)
+        prefect_file.write_text(yaml.safe_dump(config))
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+
+        redeployed = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert redeployed.id == deployment.id
+        assert redeployed.paused is expected_paused
+
+    @pytest.mark.usefixtures("project_dir")
     async def test_yaml_null_schedules(
         self, prefect_client: PrefectClient, work_pool: WorkPool
     ):

@@ -845,6 +845,31 @@ class TestRunner:
         assert "Pausing all deployments" in caplog.text
         assert "All deployments have been paused" in caplog.text
 
+    @pytest.mark.parametrize(
+        "paused, expected_paused",
+        [(None, False), (False, False), (True, True)],
+    )
+    async def test_runner_resumes_deployments_paused_on_stop(
+        self,
+        prefect_client: PrefectClient,
+        paused: bool | None,
+        expected_paused: bool,
+    ):
+        runner = Runner()
+        deployment = await dummy_flow_1.to_deployment(__file__, interval=3600)
+        deployment_id = await runner.add_deployment(deployment)
+        await runner.start(run_once=True)
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
+
+        restarted_runner = Runner()
+        deployment_id = await restarted_runner.add_deployment(
+            await dummy_flow_1.to_deployment(__file__, interval=3600, paused=paused)
+        )
+
+        assert (
+            await prefect_client.read_deployment(deployment_id)
+        ).paused is expected_paused
+
     @pytest.mark.usefixtures("use_hosted_api_server")
     async def test_runner_executes_flow_runs(
         self,
@@ -1607,7 +1632,7 @@ class TestRunnerDeployment:
         assert deployment.version == "alpha"
         assert deployment.version_type == VersionType.SIMPLE
         assert deployment.tags == ["test"]
-        assert deployment.paused is False
+        assert deployment.paused is None
         assert deployment.enforce_parameter_schema
         assert deployment.concurrency_limit == 42
 
@@ -1716,7 +1741,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True), (False, False), (None, None)],
     )
     def test_from_flow_accepts_paused(self, value, expected):
         deployment = RunnerDeployment.from_flow(dummy_flow_1, __file__, paused=value)
@@ -1972,7 +1997,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True), (False, False), (None, None)],
     )
     def test_from_entrypoint_accepts_paused(
         self, value, expected, dummy_flow_1_entrypoint
@@ -2154,6 +2179,42 @@ class TestRunnerDeployment:
 
         (schedule,) = (await prefect_client.read_deployment(deployment_id)).schedules
         assert schedule.active is False
+
+    @pytest.mark.parametrize("sync", [False, True])
+    @pytest.mark.parametrize(
+        "paused_kwargs, expected_paused",
+        [
+            pytest.param({}, True, id="omitted"),
+            pytest.param({"paused": None}, True, id="none"),
+            pytest.param({"paused": True}, True, id="true"),
+            pytest.param({"paused": False}, False, id="false"),
+        ],
+    )
+    async def test_apply_existing_deployment_paused(
+        self,
+        prefect_client: PrefectClient,
+        sync: bool,
+        paused_kwargs: dict[str, Any],
+        expected_paused: bool,
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24189"""
+        deployment_id = await RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment"
+        ).aapply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is False
+        await prefect_client.pause_deployment(deployment_id)
+
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", **paused_kwargs
+        )
+        if sync:
+            updated_id = await run_sync_in_worker_thread(deployment.apply, _sync=True)
+        else:
+            updated_id = await deployment.aapply()
+
+        assert updated_id == deployment_id
+        updated = await prefect_client.read_deployment(deployment_id)
+        assert updated.paused is expected_paused
 
     @pytest.mark.parametrize("sync", [False, True])
     @pytest.mark.parametrize("clear_schedules", [False, True])
@@ -2986,7 +3047,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True), (False, False), (None, None)],
     )
     def test_from_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -3003,7 +3064,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True), (False, False), (None, None)],
     )
     async def test_afrom_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
