@@ -594,12 +594,12 @@ class BaseFlowRunEngine(Generic[P, R]):
                         return any(contains_list(item) for item in value.values())
                     return False
 
-                if (
+                original_lossless = (
+                    getattr(loaded_flow_run, "context", None) or {}
+                ).get("_prefect_subflow_retry_parameters_lossless")
+                if original_lossless is False or (
                     contains_list(loaded_flow_run.parameters)
-                    and (getattr(loaded_flow_run, "context", None) or {}).get(
-                        "_prefect_subflow_retry_parameters_lossless"
-                    )
-                    is not True
+                    and original_lossless is not True
                 ):
                     continue
                 if not self._subflow_parameters_match(loaded_flow_run.parameters):
@@ -1198,7 +1198,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         # A completed match can be older than the API's default page size.
         # Inspect every page before creating a new child with duplicate effects.
         search_all = rerunning and parent_task_run.state.is_completed()
-        page_size = 100 if search_all else 1
+        page_size = None if search_all else 1
         offset = 0
         while True:
             flow_runs = client.read_flow_runs(
@@ -1213,7 +1213,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                 flow_runs, parent_task_run, rerunning=rerunning
             ):
                 return match
-            if not search_all or len(flow_runs) < page_size:
+            if not search_all or not flow_runs:
                 return None
             offset += len(flow_runs)
 
@@ -1247,15 +1247,16 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             ):
                 return subflow_run
 
+        serialized_parameters = self.flow.serialize_parameters(parameters)
         return client.create_flow_run(
             flow=self.flow,
-            parameters=self.flow.serialize_parameters(parameters),
+            parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
             context=(
                 {
                     "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
-                        parameters
+                        serialized_parameters
                     )
                 }
                 if parent_task_run is not None
@@ -1986,7 +1987,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         # A completed match can be older than the API's default page size.
         # Inspect every page before creating a new child with duplicate effects.
         search_all = rerunning and parent_task_run.state.is_completed()
-        page_size = 100 if search_all else 1
+        page_size = None if search_all else 1
         offset = 0
         while True:
             flow_runs = await client.read_flow_runs(
@@ -2001,7 +2002,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                 flow_runs, parent_task_run, rerunning=rerunning
             ):
                 return match
-            if not search_all or len(flow_runs) < page_size:
+            if not search_all or not flow_runs:
                 return None
             offset += len(flow_runs)
 
@@ -2033,15 +2034,16 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             ):
                 return subflow_run
 
+        serialized_parameters = self.flow.serialize_parameters(parameters)
         return await client.create_flow_run(
             flow=self.flow,
-            parameters=self.flow.serialize_parameters(parameters),
+            parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
             context=(
                 {
                     "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
-                        parameters
+                        serialized_parameters
                     )
                 }
                 if parent_task_run is not None
