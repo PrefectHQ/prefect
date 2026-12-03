@@ -1426,6 +1426,46 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     assert removed_signals == []
 
 
+async def test_process_workers_share_sigterm_handler(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """One signal stops every worker sharing an event loop."""
+    loop = asyncio.get_running_loop()
+    handlers: list[Any] = []
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop,
+        "add_signal_handler",
+        lambda sig, cb, *args: handlers.append(cb),
+    )
+    monkeypatch.setattr(loop, "remove_signal_handler", lambda sig: True)
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    started = [anyio.Event(), anyio.Event()]
+    workers = [
+        ProcessWorker(work_pool_name=process_work_pool.name) for _ in range(2)
+    ]
+    for worker in workers:
+        monkeypatch.setattr(worker, "get_and_submit_flow_runs", AsyncMock())
+        monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+
+    async with anyio.create_task_group() as group:
+        for index, worker in enumerate(workers):
+            group.start_soon(
+                partial(worker.start, printer=lambda _, i=index: started[i].set())
+            )
+        for event in started:
+            await event.wait()
+        assert len(handlers) == 1
+        handlers[0]()
+
+    assert len(handlers) == 1
+
+
 async def test_process_worker_drains_active_runs_on_sigterm(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
