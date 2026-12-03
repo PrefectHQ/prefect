@@ -583,6 +583,23 @@ class BaseFlowRunEngine(Generic[P, R]):
                     # Without a persisted result the child must execute again. A
                     # fresh run preserves its history and restores its retry budget.
                     continue
+                # An old run may have stored a tuple as a JSON list. Only a
+                # creation-time assertion about the original inputs can
+                # establish that a stored list really was a list.
+                def contains_list(value: Any) -> bool:
+                    if type(value) is list:
+                        return True
+                    if type(value) is dict:
+                        return any(contains_list(item) for item in value.values())
+                    return False
+
+                if (
+                    contains_list(loaded_flow_run.parameters)
+                    and (
+                        getattr(loaded_flow_run, "context", None) or {}
+                    ).get("_prefect_subflow_retry_parameters_lossless") is not True
+                ):
+                    continue
                 if not self._subflow_parameters_match(loaded_flow_run.parameters):
                     # When concurrent or reordered direct subflow calls collide on
                     # a positional tracking key during a retry, inspect earlier
@@ -1233,6 +1250,11 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             parameters=self.flow.serialize_parameters(parameters),
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
+            context=(
+                {"_prefect_subflow_retry_parameters_lossless":
+                 self._subflow_parameters_match(parameters)}
+                if parent_task_run is not None else None
+            ),
             tags=TagsContext.get().current_tags,
         )
 
@@ -2010,6 +2032,11 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             parameters=self.flow.serialize_parameters(parameters),
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
+            context=(
+                {"_prefect_subflow_retry_parameters_lossless":
+                 self._subflow_parameters_match(parameters)}
+                if parent_task_run is not None else None
+            ),
             tags=TagsContext.get().current_tags,
         )
 
