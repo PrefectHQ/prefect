@@ -792,6 +792,16 @@ async def delete_deployment(
             session=session, deployment=deployment, occurred=now("UTC")
         )
 
+    # Lock the deployment row before deleting its scheduled runs so the lock
+    # order matches the scheduler, which locks deployments before flow runs.
+    # Without this, a concurrent scheduling batch holding the deployment lock
+    # could deadlock against this transaction's run deletes.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.id == deployment_id)
+        .with_for_update()
+    )
+
     # delete scheduled runs, both auto- and user- created.
     await _delete_scheduled_runs(
         session=session, deployment_id=deployment_id, auto_scheduled_only=False
@@ -863,6 +873,17 @@ async def delete_deployments(
                 session=session, deployment=d, occurred=now("UTC")
             )
         )
+
+    # Lock all deployment rows, in id order, before deleting scheduled runs so
+    # the lock order matches the scheduler, which locks deployments before
+    # flow runs.  Without this, a concurrent scheduling batch holding a
+    # deployment lock could deadlock against this transaction's run deletes.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.id.in_(existing_ids))
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
 
     # Delete scheduled runs for all deployments
     for deployment_id in existing_ids:
@@ -1141,6 +1162,11 @@ async def _stale_scheduled_run_ids(
 
     # Lock rows in a deterministic order to avoid deadlocks with concurrent
     # deployment updates, which lock the deployment row before its schedules.
+    # `populate_existing` forces the locked rows to overwrite any instances
+    # already in the session's identity map; without it a cached deployment
+    # or schedule would keep its stale `updated`/`active` values and a
+    # schedule-only update that committed after these rows were first loaded
+    # could go undetected.
     current_deployments: dict[UUID, orm_models.Deployment] = {}
     for id_batch in batched_iterable(deployment_ids, get_max_query_parameters() - 10):
         result = await session.execute(
@@ -1148,6 +1174,7 @@ async def _stale_scheduled_run_ids(
             .where(db.Deployment.id.in_(id_batch))
             .order_by(db.Deployment.id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         current_deployments.update({row.id: row for row in result.scalars()})
 
@@ -1158,6 +1185,7 @@ async def _stale_scheduled_run_ids(
             .where(db.DeploymentSchedule.id.in_(id_batch))
             .order_by(db.DeploymentSchedule.id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         current_schedules.update({row.id: row for row in result.scalars()})
 

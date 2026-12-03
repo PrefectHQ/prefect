@@ -895,6 +895,61 @@ class TestScheduledRuns:
         )
         assert query_result.scalars().all() == []
 
+    async def test_insert_detects_update_when_rows_are_cached_in_session(
+        self, deployment, session, db
+    ):
+        # The scheduler's insert session can hold deployment and schedule ORM
+        # objects in its identity map from earlier reads (e.g. the eager
+        # `Deployment.schedules` load). A schedule update that commits after
+        # those reads must still be detected when the rows are locked.
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        schedule = (
+            await models.deployments.read_deployment_schedules(
+                session=session, deployment_id=deployment.id
+            )
+        )[0]
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            # Load the rows into this session's identity map before the
+            # "concurrent" update, like `schedule_deployments` does.
+            await write_session.get(orm_models.Deployment, deployment.id)
+            await write_session.execute(
+                sa.select(orm_models.DeploymentSchedule).where(
+                    orm_models.DeploymentSchedule.id == schedule.id
+                )
+            )
+
+            # Simulate a concurrent update committing new row values without
+            # refreshing this session's cached instances.
+            await write_session.execute(
+                sa.update(orm_models.DeploymentSchedule)
+                .where(orm_models.DeploymentSchedule.id == schedule.id)
+                .values(
+                    updated=now("UTC") + datetime.timedelta(seconds=1),
+                    active=False,
+                )
+                .execution_options(synchronize_session=False)
+            )
+
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
     async def test_insert_keeps_runs_when_deployment_is_unchanged(
         self, deployment, session, db
     ):
