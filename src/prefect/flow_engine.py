@@ -33,6 +33,7 @@ from typing import (
     Iterable,
     Literal,
     Optional,
+    Sequence,
     Type,
     TypeVar,
     Union,
