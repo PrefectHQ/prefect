@@ -125,7 +125,7 @@ def test_subscription_custom_authorization_header_overrides_basic_auth_header():
     with temporary_settings(
         {
             PREFECT_API_AUTH_STRING: "admin:pass",
-            PREFECT_CLIENT_CUSTOM_HEADERS: {"Authorization": "Bearer token"},
+            PREFECT_CLIENT_CUSTOM_HEADERS: {"authorization": "Bearer token"},
         }
     ):
         subscription = Subscription(
@@ -135,7 +135,7 @@ def test_subscription_custom_authorization_header_overrides_basic_auth_header():
             base_url="http://localhost:4200",
         )
 
-    assert subscription._connect.additional_headers == {"Authorization": "Bearer token"}
+    assert subscription._connect.additional_headers == {"authorization": "Bearer token"}
 
 
 def test_subscription_empty_custom_headers_doesnt_break():

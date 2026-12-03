@@ -96,6 +96,11 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
                     stacklevel=2,
                 )
             else:
+                # Header names are case-insensitive, so replace any existing
+                # header with the same name instead of sending both
+                for existing_name in list(additional_headers):
+                    if existing_name.lower() == header_name.lower():
+                        del additional_headers[existing_name]
                 additional_headers[header_name] = header_value
 
         kwargs["additional_headers"] = additional_headers
