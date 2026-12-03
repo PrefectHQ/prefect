@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -1388,14 +1390,47 @@ async def test_submit_adhoc_run_runs_crashed_hooks_once(
     assert hook_marker.read_text().splitlines() == ["ran"]
 
 
+async def test_process_worker_restores_existing_loop_sigterm_handler(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    loop = asyncio.get_running_loop()
+    original_callback = MagicMock()
+    previous_handler = MagicMock(_callback=original_callback, _args=())
+    registered_handlers: list[tuple[int, Any]] = []
+    removed_signals: list[int] = []
+
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop, "_signal_handlers", {signal.SIGTERM: previous_handler}, raising=False
+    )
+    monkeypatch.setattr(
+        loop,
+        "add_signal_handler",
+        lambda sig, callback, *args: registered_handlers.append((sig, callback)),
+    )
+    monkeypatch.setattr(
+        loop,
+        "remove_signal_handler",
+        lambda sig: removed_signals.append(sig) or True,
+    )
+
+    worker = ProcessWorker(work_pool_name=process_work_pool.name)
+    monkeypatch.setattr(worker, "get_and_submit_flow_runs", AsyncMock())
+    monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+    await worker.start(run_once=True, printer=lambda _: None)
+
+    assert len(registered_handlers) == 2
+    assert registered_handlers[0][0] == signal.SIGTERM
+    assert registered_handlers[1] == (signal.SIGTERM, original_callback)
+    assert removed_signals == []
+
+
 async def test_process_worker_drains_active_runs_on_sigterm(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """ProcessWorker stops polling on SIGTERM and waits for active runs to finish."""
-    import asyncio
-    import signal
-
     assert ProcessWorker._drain_on_sigterm is True
 
     registered_handlers: dict[int, Any] = {}
@@ -1420,6 +1455,8 @@ async def test_process_worker_drains_active_runs_on_sigterm(
 
     run_started = anyio.Event()
     run_finished = anyio.Event()
+    run_can_finish = anyio.Event()
+    signal_sent = anyio.Event()
     worker_started = anyio.Event()
 
     worker = ProcessWorker(work_pool_name=process_work_pool.name)
@@ -1430,15 +1467,23 @@ async def test_process_worker_drains_active_runs_on_sigterm(
 
             async def active_run() -> None:
                 run_started.set()
-                await anyio.sleep(0.15)
+                await run_can_finish.wait()
                 run_finished.set()
 
+            async def release_after_sigterm() -> None:
+                await signal_sent.wait()
+                await anyio.sleep(0)
+                run_can_finish.set()
+
             worker._runs_task_group.start_soon(active_run)
+            worker._runs_task_group.start_soon(release_after_sigterm)
             await run_started.wait()
             await worker_started.wait()
             await anyio.sleep(0)
             assert signal.SIGTERM not in removed_signals
+            assert not run_finished.is_set()
             registered_handlers[signal.SIGTERM]()
+            signal_sent.set()
         await anyio.sleep(10)
 
     monkeypatch.setattr(worker, "get_and_submit_flow_runs", fake_poll)
