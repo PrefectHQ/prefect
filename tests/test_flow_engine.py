@@ -2953,6 +2953,9 @@ class TestSubflowDynamicKeyRace:
         engine.parameters = {"mapping": {1: "x"}}
         assert not engine._subflow_parameters_match({"mapping": {"1": "x"}})
 
+        engine.parameters = {"mapping": "<State>"}
+        assert not engine._subflow_parameters_match({"mapping": "<State>"})
+
         cycle: list[Any] = []
         cycle.append(cycle)
         engine.parameters = {"mapping": cycle}
