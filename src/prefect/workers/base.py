@@ -871,6 +871,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             printer: A `print`-like function where logs will be reported.
         """
         healthcheck_stack = ExitStack()
+        sigterm_registered = False
         try:
             if with_healthcheck:
                 from prefect.workers.server import (
@@ -907,83 +908,60 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     backoff=4,
                 )
 
-                sigterm_registered = False
-                try:
-                    async with anyio.create_task_group() as loops_task_group:
-                        if self._drain_on_sigterm and sys.platform != "win32":
-                            loop = asyncio.get_running_loop()
-                            if loop in _worker_sigterm_handlers:
-                                _worker_sigterm_handlers[loop][0].add(
-                                    loops_task_group.cancel_scope
+                async with anyio.create_task_group() as loops_task_group:
+                    if self._drain_on_sigterm and sys.platform != "win32":
+                        loop = asyncio.get_running_loop()
+                        if loop in _worker_sigterm_handlers:
+                            _worker_sigterm_handlers[loop][0].add(
+                                loops_task_group.cancel_scope
+                            )
+                            sigterm_registered = True
+                        else:
+                            scopes = {loops_task_group.cancel_scope}
+                            # Preserve the original loop callback and POSIX handler
+                            # until the last worker on this loop has stopped.
+                            previous_loop_handler = getattr(
+                                loop, "_signal_handlers", {}
+                            ).get(signal.SIGTERM)
+                            previous_handler = signal.getsignal(signal.SIGTERM)
+
+                            def _on_sigterm() -> None:
+                                self._logger.info(
+                                    "SIGTERM received; stopping polling and waiting "
+                                    "for active flow runs to complete..."
+                                )
+                                for scope in tuple(scopes):
+                                    scope.cancel()
+
+                            try:
+                                loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+                                _worker_sigterm_handlers[loop] = (
+                                    scopes,
+                                    previous_loop_handler,
+                                    previous_handler,
                                 )
                                 sigterm_registered = True
-                            else:
-                                scopes = {loops_task_group.cancel_scope}
-                                # Preserve the original loop callback and POSIX handler
-                                # until the last worker on this loop has stopped.
-                                previous_loop_handler = getattr(
-                                    loop, "_signal_handlers", {}
-                                ).get(signal.SIGTERM)
-                                previous_handler = signal.getsignal(signal.SIGTERM)
-
-                                def _on_sigterm() -> None:
-                                    self._logger.info(
-                                        "SIGTERM received; stopping polling and waiting "
-                                        "for active flow runs to complete..."
-                                    )
-                                    for scope in tuple(scopes):
-                                        scope.cancel()
-
-                                try:
-                                    loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
-                                    _worker_sigterm_handlers[loop] = (
-                                        scopes,
-                                        previous_loop_handler,
-                                        previous_handler,
-                                    )
-                                    sigterm_registered = True
-                                except (NotImplementedError, RuntimeError, ValueError):
-                                    pass
-
-                        if run_once:
-
-                            async def run_once_services() -> None:
-                                # A one-shot poll needs the work-pool configuration
-                                # produced by the one-shot synchronization attempt.
-                                await sync_service()
-                                await polling_service()
-
-                            loops_task_group.start_soon(run_once_services)
-                        else:
-                            loops_task_group.start_soon(polling_service)
-                            loops_task_group.start_soon(sync_service)
-
-                        self._started_event = await self._emit_worker_started_event()
-
-                        start_client_metrics_server()
-
-                        printer(f"Worker {worker.name!r} started!")
-                finally:
-                    if sigterm_registered:
-                        scopes, previous_loop_handler, previous_handler = (
-                            _worker_sigterm_handlers[loop]
-                        )
-                        scopes.discard(loops_task_group.cancel_scope)
-                        if not scopes:
-                            del _worker_sigterm_handlers[loop]
-                            try:
-                                if previous_loop_handler is not None:
-                                    loop.add_signal_handler(
-                                        signal.SIGTERM,
-                                        previous_loop_handler._callback,
-                                        *previous_loop_handler._args,
-                                    )
-                                else:
-                                    loop.remove_signal_handler(signal.SIGTERM)
-                                    signal.signal(signal.SIGTERM, previous_handler)
                             except (NotImplementedError, RuntimeError, ValueError):
                                 pass
 
+                    if run_once:
+
+                        async def run_once_services() -> None:
+                            # A one-shot poll needs the work-pool configuration
+                            # produced by the one-shot synchronization attempt.
+                            await sync_service()
+                            await polling_service()
+
+                        loops_task_group.start_soon(run_once_services)
+                    else:
+                        loops_task_group.start_soon(polling_service)
+                        loops_task_group.start_soon(sync_service)
+
+                    self._started_event = await self._emit_worker_started_event()
+
+                    start_client_metrics_server()
+
+                    printer(f"Worker {worker.name!r} started!")
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
                     # Use the limiter's borrowed token count as the source of truth
@@ -994,6 +972,33 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         )
                         await anyio.sleep(0.1)
         finally:
+            if sigterm_registered:
+                scopes, previous_loop_handler, previous_handler = (
+                    _worker_sigterm_handlers[loop]
+                )
+                scopes.discard(loops_task_group.cancel_scope)
+                if not scopes:
+                    del _worker_sigterm_handlers[loop]
+                    try:
+                        if previous_loop_handler is not None:
+                            if isinstance(previous_loop_handler, asyncio.Handle):
+                                loop.add_signal_handler(
+                                    signal.SIGTERM,
+                                    previous_loop_handler._context.run,
+                                    previous_loop_handler._callback,
+                                    *previous_loop_handler._args,
+                                )
+                            else:
+                                loop.add_signal_handler(
+                                    signal.SIGTERM,
+                                    previous_loop_handler._callback,
+                                    *previous_loop_handler._args,
+                                )
+                        else:
+                            loop.remove_signal_handler(signal.SIGTERM)
+                            signal.signal(signal.SIGTERM, previous_handler)
+                    except (NotImplementedError, RuntimeError, ValueError):
+                        pass
             stop_client_metrics_server()
             healthcheck_stack.close()
 
