@@ -3049,6 +3049,41 @@ class TestSubflowDynamicKeyRace:
         engine.parameters = {"mapping": BrokenMapping(x=1)}
         assert not engine._subflow_parameters_match({"mapping": {"x": 1}})
 
+    @pytest.mark.parametrize("engine_type", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_subflow_retry_checks_later_server_pages(self, engine_type):
+        @flow
+        def child(value: str) -> str:
+            return value
+
+        engine = engine_type(flow=child, parameters={"value": "wanted"})
+        tracking = SimpleNamespace(id=uuid.uuid4(), state=states.Completed())
+        context = SimpleNamespace(flow_run=FlowRun.model_construct(run_count=2))
+
+        def attached(value: str) -> FlowRun:
+            return FlowRun.model_construct(
+                parameters={"value": value},
+                context={"_prefect_subflow_retry_parameters_lossless": True},
+                state=states.Completed(data=42),
+            )
+
+        pages = [[attached("other")], [attached("wanted")]]
+        if engine_type is AsyncFlowRunEngine:
+            client = SimpleNamespace(read_flow_runs=AsyncMock(side_effect=pages))
+            found = await engine.load_subflow_run(tracking, client, context)
+        else:
+            client = SimpleNamespace(read_flow_runs=MagicMock(side_effect=pages))
+            found = engine.load_subflow_run(tracking, client, context)
+
+        assert found is pages[1][0]
+        assert [call.kwargs["offset"] for call in client.read_flow_runs.call_args_list] == [
+            0,
+            1,
+        ]
+        assert all(
+            call.kwargs["limit"] is None
+            for call in client.read_flow_runs.call_args_list
+        )
+
     def test_subflow_retry_skips_old_failed_run_after_unusable_completion(self):
         @flow
         def child(value: str) -> str:
