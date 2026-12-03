@@ -2935,9 +2935,7 @@ class TestSubflowDynamicKeyRace:
             nonlocal attempt
             attempt += 1
             result = child(
-                {"_sa_label": "A", "items": []}
-                if attempt == 1
-                else {"items": []}
+                {"_sa_label": "A", "items": []} if attempt == 1 else {"items": []}
             )
             if attempt == 1:
                 raise ValueError("retry")
@@ -3075,7 +3073,9 @@ class TestSubflowDynamicKeyRace:
             found = engine.load_subflow_run(tracking, client, context)
 
         assert found is pages[1][0]
-        assert [call.kwargs["offset"] for call in client.read_flow_runs.call_args_list] == [
+        assert [
+            call.kwargs["offset"] for call in client.read_flow_runs.call_args_list
+        ] == [
             0,
             1,
         ]
