@@ -1418,9 +1418,7 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     monkeypatch.setattr(
         loop,
         "add_signal_handler",
-        lambda sig, callback, *args: registered_handlers.append(
-            (sig, callback, args)
-        ),
+        lambda sig, callback, *args: registered_handlers.append((sig, callback, args)),
     )
     monkeypatch.setattr(
         loop,
