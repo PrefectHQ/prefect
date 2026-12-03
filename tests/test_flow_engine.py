@@ -10,6 +10,7 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import date
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
@@ -2893,6 +2894,7 @@ class TestSubflowDynamicKeyRace:
         [
             ((1, 2), [1, 2], "list"),
             ([1, 2], (1, 2), "tuple"),
+            (date(2026, 1, 1), "2026-01-01", "str"),
         ],
     )
     def test_direct_subflow_retry_distinguishes_historical_container_types(
@@ -2917,6 +2919,32 @@ class TestSubflowDynamicKeyRace:
 
         assert parent() == expected
         assert executions == [type(first).__name__, expected]
+
+    def test_direct_subflow_retry_rejects_dropped_sa_keys(self):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            label = value.get("_sa_label", "missing")
+            executions.append(label)
+            return label
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(
+                {"_sa_label": "A", "items": []}
+                if attempt == 1
+                else {"items": []}
+            )
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "missing"
+        assert executions == ["A", "missing"]
 
     def test_direct_subflow_retry_with_non_string_dict_keys_reruns(self):
         """Stored JSON cannot distinguish integer and string mapping keys."""
