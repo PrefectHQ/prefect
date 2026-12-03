@@ -33,6 +33,7 @@ from whenever import Instant, ZonedDateTime
 
 from prefect._internal.schemas.validators import (
     default_timezone,
+    normalize_rrule_string,
     parse_rrule_with_anchor,
     validate_cron_string,
     validate_rrule_string,
@@ -896,12 +897,8 @@ class RRuleSchedule(PrefectBaseModel):
         else:
             raise ValueError(f"Invalid RRule object: {rrule}")
 
-    def to_rrule(self) -> dateutil.rrule.rrule:
-        """
-        Since rrule doesn't properly serialize/deserialize timezones, we localize dates
-        here
-        """
-        rrule = parse_rrule_with_anchor(self.rrule, DEFAULT_ANCHOR_DATE)
+    def _to_rrule(self, rrule_str: str, *, cache: bool = True) -> dateutil.rrule.rrule:
+        rrule = parse_rrule_with_anchor(rrule_str, DEFAULT_ANCHOR_DATE, cache=cache)
         timezone = dateutil.tz.gettz(self.timezone)
         if isinstance(rrule, dateutil.rrule.rrule):
             kwargs = dict(dtstart=rrule._dtstart.replace(tzinfo=timezone))
@@ -946,6 +943,13 @@ class RRuleSchedule(PrefectBaseModel):
             rrule._exdate = localized_exdates
 
             return rrule
+
+    def to_rrule(self) -> dateutil.rrule.rrule:
+        """
+        Since rrule doesn't properly serialize/deserialize timezones, we localize dates
+        here
+        """
+        return self._to_rrule(self.rrule)
 
     async def get_dates(
         self,
@@ -1007,9 +1011,21 @@ class RRuleSchedule(PrefectBaseModel):
         dates = set()
         counter = 0
 
+        # Phase-advance legacy unanchored high-frequency rules to `start` in
+        # memory (and disable single-use dateutil caching) so pre-existing
+        # unanchored UTC-UNTIL rows do not walk millions of occurrences from
+        # 2020 on every scheduling pass.
+        start_utc = datetime.datetime.fromtimestamp(
+            start.timestamp(), tz=datetime.timezone.utc
+        )
+        rrule_str = normalize_rrule_string(
+            self.rrule, now=start_utc, timezone=self.timezone
+        )
+        rrule = self._to_rrule(rrule_str, cache=False)
+
         # pass count = None to account for discrepancies with duplicates around DST
         # boundaries
-        for next_date in self.to_rrule().xafter(start, count=None, inc=True):
+        for next_date in rrule.xafter(start, count=None, inc=True):
             next_date = create_datetime_instance(next_date).astimezone(
                 ZoneInfo(self.timezone)
             )

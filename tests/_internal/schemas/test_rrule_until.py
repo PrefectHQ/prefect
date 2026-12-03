@@ -1,3 +1,4 @@
+import asyncio
 import datetime as datetime_module
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from types import SimpleNamespace
@@ -159,3 +160,48 @@ def test_without_generated_dtstart_keeps_explicit_utc_dtstart_without_utc_until(
     _freeze_now(monkeypatch, datetime(2026, 7, 7, 13, 54, tzinfo=UTC))
     explicit = "DTSTART:20260406T123000Z\nFREQ=MINUTELY;INTERVAL=5"
     assert _without_generated_dtstart(explicit, "UTC") == explicit
+
+
+@pytest.mark.parametrize(
+    "rule, timezone, start, expected",
+    [
+        (
+            "FREQ=SECONDLY;UNTIL=20300101T000000Z",
+            "UTC",
+            datetime(2026, 7, 7, 13, 54, 10, tzinfo=UTC),
+            [
+                datetime(2026, 7, 7, 13, 54, 10, tzinfo=UTC),
+                datetime(2026, 7, 7, 13, 54, 11, tzinfo=UTC),
+                datetime(2026, 7, 7, 13, 54, 12, tzinfo=UTC),
+            ],
+        ),
+        (
+            "FREQ=SECONDLY;INTERVAL=17;UNTIL=20300101T000000Z",
+            "America/Chicago",
+            datetime(2026, 7, 7, 8, 54, 10, tzinfo=ZoneInfo("America/Chicago")),
+            [
+                datetime(2026, 7, 7, 8, 54, 11, tzinfo=ZoneInfo("America/Chicago")),
+                datetime(2026, 7, 7, 8, 54, 28, tzinfo=ZoneInfo("America/Chicago")),
+                datetime(2026, 7, 7, 8, 54, 45, tzinfo=ZoneInfo("America/Chicago")),
+            ],
+        ),
+        (
+            "FREQ=SECONDLY;UNTIL=20250101T000000Z",
+            "UTC",
+            datetime(2026, 7, 7, 13, 54, 10, tzinfo=UTC),
+            [],
+        ),
+    ],
+)
+def test_legacy_unanchored_secondly_utc_until_get_dates_is_bounded(
+    rule: str,
+    timezone: str,
+    start: datetime,
+    expected: list[datetime],
+):
+    """Pre-existing unanchored high-frequency UTC-UNTIL rows must not walk from 2020."""
+    schedule = ServerRRuleSchedule(rrule=rule, timezone=timezone)
+
+    dates = asyncio.run(schedule.get_dates(n=3, start=start))
+
+    assert [dt.astimezone(ZoneInfo(timezone)) for dt in dates] == expected
