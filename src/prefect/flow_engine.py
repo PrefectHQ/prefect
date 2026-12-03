@@ -119,6 +119,8 @@ from prefect.logging.loggers import (
     patch_print,
 )
 from prefect.results import (
+    ResultRecord,
+    ResultRecordMetadata,
     ResultStore,
     _aget_default_persist_result,
     _get_default_persist_result,
@@ -510,7 +512,9 @@ class BaseFlowRunEngine(Generic[P, R]):
             if type(value) in (int, bool, type(None)):
                 return True
             if type(value) is float:
-                return math.isfinite(value)
+                # Integral floats (e.g. 1e20) can be normalized to integer tokens
+                # by JSONB backends and later collide with int arguments.
+                return math.isfinite(value) and not value.is_integer()
             if type(value) not in (dict, list):
                 return False
             if id(value) in seen:
@@ -601,6 +605,32 @@ class BaseFlowRunEngine(Generic[P, R]):
                 self._return_value = loaded_flow_run.state
             return loaded_flow_run
         return None
+
+    def _build_refreshed_tracking_task_state(
+        self,
+        match: FlowRun,
+        parent_task_run: TaskRun,
+        rerunning: bool,
+    ) -> State | None:
+        if (
+            not rerunning
+            or parent_task_run.state is None
+            or not parent_task_run.state.is_completed()
+            or match.state is None
+        ):
+            return None
+        current_child_id = getattr(
+            parent_task_run.state.state_details, "child_flow_run_id", None
+        )
+        if current_child_id is None or current_child_id == match.id:
+            return None
+        refreshed_state = match.state.fresh_copy(deep=True)
+        refreshed_state.state_details.child_flow_run_id = match.id
+        if isinstance(match.state.data, ResultRecordMetadata):
+            record = ResultRecord(metadata=match.state.data, result=None)
+            record.mark_persisted()
+            refreshed_state.data = record
+        return refreshed_state
 
     def _capture_state_report(self, state: State) -> None:
         if (
@@ -1200,6 +1230,14 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             if match := self._select_reusable_subflow_run(
                 flow_runs, parent_task_run, rerunning=rerunning
             ):
+                if refreshed_state := self._build_refreshed_tracking_task_state(
+                    match, parent_task_run, rerunning=rerunning
+                ):
+                    client.set_task_run_state(
+                        task_run_id=parent_task_run.id,
+                        state=refreshed_state,
+                        force=True,
+                    )
                 return match
             if not search_all or not flow_runs:
                 return None
@@ -1989,6 +2027,14 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             if match := self._select_reusable_subflow_run(
                 flow_runs, parent_task_run, rerunning=rerunning
             ):
+                if refreshed_state := self._build_refreshed_tracking_task_state(
+                    match, parent_task_run, rerunning=rerunning
+                ):
+                    await client.set_task_run_state(
+                        task_run_id=parent_task_run.id,
+                        state=refreshed_state,
+                        force=True,
+                    )
                 return match
             if not search_all or not flow_runs:
                 return None

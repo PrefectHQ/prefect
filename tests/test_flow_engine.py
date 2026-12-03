@@ -3048,7 +3048,9 @@ class TestSubflowDynamicKeyRace:
         assert not engine._subflow_parameters_match({"mapping": {"x": 1}})
 
     @pytest.mark.parametrize("engine_type", [FlowRunEngine, AsyncFlowRunEngine])
-    async def test_subflow_retry_checks_later_server_pages(self, engine_type):
+    async def test_subflow_retry_checks_later_server_pages(
+        self, engine_type: type[FlowRunEngine] | type[AsyncFlowRunEngine]
+    ):
         @flow
         def child(value: str) -> str:
             return value
@@ -3110,10 +3112,16 @@ class TestSubflowDynamicKeyRace:
         calls A again; it must reuse A's completed run from attempt 1."""
         executions: list[tuple[int, str]] = []
         attempt = 0
+        a_flow_run_id: UUID | None = None
 
         @flow(persist_result=True)
         def child(item: str) -> str:
+            nonlocal a_flow_run_id
             executions.append((attempt, item))
+            if attempt == 1 and item == "A":
+                ctx = get_run_context()
+                assert ctx.flow_run is not None
+                a_flow_run_id = ctx.flow_run.id
             return f"result-{item}"
 
         @flow(retries=2, persist_result=True)
@@ -3131,6 +3139,35 @@ class TestSubflowDynamicKeyRace:
         assert parent() == "result-A"
         assert attempt == 3
         assert executions == [(1, "A"), (2, "C")]
+        assert a_flow_run_id is not None
+        with get_client(sync_client=True) as client:
+            reused_child = client.read_flow_run(a_flow_run_id)
+            assert reused_child.parent_task_run_id is not None
+            tracking_task = client.read_task_run(reused_child.parent_task_run_id)
+            assert tracking_task.state is not None
+            assert tracking_task.state.state_details.child_flow_run_id == a_flow_run_id
+
+    def test_direct_subflow_retry_distinguishes_integral_float_and_int(self):
+        """Integral floats (e.g. 1e20) can normalize to int tokens in JSONB."""
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(1e20 if attempt == 1 else 100000000000000000000)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "int"
+        assert executions == ["float", "int"]
 
     def test_direct_subflow_reordered_with_lossy_parameters_does_not_reuse(self):
         """Subflows passed PrefectFuture or unserializable objects (which
