@@ -54,8 +54,7 @@ def push_to_gcs(
         ignore_file: The name of the file containing ignore patterns.
         delete_stale_files: After uploading, delete files under `folder` that were
             not uploaded, including files excluded by `ignore_file`. Defaults to
-            `False`.
-            Enable only for a non-empty folder dedicated to this deployment.
+            `False`. Enable only for a non-empty folder dedicated to this deployment.
             Requires permission to list and delete objects.
 
     Returns:
