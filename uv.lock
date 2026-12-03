@@ -4849,7 +4849,7 @@ wheels = [
 
 [[package]]
 name = "prefect-snowflake"
-version = "0.28.9"
+version = "0.29.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "prefect" },
@@ -4857,9 +4857,9 @@ dependencies = [
     { name = "snowflake-connector-python" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/5b/f5d8aeee1367392ba4b0cb289f324c504cf1d0ea8f79ecbb3b71c7e1e932/prefect_snowflake-0.28.9.tar.gz", hash = "sha256:0502e1cf37b663eabfb5e0d965430fe1bb9e2886569af34e59f4bb06160cb3f5", size = 49568, upload-time = "2026-09-08T18:28:06.108Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/48/84/0ee63292f4e64c26cff15309d3b8f7cbed8c0632b1cdff0e718e048bf99c/prefect_snowflake-0.29.0.tar.gz", hash = "sha256:b8ff06b578dd2fc7ea2d0f336293bc0913cf6083bc8669b65290efff5b2442e4", size = 50655, upload-time = "2026-12-02T19:08:50.532Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/be/34/00ce2e3272b0502b5e78457d69d1bccb04dbbe249da1d1a5bed38ec91490/prefect_snowflake-0.28.9-py3-none-any.whl", hash = "sha256:d104d504b6c3a8f49e813b283c2744a8c99180f1ee8bca78a9dbf9ad07fd15df", size = 26406, upload-time = "2026-09-08T18:28:04.859Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/88/c1f17ba53346ef08d3e81f4c221070bdb4f48cd720fa2b3900f06dea698a/prefect_snowflake-0.29.0-py3-none-any.whl", hash = "sha256:59127162533df40a0eb1e9eb1acccdc03c57d8d1df4e3a207eb6acbaf1ab4e6f", size = 26564, upload-time = "2026-12-02T19:08:49.455Z" },
 ]
 
 [[package]]
