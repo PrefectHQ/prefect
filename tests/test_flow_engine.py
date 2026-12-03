@@ -2914,6 +2914,34 @@ class TestSubflowDynamicKeyRace:
         assert attempt == 2
         assert executions == 1
 
+    def test_direct_subflow_reuses_earlier_matching_attached_run_across_three_attempts(self):
+        """Attempt 1 completes A at key '0', attempt 2 completes C at key '0'
+        (attaching a second run to the same tracking task), and attempt 3
+        calls A again; it must reuse A's completed run from attempt 1."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(item: str) -> str:
+            executions.append((attempt, item))
+            return f"result-{item}"
+
+        @flow(retries=2, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                child("A")
+                raise ValueError("fail attempt 1")
+            if attempt == 2:
+                child("C")
+                raise ValueError("fail attempt 2")
+            return child("A")
+
+        assert parent() == "result-A"
+        assert attempt == 3
+        assert executions == [(1, "A"), (2, "C")]
+
     def test_direct_subflow_reordered_with_lossy_parameters_does_not_reuse(self):
         """Subflows passed PrefectFuture or unserializable objects (which
         serialize to type-only placeholders) must not falsely match a sibling's

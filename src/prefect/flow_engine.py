@@ -557,6 +557,36 @@ class BaseFlowRunEngine(Generic[P, R]):
 
         return normalized_loaded == comparable
 
+    def _select_reusable_subflow_run(
+        self,
+        flow_runs: Sequence[FlowRun],
+        parent_task_run: TaskRun,
+        rerunning: bool,
+    ) -> FlowRun | None:
+        assert isinstance(parent_task_run.state, State)
+        for loaded_flow_run in flow_runs:
+            if (
+                rerunning
+                and parent_task_run.state.is_completed()
+                and loaded_flow_run.state is not None
+                and loaded_flow_run.state.is_completed()
+            ):
+                if loaded_flow_run.state.data is None:
+                    # Without a persisted result the child must execute again. A
+                    # fresh run preserves its history and restores its retry budget.
+                    continue
+                if not self._subflow_parameters_match(loaded_flow_run.parameters):
+                    # When concurrent or reordered direct subflow calls collide on
+                    # a positional tracking key during a retry, inspect earlier
+                    # attached runs before creating a fresh child (#18601).
+                    continue
+
+            # Keep the previous state available when reusing a finished run.
+            if parent_task_run.state.is_final():
+                self._return_value = loaded_flow_run.state
+            return loaded_flow_run
+        return None
+
     def _capture_state_report(self, state: State) -> None:
         if (
             (state.is_final() or state.is_paused())
@@ -1144,31 +1174,11 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                 parent_task_run_id={"any_": [parent_task_run.id]}
             ),
             sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=1,
+            limit=None if (rerunning and parent_task_run.state.is_completed()) else 1,
         )
-        if flow_runs:
-            loaded_flow_run = flow_runs[0]
-            if (
-                rerunning
-                and parent_task_run.state.is_completed()
-                and loaded_flow_run.state is not None
-                and loaded_flow_run.state.is_completed()
-            ):
-                if loaded_flow_run.state.data is None:
-                    # Without a persisted result the child must execute again. A
-                    # fresh run preserves its history and restores its retry budget.
-                    return None
-                if not self._subflow_parameters_match(loaded_flow_run.parameters):
-                    # When concurrent or reordered direct subflow calls collide on
-                    # a positional tracking key during a retry, do not reuse a
-                    # completed subflow run whose parameters cannot be confirmed
-                    # to match (#18601).
-                    return None
-
-            # Keep the previous state available when reusing a finished run.
-            if parent_task_run.state.is_final():
-                self._return_value = loaded_flow_run.state
-            return loaded_flow_run
+        return self._select_reusable_subflow_run(
+            flow_runs, parent_task_run, rerunning=rerunning
+        )
 
     def create_flow_run(self, client: SyncPrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -1933,31 +1943,11 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                 parent_task_run_id={"any_": [parent_task_run.id]}
             ),
             sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=1,
+            limit=None if (rerunning and parent_task_run.state.is_completed()) else 1,
         )
-        if flow_runs:
-            loaded_flow_run = flow_runs[0]
-            if (
-                rerunning
-                and parent_task_run.state.is_completed()
-                and loaded_flow_run.state is not None
-                and loaded_flow_run.state.is_completed()
-            ):
-                if loaded_flow_run.state.data is None:
-                    # Without a persisted result the child must execute again. A
-                    # fresh run preserves its history and restores its retry budget.
-                    return None
-                if not self._subflow_parameters_match(loaded_flow_run.parameters):
-                    # When concurrent or reordered direct subflow calls collide on
-                    # a positional tracking key during a retry, do not reuse a
-                    # completed subflow run whose parameters cannot be confirmed
-                    # to match (#18601).
-                    return None
-
-            # Keep the previous state available when reusing a finished run.
-            if parent_task_run.state.is_final():
-                self._return_value = loaded_flow_run.state
-            return loaded_flow_run
+        return self._select_reusable_subflow_run(
+            flow_runs, parent_task_run, rerunning=rerunning
+        )
 
     async def create_flow_run(self, client: PrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
