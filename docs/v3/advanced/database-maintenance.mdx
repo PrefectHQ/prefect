@@ -469,6 +469,43 @@ SELECT
 FROM pg_stat_activity;
 ```
 
+## PostgreSQL on slow storage
+
+On hard drives, network volumes, or disks with low I/O throughput, checkpoint writes or write-ahead log (WAL) flushes can stall a self-hosted Prefect server. You might see HTTP 500 responses, database `TimeoutError` exceptions in server logs, or runs that appear stuck.
+
+Measure first with [`pg_test_fsync`](https://www.postgresql.org/docs/current/pgtestfsync.html). Use its `-f` option to put a temporary test file on the same filesystem as `pg_wal`. The tool reports average sync latency in microseconds. Run the benchmark outside peak hours and compare the timing of API errors with checkpoints in the PostgreSQL logs. Keep the defaults on fast storage.
+
+If measurements point to storage stalls, test changes one at a time under representative load. For example, try these [WAL settings](https://www.postgresql.org/docs/current/runtime-config-wal.html) in `postgresql.conf`:
+
+```ini
+synchronous_commit = off  # Only if you can tolerate losing recent commits
+checkpoint_timeout = 15min
+max_wal_size = 4GB
+wal_compression = on
+```
+
+Increasing `checkpoint_timeout` and `max_wal_size` can reduce checkpoint frequency, but can also lengthen crash recovery and increase WAL disk usage. `max_wal_size` is a soft limit, so leave extra disk space. `wal_compression` reduces the size of full-page images in WAL at the cost of extra CPU work.
+
+<Warning>
+Keep `fsync` on. With [asynchronous commits](https://www.postgresql.org/docs/current/wal-async-commit.html) (`synchronous_commit = off`), a PostgreSQL or host crash, including an immediate-mode PostgreSQL shutdown, can lose recently acknowledged commits, such as run state updates. The loss window is up to about three times `wal_writer_delay` (600 ms with the default delay). Asynchronous commits don't corrupt the database.
+</Warning>
+
+If the Prefect server still times out, raise only the limit you're hitting. Both settings are in seconds:
+
+| Setting | What it limits | Default | Example |
+|---------|----------------|---------|---------|
+| `PREFECT_SERVER_DATABASE_TIMEOUT` | Time to execute a database command | 10 | 60 |
+| `PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT` | Time to establish a new database connection | 5 | 30 |
+
+Higher timeouts let slow requests wait longer instead of failing sooner. They don't make storage faster. Set proxy and client timeouts to accommodate the longer end-to-end request time.
+
+Check the effective PostgreSQL settings in `pg_settings`. Under comparable load, compare how much the checkpoint counters increase over the same length of time before and after tuning:
+
+- **PostgreSQL 16 and earlier:** `checkpoints_timed` and `checkpoints_req` in [`pg_stat_bgwriter`](https://www.postgresql.org/docs/16/monitoring-stats.html#MONITORING-PG-STAT-BGWRITER-VIEW).
+- **PostgreSQL 17 and later:** `num_timed` and `num_requested` in [`pg_stat_checkpointer`](https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-CHECKPOINTER-VIEW).
+
+If requested checkpoints still increase faster than timed checkpoints, check the PostgreSQL logs to see whether WAL growth is triggering them.
+
 ## Automating database maintenance
 
 ### Schedule maintenance tasks
