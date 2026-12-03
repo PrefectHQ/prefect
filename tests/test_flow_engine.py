@@ -2888,6 +2888,36 @@ class TestSubflowDynamicKeyRace:
         assert result == {"A": "result-A", "C": "result-C"}
         assert (2, "C") in executions
 
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            ((1, 2), [1, 2], "list"),
+            ([1, 2], (1, 2), "tuple"),
+        ],
+    )
+    def test_direct_subflow_retry_distinguishes_historical_container_types(
+        self, first: Any, second: Any, expected: str
+    ):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(first if attempt == 1 else second)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == expected
+        assert executions == [type(first).__name__, expected]
+
     def test_direct_subflow_retry_with_non_string_dict_keys_reruns(self):
         """Stored JSON cannot distinguish integer and string mapping keys."""
         executions = 0
