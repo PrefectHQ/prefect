@@ -1148,6 +1148,7 @@ async def test_periodic_evaluation_after_restart_keeps_open_buckets(
     cleared_automations: None,
     automations_session: AsyncSession,
     frozen_time: DateTime,
+    act: mock.AsyncMock,
 ):
     """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where a
     restart while the event consumer was behind deleted proactive buckets that were
@@ -1185,6 +1186,11 @@ async def test_periodic_evaluation_after_restart_keeps_open_buckets(
     # first periodic pass. The bucket is still open in event time and must survive.
     await triggers.reset_events_clock()
     await triggers.periodic_evaluation(frozen_time)
+
+    # The proactive evaluation service must also defer while the clock is unknown;
+    # otherwise it evaluates the open bucket against wall time and fires early.
+    await triggers.evaluate_proactive_triggers()
+    act.assert_not_awaited()
 
     trigger = triggers.triggers[automation.trigger.id]
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))

@@ -1489,6 +1489,13 @@ async def proactive_evaluation(
 
 
 async def evaluate_proactive_triggers() -> None:
+    now = prefect.types._datetime.now("UTC")
+    if await events_clock_is_unknown(now):
+        logger.debug(
+            "Skipping proactive trigger evaluation until the events clock is known"
+        )
+        return
+
     for trigger in list(triggers.values()):
         if trigger.posture != Posture.Proactive:
             continue
