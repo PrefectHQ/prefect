@@ -1,7 +1,25 @@
 ---
 title: prefect-aws release notes
 sidebarTitle: prefect-aws
-description: Release notes for prefect-aws 0.5.14 through 0.8.1, including faster Lambda MicroVM startup and clearer ECS work pool network configuration guidance.
+description: Release notes for prefect-aws 0.5.14 through 0.8.2, including opt-in stale-file cleanup for S3 deployment pushes.
+---
+
+## 0.8.2
+
+_Released on December 03, 2026_
+
+**Features**
+
+- Add opt-in `delete_stale_files` cleanup to `push_to_s3`; it must be an unquoted YAML boolean, also deletes files excluded by the ignore file, clears files under the whole prefix when the source is empty, and requires list and delete permissions [#24165](https://github.com/PrefectHQ/prefect/pull/24165) and [#24194](https://github.com/PrefectHQ/prefect/pull/24194) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Update `uv` to `0.13.10` in the AWS Lambda MicroVM image [#24135](https://github.com/PrefectHQ/prefect/pull/24135) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update the AWS CDK CLI to `2.1149.0` [#24137](https://github.com/PrefectHQ/prefect/pull/24137) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update `uv` to `0.13.9` in the AWS Lambda MicroVM image [#24056](https://github.com/PrefectHQ/prefect/pull/24056) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update the AWS CDK CLI to `2.1148.1` [#24059](https://github.com/PrefectHQ/prefect/pull/24059) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update Node.js to v26 [#23706](https://github.com/PrefectHQ/prefect/pull/23706) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+
 ---
 
 ## 0.8.1
