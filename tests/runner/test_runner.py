@@ -2804,6 +2804,11 @@ class TestRunnerDeployment:
         await redeployed.apply()
         assert (await prefect_client.read_deployment(deployment_id)).paused is True
 
+        explicit = RunnerDeployment.from_flow(dummy_flow_1, __file__, interval=3600)
+        explicit.paused = False
+        await explicit.apply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is False
+
     @pytest.mark.parametrize(
         "from_flow_kwargs, apply_kwargs, expected_message",
         [

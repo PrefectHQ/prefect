@@ -331,6 +331,17 @@ class RunnerDeployment(BaseModel):
         super().__init__(**data)
         self._paused_unset = paused_unset
 
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "paused":
+            self._paused_unset = False
+
+    def normalize_paused_for_runner(self) -> None:
+        """Default an unset ``paused`` flag to ``False`` when registered with a Runner."""
+        if self._paused_unset:
+            self.paused = False
+            self._paused_unset = False
+
     @property
     def entrypoint_type(self) -> EntrypointType:
         return self._entrypoint_type
