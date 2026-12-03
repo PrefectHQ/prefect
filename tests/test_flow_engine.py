@@ -2888,10 +2888,8 @@ class TestSubflowDynamicKeyRace:
         assert result == {"A": "result-A", "C": "result-C"}
         assert (2, "C") in executions
 
-    def test_direct_subflow_retry_with_non_string_dict_keys_preserves_reuse(self):
-        """Non-string dict keys (e.g. {1: 'x'}) round-trip through JSON as
-        string keys in the backend; retry optimization must still recognize
-        identical parameters and reuse the completed subflow run."""
+    def test_direct_subflow_retry_with_non_string_dict_keys_reruns(self):
+        """Stored JSON cannot distinguish integer and string mapping keys."""
         executions = 0
         attempt = 0
 
@@ -2912,7 +2910,78 @@ class TestSubflowDynamicKeyRace:
 
         assert parent() == "x"
         assert attempt == 2
-        assert executions == 1
+        assert executions == 2
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            (True, 1, "int"),
+            (1, True, "bool"),
+        ],
+    )
+    def test_direct_subflow_retry_distinguishes_bool_and_int(
+        self, first: Any, second: Any, expected: str
+    ):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(first if attempt == 1 else second)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == expected
+        assert executions == [type(first).__name__, expected]
+
+    def test_subflow_retry_rejects_ambiguous_keys_and_cycles(self):
+        @flow(validate_parameters=False)
+        def child(mapping: Any) -> None:
+            pass
+
+        engine = FlowRunEngine(flow=child, parameters={"mapping": {"1": "x"}})
+        assert not engine._subflow_parameters_match({"mapping": {"1": "x"}})
+
+        engine.parameters = {"mapping": {1: "x"}}
+        assert not engine._subflow_parameters_match({"mapping": {"1": "x"}})
+
+        cycle: list[Any] = []
+        cycle.append(cycle)
+        engine.parameters = {"mapping": cycle}
+        assert not engine._subflow_parameters_match({"mapping": ["<list>"]})
+
+        class BrokenMapping(dict):
+            def items(self):
+                raise RuntimeError("cannot traverse")
+
+        engine.parameters = {"mapping": BrokenMapping(x=1)}
+        assert not engine._subflow_parameters_match({"mapping": {"x": 1}})
+
+    def test_subflow_retry_skips_old_failed_run_after_unusable_completion(self):
+        @flow
+        def child(value: str) -> str:
+            return value
+
+        engine = FlowRunEngine(flow=child, parameters={"value": "new"})
+        parent_task_run = SimpleNamespace(state=states.Completed())
+        recent = SimpleNamespace(
+            state=states.Completed(data=42), parameters={"value": "different"}
+        )
+        older = SimpleNamespace(state=states.Failed(), parameters={"value": "new"})
+        assert (
+            engine._select_reusable_subflow_run(
+                [recent, older], parent_task_run, rerunning=True
+            )
+            is None
+        )
 
     def test_direct_subflow_reuses_earlier_matching_attached_run_across_three_attempts(self):
         """Attempt 1 completes A at key '0', attempt 2 completes C at key '0'
