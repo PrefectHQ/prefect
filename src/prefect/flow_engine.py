@@ -586,12 +586,9 @@ class BaseFlowRunEngine(Generic[P, R]):
 
                 # Historical runs have no evidence that serialization preserved
                 # their original types or keys. Retry them conservatively.
-                if (
-                    (getattr(loaded_flow_run, "context", None) or {}).get(
-                        "_prefect_subflow_retry_parameters_lossless"
-                    )
-                    is not True
-                ):
+                if (getattr(loaded_flow_run, "context", None) or {}).get(
+                    "_prefect_subflow_retry_parameters_lossless"
+                ) is not True:
                     continue
                 if not self._subflow_parameters_match(loaded_flow_run.parameters):
                     # When concurrent or reordered direct subflow calls collide on
