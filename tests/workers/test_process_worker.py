@@ -1420,6 +1420,7 @@ async def test_process_worker_drains_active_runs_on_sigterm(
 
     run_started = anyio.Event()
     run_finished = anyio.Event()
+    worker_started = anyio.Event()
 
     worker = ProcessWorker(work_pool_name=process_work_pool.name)
 
@@ -1434,14 +1435,16 @@ async def test_process_worker_drains_active_runs_on_sigterm(
 
             worker._runs_task_group.start_soon(active_run)
             await run_started.wait()
-            # Simulate SIGTERM arriving while active_run is in flight
+            await worker_started.wait()
+            await anyio.sleep(0)
+            assert signal.SIGTERM not in removed_signals
             registered_handlers[signal.SIGTERM]()
         await anyio.sleep(10)
 
     monkeypatch.setattr(worker, "get_and_submit_flow_runs", fake_poll)
     monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
 
-    await worker.start(run_once=False)
+    await worker.start(run_once=False, printer=lambda _: worker_started.set())
 
     assert run_started.is_set()
     assert run_finished.is_set()
