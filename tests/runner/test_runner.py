@@ -1632,7 +1632,7 @@ class TestRunnerDeployment:
         assert deployment.version == "alpha"
         assert deployment.version_type == VersionType.SIMPLE
         assert deployment.tags == ["test"]
-        assert deployment.paused is None
+        assert deployment.paused is False
         assert deployment.enforce_parameter_schema
         assert deployment.concurrency_limit == 42
 
@@ -1741,7 +1741,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, None)],
+        [(True, True), (False, False), (None, False)],
     )
     def test_from_flow_accepts_paused(self, value, expected):
         deployment = RunnerDeployment.from_flow(dummy_flow_1, __file__, paused=value)
@@ -1997,7 +1997,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, None)],
+        [(True, True), (False, False), (None, False)],
     )
     def test_from_entrypoint_accepts_paused(
         self, value, expected, dummy_flow_1_entrypoint
@@ -2215,6 +2215,23 @@ class TestRunnerDeployment:
         assert updated_id == deployment_id
         updated = await prefect_client.read_deployment(deployment_id)
         assert updated.paused is expected_paused
+
+    @pytest.mark.parametrize("paused", [False, True])
+    async def test_apply_existing_deployment_paused_assigned_after_init(
+        self, prefect_client: PrefectClient, paused: bool
+    ):
+        deployment_id = await RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment"
+        ).aapply()
+        await prefect_client.set_deployment_paused_state(deployment_id, not paused)
+
+        deployment = RunnerDeployment.from_flow(dummy_flow_1, name="paused-deployment")
+        assert deployment.paused is False
+        deployment.paused = paused
+        await deployment.aapply()
+
+        updated = await prefect_client.read_deployment(deployment_id)
+        assert updated.paused is paused
 
     @pytest.mark.parametrize("sync", [False, True])
     @pytest.mark.parametrize("clear_schedules", [False, True])
@@ -3047,7 +3064,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, None)],
+        [(True, True), (False, False), (None, False)],
     )
     def test_from_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -3064,7 +3081,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, None)],
+        [(True, True), (False, False), (None, False)],
     )
     async def test_afrom_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage

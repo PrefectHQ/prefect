@@ -299,7 +299,7 @@ class Runner:
         """
         # Resume deployments paused by `pause_on_shutdown` unless the caller
         # explicitly set `paused`.
-        if deployment.paused is None:
+        if "paused" not in deployment.model_fields_set or deployment.paused is None:
             deployment.paused = False
         deployment_id = await deployment.aapply()
         storage = deployment.storage
