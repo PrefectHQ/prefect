@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import os
 import signal
@@ -1395,9 +1396,19 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     monkeypatch: pytest.MonkeyPatch,
 ):
     loop = asyncio.get_running_loop()
-    original_callback = MagicMock()
-    previous_handler = MagicMock(_callback=original_callback, _args=())
-    registered_handlers: list[tuple[int, Any]] = []
+    marker = contextvars.ContextVar("sigterm_context")
+    marker.set("application")
+    original_context = contextvars.copy_context()
+    marker.set("worker")
+    observed: list[str] = []
+
+    def original_callback() -> None:
+        observed.append(marker.get())
+
+    previous_handler = asyncio.Handle(
+        original_callback, (), loop, context=original_context
+    )
+    registered_handlers: list[tuple[int, Any, tuple[Any, ...]]] = []
     removed_signals: list[int] = []
 
     monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
@@ -1407,7 +1418,9 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     monkeypatch.setattr(
         loop,
         "add_signal_handler",
-        lambda sig, callback, *args: registered_handlers.append((sig, callback)),
+        lambda sig, callback, *args: registered_handlers.append(
+            (sig, callback, args)
+        ),
     )
     monkeypatch.setattr(
         loop,
@@ -1422,7 +1435,9 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
 
     assert len(registered_handlers) == 2
     assert registered_handlers[0][0] == signal.SIGTERM
-    assert registered_handlers[1] == (signal.SIGTERM, original_callback)
+    assert registered_handlers[1][0] == signal.SIGTERM
+    registered_handlers[1][1](*registered_handlers[1][2])
+    assert observed == ["application"]
     assert removed_signals == []
 
 
