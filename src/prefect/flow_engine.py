@@ -1176,17 +1176,27 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         ):
             return None
 
-        # Look for an existing subflow run attached to this parent task run.
-        flow_runs = client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                parent_task_run_id={"any_": [parent_task_run.id]}
-            ),
-            sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=None if (rerunning and parent_task_run.state.is_completed()) else 1,
-        )
-        return self._select_reusable_subflow_run(
-            flow_runs, parent_task_run, rerunning=rerunning
-        )
+        # A completed match can be older than the API's default page size.
+        # Inspect every page before creating a new child with duplicate effects.
+        search_all = rerunning and parent_task_run.state.is_completed()
+        page_size = 100 if search_all else 1
+        offset = 0
+        while True:
+            flow_runs = client.read_flow_runs(
+                flow_run_filter=FlowRunFilter(
+                    parent_task_run_id={"any_": [parent_task_run.id]}
+                ),
+                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                limit=page_size,
+                offset=offset,
+            )
+            if match := self._select_reusable_subflow_run(
+                flow_runs, parent_task_run, rerunning=rerunning
+            ):
+                return match
+            if not search_all or len(flow_runs) < page_size:
+                return None
+            offset += len(flow_runs)
 
     def create_flow_run(self, client: SyncPrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -1945,17 +1955,27 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         ):
             return None
 
-        # Look for an existing subflow run attached to this parent task run.
-        flow_runs = await client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                parent_task_run_id={"any_": [parent_task_run.id]}
-            ),
-            sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=None if (rerunning and parent_task_run.state.is_completed()) else 1,
-        )
-        return self._select_reusable_subflow_run(
-            flow_runs, parent_task_run, rerunning=rerunning
-        )
+        # A completed match can be older than the API's default page size.
+        # Inspect every page before creating a new child with duplicate effects.
+        search_all = rerunning and parent_task_run.state.is_completed()
+        page_size = 100 if search_all else 1
+        offset = 0
+        while True:
+            flow_runs = await client.read_flow_runs(
+                flow_run_filter=FlowRunFilter(
+                    parent_task_run_id={"any_": [parent_task_run.id]}
+                ),
+                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                limit=page_size,
+                offset=offset,
+            )
+            if match := self._select_reusable_subflow_run(
+                flow_runs, parent_task_run, rerunning=rerunning
+            ):
+                return match
+            if not search_all or len(flow_runs) < page_size:
+                return None
+            offset += len(flow_runs)
 
     async def create_flow_run(self, client: PrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
