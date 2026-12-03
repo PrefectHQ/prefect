@@ -69,7 +69,6 @@ from prefect._experimental.sla.objects import SlaTypes
 from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect._internal.concurrency.api import create_call, from_async
 from prefect._internal.schemas.validators import (
-    reconcile_paused_deployment,
     reconcile_schedules_runner,
 )
 from prefect._internal.versioning import VersionType, get_inferred_version_info
@@ -418,10 +417,14 @@ class RunnerDeployment(BaseModel):
 
         return self
 
-    @model_validator(mode="before")
-    @classmethod
-    def reconcile_paused(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return reconcile_paused_deployment(values)
+    @model_validator(mode="after")
+    def reconcile_paused(self) -> Self:
+        # Treat `paused=None` as unset so that updates keep the server-side
+        # value instead of resetting it.
+        if self.paused is None:
+            self.__dict__["paused"] = False
+            self.__pydantic_fields_set__.discard("paused")
+        return self
 
     @model_validator(mode="before")
     @classmethod

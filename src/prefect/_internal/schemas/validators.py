@@ -218,15 +218,6 @@ def remove_old_deployment_fields(values: MM) -> MM:
     return values_copy
 
 
-def reconcile_paused_deployment(values: MM) -> MM:
-    # Leave an unset `paused` out of the model's fields set so that updates
-    # keep the server-side value instead of resetting it.
-    if "paused" in values and values["paused"] is None:
-        values.pop("paused")
-
-    return values
-
-
 def default_anchor_date(v: DateTime) -> DateTime:
     return create_datetime_instance(v)
 

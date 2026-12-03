@@ -2216,22 +2216,41 @@ class TestRunnerDeployment:
         updated = await prefect_client.read_deployment(deployment_id)
         assert updated.paused is expected_paused
 
-    @pytest.mark.parametrize("paused", [False, True])
+    @pytest.mark.parametrize(
+        "paused, expected_paused", [(False, False), (True, True), (None, True)]
+    )
     async def test_apply_existing_deployment_paused_assigned_after_init(
-        self, prefect_client: PrefectClient, paused: bool
+        self,
+        prefect_client: PrefectClient,
+        paused: bool | None,
+        expected_paused: bool,
     ):
         deployment_id = await RunnerDeployment.from_flow(
             dummy_flow_1, name="paused-deployment"
         ).aapply()
-        await prefect_client.set_deployment_paused_state(deployment_id, not paused)
+        await prefect_client.set_deployment_paused_state(
+            deployment_id, not expected_paused if paused is not None else True
+        )
 
-        deployment = RunnerDeployment.from_flow(dummy_flow_1, name="paused-deployment")
-        assert deployment.paused is False
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", paused=False
+        )
         deployment.paused = paused
-        await deployment.aapply()
+        deployment.description = "updated"
+        await deployment.aapply(schedules=[{"schedule": {"cron": "0 * * * *"}}])
 
         updated = await prefect_client.read_deployment(deployment_id)
-        assert updated.paused is paused
+        assert updated.paused is expected_paused
+
+    def test_paused_none_assigned_after_init_is_unset(self):
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", paused=True
+        )
+        deployment.paused = None
+        deployment.description = "updated"
+
+        assert deployment.paused is False
+        assert "paused" not in deployment.model_fields_set
 
     @pytest.mark.parametrize("sync", [False, True])
     @pytest.mark.parametrize("clear_schedules", [False, True])
