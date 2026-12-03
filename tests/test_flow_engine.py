@@ -2942,6 +2942,29 @@ class TestSubflowDynamicKeyRace:
         assert parent() == expected
         assert executions == [type(first).__name__, expected]
 
+    def test_direct_subflow_retry_with_ambiguous_parameter_name_reuses_result(self):
+        executions = 0
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(null: str) -> str:
+            nonlocal executions
+            executions += 1
+            return null
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child("ok")
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "ok"
+        assert attempt == 2
+        assert executions == 1
+
     def test_subflow_retry_rejects_ambiguous_keys_and_cycles(self):
         @flow(validate_parameters=False)
         def child(mapping: Any) -> None:
