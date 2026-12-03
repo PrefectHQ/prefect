@@ -903,6 +903,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
 
                 sigterm_registered = False
                 prev_sigterm_handler: Any = None
+                prev_loop_sigterm_handler: Any = None
                 try:
                     async with anyio.create_task_group() as loops_task_group:
                         if self._drain_on_sigterm and sys.platform != "win32":
@@ -916,6 +917,11 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 loops_task_group.cancel_scope.cancel()
 
                             try:
+                                # asyncio does not expose a public getter for an
+                                # existing loop-level signal registration.
+                                prev_loop_sigterm_handler = getattr(
+                                    loop, "_signal_handlers", {}
+                                ).get(signal.SIGTERM)
                                 prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
                                 loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
                                 sigterm_registered = True
@@ -943,11 +949,16 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 finally:
                     if sigterm_registered:
                         try:
-                            asyncio.get_running_loop().remove_signal_handler(
-                                signal.SIGTERM
-                            )
-                            if prev_sigterm_handler is not None:
-                                signal.signal(signal.SIGTERM, prev_sigterm_handler)
+                            if prev_loop_sigterm_handler is not None:
+                                loop.add_signal_handler(
+                                    signal.SIGTERM,
+                                    prev_loop_sigterm_handler._callback,
+                                    *prev_loop_sigterm_handler._args,
+                                )
+                            else:
+                                loop.remove_signal_handler(signal.SIGTERM)
+                                if prev_sigterm_handler is not None:
+                                    signal.signal(signal.SIGTERM, prev_sigterm_handler)
                         except (NotImplementedError, RuntimeError, ValueError):
                             pass
 
