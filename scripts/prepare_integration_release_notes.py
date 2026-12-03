@@ -421,7 +421,8 @@ def main():
     else:
         # Create new file with frontmatter
         content = f"""---
-title: {package_name}
+title: {package_name} release notes
+sidebarTitle: {package_name}
 ---
 
 {release_notes}
