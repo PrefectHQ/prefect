@@ -901,27 +901,27 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     backoff=4,
                 )
 
-                async with anyio.create_task_group() as loops_task_group:
-                    sigterm_registered = False
-                    prev_sigterm_handler: Any = None
-                    if self._drain_on_sigterm and sys.platform != "win32":
-                        loop = asyncio.get_running_loop()
+                sigterm_registered = False
+                prev_sigterm_handler: Any = None
+                try:
+                    async with anyio.create_task_group() as loops_task_group:
+                        if self._drain_on_sigterm and sys.platform != "win32":
+                            loop = asyncio.get_running_loop()
 
-                        def _on_sigterm() -> None:
-                            self._logger.info(
-                                "SIGTERM received; stopping polling and waiting for "
-                                "active flow runs to complete..."
-                            )
-                            loops_task_group.cancel_scope.cancel()
+                            def _on_sigterm() -> None:
+                                self._logger.info(
+                                    "SIGTERM received; stopping polling and waiting for "
+                                    "active flow runs to complete..."
+                                )
+                                loops_task_group.cancel_scope.cancel()
 
-                        try:
-                            prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
-                            loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
-                            sigterm_registered = True
-                        except (NotImplementedError, RuntimeError, ValueError):
-                            sigterm_registered = False
+                            try:
+                                prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
+                                loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+                                sigterm_registered = True
+                            except (NotImplementedError, RuntimeError, ValueError):
+                                sigterm_registered = False
 
-                    try:
                         if run_once:
 
                             async def run_once_services() -> None:
@@ -940,16 +940,16 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         start_client_metrics_server()
 
                         printer(f"Worker {worker.name!r} started!")
-                    finally:
-                        if sigterm_registered:
-                            try:
-                                asyncio.get_running_loop().remove_signal_handler(
-                                    signal.SIGTERM
-                                )
-                                if prev_sigterm_handler is not None:
-                                    signal.signal(signal.SIGTERM, prev_sigterm_handler)
-                            except (NotImplementedError, RuntimeError, ValueError):
-                                pass
+                finally:
+                    if sigterm_registered:
+                        try:
+                            asyncio.get_running_loop().remove_signal_handler(
+                                signal.SIGTERM
+                            )
+                            if prev_sigterm_handler is not None:
+                                signal.signal(signal.SIGTERM, prev_sigterm_handler)
+                        except (NotImplementedError, RuntimeError, ValueError):
+                            pass
 
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
