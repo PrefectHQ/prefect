@@ -630,6 +630,12 @@ FR = TypeVar("FR")  # used to capture the return type of a flow
 
 
 @register_base_type
+# Workers sharing an event loop must all drain on one SIGTERM registration.
+_worker_sigterm_handlers: dict[
+    asyncio.AbstractEventLoop, tuple[set[anyio.CancelScope], Any, Any]
+] = {}
+
+
 class BaseWorker(abc.ABC, Generic[C, V, R]):
     type: str
     job_configuration: Type[C] = BaseJobConfiguration  # type: ignore
@@ -902,31 +908,42 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
                 sigterm_registered = False
-                prev_sigterm_handler: Any = None
-                prev_loop_sigterm_handler: Any = None
                 try:
                     async with anyio.create_task_group() as loops_task_group:
                         if self._drain_on_sigterm and sys.platform != "win32":
                             loop = asyncio.get_running_loop()
-
-                            def _on_sigterm() -> None:
-                                self._logger.info(
-                                    "SIGTERM received; stopping polling and waiting for "
-                                    "active flow runs to complete..."
+                            if loop in _worker_sigterm_handlers:
+                                _worker_sigterm_handlers[loop][0].add(
+                                    loops_task_group.cancel_scope
                                 )
-                                loops_task_group.cancel_scope.cancel()
-
-                            try:
-                                # asyncio does not expose a public getter for an
-                                # existing loop-level signal registration.
-                                prev_loop_sigterm_handler = getattr(
+                                sigterm_registered = True
+                            else:
+                                scopes = {loops_task_group.cancel_scope}
+                                # Preserve the original loop callback and POSIX handler
+                                # until the last worker on this loop has stopped.
+                                previous_loop_handler = getattr(
                                     loop, "_signal_handlers", {}
                                 ).get(signal.SIGTERM)
-                                prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
-                                loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
-                                sigterm_registered = True
-                            except (NotImplementedError, RuntimeError, ValueError):
-                                sigterm_registered = False
+                                previous_handler = signal.getsignal(signal.SIGTERM)
+
+                                def _on_sigterm() -> None:
+                                    self._logger.info(
+                                        "SIGTERM received; stopping polling and waiting "
+                                        "for active flow runs to complete..."
+                                    )
+                                    for scope in tuple(scopes):
+                                        scope.cancel()
+
+                                try:
+                                    loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+                                    _worker_sigterm_handlers[loop] = (
+                                        scopes,
+                                        previous_loop_handler,
+                                        previous_handler,
+                                    )
+                                    sigterm_registered = True
+                                except (NotImplementedError, RuntimeError, ValueError):
+                                    pass
 
                         if run_once:
 
@@ -948,19 +965,24 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         printer(f"Worker {worker.name!r} started!")
                 finally:
                     if sigterm_registered:
-                        try:
-                            if prev_loop_sigterm_handler is not None:
-                                loop.add_signal_handler(
-                                    signal.SIGTERM,
-                                    prev_loop_sigterm_handler._callback,
-                                    *prev_loop_sigterm_handler._args,
-                                )
-                            else:
-                                loop.remove_signal_handler(signal.SIGTERM)
-                                if prev_sigterm_handler is not None:
-                                    signal.signal(signal.SIGTERM, prev_sigterm_handler)
-                        except (NotImplementedError, RuntimeError, ValueError):
-                            pass
+                        scopes, previous_loop_handler, previous_handler = (
+                            _worker_sigterm_handlers[loop]
+                        )
+                        scopes.discard(loops_task_group.cancel_scope)
+                        if not scopes:
+                            del _worker_sigterm_handlers[loop]
+                            try:
+                                if previous_loop_handler is not None:
+                                    loop.add_signal_handler(
+                                        signal.SIGTERM,
+                                        previous_loop_handler._callback,
+                                        *previous_loop_handler._args,
+                                    )
+                                else:
+                                    loop.remove_signal_handler(signal.SIGTERM)
+                                    signal.signal(signal.SIGTERM, previous_handler)
+                            except (NotImplementedError, RuntimeError, ValueError):
+                                pass
 
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
