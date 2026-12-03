@@ -1446,9 +1446,7 @@ async def test_process_workers_share_sigterm_handler(
     monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
 
     started = [anyio.Event(), anyio.Event()]
-    workers = [
-        ProcessWorker(work_pool_name=process_work_pool.name) for _ in range(2)
-    ]
+    workers = [ProcessWorker(work_pool_name=process_work_pool.name) for _ in range(2)]
     for worker in workers:
         monkeypatch.setattr(worker, "get_and_submit_flow_runs", AsyncMock())
         monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
