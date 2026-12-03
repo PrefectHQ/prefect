@@ -1179,8 +1179,7 @@ class TestWorkerSignalForwarding:
         out = worker_process.out.read().decode()
 
         assert "SIGTERM received; stopping polling" in out, (
-            "A process worker should drain on SIGTERM."
-            f" Output:\n{out}"
+            f"A process worker should drain on SIGTERM. Output:\n{out}"
         )
         assert "Worker 'test-worker' stopped!" in out, (
             "When sending a SIGTERM, the main process should shutdown gracefully."
