@@ -322,6 +322,14 @@ class RunnerDeployment(BaseModel):
     _version_from_flow: bool = PrivateAttr(
         default=False,
     )
+    _paused_unset: bool = PrivateAttr(
+        default=False,
+    )
+
+    def __init__(self, **data: Any) -> None:
+        paused_unset = data.get("paused") is None
+        super().__init__(**data)
+        self._paused_unset = paused_unset
 
     @property
     def entrypoint_type(self) -> EntrypointType:
@@ -655,6 +663,8 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+        if self._paused_unset:
+            update_payload.pop("paused", None)
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()
@@ -713,6 +723,8 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+        if self._paused_unset:
+            update_payload.pop("paused", None)
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()

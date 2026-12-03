@@ -2786,6 +2786,24 @@ class TestRunnerDeployment:
 
         assert deployment.paused is True
 
+    async def test_reapply_preserves_paused_when_unset(
+        self, prefect_client: PrefectClient
+    ):
+        from prefect.client.schemas.actions import DeploymentUpdate
+
+        deployment = RunnerDeployment.from_flow(dummy_flow_1, __file__, interval=3600)
+        deployment_id = await deployment.apply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is False
+
+        await prefect_client.update_deployment(
+            deployment_id, DeploymentUpdate(paused=True)
+        )
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
+
+        redeployed = RunnerDeployment.from_flow(dummy_flow_1, __file__, interval=3600)
+        await redeployed.apply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
+
     @pytest.mark.parametrize(
         "from_flow_kwargs, apply_kwargs, expected_message",
         [
