@@ -309,8 +309,8 @@ def validate_rrule_string(v: str) -> str:
     return v
 
 
-def _parse_rrule_with_anchor(
-    value: str, anchor: datetime.date
+def parse_rrule_with_anchor(
+    value: str, anchor: datetime.date, *, cache: bool = True
 ) -> dateutil.rrule.rrule | dateutil.rrule.rruleset:
     """Parse an RRULE string using `anchor` as the implicit `DTSTART`.
 
@@ -319,7 +319,7 @@ def _parse_rrule_with_anchor(
     succeeds before the schedule applies its own wall-clock timezone.
     """
     try:
-        return dateutil.rrule.rrulestr(value, dtstart=anchor, cache=True)
+        return dateutil.rrule.rrulestr(value, dtstart=anchor, cache=cache)
     except ValueError:
         rule = value.upper()
         if "DTSTART" in rule or "UNTIL=" not in rule:
@@ -328,7 +328,22 @@ def _parse_rrule_with_anchor(
         # An aware UNTIL needs an aware implicit DTSTART. Keep the same anchor
         # date and let the schedule apply its wall-clock timezone after parsing.
         aware_anchor = datetime.datetime.combine(anchor, datetime.time(), datetime.UTC)
-        return dateutil.rrule.rrulestr(value, dtstart=aware_anchor, cache=True)
+        return dateutil.rrule.rrulestr(value, dtstart=aware_anchor, cache=cache)
+
+
+def _has_aware_dtstart(
+    parsed: dateutil.rrule.rrule | dateutil.rrule.rruleset,
+) -> bool:
+    """Return True if a parsed rrule or rruleset has a timezone-aware `dtstart`."""
+    if isinstance(parsed, dateutil.rrule.rrule):
+        dtstart = getattr(parsed, "_dtstart", None)
+        return dtstart is not None and dtstart.tzinfo is not None
+    rules = [*getattr(parsed, "_rrule", []), *getattr(parsed, "_exrule", [])]
+    return any(
+        (dtstart := getattr(rule, "_dtstart", None)) is not None
+        and dtstart.tzinfo is not None
+        for rule in rules
+    )
 
 
 # RRule's implicit anchor when no DTSTART is supplied. Kept for backward
@@ -394,19 +409,21 @@ def normalize_rrule_string(
     # (`validate_rrule_string`) surfaces the error on the action-schema
     # path; the migration's caller skips unchanged rows.
     try:
-        parsed = dateutil.rrule.rrulestr(
+        parsed = parse_rrule_with_anchor(
             rrule_string,
-            dtstart=DEFAULT_RRULE_ANCHOR,
+            DEFAULT_RRULE_ANCHOR,
             cache=False,
         )
     except (ValueError, TypeError):
         return rrule_string
 
+    utc_dtstart = _has_aware_dtstart(parsed)
+
     # Rrulesets (multiple RRULEs, EXRULEs, RDATEs, EXDATEs) take the safe
     # path. Phase-advancing them correctly would require reasoning about
     # all components together, and they're rare enough not to matter.
     if not isinstance(parsed, dateutil.rrule.rrule):
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
+        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR, utc=utc_dtstart)
 
     # dateutil exposes these only as private attributes; use `getattr`
     # so that any future change to dateutil's internal interface
@@ -427,18 +444,19 @@ def normalize_rrule_string(
         or count is not None
         or freq not in (dateutil.rrule.SECONDLY, dateutil.rrule.MINUTELY)
     ):
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
+        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR, utc=utc_dtstart)
 
     unit_seconds = 1 if freq == dateutil.rrule.SECONDLY else 60
     period_seconds = unit_seconds * interval
 
-    # The injected `DTSTART` is serialized as floating (no offset/`Z`) and
-    # `RRuleSchedule.to_rrule` later relabels it with the schedule's timezone
-    # via `.replace(tzinfo=...)`, which keeps the wall-clock digits without
-    # converting the offset. The anchor's wall-clock digits must therefore be
-    # computed in the schedule's own timezone; computing them in UTC shifts
-    # every occurrence forward by the timezone's offset, suppressing runs on
-    # the deploy day (PrefectHQ/prefect#22455).
+    # The injected `DTSTART` is serialized as floating (or with `Z` when a UTC
+    # `UNTIL` requires an aware `DTSTART`), and `RRuleSchedule.to_rrule` later
+    # relabels it with the schedule's timezone via `.replace(tzinfo=...)`,
+    # which keeps the wall-clock digits without converting the offset. The
+    # anchor's wall-clock digits must therefore be computed in the schedule's
+    # own timezone; computing them in UTC shifts every occurrence forward by
+    # the timezone's offset, suppressing runs on the deploy day
+    # (PrefectHQ/prefect#22455).
     anchor_tz = dateutil.tz.gettz(timezone) if timezone else datetime.timezone.utc
     if anchor_tz is None:
         anchor_tz = datetime.timezone.utc
@@ -452,22 +470,26 @@ def normalize_rrule_string(
     delta_seconds = (now - DEFAULT_RRULE_ANCHOR).total_seconds()
     if delta_seconds <= 0:
         # `now` is at or before the legacy anchor — nothing to advance to.
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
+        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR, utc=utc_dtstart)
 
     k = int(delta_seconds // period_seconds)
     new_dtstart = DEFAULT_RRULE_ANCHOR + datetime.timedelta(seconds=k * period_seconds)
-    return _prepend_dtstart(rrule_string, new_dtstart)
+    return _prepend_dtstart(rrule_string, new_dtstart, utc=utc_dtstart)
 
 
-def _prepend_dtstart(rrule_string: str, dt: datetime.datetime) -> str:
-    """Prepend a floating-time `DTSTART` line to an rrule string.
+def _prepend_dtstart(
+    rrule_string: str, dt: datetime.datetime, *, utc: bool = False
+) -> str:
+    """Prepend a `DTSTART` line to an rrule string.
 
-    The format is RFC 5545 "floating" local time (no `Z`, no `TZID`); the
-    schedule's `timezone` field continues to handle localization at
-    materialization time. This matches what `RRuleSchedule.to_rrule` was
-    doing implicitly when it passed `DEFAULT_ANCHOR_DATE` as a naive date.
+    Uses RFC 5545 "floating" local time (no `Z`, no `TZID`) by default, or
+    appends `Z` when `utc=True` so rules with a UTC `UNTIL` remain valid under
+    `dateutil.rrule.rrulestr`. In both cases, `RRuleSchedule.to_rrule` relabels
+    the parsed `DTSTART` with the schedule's timezone via `.replace(tzinfo=...)`
+    to preserve wall-clock digits.
     """
-    return f"DTSTART:{dt.strftime('%Y%m%dT%H%M%S')}\n{rrule_string}"
+    suffix = "Z" if utc else ""
+    return f"DTSTART:{dt.strftime('%Y%m%dT%H%M%S')}{suffix}\n{rrule_string}"
 
 
 _T = TypeVar("_T")
