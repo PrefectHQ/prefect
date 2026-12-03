@@ -977,6 +977,13 @@ class TestGetFromDict:
             ({"": {"a": 1}}, ".a", 1, None),
             ({"a": {"": 1}}, "a.", 1, None),
             ({"": 1}, "", 1, None),
+            (
+                {"a": {"x.y": "literal", "x": {"y": "nested"}}},
+                "a[x.y]",
+                "literal",
+                None,
+            ),
+            ({"a": {"x.y": "literal", "x": {"y": "nested"}}}, "a.x.y", "nested", None),
         ],
     )
     def test_get_from_dict(self, dct, keys, expected, default):
@@ -997,11 +1004,13 @@ class TestSetInDict:
                 2,
                 {"a": {"b": {"c": 1, "d": 2}}},
             ),
+            ({}, "a[x.y]", 1, {"a": {"x.y": 1}}),
         ],
     )
     def test_set_in_dict(self, dct, keys, value, expected):
         set_in_dict(dct, keys, value)
         assert dct == expected
+        assert get_from_dict(dct, keys) == value
 
     def test_set_in_dict_raises_key_error(self):
         with pytest.raises(

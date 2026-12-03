@@ -303,9 +303,13 @@ class TestApplyValues:
         }
 
     def test_apply_values_with_nested_list_bracket_placeholders(self):
-        values = {"matrix": [[1, 2], [3, 4]]}
+        values = {
+            "matrix": [[1, 2], [3, 4]],
+            "a": {"x.y": "literal", "x": {"y": "nested"}},
+        }
         assert apply_values("{{ matrix[1][0] }}", values) == 3
         assert apply_values("val={{ matrix[1][0] }}", values) == "val=3"
+        assert apply_values("{{ a[x.y] }} / {{ a.x.y }}", values) == "literal / nested"
 
     def test_apply_values_warns_on_notset_value(self, caplog: pytest.LogCaptureFixture):
         template = "{{name}}"
