@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import httpx
 from typing_extensions import TypeVar
@@ -34,6 +36,11 @@ if TYPE_CHECKING:
     from prefect.flows import Flow as FlowObject
     from prefect.states import State
     from prefect.types import KeyValueLabelsField
+
+
+def _same_json_parameters(stored: dict[str, Any], sent: dict[str, Any]) -> bool:
+    # JSON keeps booleans distinct from numbers, unlike Python dict equality.
+    return json.dumps(stored, sort_keys=True) == json.dumps(sent, sort_keys=True)
 
 
 class FlowRunClient(BaseClient):
@@ -76,8 +83,6 @@ class FlowRunClient(BaseClient):
         Returns:
             The flow run model
         """
-        from uuid import uuid4
-
         from prefect.client.schemas.actions import FlowCreate, FlowRunCreate
         from prefect.client.schemas.objects import Flow, FlowRun, FlowRunPolicy
         from prefect.states import Pending, to_state_create
@@ -126,9 +131,15 @@ class FlowRunClient(BaseClient):
 
         flow_run = FlowRun.model_validate(response.json())
 
-        # Restore local Python objects unless an explicit key retrieved an
-        # existing run, whose stored parameters may differ from this request.
-        if not idempotency_key or response.status_code == 201:
+        # Restore the caller's objects on a retry, but keep the stored values
+        # when an explicit key retrieves a run created with different inputs.
+        if (
+            not idempotency_key
+            or response.status_code == 201
+            or _same_json_parameters(
+                flow_run.parameters, flow_run_create_json["parameters"]
+            )
+        ):
             flow_run.parameters = parameters
 
         return flow_run
@@ -610,8 +621,6 @@ class FlowRunAsyncClient(BaseAsyncClient):
         Returns:
             The flow run model
         """
-        from uuid import uuid4
-
         from prefect.client.schemas.actions import FlowCreate, FlowRunCreate
         from prefect.client.schemas.objects import Flow, FlowRun, FlowRunPolicy
         from prefect.states import Pending, to_state_create
@@ -660,9 +669,15 @@ class FlowRunAsyncClient(BaseAsyncClient):
 
         flow_run = FlowRun.model_validate(response.json())
 
-        # Restore local Python objects unless an explicit key retrieved an
-        # existing run, whose stored parameters may differ from this request.
-        if not idempotency_key or response.status_code == 201:
+        # Restore the caller's objects on a retry, but keep the stored values
+        # when an explicit key retrieves a run created with different inputs.
+        if (
+            not idempotency_key
+            or response.status_code == 201
+            or _same_json_parameters(
+                flow_run.parameters, flow_run_create_json["parameters"]
+            )
+        ):
             flow_run.parameters = parameters
 
         return flow_run

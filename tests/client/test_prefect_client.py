@@ -1096,7 +1096,8 @@ async def test_create_then_read_flow_run(prefect_client):
     assert lookup == flow_run
 
 
-def test_create_flow_run_reuses_run_after_response_loss(flow_function):
+@pytest.mark.parametrize("explicit_key", [False, True])
+def test_create_flow_run_reuses_run_after_response_loss(flow_function, explicit_key):
     created_ids = []
 
     def lose_first_response(response: httpx.Response) -> None:
@@ -1114,9 +1115,15 @@ def test_create_flow_run_reuses_run_after_response_loss(flow_function):
         sync_client=True,
         httpx_settings={"event_hooks": {"response": [lose_first_response]}},
     ) as client:
-        run = client.create_flow_run(flow_function)
+        value = uuid4()
+        run = client.create_flow_run(
+            flow_function,
+            parameters={"param": value},
+            idempotency_key=uuid4().hex if explicit_key else None,
+        )
 
     assert created_ids == [str(run.id), str(run.id)]
+    assert run.parameters["param"] is value
 
 
 async def test_create_flow_run_idempotency_across_calls(
@@ -1128,7 +1135,7 @@ async def test_create_flow_run_idempotency_across_calls(
     assert first.idempotency_key and second.idempotency_key
 
     first_retry = sync_prefect_client.create_flow_run(
-        flow_function, idempotency_key=first.idempotency_key, parameters={"param": 3}
+        flow_function, idempotency_key=first.idempotency_key, parameters={"param": True}
     )
     second_retry = await prefect_client.create_flow_run(
         flow_function, idempotency_key=second.idempotency_key, parameters={"param": 4}
@@ -1136,6 +1143,7 @@ async def test_create_flow_run_idempotency_across_calls(
     assert first_retry.id == first.id
     assert second_retry.id == second.id
     assert first_retry.parameters == first.parameters
+    assert type(first_retry.parameters["param"]) is int
     assert second_retry.parameters == second.parameters
 
 
