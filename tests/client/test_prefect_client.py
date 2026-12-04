@@ -1119,7 +1119,7 @@ async def test_create_flow_run_with_state(prefect_client):
     assert flow_run.state.is_running()
 
 
-async def test_create_flow_run_idempotency(prefect_client):
+async def test_create_flow_run_idempotency(prefect_client: PrefectClient):
     @flow
     def foo():
         pass
@@ -1133,7 +1133,9 @@ async def test_create_flow_run_idempotency(prefect_client):
     assert flow_run_3.id != flow_run_1.id
 
 
-async def test_create_flow_run_generates_idempotency_key(prefect_client):
+async def test_create_flow_run_generates_idempotency_key(
+    prefect_client: PrefectClient,
+):
     @flow
     def foo():
         pass
@@ -3630,7 +3632,9 @@ class TestSyncClient:
         assert state.message == "Test!"
         assert state.state_details.flow_run_id == flow_run_id
 
-    def test_create_flow_run_idempotency(self, sync_prefect_client):
+    def test_create_flow_run_idempotency(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
         @flow
         def foo():
             pass
