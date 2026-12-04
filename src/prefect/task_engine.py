@@ -1769,6 +1769,7 @@ def run_task_sync(
     with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             engine.wait_until_ready()
+            txn = None
             with (
                 engine.asset_context(),
                 engine.run_context(),
@@ -1776,7 +1777,8 @@ def run_task_sync(
             ):
                 engine.call_task_fn(txn)
             if (
-                txn.write_on_commit
+                txn is not None
+                and txn.write_on_commit
                 and txn._commit_error is not None
                 and engine.state.is_completed()
             ):
@@ -1808,6 +1810,7 @@ async def run_task_async(
     async with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             await engine.wait_until_ready()
+            txn = None
             async with (
                 engine.asset_context(),
                 engine.run_context(),
@@ -1815,7 +1818,8 @@ async def run_task_async(
             ):
                 await engine.call_task_fn(txn)
             if (
-                txn.write_on_commit
+                txn is not None
+                and txn.write_on_commit
                 and txn._commit_error is not None
                 and engine.state.is_completed()
             ):
