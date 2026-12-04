@@ -45,6 +45,7 @@ from typing import (
     ClassVar,
     Iterable,
     List,
+    Mapping,
     Optional,
     Union,
 )
@@ -322,6 +323,33 @@ class RunnerDeployment(BaseModel):
     _version_from_flow: bool = PrivateAttr(
         default=False,
     )
+    _paused_unset: bool = PrivateAttr(
+        default=False,
+    )
+
+    def __init__(self, **data: Any) -> None:
+        paused_unset = data.get("paused") is None
+        super().__init__(**data)
+        self._paused_unset = paused_unset
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "paused":
+            self._paused_unset = value is None
+
+    def model_copy(
+        self, *, update: Mapping[str, Any] | None = None, deep: bool = False
+    ) -> "RunnerDeployment":
+        copied = super().model_copy(update=update, deep=deep)
+        if update is not None and "paused" in update:
+            copied._paused_unset = update["paused"] is None
+        return copied
+
+    def _normalize_paused_for_runner(self) -> None:
+        """Default an unset `paused` flag to `False` when registered with a Runner."""
+        if self._paused_unset:
+            self.paused = False
+            self._paused_unset = False
 
     @property
     def entrypoint_type(self) -> EntrypointType:
@@ -655,6 +683,8 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+        if self._paused_unset:
+            update_payload.pop("paused", None)
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()
@@ -713,6 +743,8 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+        if self._paused_unset:
+            update_payload.pop("paused", None)
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()

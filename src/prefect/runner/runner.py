@@ -297,6 +297,7 @@ class Runner:
         Args:
             deployment: A deployment for the runner to register.
         """
+        deployment._normalize_paused_for_runner()
         deployment_id = await deployment.aapply()
         storage = deployment.storage
         if storage is not None:
