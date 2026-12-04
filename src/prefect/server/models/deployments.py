@@ -792,6 +792,16 @@ async def delete_deployment(
             session=session, deployment=deployment, occurred=now("UTC")
         )
 
+    # Lock the deployment row before deleting its scheduled runs so the lock
+    # order matches the scheduler, which locks deployments before flow runs.
+    # Without this, a concurrent scheduling batch holding the deployment lock
+    # could deadlock against this transaction's run deletes.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.id == deployment_id)
+        .with_for_update()
+    )
+
     # delete scheduled runs, both auto- and user- created.
     await _delete_scheduled_runs(
         session=session, deployment_id=deployment_id, auto_scheduled_only=False
@@ -863,6 +873,17 @@ async def delete_deployments(
                 session=session, deployment=d, occurred=now("UTC")
             )
         )
+
+    # Lock all deployment rows, in id order, before deleting scheduled runs so
+    # the lock order matches the scheduler, which locks deployments before
+    # flow runs.  Without this, a concurrent scheduling batch holding a
+    # deployment lock could deadlock against this transaction's run deletes.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.id.in_(existing_ids))
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
 
     # Delete scheduled runs for all deployments
     for deployment_id in existing_ids:
@@ -1052,38 +1073,142 @@ async def _generate_scheduled_flow_runs(
         )
 
         for date in dates:
-            runs.append(
-                {
-                    "id": uuid7(),
-                    "flow_id": deployment.flow_id,
-                    "deployment_id": deployment_id,
-                    "deployment_version": deployment.version,
-                    "work_queue_name": deployment.work_queue_name,
-                    "work_queue_id": deployment.work_queue_id,
-                    "parameters": parameters,
-                    "infrastructure_document_id": deployment.infrastructure_document_id,
-                    "idempotency_key": f"scheduled {deployment.id} {deployment_schedule.id} {date}",
-                    "tags": tags,
-                    "labels": labels,
-                    "auto_scheduled": auto_scheduled,
-                    "state": schemas.states.Scheduled(
-                        scheduled_time=date,
-                        message="Flow run scheduled",
-                    ).model_dump(),
-                    "state_type": schemas.states.StateType.SCHEDULED,
-                    "state_name": "Scheduled",
-                    "next_scheduled_start_time": date,
-                    "expected_start_time": date,
-                    "created_by": {
-                        "id": deployment_schedule.id,
-                        "display_value": deployment_schedule.slug
-                        or deployment_schedule.schedule.__class__.__name__,
-                        "type": "SCHEDULE",
-                    },
+            run = {
+                "id": uuid7(),
+                "flow_id": deployment.flow_id,
+                "deployment_id": deployment_id,
+                "deployment_version": deployment.version,
+                "work_queue_name": deployment.work_queue_name,
+                "work_queue_id": deployment.work_queue_id,
+                "parameters": parameters,
+                "infrastructure_document_id": deployment.infrastructure_document_id,
+                "idempotency_key": f"scheduled {deployment.id} {deployment_schedule.id} {date}",
+                "tags": tags,
+                "labels": labels,
+                "auto_scheduled": auto_scheduled,
+                "state": schemas.states.Scheduled(
+                    scheduled_time=date,
+                    message="Flow run scheduled",
+                ).model_dump(),
+                "state_type": schemas.states.StateType.SCHEDULED,
+                "state_name": "Scheduled",
+                "next_scheduled_start_time": date,
+                "expected_start_time": date,
+                "created_by": {
+                    "id": deployment_schedule.id,
+                    "display_value": deployment_schedule.slug
+                    or deployment_schedule.schedule.__class__.__name__,
+                    "type": "SCHEDULE",
+                },
+            }
+            if auto_scheduled:
+                # Deployment and schedule updates delete auto-scheduled runs so
+                # they can be recreated from the new configuration. Record the
+                # rows this run was generated from so the insert can drop the
+                # run if either changed in the meantime.
+                run["_schedule_snapshot"] = {
+                    "deployment_updated": deployment.updated,
+                    "schedule_updated": deployment_schedule.updated,
+                    "schedule_active": deployment_schedule.active,
                 }
-            )
+            runs.append(run)
 
     return runs
+
+
+async def _stale_scheduled_run_ids(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    runs: list[dict[str, Any]],
+) -> set[UUID]:
+    """
+    Return the ids of runs generated from a stale deployment or schedule.
+
+    Runs carry a `_schedule_snapshot` recorded by `_generate_scheduled_flow_runs`
+    with the `updated` values of the deployment and schedule rows they were
+    generated from. Deployment and schedule updates delete auto-scheduled runs
+    so they can be recreated from the new configuration; a scheduler batch that
+    was generated before such an update must not resurrect the old runs.
+
+    The deployment and schedule rows are locked while checking so a concurrent
+    update cannot commit between this check and the insert that follows it.
+    `with_for_update` is a no-op on SQLite, where callers that begin the
+    transaction with `with_for_update=True` get `BEGIN IMMEDIATE` instead.
+    """
+    snapshots: dict[UUID, dict[str, Any]] = {}
+    run_by_id: dict[UUID, dict[str, Any]] = {}
+    deployment_ids: set[UUID] = set()
+    schedule_ids: set[UUID] = set()
+    for run in runs:
+        snapshot = run.get("_schedule_snapshot")
+        if not snapshot:
+            continue
+        run_by_id[run["id"]] = run
+        snapshots[run["id"]] = snapshot
+        deployment_ids.add(run["deployment_id"])
+        schedule_id = (run.get("created_by") or {}).get("id")
+        if schedule_id is not None:
+            try:
+                schedule_ids.add(
+                    schedule_id
+                    if isinstance(schedule_id, UUID)
+                    else UUID(str(schedule_id))
+                )
+            except (TypeError, ValueError):
+                pass
+
+    if not snapshots:
+        return set()
+
+    # Lock rows in a deterministic order to avoid deadlocks with concurrent
+    # deployment updates, which lock the deployment row before its schedules.
+    # `populate_existing` forces the locked rows to overwrite any instances
+    # already in the session's identity map; without it a cached deployment
+    # or schedule would keep its stale `updated`/`active` values and a
+    # schedule-only update that committed after these rows were first loaded
+    # could go undetected.
+    current_deployments: dict[UUID, orm_models.Deployment] = {}
+    for id_batch in batched_iterable(deployment_ids, get_max_query_parameters() - 10):
+        result = await session.execute(
+            sa.select(db.Deployment)
+            .where(db.Deployment.id.in_(id_batch))
+            .order_by(db.Deployment.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        current_deployments.update({row.id: row for row in result.scalars()})
+
+    current_schedules: dict[UUID, orm_models.DeploymentSchedule] = {}
+    for id_batch in batched_iterable(schedule_ids, get_max_query_parameters() - 10):
+        result = await session.execute(
+            sa.select(db.DeploymentSchedule)
+            .where(db.DeploymentSchedule.id.in_(id_batch))
+            .order_by(db.DeploymentSchedule.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        current_schedules.update({row.id: row for row in result.scalars()})
+
+    stale: set[UUID] = set()
+    for run_id, snapshot in snapshots.items():
+        run = run_by_id[run_id]
+        deployment = current_deployments.get(run["deployment_id"])
+        schedule_id = (run.get("created_by") or {}).get("id")
+        try:
+            schedule = current_schedules.get(
+                schedule_id if isinstance(schedule_id, UUID) else UUID(str(schedule_id))
+            )
+        except (TypeError, ValueError):
+            schedule = None
+        if (
+            deployment is None
+            or deployment.updated != snapshot["deployment_updated"]
+            or schedule is None
+            or not schedule.active
+            or schedule.updated != snapshot["schedule_updated"]
+        ):
+            stale.add(run_id)
+    return stale
 
 
 @db_injector
@@ -1106,6 +1231,12 @@ async def _insert_scheduled_flow_runs(
     if not runs:
         return []
 
+    stale_run_ids = await _stale_scheduled_run_ids(db=db, session=session, runs=runs)
+    if stale_run_ids:
+        runs = [run for run in runs if run["id"] not in stale_run_ids]
+        if not runs:
+            return []
+
     # gracefully insert the flow runs against the idempotency key
     # this syntax (insert statement, values to insert) is most efficient
     # because it uses a single bind parameter. The `state` is a hybrid
@@ -1115,7 +1246,10 @@ async def _insert_scheduled_flow_runs(
         db.queries.insert(db.FlowRun).on_conflict_do_nothing(
             index_elements=db.orm.flow_run_unique_upsert_columns
         ),
-        [{k: v for k, v in run.items() if k != "state"} for run in runs],
+        [
+            {k: v for k, v in run.items() if k not in {"state", "_schedule_snapshot"}}
+            for run in runs
+        ],
     )
 
     # query for the rows that were newly inserted (by checking for any flow runs with
