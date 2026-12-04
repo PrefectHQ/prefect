@@ -8,7 +8,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any, cast
@@ -1013,6 +1013,48 @@ def _flow_run_state_is_settled(state: State) -> bool:
     )
 
 
+async def _pending_attempt_started_before(
+    client: PrefectClient,
+    flow_run_id: uuid.UUID,
+    state: State,
+    completed_at: DateTime | None,
+) -> bool:
+    """
+    Return whether the run is PENDING and entered PENDING before `completed_at`.
+
+    Pending substates (e.g. `InfrastructurePending`) can be proposed after the job
+    completes, so a newer current state is traced back through the state history
+    to the first state of its PENDING streak.
+    """
+    if completed_at is None or not state.is_pending():
+        return False
+    if state.timestamp < completed_at:
+        return True
+
+    entered_at = state.timestamp
+    history = await client.read_flow_run_states(flow_run_id)
+    for previous in sorted(history, key=lambda s: s.timestamp, reverse=True):
+        if not previous.is_pending():
+            break
+        entered_at = min(entered_at, previous.timestamp)
+    return entered_at < completed_at
+
+
+def _is_replacement_job(job: V1Job) -> bool:
+    """Return whether another job for the flow run may still run it."""
+    status = job.status
+    if status is None or status.active:
+        return True
+    # A job between pod retries has no active pod but isn't finished. A finished
+    # job can't take over: with the run still PENDING, it didn't start the flow.
+    if status.succeeded or status.completion_time:
+        return False
+    return not any(
+        condition.type in ("Complete", "Failed") and condition.status == "True"
+        for condition in status.conditions or []
+    )
+
+
 @kopf.on.event(
     "batch",
     "v1",
@@ -1029,7 +1071,8 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     **kwargs: Any,
 ):
     """
-    Marks a flow run as crashed if the corresponding job has failed and no other active jobs exist.
+    Marks a flow run as crashed if the corresponding job has failed, was deleted, or
+    completed before the flow run started, and no other active jobs exist.
     """
     global orchestration_client
     if not (flow_run_id := labels.get("prefect.io/flow-run-id")):
@@ -1042,33 +1085,61 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
 
     # Check current job status from the event
     current_job_failed = status.get("failed", 0) > backoff_limit
-    # A deleted job never retries, so nothing else finalizes the run — unless it
-    # succeeded, in which case the run is already terminal (TTL sweeps land here).
+    # A deleted job never retries, so nothing else finalizes the run. A deleted job
+    # that succeeded (TTL sweeps land here) is handled as a succeeded job below.
     # Cancellation deletes jobs too, but leaves the run `CANCELLING`, which the check
     # below skips, as it now also does for a job that failed while cancelling.
     job_deleted = event["type"] == "DELETED" and not status.get("succeeded")
+    # A succeeded job usually means the run is terminal, but the process can exit
+    # 0 without ever starting the flow, leaving the run PENDING with nothing behind
+    # it. Only runs that entered their pending state before the job completed are
+    # crashed, so a stale job can't crash a run that was resubmitted since.
+    job_succeeded = bool(status.get("succeeded")) and not current_job_failed
+    job_completed_at = _parse_k8s_datetime(status.get("completionTime"))
 
-    # If the job is still active or has succeeded, don't mark as crashed
-    if not (current_job_failed or job_deleted):
-        logger.debug(f"Job {name} is still active or has succeeded, skipping")
+    # If the job is still active, don't mark as crashed
+    if not (current_job_failed or job_deleted or job_succeeded):
+        logger.debug(f"Job {name} is still active, skipping")
         return
+
+    async def should_skip(state: State) -> bool:
+        if _flow_run_state_is_settled(state):
+            return True
+        if not job_succeeded:
+            return False
+        assert orchestration_client is not None
+        return not await _pending_attempt_started_before(
+            orchestration_client, uuid.UUID(flow_run_id), state, job_completed_at
+        )
+
+    if orchestration_client is None:
+        raise RuntimeError("Orchestration client not initialized")
+
+    # Initial list events arrive for every existing job on startup, so limit
+    # concurrent API calls for the initial check as the pod handler does.
+    startup_limit: AbstractAsyncContextManager[Any] = nullcontext()
+    if event["type"] is None:
+        if _startup_event_semaphore is None:
+            raise RuntimeError("Startup event semaphore not initialized")
+        startup_limit = _startup_event_semaphore
 
     # Get the flow run to check its state
-    try:
-        if orchestration_client is None:
-            raise RuntimeError("Orchestration client not initialized")
-        flow_run = await orchestration_client.read_flow_run(
-            flow_run_id=uuid.UUID(flow_run_id)
-        )
-    except ObjectNotFound:
-        logger.debug(f"Flow run {flow_run_id} not found, skipping")
-        return
+    async with startup_limit:
+        try:
+            flow_run = await orchestration_client.read_flow_run(
+                flow_run_id=uuid.UUID(flow_run_id)
+            )
+        except ObjectNotFound:
+            logger.debug(f"Flow run {flow_run_id} not found, skipping")
+            return
 
-    assert flow_run.state is not None, "Expected flow run state to be set"
+        assert flow_run.state is not None, "Expected flow run state to be set"
 
-    if _flow_run_state_is_settled(flow_run.state):
-        logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
-        return
+        if await should_skip(flow_run.state):
+            logger.debug(
+                f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
+            )
+            return
 
     uid = kwargs.get("uid")
     if event["type"] == "DELETED":
@@ -1087,7 +1158,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             logger.debug(f"Flow run {flow_run_id} not found, skipping")
             return
         assert flow_run.state is not None, "Expected flow run state to be set"
-        if _flow_run_state_is_settled(flow_run.state):
+        if await should_skip(flow_run.state):
             logger.debug(
                 f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping"
             )
@@ -1098,9 +1169,10 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     # 30-second reschedule-wait loop below because cluster GC (e.g.
     # ttlSecondsAfterFinished) may delete the failed pods in the meantime.
     # The captured logs are only forwarded later if we actually mark the run
-    # as crashed (i.e. no replacement job appears).
+    # as crashed (i.e. no replacement job appears). Pods of a succeeded job are
+    # not crash diagnostics, so there is nothing to fetch for them.
     captured_pod_logs: list[_ContainerLogEntry] | None = None
-    if flow_run.state.is_pending():
+    if flow_run.state.is_pending() and not job_succeeded:
         captured_pod_logs = await _fetch_crashed_pod_logs(
             flow_run_id=flow_run_id,
             job_name=name,
@@ -1114,37 +1186,41 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     #
     # If the flow run is PENDING, it's possible that the job hasn't been created yet, so we'll wait and query new state
     # to make a determination.
+    async def find_other_active_job() -> bool:
+        # Check if there are any other jobs with this flow run label
+        k8s_jobs = await _get_k8s_jobs(
+            flow_run_id, namespace=kwargs["namespace"], logger=logger
+        )
+
+        # Filter out the current job from the list. Compare by UID when
+        # available, since a replacement job can reuse the same name.
+        other_jobs = [
+            job
+            for job in k8s_jobs
+            if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
+        ]
+
+        # Check if any other job is still running or about to run
+        has_active = any(_is_replacement_job(job) for job in other_jobs)
+        logger.debug(
+            f"Other jobs status - count: {len(other_jobs)}, has_active: {has_active}"
+        )
+        return has_active
+
     has_other_active_job = False
-    with anyio.move_on_after(30):
+    with anyio.move_on_after(30) as wait_scope:
         while True:
-            # Check if there are any other jobs with this flow run label
-            k8s_jobs = await _get_k8s_jobs(
-                flow_run_id, namespace=kwargs["namespace"], logger=logger
-            )
-
-            # Filter out the current job from the list. Compare by UID when
-            # available, since a replacement job can reuse the same name.
-            other_jobs = [
-                job
-                for job in k8s_jobs
-                if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
-            ]
-
-            # Check if any other job is completed or running
-            has_other_active_job = any(
-                (job.status and job.status.succeeded)  # type: ignore
-                or (job.status and job.status.active and job.status.active > 0)  # type: ignore
-                for job in other_jobs
-            )
-            logger.debug(
-                f"Other jobs status - count: {len(other_jobs)}, has_active: {has_other_active_job}"
-            )
+            has_other_active_job = await find_other_active_job()
 
             flow_run = await orchestration_client.read_flow_run(
                 flow_run_id=uuid.UUID(flow_run_id)
             )
             assert flow_run.state is not None, "Expected flow run state to be set"
-            if not flow_run.state.is_pending() or has_other_active_job:
+            if (
+                not flow_run.state.is_pending()
+                or has_other_active_job
+                or await should_skip(flow_run.state)
+            ):
                 break
 
             logger.info(
@@ -1152,9 +1228,29 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             )
             await anyio.sleep(5)
 
+    if job_succeeded and wait_scope.cancelled_caught:
+        # The deadline can fire mid-sleep, so don't act on stale checks.
+        has_other_active_job = await find_other_active_job()
+        flow_run = await orchestration_client.read_flow_run(
+            flow_run_id=uuid.UUID(flow_run_id)
+        )
+    assert flow_run.state is not None, "Expected flow run state to be set"
+    if await should_skip(flow_run.state):
+        logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
+        return
+
     if not has_other_active_job:
+        if job_succeeded:
+            job_outcome = "completed before the flow run started"
+            crash_message = "Kubernetes job completed before the flow run started"
+        elif job_deleted:
+            job_outcome = "was deleted"
+            crash_message = "Kubernetes job was deleted"
+        else:
+            job_outcome = "has failed"
+            crash_message = "No active or succeeded pods found for any job"
         logger.warning(
-            f"Job {name} has failed and no other active jobs found for flow run {flow_run_id}, marking as crashed"
+            f"Job {name} {job_outcome} and no other active jobs found for flow run {flow_run_id}, marking as crashed"
         )
 
         # A concurrent transition (another worker replica or an API call) may
@@ -1166,11 +1262,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
         try:
             result_state = await propose_state(
                 client=orchestration_client,
-                state=Crashed(
-                    message="Kubernetes job was deleted"
-                    if job_deleted
-                    else "No active or succeeded pods found for any job"
-                ),
+                state=Crashed(message=crash_message),
                 flow_run_id=uuid.UUID(flow_run_id),
             )
         except Abort:
