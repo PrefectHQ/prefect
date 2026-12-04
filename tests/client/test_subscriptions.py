@@ -1,3 +1,4 @@
+import base64
 import ssl
 from unittest.mock import patch
 
@@ -8,6 +9,7 @@ from websockets.asyncio.server import ServerConnection, serve
 from prefect.client.schemas import TaskRun
 from prefect.client.subscriptions import Subscription
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
     PREFECT_CLIENT_CUSTOM_HEADERS,
     temporary_settings,
@@ -88,6 +90,52 @@ def test_subscription_uses_custom_headers_from_settings():
         assert (
             subscription._connect.additional_headers["Authorization"] == "Bearer token"
         )
+
+
+def test_subscription_sends_basic_auth_header():
+    """The handshake carries the auth string as a basic auth header so that servers
+    and proxies that authenticate the upgrade request accept the connection"""
+    with temporary_settings({PREFECT_API_AUTH_STRING: "admin:pass"}):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert subscription._connect.additional_headers == {
+        "Authorization": f"Basic {token}"
+    }
+
+
+def test_subscription_omits_basic_auth_header_without_auth_string():
+    with temporary_settings({PREFECT_API_AUTH_STRING: None}):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    assert not subscription._connect.additional_headers
+
+
+def test_subscription_custom_authorization_header_overrides_basic_auth_header():
+    with temporary_settings(
+        {
+            PREFECT_API_AUTH_STRING: "admin:pass",
+            PREFECT_CLIENT_CUSTOM_HEADERS: {"authorization": "Bearer token"},
+        }
+    ):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    assert subscription._connect.additional_headers == {"authorization": "Bearer token"}
 
 
 def test_subscription_empty_custom_headers_doesnt_break():

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from datetime import timedelta
 from typing import Optional, Type
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ from prefect.events.clients import (
 )
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_KEY,
     PREFECT_API_URL,
     PREFECT_CLOUD_API_URL,
@@ -711,3 +713,49 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
     assert recorder.connections == 1
     assert websocket is not None
     assert websocket.state is WebsocketState.CLOSED
+
+
+def test_subscriber_sends_basic_auth_header():
+    """The handshake carries the auth string as a basic auth header so that servers
+    and proxies that authenticate the upgrade request accept the connection"""
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert subscriber._connect.additional_headers == {"Authorization": f"Basic {token}"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    assert not subscriber._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "subscriber_class",
+    [PrefectCloudEventSubscriber, PrefectCloudAccountEventSubscriber],
+)
+def test_cloud_subscribers_omit_basic_auth_header(
+    subscriber_class: Type[PrefectEventSubscriber],
+):
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api/accounts/1/workspaces/2",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = subscriber_class()
+
+    assert not subscriber._connect.additional_headers

@@ -159,6 +159,18 @@ def test_websocket_custom_headers_merge_with_existing():
         assert connector.additional_headers["X-Existing-Header"] == "existing-value"
 
 
+def test_websocket_custom_headers_replace_existing_case_insensitively():
+    with temporary_settings(
+        {PREFECT_CLIENT_CUSTOM_HEADERS: {"authorization": "Bearer custom"}}
+    ):
+        connector = websocket_connect(
+            "wss://example.com",
+            additional_headers={"Authorization": "Basic generated"},
+        )
+
+    assert connector.additional_headers == {"authorization": "Bearer custom"}
+
+
 def test_websocket_custom_headers_protected_headers_warning():
     """Test that protected headers generate warnings and are ignored"""
 
