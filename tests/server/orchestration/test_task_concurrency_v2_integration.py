@@ -791,7 +791,7 @@ class TestReleaseTaskConcurrencySlotsV2Integration:
         self,
         session: AsyncSession,
         initialize_orchestration: Callable[..., Any],
-    ) -> None:
+    ):
         """Releasing a held task-tag lease succeeds and frees the slot when disabled."""
         v2_limit = await self.create_v2_concurrency_limit(
             session, "disabled-mid-run", 1

@@ -33,7 +33,7 @@ class ExpectedDuplicateLeaseReaperRace(AssertionError):
 
 class TestRevokeExpiredLease:
     @pytest.fixture
-    def lease_storage(self):
+    def lease_storage(self) -> ConcurrencyLeaseStorage:
         """Create a fresh concurrency lease storage for testing"""
         storage = ConcurrencyLeaseStorage()
         storage.leases.clear()
@@ -41,7 +41,9 @@ class TestRevokeExpiredLease:
         return storage
 
     @pytest.fixture
-    async def concurrency_limit(self, session: AsyncSession):
+    async def concurrency_limit(
+        self, session: AsyncSession
+    ) -> orm_models.ConcurrencyLimitV2:
         """Create a concurrency limit in the database"""
         limit = await create_concurrency_limit(
             session=session,
@@ -298,7 +300,10 @@ class TestRevokeExpiredLease:
         assert len(lease_storage.leases) == 1  # Lease should still exist
 
     async def test_revoke_expired_lease_when_limit_disabled(
-        self, lease_storage, concurrency_limit, session: AsyncSession
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        concurrency_limit: orm_models.ConcurrencyLimitV2,
+        session: AsyncSession,
     ):
         """Expired leases still return their held slots if the limit is disabled."""
         from prefect.server.models.concurrency_limits_v2 import update_concurrency_limit
@@ -335,7 +340,7 @@ class TestRevokeExpiredLease:
 
 class TestMonitorExpiredLeases:
     @pytest.fixture
-    def lease_storage(self):
+    def lease_storage(self) -> ConcurrencyLeaseStorage:
         """Create a fresh concurrency lease storage for testing"""
         storage = ConcurrencyLeaseStorage()
         storage.leases.clear()
@@ -343,7 +348,9 @@ class TestMonitorExpiredLeases:
         return storage
 
     @pytest.fixture
-    async def concurrency_limit(self, session: AsyncSession):
+    async def concurrency_limit(
+        self, session: AsyncSession
+    ) -> orm_models.ConcurrencyLimitV2:
         """Create a concurrency limit in the database"""
         limit = await create_concurrency_limit(
             session=session,
