@@ -20,6 +20,7 @@ from typing import (
     Any,
     AsyncGenerator,
     AsyncIterable,
+    AsyncIterator,
     Generator,
     Optional,
     Union,
@@ -39,6 +40,7 @@ from prefect.utilities.processutils import open_process
 _SHELL_TERMINATE_GRACE_SECONDS = 5.0
 _DEFAULT_LOG_PREFIX = "PID {pid} {label}:\n"
 _MAX_HELD_BYTES = 64 * 1024
+_UNDECIDED_FLUSH_SECONDS = 0.5
 
 
 def _is_windows_powershell(shell: str) -> bool:
@@ -80,6 +82,13 @@ def _decode_output(data: bytes, fallback: str) -> str:
     return "".join(lines)
 
 
+async def _next_chunk(chunks: AsyncIterator[bytes]) -> Optional[bytes]:
+    try:
+        return await anext(chunks)
+    except StopAsyncIteration:
+        return None
+
+
 async def _receive_lines(
     source: AsyncIterable[bytes], fallback: str
 ) -> AsyncGenerator[str, None]:
@@ -88,26 +97,52 @@ async def _receive_lines(
     Lines that have ended are decoded with `_decode_output`. The unfinished
     line at the end of a chunk is decoded as far as `_decode_partial_line`
     can without a second encoding decision for the same line, so output
-    without a newline is not held back, however the pipe splits it.
+    without a newline is not held back, however the pipe splits it. Held
+    non-ASCII text is read as UTF-8 once the command has written nothing for
+    `_UNDECIDED_FLUSH_SECONDS`, so it is logged while the command runs.
     """
     held = b""
     decoder: Optional[codecs.IncrementalDecoder] = None
-    async for chunk in source:
-        lines = (held + chunk).splitlines(keepends=True)
-        held = lines.pop() if lines and not lines[-1].endswith((b"\n", b"\r")) else b""
-        text = ""
-        for line in lines:
+    chunks = aiter(source)
+    pending: Optional[asyncio.Future[Optional[bytes]]] = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(_next_chunk(chunks))
+            if held and decoder is None:
+                done, _ = await asyncio.wait(
+                    {pending}, timeout=_UNDECIDED_FLUSH_SECONDS
+                )
+                if not done:
+                    partial, held, decoder = _decode_partial_line(
+                        held, fallback, settle=True
+                    )
+                    if partial:
+                        yield partial
+                    continue
+            chunk, pending = await pending, None
+            if chunk is None:
+                break
+            lines = (held + chunk).splitlines(keepends=True)
+            held = (
+                lines.pop() if lines and not lines[-1].endswith((b"\n", b"\r")) else b""
+            )
+            text = ""
+            for line in lines:
+                if decoder is None:
+                    text += _decode_output(line, fallback)
+                else:
+                    text += decoder.decode(line, final=True)
+                    decoder = None
             if decoder is None:
-                text += _decode_output(line, fallback)
+                partial, held, decoder = _decode_partial_line(held, fallback)
             else:
-                text += decoder.decode(line, final=True)
-                decoder = None
-        if decoder is None:
-            partial, held, decoder = _decode_partial_line(held, fallback)
-        else:
-            partial, held = decoder.decode(held), b""
-        if text or partial:
-            yield text + partial
+                partial, held = decoder.decode(held), b""
+            if text or partial:
+                yield text + partial
+    finally:
+        if pending is not None:
+            pending.cancel()
     if decoder is not None:
         text = decoder.decode(held, final=True)
     else:
@@ -117,7 +152,7 @@ async def _receive_lines(
 
 
 def _decode_partial_line(
-    data: bytes, fallback: str
+    data: bytes, fallback: str, settle: bool = False
 ) -> tuple[str, bytes, Optional[codecs.IncrementalDecoder]]:
     """Decode an unfinished line as far as its encoding is settled.
 
@@ -125,8 +160,9 @@ def _decode_partial_line(
     it is returned at once. Once the line is not valid UTF-8 it is decoded in
     `fallback`, and the decoder is returned to finish the line with. Until
     then, non-ASCII bytes are held back, because a later byte can still show
-    that the line is in `fallback`; a line held past `_MAX_HELD_BYTES` is
-    read as UTF-8 from there on.
+    that the line is in `fallback`. With `settle`, or once more than
+    `_MAX_HELD_BYTES` are held, a line that is still valid UTF-8 is read as
+    UTF-8 to its end.
 
     Returns the text, the held bytes and the decoder for the rest of the line
     once its encoding is decided.
@@ -137,7 +173,7 @@ def _decode_partial_line(
         decoder = codecs.getincrementaldecoder(fallback)(errors="replace")
         return decoder.decode(data), b"", decoder
     ascii_end = next((i for i, byte in enumerate(data) if byte > 0x7F), len(data))
-    if len(data) - ascii_end > _MAX_HELD_BYTES:
+    if settle or len(data) - ascii_end > _MAX_HELD_BYTES:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         return decoder.decode(data), b"", decoder
     return data[:ascii_end].decode(), data[ascii_end:], None

@@ -108,3 +108,24 @@ async def test_receive_lines_decodes_a_split_line_like_a_whole_one(data: bytes):
         source = chunks(data[:split], data[split:])
         received = [text async for text in _receive_lines(source, "cp437")]
         assert "".join(received) == expected, split
+
+
+async def test_receive_lines_streams_non_ascii_text_when_output_pauses(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # `Write-Host -NoNewline 'é'; Start-Sleep 60` with UTF-8 output: the text
+    # is logged once the command pauses, not when the line ends.
+    monkeypatch.setattr("prefect_shell.commands._UNDECIDED_FLUSH_SECONDS", 0.01)
+    resume = anyio.Event()
+
+    async def source() -> AsyncIterator[bytes]:
+        yield "a é".encode()
+        await resume.wait()
+        yield " ü\n".encode()
+
+    received = _receive_lines(source(), "cp437")
+    with anyio.fail_after(5):
+        assert await received.__anext__() == "a "
+        assert await received.__anext__() == "é"
+    resume.set()
+    assert [part async for part in received] == [" ü\n"]
