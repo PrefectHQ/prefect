@@ -1119,6 +1119,33 @@ async def test_create_flow_run_with_state(prefect_client):
     assert flow_run.state.is_running()
 
 
+async def test_create_flow_run_idempotency(prefect_client):
+    @flow
+    def foo():
+        pass
+
+    flow_run_1 = await prefect_client.create_flow_run(foo, idempotency_key="foo")
+    flow_run_2 = await prefect_client.create_flow_run(foo, idempotency_key="foo")
+    flow_run_3 = await prefect_client.create_flow_run(foo, idempotency_key="bar")
+
+    assert flow_run_1.idempotency_key == "foo"
+    assert flow_run_2.id == flow_run_1.id
+    assert flow_run_3.id != flow_run_1.id
+
+
+async def test_create_flow_run_generates_idempotency_key(prefect_client):
+    @flow
+    def foo():
+        pass
+
+    flow_run_1 = await prefect_client.create_flow_run(foo)
+    flow_run_2 = await prefect_client.create_flow_run(foo)
+
+    assert flow_run_1.idempotency_key
+    assert flow_run_2.idempotency_key
+    assert flow_run_1.idempotency_key != flow_run_2.idempotency_key
+
+
 async def test_set_then_read_flow_run_state(prefect_client):
     @flow
     def foo():
@@ -3602,6 +3629,17 @@ class TestSyncClient:
         assert state.is_completed()
         assert state.message == "Test!"
         assert state.state_details.flow_run_id == flow_run_id
+
+    def test_create_flow_run_idempotency(self, sync_prefect_client):
+        @flow
+        def foo():
+            pass
+
+        flow_run_1 = sync_prefect_client.create_flow_run(foo, idempotency_key="foo")
+        flow_run_2 = sync_prefect_client.create_flow_run(foo, idempotency_key="foo")
+
+        assert flow_run_1.idempotency_key == "foo"
+        assert flow_run_2.id == flow_run_1.id
 
     def test_create_deployment_keeps_paused_schedule_paused(
         self, sync_prefect_client: SyncPrefectClient

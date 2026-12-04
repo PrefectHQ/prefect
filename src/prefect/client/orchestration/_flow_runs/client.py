@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import httpx
 from typing_extensions import TypeVar
@@ -49,6 +50,7 @@ class FlowRunClient(BaseClient):
         work_pool_name: str | None = None,
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a flow.
@@ -66,6 +68,9 @@ class FlowRunClient(BaseClient):
             work_pool_name: The name of the work pool to run the flow run in.
             work_queue_name: The name of the work queue to place the flow run in.
             job_variables: The job variables to use when setting up flow run infrastructure.
+            idempotency_key: An optional key for deduplicating flow run creation. If not
+                provided, a unique key is generated for this call to prevent duplicate
+                runs if the request is retried.
 
         Raises:
             httpx.RequestError: if the Prefect API does not successfully create a run for any reason
@@ -103,6 +108,9 @@ class FlowRunClient(BaseClient):
             empirical_policy=FlowRunPolicy(
                 retries=flow.retries,
                 retry_delay=int(flow.retry_delay_seconds or 0),
+            ),
+            idempotency_key=(
+                idempotency_key if idempotency_key is not None else str(uuid4())
             ),
         )
 
@@ -576,6 +584,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
         work_pool_name: str | None = None,
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a flow.
@@ -593,6 +602,9 @@ class FlowRunAsyncClient(BaseAsyncClient):
             work_pool_name: The name of the work pool to run the flow run in.
             work_queue_name: The name of the work queue to place the flow run in.
             job_variables: The job variables to use when setting up flow run infrastructure.
+            idempotency_key: An optional key for deduplicating flow run creation. If not
+                provided, a unique key is generated for this call to prevent duplicate
+                runs if the request is retried.
 
         Raises:
             httpx.RequestError: if the Prefect API does not successfully create a run for any reason
@@ -630,6 +642,9 @@ class FlowRunAsyncClient(BaseAsyncClient):
             empirical_policy=FlowRunPolicy(
                 retries=flow.retries,
                 retry_delay=int(flow.retry_delay_seconds or 0),
+            ),
+            idempotency_key=(
+                idempotency_key if idempotency_key is not None else str(uuid4())
             ),
         )
 
