@@ -1096,6 +1096,49 @@ async def test_create_then_read_flow_run(prefect_client):
     assert lookup == flow_run
 
 
+def test_create_flow_run_reuses_run_after_response_loss(flow_function):
+    created_ids = []
+
+    def lose_first_response(response: httpx.Response) -> None:
+        if response.request.method == "POST" and response.url.path.endswith(
+            "/flow_runs/"
+        ):
+            response.read()
+            created_ids.append(response.json()["id"])
+            if len(created_ids) == 1:
+                raise httpx.ReadTimeout(
+                    "Lost response after the server committed the run"
+                )
+
+    with get_client(
+        sync_client=True,
+        httpx_settings={"event_hooks": {"response": [lose_first_response]}},
+    ) as client:
+        run = client.create_flow_run(flow_function)
+
+    assert created_ids == [str(run.id), str(run.id)]
+
+
+async def test_create_flow_run_idempotency_across_calls(
+    flow_function, prefect_client, sync_prefect_client
+):
+    first = await prefect_client.create_flow_run(flow_function, parameters={"param": 1})
+    second = sync_prefect_client.create_flow_run(flow_function, parameters={"param": 2})
+    assert first.id != second.id
+    assert first.idempotency_key and second.idempotency_key
+
+    first_retry = sync_prefect_client.create_flow_run(
+        flow_function, idempotency_key=first.idempotency_key, parameters={"param": 3}
+    )
+    second_retry = await prefect_client.create_flow_run(
+        flow_function, idempotency_key=second.idempotency_key, parameters={"param": 4}
+    )
+    assert first_retry.id == first.id
+    assert second_retry.id == second.id
+    assert first_retry.parameters == first.parameters
+    assert second_retry.parameters == second.parameters
+
+
 async def test_create_flow_run_retains_parameters(prefect_client):
     @flow
     def foo():

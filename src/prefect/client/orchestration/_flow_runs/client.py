@@ -49,6 +49,7 @@ class FlowRunClient(BaseClient):
         work_pool_name: str | None = None,
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a flow.
@@ -66,6 +67,8 @@ class FlowRunClient(BaseClient):
             work_pool_name: The name of the work pool to run the flow run in.
             work_queue_name: The name of the work queue to place the flow run in.
             job_variables: The job variables to use when setting up flow run infrastructure.
+            idempotency_key: Reuse a key to return the same run for this flow. By
+                default each call generates a new key and reuses it for HTTP retries.
 
         Raises:
             httpx.RequestError: if the Prefect API does not successfully create a run for any reason
@@ -73,6 +76,8 @@ class FlowRunClient(BaseClient):
         Returns:
             The flow run model
         """
+        from uuid import uuid4
+
         from prefect.client.schemas.actions import FlowCreate, FlowRunCreate
         from prefect.client.schemas.objects import Flow, FlowRun, FlowRunPolicy
         from prefect.states import Pending, to_state_create
@@ -93,6 +98,7 @@ class FlowRunClient(BaseClient):
 
         flow_run_create = FlowRunCreate(
             flow_id=flow_id,
+            idempotency_key=idempotency_key or uuid4().hex,
             flow_version=flow.version,
             name=name,
             parameters=parameters,
@@ -120,9 +126,10 @@ class FlowRunClient(BaseClient):
 
         flow_run = FlowRun.model_validate(response.json())
 
-        # Restore the parameters to the local objects to retain expectations about
-        # Python objects
-        flow_run.parameters = parameters
+        # Restore local Python objects unless an explicit key retrieved an
+        # existing run, whose stored parameters may differ from this request.
+        if not idempotency_key or response.status_code == 201:
+            flow_run.parameters = parameters
 
         return flow_run
 
@@ -576,6 +583,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
         work_pool_name: str | None = None,
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a flow.
@@ -593,6 +601,8 @@ class FlowRunAsyncClient(BaseAsyncClient):
             work_pool_name: The name of the work pool to run the flow run in.
             work_queue_name: The name of the work queue to place the flow run in.
             job_variables: The job variables to use when setting up flow run infrastructure.
+            idempotency_key: Reuse a key to return the same run for this flow. By
+                default each call generates a new key and reuses it for HTTP retries.
 
         Raises:
             httpx.RequestError: if the Prefect API does not successfully create a run for any reason
@@ -600,6 +610,8 @@ class FlowRunAsyncClient(BaseAsyncClient):
         Returns:
             The flow run model
         """
+        from uuid import uuid4
+
         from prefect.client.schemas.actions import FlowCreate, FlowRunCreate
         from prefect.client.schemas.objects import Flow, FlowRun, FlowRunPolicy
         from prefect.states import Pending, to_state_create
@@ -620,6 +632,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
 
         flow_run_create = FlowRunCreate(
             flow_id=flow_id,
+            idempotency_key=idempotency_key or uuid4().hex,
             flow_version=flow.version,
             name=name,
             parameters=parameters,
@@ -647,9 +660,10 @@ class FlowRunAsyncClient(BaseAsyncClient):
 
         flow_run = FlowRun.model_validate(response.json())
 
-        # Restore the parameters to the local objects to retain expectations about
-        # Python objects
-        flow_run.parameters = parameters
+        # Restore local Python objects unless an explicit key retrieved an
+        # existing run, whose stored parameters may differ from this request.
+        if not idempotency_key or response.status_code == 201:
+            flow_run.parameters = parameters
 
         return flow_run
 
