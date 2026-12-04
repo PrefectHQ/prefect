@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ChangeEvent } from "react";
+import type { ServerError } from "@/api/error-utils";
 import type { FlowRun, SimpleFlowRun } from "@/api/flow-runs";
 import type { StateType } from "@/api/flow-runs/constants";
 import { buildListFlowsQuery } from "@/api/flows";
 import type { TaskRunResponse } from "@/api/task-runs";
-import type { FlowRunCardData } from "@/components/flow-runs/flow-run-card";
 import {
 	DateRangeFilter,
 	type DateRangeUrlState,
@@ -51,6 +51,7 @@ import {
 } from "@/components/ui/empty-state";
 import { SearchInput } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RouteErrorState } from "@/components/ui/route-error-state";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TagsInput } from "@/components/ui/tags-input";
@@ -60,15 +61,19 @@ import { isSystemFilter } from "./use-saved-filters";
 type RunsPageProps = {
 	tab: "flow-runs" | "task-runs";
 	onTabChange: (tab: string) => void;
-	flowRunsCount: number;
+	/** Undefined until flow runs load */
+	flowRunsCount: number | undefined;
 	taskRunsCount: number;
 	/** Whether any flow runs exist (unfiltered) - used for empty state check */
 	hasAnyFlowRuns: boolean;
 	/** Whether any task runs exist (unfiltered) - used for empty state check */
 	hasAnyTaskRuns: boolean;
 	// Flow runs props
-	flowRuns: FlowRun[];
+	/** Undefined until flow runs load */
+	flowRuns: FlowRun[] | undefined;
 	flowRunsPages: number;
+	flowRunsError?: ServerError;
+	onRetryFlowRuns?: () => void;
 	pagination: PaginationState;
 	onPaginationChange: (pagination: PaginationState) => void;
 	onPrefetchPage?: (page: number) => void;
@@ -130,6 +135,8 @@ export const RunsPage = ({
 	// Flow runs props
 	flowRuns,
 	flowRunsPages,
+	flowRunsError,
+	onRetryFlowRuns,
 	pagination,
 	onPaginationChange,
 	onPrefetchPage,
@@ -194,7 +201,7 @@ export const RunsPage = ({
 		{ onSelectRow: onSelectTaskRunRow },
 	] = useTaskRunsSelectedRows();
 
-	const flowIds = [...new Set(flowRuns.map((flowRun) => flowRun.flow_id))];
+	const flowIds = [...new Set(flowRuns?.map((flowRun) => flowRun.flow_id))];
 
 	const { data: flows } = useQuery(
 		buildListFlowsQuery(
@@ -210,7 +217,7 @@ export const RunsPage = ({
 		),
 	);
 
-	const flowRunsWithFlows: FlowRunCardData[] = flowRuns.map((flowRun) => ({
+	const flowRunsWithFlows = flowRuns?.map((flowRun) => ({
 		...flowRun,
 		flow: flows?.find((flow) => flow.id === flowRun.flow_id),
 	}));
@@ -327,13 +334,15 @@ export const RunsPage = ({
 							</CardContent>
 						</Card>
 						<div className="flex items-center justify-between">
-							<FlowRunsRowCount
-								count={flowRunsCount}
-								results={flowRunsWithFlows}
-								selectedRows={selectedRows}
-								setSelectedRows={setSelectedRows}
-							/>
-							<div className="flex items-center gap-4">
+							{flowRunsCount !== undefined && !flowRunsError && (
+								<FlowRunsRowCount
+									count={flowRunsCount}
+									results={flowRunsWithFlows}
+									selectedRows={selectedRows}
+									setSelectedRows={setSelectedRows}
+								/>
+							)}
+							<div className="ml-auto flex items-center gap-4">
 								<div className="flex items-center gap-2 whitespace-nowrap">
 									<Switch
 										id="hide-subflows"
@@ -353,19 +362,26 @@ export const RunsPage = ({
 								<SortFilter value={sort} onSelect={onSortChange} />
 							</div>
 						</div>
-						{hasAnyFlowRuns && flowRunsCount === 0 ? (
+						{flowRunsError && onRetryFlowRuns ? (
+							<RouteErrorState
+								error={flowRunsError}
+								onRetry={onRetryFlowRuns}
+							/>
+						) : hasAnyFlowRuns && flowRunsCount === 0 ? (
 							<FlowRunsFilteredEmptyState
 								onClearFilters={onClearFlowRunFilters}
 							/>
 						) : (
 							<>
-								<FlowRunsPagination
-									count={flowRunsCount}
-									pages={flowRunsPages}
-									pagination={pagination}
-									onChangePagination={onPaginationChange}
-									onPrefetchPage={onPrefetchPage}
-								/>
+								{flowRunsCount !== undefined && (
+									<FlowRunsPagination
+										count={flowRunsCount}
+										pages={flowRunsPages}
+										pagination={pagination}
+										onChangePagination={onPaginationChange}
+										onPrefetchPage={onPrefetchPage}
+									/>
+								)}
 								<FlowRunsList
 									flowRuns={flowRunsWithFlows}
 									selectedRows={selectedRows}
