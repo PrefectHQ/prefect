@@ -14,8 +14,8 @@ You can set up SSO integration with any identity provider that supports:
 When using SSO, Prefect Cloud won't store passwords for any accounts managed by your identity provider.
 Members of your Prefect Cloud account will log in and authenticate using your identity provider.
 
-Once your SSO integration is set up, non-admins are required to authenticate through the SSO provider when 
-accessing account resources.
+Once your SSO integration is set up, all users except account Owners are required to authenticate through the SSO provider when 
+accessing account resources. Owners are the only [account role](/v3/how-to-guides/cloud/manage-users/manage-roles#account-level-roles) that can bypass SSO.
 
 See the [Prefect Cloud plans](https://www.prefect.io/pricing) to learn more about options for supporting more users and 
 workspaces, service accounts, and SSO.
