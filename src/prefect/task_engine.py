@@ -1775,6 +1775,13 @@ def run_task_sync(
                 engine.transaction_context() as txn,
             ):
                 engine.call_task_fn(txn)
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and engine.state.is_completed()
+            ):
+                engine._return_value = NotSet
+                engine.handle_exception(txn._commit_error)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else engine.result()
@@ -1807,6 +1814,13 @@ async def run_task_async(
                 engine.transaction_context() as txn,
             ):
                 await engine.call_task_fn(txn)
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and engine.state.is_completed()
+            ):
+                engine._return_value = NotSet
+                await engine.handle_exception(txn._commit_error)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else await engine.result()

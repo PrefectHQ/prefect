@@ -2363,6 +2363,39 @@ class TestPersistence:
             await state.result()
         assert "storage unavailable" in caplog.text
 
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize("eager", [False, True])
+    async def test_task_fails_when_persist_result_raises_on_commit(
+        self, is_async: bool, eager: bool
+    ):
+        from contextlib import nullcontext
+
+        @task(persist_result=True)
+        def sync_prepare() -> str:
+            return "ready"
+
+        @task(persist_result=True)
+        async def async_prepare() -> str:
+            return "ready"
+
+        method = "apersist_result_record" if is_async else "persist_result_record"
+        ctx = (
+            transaction(commit_mode=CommitMode.EAGER) if eager else nullcontext()
+        )
+        with ctx:
+            with patch.object(
+                ResultStore, method, side_effect=OSError("storage unavailable")
+            ):
+                if is_async:
+                    with pytest.raises(OSError, match="storage unavailable"):
+                        await async_prepare()
+                    state = await async_prepare(return_state=True)
+                else:
+                    with pytest.raises(OSError, match="storage unavailable"):
+                        sync_prepare()
+                    state = sync_prepare(return_state=True)
+        assert state.is_failed()
+
     async def test_task_can_return_result_record(self):
         @task
         async def async_task():
