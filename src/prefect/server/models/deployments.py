@@ -119,7 +119,9 @@ def _without_generated_dtstart(rrule: str, timezone: str | None) -> str:
     """
     dtstart, _, rule = rrule.partition("\n")
     try:
-        anchor = datetime.datetime.strptime(dtstart, "DTSTART:%Y%m%dT%H%M%S")
+        anchor = datetime.datetime.strptime(
+            dtstart.removesuffix("Z"), "DTSTART:%Y%m%dT%H%M%S"
+        )
     except ValueError:
         return rrule
     if timezone and timezone not in get_timezones():
