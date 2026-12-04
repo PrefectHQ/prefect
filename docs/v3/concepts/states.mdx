@@ -178,13 +178,14 @@ flowchart TD
 
     %%problematic section:
     Retrying -.-> |Success| Completed
-    Failed --> |Retries remaining| AwaitingRetry
+    Running --> |Error, retries remaining| AwaitingRetry
+    Retrying --> |Error, retries remaining| AwaitingRetry
     AwaitingRetry --> |Retry attempt| Retrying
-    Retrying -.-> |Failure| Failed
+    Retrying -.-> |Error, no retries remaining| Failed
     
     
 
-    Running -.-> |Error| Failed
+    Running -.-> |Error, no retries remaining| Failed
 
     Running -.-> |Infrastructure issue| Crashed
     Running -.-> |Cache hit| Cached

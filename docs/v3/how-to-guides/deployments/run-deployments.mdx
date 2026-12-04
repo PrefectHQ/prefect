@@ -44,9 +44,7 @@ prefect deployment run my-flow/my-deployment --watch
 # Watch an existing flow run by its ID
 prefect flow-run watch <flow-run-id>
 
-# Set custom run name
-Use `--flow-run-name` to set a static or templated name for the flow run.
-
+# Set a static flow run name
 prefect deployment run my-flow/my-deployment --flow-run-name "custom-run-name"
 
 # Set a custom flow run name using templating
