@@ -40,7 +40,10 @@ from prefect.blocks.core import BlockNotSavedError
 from prefect.blocks.system import Secret
 from prefect.cli.deploy._storage import _PullStepStorage
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient
-from prefect.client.schemas.actions import DeploymentScheduleCreate
+from prefect.client.schemas.actions import (
+    DeploymentScheduleCreate,
+    DeploymentUpdate,
+)
 from prefect.client.schemas.objects import (
     ConcurrencyLimitConfig,
     FlowRun,
@@ -2789,8 +2792,6 @@ class TestRunnerDeployment:
     async def test_reapply_preserves_paused_when_unset(
         self, prefect_client: PrefectClient
     ):
-        from prefect.client.schemas.actions import DeploymentUpdate
-
         deployment = RunnerDeployment.from_flow(dummy_flow_1, __file__, interval=3600)
         deployment_id = await deployment.apply()
         assert (await prefect_client.read_deployment(deployment_id)).paused is False
@@ -2808,6 +2809,12 @@ class TestRunnerDeployment:
         explicit.paused = False
         await explicit.apply()
         assert (await prefect_client.read_deployment(deployment_id)).paused is False
+
+        copied = RunnerDeployment.from_flow(
+            dummy_flow_1, __file__, interval=3600
+        ).model_copy(update={"paused": True})
+        await copied.apply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
 
     @pytest.mark.parametrize(
         "from_flow_kwargs, apply_kwargs, expected_message",

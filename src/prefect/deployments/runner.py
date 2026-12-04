@@ -45,6 +45,7 @@ from typing import (
     ClassVar,
     Iterable,
     List,
+    Mapping,
     Optional,
     Union,
 )
@@ -334,10 +335,18 @@ class RunnerDeployment(BaseModel):
     def __setattr__(self, name: str, value: Any) -> None:
         super().__setattr__(name, value)
         if name == "paused":
-            self._paused_unset = False
+            self._paused_unset = value is None
 
-    def normalize_paused_for_runner(self) -> None:
-        """Default an unset ``paused`` flag to ``False`` when registered with a Runner."""
+    def model_copy(
+        self, *, update: Mapping[str, Any] | None = None, deep: bool = False
+    ) -> "RunnerDeployment":
+        copied = super().model_copy(update=update, deep=deep)
+        if update is not None and "paused" in update:
+            copied._paused_unset = update["paused"] is None
+        return copied
+
+    def _normalize_paused_for_runner(self) -> None:
+        """Default an unset `paused` flag to `False` when registered with a Runner."""
         if self._paused_unset:
             self.paused = False
             self._paused_unset = False
