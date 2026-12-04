@@ -50,28 +50,25 @@ with get_client(sync_client=True) as client:
 Client methods that accept `limit` and `offset` parameters - such as `read_flow_runs`, `read_deployments`,
 and `read_task_runs` — are subject to a server-side maximum.
 When `limit` is `None` (the default), the server applies `PREFECT_SERVER_API_DEFAULT_LIMIT`, which defaults
-to `200`. To retrieve all matching records, paginate with `offset`:
+to `200`. An explicit `limit` above the server's configured maximum returns HTTP 422. If you do not know
+that maximum, omit `limit`, advance `offset` by the number of records returned, and stop on an empty page.
 
 {/* pmd-metadata: notest */}
 ```python
 from prefect import get_client
 
 
-async def read_all_deployments(page_size: int = 200):
+async def read_all_deployments():
     all_deployments = []
     offset = 0
 
     async with get_client() as client:
         while True:
-            page = await client.read_deployments(
-                limit=page_size, offset=offset
-            )
+            page = await client.read_deployments(offset=offset)
             if not page:
                 break
             all_deployments.extend(page)
-            if len(page) < page_size:
-                break
-            offset += page_size
+            offset += len(page)
 
     return all_deployments
 ```
