@@ -81,6 +81,7 @@ from prefect.client.schemas.sorting import DeploymentSort, FlowSort
 from prefect.client.utilities import inject_client
 from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
+from prefect.flows import Flow as FlowObject
 from prefect.server.api.server import create_app
 from prefect.server.database.orm_models import WorkPool
 from prefect.settings import (
@@ -1097,7 +1098,9 @@ async def test_create_then_read_flow_run(prefect_client):
 
 
 @pytest.mark.parametrize("explicit_key", [False, True])
-def test_create_flow_run_reuses_run_after_response_loss(flow_function, explicit_key):
+def test_create_flow_run_reuses_run_after_response_loss(
+    flow_function: FlowObject[[int], int], explicit_key: bool
+):
     created_ids = []
 
     def lose_first_response(response: httpx.Response) -> None:
@@ -1127,7 +1130,9 @@ def test_create_flow_run_reuses_run_after_response_loss(flow_function, explicit_
 
 
 async def test_create_flow_run_idempotency_across_calls(
-    flow_function, prefect_client, sync_prefect_client
+    flow_function: FlowObject[[int], int],
+    prefect_client: PrefectClient,
+    sync_prefect_client: SyncPrefectClient,
 ):
     first = await prefect_client.create_flow_run(flow_function, parameters={"param": 1})
     second = sync_prefect_client.create_flow_run(flow_function, parameters={"param": 2})
