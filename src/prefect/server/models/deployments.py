@@ -1409,6 +1409,26 @@ async def mark_deployments_ready(
     if not deployment_ids and not work_queue_ids:
         return
 
+    in_polled_queues = db.Deployment.work_queue_id.in_(work_queue_ids)
+    if skip_recently_polled:
+        foreman = get_current_settings().server.services.foreman
+        cutoff = now("UTC") - datetime.timedelta(
+            seconds=foreman.deployment_last_polled_timeout_seconds / 2
+        )
+        # Skip deployments polled recently. The Foreman changes only deployments
+        # that weren't, so this query still waits for any change it is making. A
+        # deployment that goes stale while this query waits is skipped, but the
+        # Foreman won't mark it not ready: it also checks the work queue's
+        # `last_polled`, which this poll has already updated.
+        in_polled_queues = sa.and_(
+            in_polled_queues,
+            sa.or_(
+                db.Deployment.status != DeploymentStatus.READY,
+                db.Deployment.last_polled.is_(None),
+                db.Deployment.last_polled < cutoff,
+            ),
+        )
+
     # `with_for_update=True` makes SQLite start with `BEGIN IMMEDIATE` so the
     # write lock is held before the read below; a deferred transaction that
     # reads first cannot be upgraded to a write if another connection commits
@@ -1422,13 +1442,8 @@ async def mark_deployments_ready(
         # a fresh poll must wait for a concurrent stale transition,
         # not no-op and let the stale transition overwrite it.
         locked = (
-            select(db.Deployment.id, db.Deployment.status, db.Deployment.last_polled)
-            .where(
-                sa.or_(
-                    db.Deployment.id.in_(deployment_ids),
-                    db.Deployment.work_queue_id.in_(work_queue_ids),
-                ),
-            )
+            select(db.Deployment.id, db.Deployment.status)
+            .where(sa.or_(db.Deployment.id.in_(deployment_ids), in_polled_queues))
             .order_by(db.Deployment.id)
             .with_for_update()
         )
@@ -1445,24 +1460,8 @@ async def mark_deployments_ready(
 
         last_polled = now("UTC")
 
-        # Queue API polls commit their heartbeat before enabling write coalescing.
-        # Other callers, including old queued tasks, retain unconditional refreshes.
-        foreman = get_current_settings().server.services.foreman
-        cutoff = last_polled - datetime.timedelta(
-            seconds=foreman.deployment_last_polled_timeout_seconds / 2
-        )
-        needs_write = [
-            row.id
-            for row in rows
-            if not skip_recently_polled
-            or row.id in deployment_ids
-            or row.status != DeploymentStatus.READY
-            or row.last_polled is None
-            or row.last_polled < cutoff
-        ]
-
         for id_batch in batched_iterable(
-            needs_write,
+            [row.id for row in rows],
             get_max_query_parameters() - 2,  # `status` and `last_polled` bind too
         ):
             # keeps `updated` untouched to not trigger recent schedules calculation
@@ -1527,7 +1526,9 @@ async def mark_deployments_not_ready(
     db: PrefectDBInterface,
     deployment_ids: Optional[Iterable[UUID]] = None,
     work_queue_ids: Optional[Iterable[UUID]] = None,
+    last_polled_before: Optional[datetime.datetime] = None,
 ) -> None:
+    """Mark deployments not ready, except any polled after `last_polled_before`."""
     try:
         deployment_ids = deployment_ids or []
         work_queue_ids = work_queue_ids or []
@@ -1540,18 +1541,15 @@ async def mark_deployments_not_ready(
             with_for_update=True,
         ) as session:
             # See comments in mark_deployments_ready.
-            locked = (
-                select(db.Deployment.id, db.Deployment.status)
-                .where(
-                    sa.or_(
-                        db.Deployment.id.in_(deployment_ids),
-                        db.Deployment.work_queue_id.in_(work_queue_ids),
-                    ),
-                )
-                .order_by(db.Deployment.id)
-                .with_for_update()
-                .cte("locked")
+            targets = select(db.Deployment.id, db.Deployment.status).where(
+                sa.or_(
+                    db.Deployment.id.in_(deployment_ids),
+                    db.Deployment.work_queue_id.in_(work_queue_ids),
+                ),
             )
+            if last_polled_before is not None:
+                targets = targets.where(db.Deployment.last_polled < last_polled_before)
+            locked = targets.order_by(db.Deployment.id).with_for_update().cte("locked")
 
             result = await session.execute(select(locked.c.id, locked.c.status))
             rows = result.all()

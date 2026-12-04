@@ -23,8 +23,10 @@ from prefect.server.schemas.statuses import (
     WorkPoolStatus,
 )
 from prefect.server.services.perpetual_services import perpetual_service
+from prefect.server.utilities.database import get_max_query_parameters
 from prefect.settings.context import get_current_settings
 from prefect.types._datetime import now
+from prefect.utilities.collections import batched_iterable
 
 logger: logging.Logger = get_logger(__name__)
 
@@ -183,9 +185,13 @@ async def _mark_deployments_as_not_ready(
 
         deployment_ids_to_mark_unready = result.scalars().all()
 
-    await mark_deployments_not_ready(
-        deployment_ids=deployment_ids_to_mark_unready,
-    )
+    for id_batch in batched_iterable(
+        deployment_ids_to_mark_unready,
+        get_max_query_parameters() - 2,  # room for the query's two other parameters
+    ):
+        await mark_deployments_not_ready(
+            deployment_ids=id_batch, last_polled_before=status_timeout_threshold
+        )
 
 
 async def _mark_work_queues_as_not_ready(
