@@ -1038,6 +1038,10 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         ) as txn:
             yield txn
 
+        if txn.write_on_commit and txn._commit_error is not None:
+            self._return_value = NotSet
+            self.handle_exception(txn._commit_error)
+
     @contextmanager
     def run_context(self):
         # reenter the run context to ensure it is up to date for every run
@@ -1706,6 +1710,10 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             isolation_level=isolation_level,
         ) as txn:
             yield txn
+
+        if txn.write_on_commit and txn._commit_error is not None:
+            self._return_value = NotSet
+            await self.handle_exception(txn._commit_error)
 
     @asynccontextmanager
     async def run_context(self):

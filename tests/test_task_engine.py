@@ -4,7 +4,7 @@ import logging
 import os
 import random
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -2362,6 +2362,114 @@ class TestPersistence:
         with pytest.raises(ValueError, match="original failure"):
             await state.result()
         assert "storage unavailable" in caplog.text
+
+    @pytest.mark.parametrize("commit_mode", [CommitMode.LAZY, CommitMode.EAGER])
+    def test_persist_result_write_failure_fails_sync_task(
+        self, commit_mode: CommitMode
+    ):
+        @task(persist_result=True)
+        def prepare():
+            return "ready"
+
+        downstream_ran = False
+
+        @flow(persist_result=False)
+        def run_flow():
+            nonlocal downstream_ran
+            scope = (
+                transaction(commit_mode=CommitMode.EAGER)
+                if commit_mode == CommitMode.EAGER
+                else nullcontext()
+            )
+            with scope:
+                with patch.object(
+                    ResultStore,
+                    "persist_result_record",
+                    side_effect=OSError("injected result-store write failure"),
+                ):
+                    prepare()
+                downstream_ran = True
+
+        with pytest.raises(OSError, match="injected result-store write failure"):
+            run_flow()
+        assert not downstream_ran
+
+        task_state = None
+
+        @flow(persist_result=False)
+        def run_flow_state():
+            nonlocal task_state
+            scope = (
+                transaction(commit_mode=CommitMode.EAGER)
+                if commit_mode == CommitMode.EAGER
+                else nullcontext()
+            )
+            with scope:
+                with patch.object(
+                    ResultStore,
+                    "persist_result_record",
+                    side_effect=OSError("injected result-store write failure"),
+                ):
+                    task_state = prepare(return_state=True)
+
+        flow_state = run_flow_state(return_state=True)
+        assert flow_state.is_completed()
+        assert task_state is not None
+        assert task_state.is_failed()
+
+    @pytest.mark.parametrize("commit_mode", [CommitMode.LAZY, CommitMode.EAGER])
+    async def test_persist_result_write_failure_fails_async_task(
+        self, commit_mode: CommitMode
+    ):
+        @task(persist_result=True)
+        async def prepare():
+            return "ready"
+
+        downstream_ran = False
+
+        @flow(persist_result=False)
+        async def run_flow():
+            nonlocal downstream_ran
+            scope = (
+                atransaction(commit_mode=CommitMode.EAGER)
+                if commit_mode == CommitMode.EAGER
+                else nullcontext()
+            )
+            async with scope:
+                with patch.object(
+                    ResultStore,
+                    "apersist_result_record",
+                    side_effect=OSError("injected result-store write failure"),
+                ):
+                    await prepare()
+                downstream_ran = True
+
+        with pytest.raises(OSError, match="injected result-store write failure"):
+            await run_flow()
+        assert not downstream_ran
+
+        task_state = None
+
+        @flow(persist_result=False)
+        async def run_flow_state():
+            nonlocal task_state
+            scope = (
+                atransaction(commit_mode=CommitMode.EAGER)
+                if commit_mode == CommitMode.EAGER
+                else nullcontext()
+            )
+            async with scope:
+                with patch.object(
+                    ResultStore,
+                    "apersist_result_record",
+                    side_effect=OSError("injected result-store write failure"),
+                ):
+                    task_state = await prepare(return_state=True)
+
+        flow_state = await run_flow_state(return_state=True)
+        assert flow_state.is_completed()
+        assert task_state is not None
+        assert task_state.is_failed()
 
     async def test_task_can_return_result_record(self):
         @task
