@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-email \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.46' \
         --all \
         --root-module prefect_email \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-email/api-ref \
         --anchor-name "prefect-email-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \
