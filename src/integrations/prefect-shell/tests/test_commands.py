@@ -135,6 +135,69 @@ async def test_shell_run_command_update_current_env():
     assert result[1] == "test value"
 
 
+async def test_shell_run_command_large_stderr_does_not_hang():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # 1.2 MB of stderr, far more than an OS pipe buffer holds
+        return await shell_run_command(
+            command="yes error | head -n 200000 >&2 && echo done"
+        )
+
+    assert await asyncio.wait_for(test_flow(), timeout=30) == "done"
+
+
+async def test_shell_run_command_returns_while_background_process_holds_stderr():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # The background sleep inherits stderr and keeps it open after the
+        # shell exits
+        return await shell_run_command(command="sleep 30 >/dev/null & echo done")
+
+    assert await asyncio.wait_for(test_flow(), timeout=10) == "done"
+
+
+async def test_shell_run_command_error_while_background_process_holds_stderr():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="sleep 30 >/dev/null & echo oops >&2; exit 1"
+        )
+
+    with pytest.raises(RuntimeError, match="oops"):
+        await asyncio.wait_for(test_flow(), timeout=10)
+
+
+async def test_shell_run_command_error_keeps_only_the_end_of_large_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # An odd limit makes the kept bytes start inside a two-byte "é"
+    monkeypatch.setattr("prefect_shell.commands._STDERR_MAX_BYTES", 1001)
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="yes é | head -n 5000 >&2; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=30)
+    assert str(exc_info.value) == (
+        "Command failed with exit code 3:\n" + "\n" + "é\n" * 333
+    )
+
+
+async def test_shell_run_command_error_when_stderr_drain_ends_inside_a_character():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # A background process writes the first byte of "é", then the second
+        # one only after the stderr drain window has ended
+        return await shell_run_command(
+            command="(printf 'oops \\xc3'; sleep 3; printf '\\xa9\\n') >&2 & exit 3"
+        )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\noops "
+
+
 class AsyncIter:
     def __init__(self, items: list[str]):
         self.items = items
