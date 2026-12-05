@@ -1172,15 +1172,14 @@ class TestWorkerSignalForwarding:
         sys.platform == "win32",
         reason="SIGTERM is only used in non-Windows environments",
     )
-    async def test_sigterm_sends_sigterm_directly(self, worker_process):
+    async def test_sigterm_drains_process_worker(self, worker_process):
         worker_process.send_signal(signal.SIGTERM)
         await safe_shutdown(worker_process)
         worker_process.out.seek(0)
         out = worker_process.out.read().decode()
 
-        assert "Sending SIGINT" in out, (
-            "When sending a SIGTERM, the main process should receive a SIGINT."
-            f" Output:\n{out}"
+        assert "SIGTERM received; stopping polling" in out, (
+            f"A process worker should drain on SIGTERM. Output:\n{out}"
         )
         assert "Worker 'test-worker' stopped!" in out, (
             "When sending a SIGTERM, the main process should shutdown gracefully."
