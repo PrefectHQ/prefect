@@ -96,6 +96,10 @@ async def email_send_message(
         )
 
     for key, val in email_to_dict.items():
+        if val is None:
+            # Leave out a recipient field that wasn't given rather than writing
+            # an empty header; To and Cc are optional under RFC 5322.
+            continue
         if isinstance(val, list):
             val = ", ".join(val)
         message[key] = val
