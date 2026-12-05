@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-bitbucket \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.46' \
         --all \
         --root-module prefect_bitbucket \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-bitbucket/api-ref \
         --anchor-name "prefect-bitbucket-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \
