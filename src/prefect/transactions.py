@@ -360,14 +360,20 @@ class Transaction(BaseTransaction):
                 self.run_hook(hook, "commit")
 
             if self.store and self.key and self.write_on_commit:
-                if isinstance(self._staged_value, ResultRecord):
-                    self.store.persist_result_record(
-                        result_record=self._staged_value, holder=self._holder
-                    )
-                else:
-                    self.store.write(
-                        key=self.key, obj=self._staged_value, holder=self._holder
-                    )
+                try:
+                    if isinstance(self._staged_value, ResultRecord):
+                        self.store.persist_result_record(
+                            result_record=self._staged_value, holder=self._holder
+                        )
+                    else:
+                        self.store.write(
+                            key=self.key, obj=self._staged_value, holder=self._holder
+                        )
+                except SerializationError:
+                    raise
+                except Exception as exc:
+                    self._commit_error = exc
+                    raise
 
             self.state = TransactionState.COMMITTED
             if (
@@ -386,13 +392,12 @@ class Transaction(BaseTransaction):
                 )
             self.rollback()
             return False
-        except Exception as exc:
+        except Exception:
             if self.logger:
                 self.logger.exception(
                     f"An error was encountered while committing transaction {self.key!r}",
                     exc_info=True,
                 )
-            self._commit_error = exc
             self.rollback()
             return False
 
@@ -525,14 +530,20 @@ class AsyncTransaction(BaseTransaction):
                 await self.run_hook(hook, "commit")
 
             if self.store and self.key and self.write_on_commit:
-                if isinstance(self._staged_value, ResultRecord):
-                    await self.store.apersist_result_record(
-                        result_record=self._staged_value, holder=self._holder
-                    )
-                else:
-                    await self.store.awrite(
-                        key=self.key, obj=self._staged_value, holder=self._holder
-                    )
+                try:
+                    if isinstance(self._staged_value, ResultRecord):
+                        await self.store.apersist_result_record(
+                            result_record=self._staged_value, holder=self._holder
+                        )
+                    else:
+                        await self.store.awrite(
+                            key=self.key, obj=self._staged_value, holder=self._holder
+                        )
+                except SerializationError:
+                    raise
+                except Exception as exc:
+                    self._commit_error = exc
+                    raise
 
             self.state = TransactionState.COMMITTED
             if (
@@ -551,13 +562,12 @@ class AsyncTransaction(BaseTransaction):
                 )
             await self.rollback()
             return False
-        except Exception as exc:
+        except Exception:
             if self.logger:
                 self.logger.exception(
                     f"An error was encountered while committing transaction {self.key!r}",
                     exc_info=True,
                 )
-            self._commit_error = exc
             await self.rollback()
             return False
 

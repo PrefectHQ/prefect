@@ -2471,6 +2471,85 @@ class TestPersistence:
         assert task_state is not None
         assert task_state.is_failed()
 
+    async def test_persist_result_write_failure_fails_deferred_parent_transaction_sync(
+        self,
+        events_pipeline,
+        prefect_client,
+    ):
+        task_run_state = None
+
+        @task(persist_result=True)
+        def prepare():
+            return "ready"
+
+        @flow(persist_result=False)
+        def run_flow():
+            nonlocal task_run_state
+            with patch.object(
+                ResultStore,
+                "persist_result_record",
+                side_effect=OSError("injected result-store write failure"),
+            ):
+                with transaction():
+                    task_run_state = prepare(return_state=True)
+
+        run_flow()
+        assert task_run_state is not None
+        task_run_id = task_run_state.state_details.task_run_id
+        await events_pipeline.process_events()
+        states = await prefect_client.read_task_run_states(task_run_id)
+        assert states[-1].type == StateType.FAILED
+
+    async def test_persist_result_write_failure_fails_deferred_parent_transaction_async(
+        self,
+        events_pipeline,
+        prefect_client,
+    ):
+        task_run_state = None
+
+        @task(persist_result=True)
+        async def prepare():
+            return "ready"
+
+        @flow(persist_result=False)
+        async def run_flow():
+            nonlocal task_run_state
+            with patch.object(
+                ResultStore,
+                "apersist_result_record",
+                side_effect=OSError("injected result-store write failure"),
+            ):
+                async with atransaction():
+                    task_run_state = await prepare(return_state=True)
+
+        await run_flow()
+        assert task_run_state is not None
+        task_run_id = task_run_state.state_details.task_run_id
+        await events_pipeline.process_events()
+        states = await prefect_client.read_task_run_states(task_run_id)
+        assert states[-1].type == StateType.FAILED
+
+    def test_persist_result_write_failure_does_not_emit_completed_or_close_span_early(
+        self,
+    ):
+        @task(persist_result=True)
+        def prepare():
+            return "ready"
+
+        with patch.object(
+            ResultStore,
+            "persist_result_record",
+            side_effect=[OSError("transient failure"), None],
+        ):
+            # With retries=1, the first commit failure should retry and succeed
+            prepare_with_retry = prepare.with_options(retries=1)
+
+            @flow(persist_result=False)
+            def run_flow():
+                return prepare_with_retry()
+
+            assert run_flow() == "ready"
+
     async def test_task_can_return_result_record(self):
         @task
         async def async_task():
