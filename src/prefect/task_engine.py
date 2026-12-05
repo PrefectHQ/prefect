@@ -46,7 +46,7 @@ from prefect._internal.states import (
     return_value_to_state_sync,
 )
 from prefect._internal.uuid7 import uuid7
-from prefect.cache_policies import CachePolicy
+from prefect.cache_policies import CacheKeyFnPolicy, CachePolicy
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient, get_client
 from prefect.client.schemas import TaskRun
 from prefect.client.schemas.objects import (
@@ -310,6 +310,73 @@ class BaseTaskRunEngine(Generic[P, R]):
         elif self.task.result_storage_key is not None:
             key = _format_user_supplied_storage_key(self.task.result_storage_key)
         return key
+
+    def _tag_concurrency_context(self):
+        """The tag concurrency context this run holds while it executes."""
+        return _concurrency(
+            names=[f"tag:{tag}" for tag in self.task_run.tags],
+            occupy=1,
+            holder=ConcurrencyLeaseHolder(type="task_run", id=self.task_run.id),
+            lease_duration=60,
+            suppress_warnings=True,
+        )
+
+    def _atag_concurrency_context(self):
+        """The async tag concurrency context this run holds while it runs."""
+        return _aconcurrency(
+            names=[f"tag:{tag}" for tag in self.task_run.tags],
+            occupy=1,
+            holder=ConcurrencyLeaseHolder(type="task_run", id=self.task_run.id),
+            lease_duration=60,
+            suppress_warnings=True,
+        )
+
+    async def _ais_cached_result_available(self) -> bool:
+        if self.task.isgenerator or not self.task_run.tags:
+            return False
+        policy = self.task.cache_policy
+        if not isinstance(policy, CachePolicy) or isinstance(
+            policy, CacheKeyFnPolicy
+        ):
+            return False
+        if policy.isolation_level == IsolationLevel.SERIALIZABLE:
+            return False
+        refresh = (
+            self.task.refresh_cache
+            if self.task.refresh_cache is not None
+            else PREFECT_TASKS_REFRESH_CACHE.value()
+        )
+        if refresh:
+            return False
+        key = self.compute_transaction_key()
+        return bool(key) and await get_result_store().aexists(key=key)
+
+    def _is_cached_result_available(self) -> bool:
+        """Whether tag concurrency can be skipped because the result is stored.
+
+        This is a best-effort check made before the run starts. It stays
+        narrow: the key has to come from a policy that does not read run state,
+        the transaction must not take the serializable cache lock, and the run
+        must not refresh or always execute (generator) its body.
+        """
+        if self.task.isgenerator or not self.task_run.tags:
+            return False
+        policy = self.task.cache_policy
+        if not isinstance(policy, CachePolicy) or isinstance(
+            policy, CacheKeyFnPolicy
+        ):
+            return False
+        if policy.isolation_level == IsolationLevel.SERIALIZABLE:
+            return False
+        refresh = (
+            self.task.refresh_cache
+            if self.task.refresh_cache is not None
+            else PREFECT_TASKS_REFRESH_CACHE.value()
+        )
+        if refresh:
+            return False
+        key = self.compute_transaction_key()
+        return bool(key) and get_result_store().exists(key=key)
 
     def _resolve_parameters(self):
         if not self.parameters:
@@ -997,13 +1064,8 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                     self.call_hooks()
                     return
 
-                with _concurrency(
-                    names=[f"tag:{tag}" for tag in self.task_run.tags],
-                    occupy=1,
-                    holder=ConcurrencyLeaseHolder(type="task_run", id=self.task_run.id),
-                    lease_duration=60,
-                    suppress_warnings=True,
-                ):
+                cached = self._is_cached_result_available()
+                with nullcontext() if cached else self._tag_concurrency_context():
                     raise_if_flow_run_suspension_requested()
                     self.begin_run()
                     try:
@@ -1667,12 +1729,9 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                     await self.call_hooks()
                     return
 
-                async with _aconcurrency(
-                    names=[f"tag:{tag}" for tag in self.task_run.tags],
-                    occupy=1,
-                    holder=ConcurrencyLeaseHolder(type="task_run", id=self.task_run.id),
-                    lease_duration=60,
-                    suppress_warnings=True,
+                cached = await self._ais_cached_result_available()
+                async with (
+                    nullcontext() if cached else self._atag_concurrency_context()
                 ):
                     raise_if_flow_run_suspension_requested()
                     await self.begin_run()
