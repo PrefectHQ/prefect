@@ -631,6 +631,7 @@ FR = TypeVar("FR")  # used to capture the return type of a flow
 
 # Workers sharing an event loop must all drain on one SIGTERM registration.
 _worker_sigterm_handlers: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
+_worker_sigterm_users: dict[asyncio.AbstractEventLoop, int] = {}
 
 
 def _restore_sigterm_handler(
@@ -899,6 +900,14 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         """
         healthcheck_stack = ExitStack()
         sigterm_registered = False
+        loop = (
+            asyncio.get_running_loop()
+            if self._drain_on_sigterm and sys.platform != "win32"
+            else None
+        )
+        if loop is not None:
+            # Include starting workers, even before they have a polling scope.
+            _worker_sigterm_users[loop] = _worker_sigterm_users.get(loop, 0) + 1
         try:
             if with_healthcheck:
                 from prefect.workers.server import (
@@ -936,14 +945,15 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
                 async with anyio.create_task_group() as loops_task_group:
-                    if self._drain_on_sigterm and sys.platform != "win32":
-                        loop = asyncio.get_running_loop()
+                    start_worker_loops = True
+                    if loop is not None:
                         if loop in _worker_sigterm_handlers:
                             entry = _worker_sigterm_handlers[loop]
                             entry["scopes"].add(loops_task_group.cancel_scope)
                             sigterm_registered = True
-                            if entry["signal_count"]:
-                                loops_task_group.cancel_scope.cancel()
+                            # A cancelled scope is not enough for a one-shot
+                            # service that can run without a checkpoint.
+                            start_worker_loops = not entry["signal_count"]
                         else:
                             scopes = {loops_task_group.cancel_scope}
                             # Preserve the original loop callback and POSIX handler
@@ -956,7 +966,6 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 "scopes": scopes,
                                 "previous_loop_handler": previous_loop_handler,
                                 "previous_handler": previous_handler,
-                                "restored": False,
                                 "signal_count": 0,
                             }
 
@@ -997,24 +1006,25 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                             except (NotImplementedError, RuntimeError, ValueError):
                                 pass
 
-                    if run_once:
+                    if start_worker_loops:
+                        if run_once:
 
-                        async def run_once_services() -> None:
-                            # A one-shot poll needs the work-pool configuration
-                            # produced by the one-shot synchronization attempt.
-                            await sync_service()
-                            await polling_service()
+                            async def run_once_services() -> None:
+                                # A one-shot poll needs the work-pool configuration
+                                # produced by the one-shot synchronization attempt.
+                                await sync_service()
+                                await polling_service()
 
-                        loops_task_group.start_soon(run_once_services)
-                    else:
-                        loops_task_group.start_soon(polling_service)
-                        loops_task_group.start_soon(sync_service)
+                            loops_task_group.start_soon(run_once_services)
+                        else:
+                            loops_task_group.start_soon(polling_service)
+                            loops_task_group.start_soon(sync_service)
 
-                    self._started_event = await self._emit_worker_started_event()
+                        self._started_event = await self._emit_worker_started_event()
 
-                    start_client_metrics_server()
+                        start_client_metrics_server()
 
-                    printer(f"Worker {worker.name!r} started!")
+                        printer(f"Worker {worker.name!r} started!")
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
                     # Use the limiter's borrowed token count as the source of truth
@@ -1025,13 +1035,16 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         )
                         await anyio.sleep(0.1)
         finally:
-            if sigterm_registered:
-                entry = _worker_sigterm_handlers[loop]
-                entry["scopes"].discard(loops_task_group.cancel_scope)
-                if not entry["scopes"]:
-                    del _worker_sigterm_handlers[loop]
-                    if not entry["restored"]:
-                        entry["restored"] = True
+            if loop is not None:
+                if sigterm_registered:
+                    _worker_sigterm_handlers[loop]["scopes"].discard(
+                        loops_task_group.cancel_scope
+                    )
+                _worker_sigterm_users[loop] -= 1
+                if not _worker_sigterm_users[loop]:
+                    del _worker_sigterm_users[loop]
+                    entry = _worker_sigterm_handlers.pop(loop, None)
+                    if entry is not None:
                         _restore_sigterm_handler(
                             loop,
                             entry["previous_loop_handler"],

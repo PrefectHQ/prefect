@@ -1479,6 +1479,68 @@ async def test_process_workers_share_sigterm_handler(
     assert len(handlers) == 1
 
 
+async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    loop = asyncio.get_running_loop()
+    handlers: list[Any] = []
+    removed_signals: list[int] = []
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop, "add_signal_handler", lambda sig, cb, *args: handlers.append(cb)
+    )
+    monkeypatch.setattr(
+        loop, "remove_signal_handler", lambda sig: removed_signals.append(sig) or True
+    )
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    first = ProcessWorker(work_pool_name=process_work_pool.name)
+    second = ProcessWorker(work_pool_name=process_work_pool.name)
+    first_started = anyio.Event()
+    first_stopped = anyio.Event()
+    second_starting = anyio.Event()
+    release_setup = anyio.Event()
+
+    for worker in (first, second):
+        monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+    monkeypatch.setattr(first, "get_and_submit_flow_runs", AsyncMock())
+    second_poll = AsyncMock()
+    monkeypatch.setattr(second, "get_and_submit_flow_runs", second_poll)
+
+    async def run_first() -> None:
+        await first.start(printer=lambda _: first_started.set())
+        first_stopped.set()
+
+    second_setup = second.setup
+
+    async def delayed_setup() -> None:
+        second_starting.set()
+        await release_setup.wait()
+        await second_setup()
+
+    monkeypatch.setattr(second, "setup", delayed_setup)
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as group:
+            group.start_soon(run_first)
+            await first_started.wait()
+            group.start_soon(
+                partial(second.start, run_once=True, printer=lambda _: None)
+            )
+            await second_starting.wait()
+            assert len(handlers) == 1
+            handlers[0]()
+            await first_stopped.wait()
+            release_setup.set()
+
+    second_poll.assert_not_awaited()
+    assert len(handlers) == 1
+    assert removed_signals == [signal.SIGTERM]
+
+
 async def test_process_worker_drains_active_runs_on_sigterm(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
