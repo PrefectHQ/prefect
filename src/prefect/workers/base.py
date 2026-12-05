@@ -962,7 +962,9 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 if entry["signal_count"] > 1:
                                     # Preserve the CLI's existing repeated-SIGTERM
                                     # escalation while the first signal drains runs.
-                                    if isinstance(previous_loop_handler, asyncio.Handle):
+                                    if isinstance(
+                                        previous_loop_handler, asyncio.Handle
+                                    ):
                                         previous_loop_handler._context.run(
                                             previous_loop_handler._callback,
                                             *previous_loop_handler._args,
