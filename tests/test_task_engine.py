@@ -4,7 +4,7 @@ import logging
 import os
 import random
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -2368,8 +2368,6 @@ class TestPersistence:
     async def test_task_fails_when_persist_result_raises_on_commit(
         self, is_async: bool, eager: bool
     ):
-        from contextlib import nullcontext
-
         @task(persist_result=True)
         def sync_prepare() -> str:
             return "ready"
