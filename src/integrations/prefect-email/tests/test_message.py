@@ -140,3 +140,28 @@ async def test_email_send_message_plain_and_html_are_alternatives(
         (part.get_content_type(), part.get_content().strip())
         for part in alternatives[0].iter_parts()
     ] == [("text/plain", "Hello"), ("text/html", "<h1>Hello</h1>")]
+
+
+@pytest.mark.parametrize(
+    "recipient_arg, header",
+    [("email_to", "To"), ("email_to_cc", "Cc"), ("email_to_bcc", "Bcc")],
+)
+async def test_email_send_message_omits_recipient_headers_that_are_not_given(
+    recipient_arg, header, email_server_credentials
+):
+    @flow
+    async def test_flow():
+        return await email_send_message(
+            email_server_credentials=email_server_credentials,
+            subject="Example Flow Notification",
+            msg="<h1>Hello</h1>",
+            **{recipient_arg: "someone_else@email.com"},
+        )
+
+    message = await test_flow()
+
+    # parse the message as a mail client would receive it; an empty To or Cc
+    # header is not valid (RFC 5322 requires at least one address)
+    received = email.message_from_bytes(message.as_bytes(), policy=email.policy.default)
+    assert [key for key in received.keys() if key in ("To", "Cc", "Bcc")] == [header]
+    assert received[header] == "someone_else@email.com"
