@@ -83,6 +83,11 @@ async def test_email_send_message(
     assert base64.b64decode(image) == inline_image_data
 
     for key, val in email_to_dict.items():
+        if val is None:
+            # A recipient field that wasn't given is left out entirely, not
+            # written as an empty header.
+            assert key not in message
+            continue
         if isinstance(val, list):
             val = ", ".join(val)
         assert message[key] == val
