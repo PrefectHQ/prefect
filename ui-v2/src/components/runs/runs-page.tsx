@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ChangeEvent } from "react";
+import type { ServerError } from "@/api/error-utils";
 import type { FlowRun, SimpleFlowRun } from "@/api/flow-runs";
 import type { StateType } from "@/api/flow-runs/constants";
 import { buildListFlowsQuery } from "@/api/flows";
@@ -51,6 +52,7 @@ import {
 } from "@/components/ui/empty-state";
 import { SearchInput } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RouteErrorState } from "@/components/ui/route-error-state";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TagsInput } from "@/components/ui/tags-input";
@@ -68,6 +70,8 @@ type RunsPageProps = {
 	hasAnyTaskRuns: boolean;
 	// Flow runs props
 	flowRuns: FlowRun[];
+	flowRunsError?: ServerError;
+	onRetryFlowRuns: () => void;
 	flowRunsPages: number;
 	pagination: PaginationState;
 	onPaginationChange: (pagination: PaginationState) => void;
@@ -129,6 +133,8 @@ export const RunsPage = ({
 	hasAnyTaskRuns,
 	// Flow runs props
 	flowRuns,
+	flowRunsError,
+	onRetryFlowRuns,
 	flowRunsPages,
 	pagination,
 	onPaginationChange,
@@ -215,7 +221,7 @@ export const RunsPage = ({
 		flow: flows?.find((flow) => flow.id === flowRun.flow_id),
 	}));
 
-	if (isEmpty) {
+	if (isEmpty && !(tab === "flow-runs" && flowRunsError)) {
 		return (
 			<div className="flex flex-col gap-4">
 				<RunsHeader />
@@ -353,7 +359,12 @@ export const RunsPage = ({
 								<SortFilter value={sort} onSelect={onSortChange} />
 							</div>
 						</div>
-						{hasAnyFlowRuns && flowRunsCount === 0 ? (
+						{flowRunsError ? (
+							<RouteErrorState
+								error={flowRunsError}
+								onRetry={onRetryFlowRuns}
+							/>
+						) : hasAnyFlowRuns && flowRunsCount === 0 ? (
 							<FlowRunsFilteredEmptyState
 								onClearFilters={onClearFlowRunFilters}
 							/>

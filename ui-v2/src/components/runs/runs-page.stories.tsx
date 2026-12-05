@@ -181,6 +181,7 @@ const RunsPageWithState = ({
 			hasAnyFlowRuns={initialFlowRunsCount > 0 || initialFlowRuns.length > 0}
 			hasAnyTaskRuns={initialTaskRunsCount > 0 || initialTaskRuns.length > 0}
 			flowRuns={initialFlowRuns}
+			onRetryFlowRuns={() => {}}
 			flowRunsPages={initialPages}
 			pagination={pagination}
 			onPaginationChange={setPagination}
