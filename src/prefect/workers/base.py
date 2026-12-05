@@ -643,9 +643,9 @@ def _restore_sigterm_handler(
             if isinstance(previous_loop_handler, asyncio.Handle):
                 loop.add_signal_handler(
                     signal.SIGTERM,
-                    previous_loop_handler._context.run,
                     previous_loop_handler._callback,
                     *previous_loop_handler._args,
+                    context=previous_loop_handler._context,
                 )
             else:
                 loop.add_signal_handler(
@@ -954,23 +954,36 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                                 "previous_loop_handler": previous_loop_handler,
                                 "previous_handler": previous_handler,
                                 "restored": False,
+                                "signal_count": 0,
                             }
 
                             def _on_sigterm() -> None:
+                                entry["signal_count"] += 1
+                                if entry["signal_count"] > 1:
+                                    # Preserve the CLI's existing repeated-SIGTERM
+                                    # escalation while the first signal drains runs.
+                                    if isinstance(previous_loop_handler, asyncio.Handle):
+                                        previous_loop_handler._context.run(
+                                            previous_loop_handler._callback,
+                                            *previous_loop_handler._args,
+                                        )
+                                    elif previous_loop_handler is not None:
+                                        previous_loop_handler._callback(
+                                            *previous_loop_handler._args
+                                        )
+                                    elif callable(previous_handler):
+                                        previous_handler(signal.SIGTERM, None)
+                                    else:
+                                        signal.signal(signal.SIGTERM, previous_handler)
+                                        os.kill(os.getpid(), signal.SIGTERM)
+                                    return
+
                                 self._logger.info(
                                     "SIGTERM received; stopping polling and waiting "
                                     "for active flow runs to complete..."
                                 )
                                 for scope in tuple(scopes):
                                     scope.cancel()
-                                # Restore the previous SIGTERM handler so a subsequent
-                                # SIGTERM escalates (e.g. CLI SIGINT/SIGKILL) instead of
-                                # re-cancelling the already-cancelled polling scope.
-                                if not entry["restored"]:
-                                    entry["restored"] = True
-                                    _restore_sigterm_handler(
-                                        loop, previous_loop_handler, previous_handler
-                                    )
 
                             try:
                                 loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
