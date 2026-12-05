@@ -7,7 +7,7 @@ keywords: ["serverless", "push work pool", "AWS ECS", "Azure ACI", "Google Cloud
 
 <span class="badge cloud"></span>
 
-Push [work pools](/v3/deploy/infrastructure-concepts/work-pools/) are a special type of work pool. They allow
+Push [work pools](/v3/concepts/work-pools) are a special type of work pool. They allow
 Prefect Cloud to submit flow runs for execution to serverless computing infrastructure without requiring you to run a worker.
 Push work pools currently support execution in AWS ECS tasks, Azure Container Instances, Google Cloud Run jobs, Modal, and Coiled.
 
@@ -674,7 +674,7 @@ Click **Create** to configure your push work pool by selecting a push option in 
   <Tab title="AWS ECS">
 
     Each step has several optional fields that are detailed in the
-     [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+     [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the AWS Credentials field.
     This allows Prefect Cloud to securely interact with your ECS cluster.
  </Tab>
@@ -686,14 +686,14 @@ Click **Create** to configure your push work pool by selecting a push option in 
  <Tab title="Google Cloud Run">
 
     Each step has several optional fields that are detailed in
-    [Manage infrastructure with work pools](/v3/deploy/infrastructure-concepts/work-pools/).
+    [Manage infrastructure with work pools](/v3/concepts/work-pools).
     Select the block you created under the GCP Credentials field.
     This allows Prefect Cloud to securely interact with your GCP project.
  </Tab>
  <Tab title="Modal">
 
     Each step has several optional fields that are detailed in the
-    [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+    [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the Modal Credentials field.
     This allows Prefect Cloud to securely interact with your Modal account.
 
@@ -729,7 +729,7 @@ Click **Create** to configure your push work pool by selecting a push option in 
  <Tab title="Coiled">
 
     Each step has several optional fields that are detailed in the
-    [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+    [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the Coiled Credentials field.
     This allows Prefect Cloud to securely interact with your Coiled account.
  </Tab>
@@ -770,6 +770,6 @@ Push work pool usage is unlimited. However push work pools limit flow runs to 24
 
 ## Next steps
 
-Learn more about [work pools](/v3/deploy/infrastructure-concepts/work-pools/) and [workers](/v3/deploy/infrastructure-concepts/workers/).
+Learn more about [work pools](/v3/concepts/work-pools) and [workers](/v3/concepts/workers).
 
 Learn about installing dependencies at runtime or baking them into your Docker image in the [Deploy to Docker](/v3/how-to-guides/deployment_infra/docker#automatically-build-a-custom-docker-image-with-a-local-dockerfile) guide.
