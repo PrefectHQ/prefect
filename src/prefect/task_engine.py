@@ -1769,12 +1769,21 @@ def run_task_sync(
     with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             engine.wait_until_ready()
+            txn = None
             with (
                 engine.asset_context(),
                 engine.run_context(),
                 engine.transaction_context() as txn,
             ):
                 engine.call_task_fn(txn)
+            if (
+                txn is not None
+                and txn.write_on_commit
+                and txn._commit_error is not None
+                and engine.state.is_completed()
+            ):
+                engine._return_value = NotSet
+                engine.handle_exception(txn._commit_error)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else engine.result()
@@ -1801,12 +1810,21 @@ async def run_task_async(
     async with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             await engine.wait_until_ready()
+            txn = None
             async with (
                 engine.asset_context(),
                 engine.run_context(),
                 engine.transaction_context() as txn,
             ):
                 await engine.call_task_fn(txn)
+            if (
+                txn is not None
+                and txn.write_on_commit
+                and txn._commit_error is not None
+                and engine.state.is_completed()
+            ):
+                engine._return_value = NotSet
+                await engine.handle_exception(txn._commit_error)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else await engine.result()
