@@ -1391,27 +1391,32 @@ async def test_submit_adhoc_run_runs_crashed_hooks_once(
     assert hook_marker.read_text().splitlines() == ["ran"]
 
 
+@pytest.mark.parametrize("signal_count", [0, 1, 2])
 async def test_process_worker_restores_existing_loop_sigterm_handler(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
+    signal_count: int,
 ):
+    """After draining, replay only a single consumed signal to the original loop callback."""
     loop = asyncio.get_running_loop()
     marker = contextvars.ContextVar("sigterm_context")
     marker.set("application")
     original_context = contextvars.copy_context()
     marker.set("worker")
-    observed: list[str] = []
+    observed: list[tuple[str, int]] = []
 
-    def original_callback() -> None:
-        observed.append(marker.get())
+    def original_callback(value: int) -> None:
+        observed.append((marker.get(), value))
 
     previous_handler = asyncio.Handle(
-        original_callback, (), loop, context=original_context
+        original_callback, (42,), loop, context=original_context
     )
     registered_handlers: list[tuple[int, asyncio.Handle]] = []
     removed_signals: list[int] = []
+    raw_handler = MagicMock()
 
     monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr("prefect.workers.base.signal.getsignal", lambda _: raw_handler)
     monkeypatch.setattr(
         loop, "_signal_handlers", {signal.SIGTERM: previous_handler}, raising=False
     )
@@ -1431,14 +1436,51 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     worker = ProcessWorker(work_pool_name=process_work_pool.name)
     monkeypatch.setattr(worker, "get_and_submit_flow_runs", AsyncMock())
     monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
-    await worker.start(run_once=True, printer=lambda _: None)
+    active = anyio.Event()
+    release = anyio.Event()
+    started = anyio.Event()
+    original_emit = worker._emit_worker_started_event
 
+    async def hold_active_run() -> None:
+        active.set()
+        await release.wait()
+
+    async def emit():
+        if signal_count:
+            worker._runs_task_group.start_soon(hold_active_run)
+        return await original_emit()
+
+    monkeypatch.setattr(worker, "_emit_worker_started_event", emit)
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as group:
+            group.start_soon(
+                partial(
+                    worker.start,
+                    run_once=not signal_count,
+                    printer=lambda message: (
+                        started.set() if message.endswith("started!") else None
+                    ),
+                )
+            )
+            if signal_count:
+                await started.wait()
+                await active.wait()
+                for _ in range(signal_count):
+                    registered_handlers[0][1]._run()
+                await anyio.sleep(0)
+                assert observed == ([("application", 42)] if signal_count == 2 else [])
+                release.set()
+
+    # The single-signal replay is queued only after the run and teardown finish.
+    await anyio.sleep(0)
+    assert observed == ([("application", 42)] if signal_count else [])
     assert len(registered_handlers) == 2
     assert registered_handlers[0][0] == signal.SIGTERM
     assert registered_handlers[1][0] == signal.SIGTERM
     registered_handlers[1][1]._run()
-    assert observed == ["application"]
+    assert observed[-1] == ("application", 42)
     assert removed_signals == []
+    raw_handler.assert_not_called()
 
 
 async def test_process_workers_share_sigterm_handler(
@@ -1537,6 +1579,70 @@ async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
             release_setup.set()
 
     second_poll.assert_not_awaited()
+    assert len(handlers) == 1
+    assert removed_signals == [signal.SIGTERM]
+
+
+async def test_process_worker_interrupts_pending_startup_sync_on_sigterm(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    loop = asyncio.get_running_loop()
+    handlers: list[Any] = []
+    removed_signals: list[int] = []
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop, "add_signal_handler", lambda sig, cb, *args: handlers.append(cb)
+    )
+    monkeypatch.setattr(
+        loop, "remove_signal_handler", lambda sig: removed_signals.append(sig) or True
+    )
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    first = ProcessWorker(work_pool_name=process_work_pool.name)
+    second = ProcessWorker(work_pool_name=process_work_pool.name)
+    first_started = anyio.Event()
+    first_stopped = anyio.Event()
+    second_starting = anyio.Event()
+    interrupted = anyio.Event()
+
+    for worker in (first, second):
+        monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+    monkeypatch.setattr(first, "get_and_submit_flow_runs", AsyncMock())
+    second_poll = AsyncMock()
+    monkeypatch.setattr(second, "get_and_submit_flow_runs", second_poll)
+
+    async def run_first() -> None:
+        await first.start(printer=lambda _: first_started.set())
+        first_stopped.set()
+
+    async def pending_startup_sync() -> None:
+        second_starting.set()
+        try:
+            await anyio.sleep_forever()
+        finally:
+            interrupted.set()
+
+    monkeypatch.setattr(second, "_sync_and_initialize", pending_startup_sync)
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as group:
+            group.start_soon(run_first)
+            await first_started.wait()
+            group.start_soon(
+                partial(second.start, run_once=True, printer=lambda _: None)
+            )
+            await second_starting.wait()
+            assert len(handlers) == 1
+            handlers[0]()
+            await first_stopped.wait()
+            await interrupted.wait()
+
+    second_poll.assert_not_awaited()
+    assert second._client is None
+    assert second._runs_task_group is None
     assert len(handlers) == 1
     assert removed_signals == [signal.SIGTERM]
 
