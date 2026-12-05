@@ -1408,7 +1408,7 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     previous_handler = asyncio.Handle(
         original_callback, (), loop, context=original_context
     )
-    registered_handlers: list[tuple[int, Any, tuple[Any, ...]]] = []
+    registered_handlers: list[tuple[int, asyncio.Handle]] = []
     removed_signals: list[int] = []
 
     monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
@@ -1418,7 +1418,9 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     monkeypatch.setattr(
         loop,
         "add_signal_handler",
-        lambda sig, callback, *args: registered_handlers.append((sig, callback, args)),
+        lambda sig, callback, *args: registered_handlers.append(
+            (sig, asyncio.Handle(callback, args, loop))
+        ),
     )
     monkeypatch.setattr(
         loop,
@@ -1434,7 +1436,7 @@ async def test_process_worker_restores_existing_loop_sigterm_handler(
     assert len(registered_handlers) == 2
     assert registered_handlers[0][0] == signal.SIGTERM
     assert registered_handlers[1][0] == signal.SIGTERM
-    registered_handlers[1][1](*registered_handlers[1][2])
+    registered_handlers[1][1]._run()
     assert observed == ["application"]
     assert removed_signals == []
 
@@ -1551,8 +1553,7 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """First SIGTERM drains polling while restoring the previous SIGTERM handler
-    so a subsequent SIGTERM can escalate."""
+    """The first SIGTERM drains polling; the next reaches the prior handler."""
     loop = asyncio.get_running_loop()
     registered_handlers: dict[int, Any] = {}
     restored_posix_handlers: list[Any] = []
@@ -1597,8 +1598,10 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
             await run_started.wait()
             await worker_started.wait()
             registered_handlers[signal.SIGTERM]()
-            assert removed_signals == [signal.SIGTERM]
-            assert restored_posix_handlers == [(signal.SIGTERM, previous_handler)]
+            assert removed_signals == []
+            assert restored_posix_handlers == []
+            registered_handlers[signal.SIGTERM]()
+            previous_handler.assert_called_once_with(signal.SIGTERM, None)
             run_can_finish.set()
         await anyio.sleep(10)
 
