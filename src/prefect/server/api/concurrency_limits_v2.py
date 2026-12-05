@@ -419,7 +419,11 @@ async def bulk_decrement_active_slots(
 
         await models.concurrency_limits_v2.bulk_decrement_active_slots(
             session=session,
-            concurrency_limit_ids=[limit.id for limit in limits if bool(limit.active)],
+            concurrency_limit_ids=[
+                limit.id
+                for limit in limits
+                if bool(limit.active) or limit.active_slots > 0
+            ],
             slots=slots,
             occupancy_seconds=occupancy_seconds,
         )
