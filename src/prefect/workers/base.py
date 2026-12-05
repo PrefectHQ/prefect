@@ -641,11 +641,13 @@ def _restore_sigterm_handler(
     try:
         if previous_loop_handler is not None:
             if isinstance(previous_loop_handler, asyncio.Handle):
-                loop.add_signal_handler(
+                # add_signal_handler captures the context active at registration.
+                # Register inside the saved context without wrapping the callback.
+                previous_loop_handler._context.run(
+                    loop.add_signal_handler,
                     signal.SIGTERM,
                     previous_loop_handler._callback,
                     *previous_loop_handler._args,
-                    context=previous_loop_handler._context,
                 )
             else:
                 loop.add_signal_handler(
@@ -937,10 +939,11 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     if self._drain_on_sigterm and sys.platform != "win32":
                         loop = asyncio.get_running_loop()
                         if loop in _worker_sigterm_handlers:
-                            _worker_sigterm_handlers[loop]["scopes"].add(
-                                loops_task_group.cancel_scope
-                            )
+                            entry = _worker_sigterm_handlers[loop]
+                            entry["scopes"].add(loops_task_group.cancel_scope)
                             sigterm_registered = True
+                            if entry["signal_count"]:
+                                loops_task_group.cancel_scope.cancel()
                         else:
                             scopes = {loops_task_group.cancel_scope}
                             # Preserve the original loop callback and POSIX handler
