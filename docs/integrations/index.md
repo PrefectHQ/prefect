@@ -115,6 +115,12 @@
         Maintained by <a href="https://prefect.io"> Prefect </a>
     </Card>
 
+    <Card title="SpecStream">
+        <a href="https://github.com/specstream/specstream-tools/tree/main/packages/prefect-specstream"> <img src="/images/integrations/specstream.png" alt="prefect-specstream"/>
+        </a>
+        Maintained by <a href="https://specstream.ai"> SpecStream </a>
+    </Card>
+
     <Card title="SQLAlchemy">
         <a href="/integrations/prefect-sqlalchemy"> <img src="/images/integrations/sqlalchemy.png" alt="prefect-sqlalchemy"/>
         </a>
