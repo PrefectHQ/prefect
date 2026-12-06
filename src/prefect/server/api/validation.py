@@ -129,6 +129,9 @@ async def _resolve_default_reference(
         return None
 
     reference_data = variable.get("$ref", {})
+    if not isinstance(reference_data, dict):
+        return None
+
     if (provided_block_document_id := reference_data.get("block_document_id")) is None:
         return None
 

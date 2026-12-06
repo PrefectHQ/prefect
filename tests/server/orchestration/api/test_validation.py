@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models, schemas
 from prefect.server.api.validation import (
+    _resolve_default_reference,
     validate_job_variable_defaults_for_work_pool,
     validate_job_variables_for_deployment,
     validate_job_variables_for_deployment_flow_run,
@@ -291,6 +292,15 @@ async def create_deployment_with_work_pool(
 
 
 class TestWorkPoolValidation:
+    @pytest.mark.parametrize("reference_data", ["#/definitions/Config", None, 42, []])
+    async def test_work_pool_reference_default_ignores_non_mapping_reference_data(
+        self, reference_data
+    ):
+        assert (
+            await _resolve_default_reference({"$ref": reference_data}, session=None)
+            is None
+        )
+
     async def test_work_pool_template_validation_empty_block_document(
         self,
         session,
