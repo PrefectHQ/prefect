@@ -160,9 +160,9 @@ def _decode_partial_line(
     it is returned at once. Once the line is not valid UTF-8 it is decoded in
     `fallback`, and the decoder is returned to finish the line with. Until
     then, non-ASCII bytes are held back, because a later byte can still show
-    that the line is in `fallback`. With `settle`, or once more than
-    `_MAX_HELD_BYTES` are held, a line that is still valid UTF-8 is read as
-    UTF-8 to its end.
+    that the line is in `fallback`. With `settle`, a line that is still valid
+    UTF-8 and holds a whole non-ASCII character is read as UTF-8 to its end,
+    as is any line once more than `_MAX_HELD_BYTES` are held.
 
     Returns the text, the held bytes and the decoder for the rest of the line
     once its encoding is decided.
@@ -173,9 +173,13 @@ def _decode_partial_line(
         decoder = codecs.getincrementaldecoder(fallback)(errors="replace")
         return decoder.decode(data), b"", decoder
     ascii_end = next((i for i, byte in enumerate(data) if byte > 0x7F), len(data))
-    if settle or len(data) - ascii_end > _MAX_HELD_BYTES:
+    overflow = len(data) - ascii_end > _MAX_HELD_BYTES
+    if settle or overflow:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        return decoder.decode(data), b"", decoder
+        text = decoder.decode(data)
+        # Only an incomplete character held: it can still be in `fallback`.
+        if overflow or len(text) > ascii_end:
+            return text, b"", decoder
     return data[:ascii_end].decode(), data[ascii_end:], None
 
 

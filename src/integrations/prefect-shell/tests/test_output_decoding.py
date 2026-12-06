@@ -129,3 +129,26 @@ async def test_receive_lines_streams_non_ascii_text_when_output_pauses(
         assert await received.__anext__() == "é"
     resume.set()
     assert [part async for part in received] == [" ü\n"]
+
+
+@pytest.mark.parametrize("pause", [False, True])
+async def test_receive_lines_keeps_an_incomplete_character_undecided_when_output_pauses(
+    monkeypatch: pytest.MonkeyPatch, pause: bool
+):
+    # `Write-Host -NoNewline 'café'` in cp1252: b"\xe9" could still start a
+    # UTF-8 character, so a pause must not commit the line to UTF-8.
+    monkeypatch.setattr("prefect_shell.commands._UNDECIDED_FLUSH_SECONDS", 0.01)
+    resume = anyio.Event()
+
+    async def source() -> AsyncIterator[bytes]:
+        yield "café".encode("cp1252")
+        if pause:
+            await anyio.sleep(0.1)
+        await resume.wait()
+        yield b"\r\n"
+
+    received = _receive_lines(source(), "cp1252")
+    with anyio.fail_after(5):
+        assert await received.__anext__() == "caf"
+    resume.set()
+    assert "".join([part async for part in received]) == "é\r\n"
