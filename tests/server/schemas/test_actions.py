@@ -1,10 +1,13 @@
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from prefect.server.schemas.actions import (
+    BlockDocumentCreate,
+    BlockDocumentReferenceCreate,
     BlockTypeUpdate,
     DeploymentCreate,
     DeploymentScheduleCreate,
@@ -700,3 +703,29 @@ class TestRRuleNormalizationOnWrite:
         legacy = list(original.to_rrule().xafter(now, count=10))
         new = list(normalized.to_rrule().xafter(now, count=10))
         assert legacy == new
+
+
+class TestWrongTypedInput:
+    """Wrongly-typed input must raise a `ValidationError` (a 422 from the API),
+    not an error from a `mode="before"` validator that assumes its input type."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            DeploymentCreate,
+            DeploymentUpdate,
+            BlockDocumentCreate,
+            BlockDocumentReferenceCreate,
+        ],
+    )
+    @pytest.mark.parametrize("value", [[None, None], "not-an-object", 1])
+    def test_non_dict_input_raises_validation_error(
+        self, model: type[BaseModel], value: Any
+    ):
+        with pytest.raises(ValidationError):
+            model.model_validate(value)
+
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    def test_non_string_work_pool_name_raises_validation_error(self, name: Any):
+        with pytest.raises(ValidationError):
+            WorkPoolCreate(name=name)

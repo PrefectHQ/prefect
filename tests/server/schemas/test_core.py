@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -381,3 +382,29 @@ class TestConcurrencyOptions:
             collision_strategy=schemas.core.ConcurrencyLimitStrategy.ENQUEUE
         )
         assert options.grace_period_seconds is None
+
+
+class TestWrongTypedInput:
+    """Wrongly-typed input must raise a `ValidationError` (a 422 from the API),
+    not an error from a `mode="before"` validator that assumes its input type."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            schemas.core.BlockDocument,
+            schemas.core.BlockDocumentReference,
+            schemas.core.FlowRunPolicy,
+            schemas.core.TaskRunPolicy,
+        ],
+    )
+    @pytest.mark.parametrize("value", [[None, None], "not-an-object", 1])
+    def test_non_dict_input_raises_validation_error(
+        self, model: type[PrefectBaseModel], value: Any
+    ):
+        with pytest.raises(ValidationError):
+            model.model_validate(value)
+
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    def test_non_string_work_pool_name_raises_validation_error(self, name: Any):
+        with pytest.raises(ValidationError):
+            schemas.core.WorkPool(name=name, type="test")

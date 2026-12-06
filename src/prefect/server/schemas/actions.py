@@ -287,13 +287,15 @@ class DeploymentCreate(ActionBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def remove_old_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return remove_old_deployment_fields(values)
+    def remove_old_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return remove_old_deployment_fields(values)
+        return values
 
     @model_validator(mode="before")
-    def _validate_parameters_conform_to_schema(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _validate_parameters_conform_to_schema(cls, values: Any) -> Any:
+        if not isinstance(values, dict):
+            return values
         values["parameters"] = validate_parameters_conform_to_schema(
             values.get("parameters", {}), values
         )
@@ -305,8 +307,10 @@ class DeploymentCreate(ActionBaseModel):
         return values
 
     @model_validator(mode="before")
-    def _validate_concurrency_limits(cls, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_concurrency_limits(cls, values: Any) -> Any:
         """Validate that a deployment does not have both a concurrency limit and global concurrency limit."""
+        if not isinstance(values, dict):
+            return values
         if values.get("concurrency_limit") and values.get(
             "global_concurrency_limit_id"
         ):
@@ -321,8 +325,10 @@ class DeploymentUpdate(ActionBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def remove_old_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return remove_old_deployment_fields(values)
+    def remove_old_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return remove_old_deployment_fields(values)
+        return values
 
     version: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None)
@@ -411,8 +417,10 @@ class DeploymentUpdate(ActionBaseModel):
                     raise error
 
     @model_validator(mode="before")
-    def _validate_concurrency_limits(cls, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_concurrency_limits(cls, values: Any) -> Any:
         """Validate that a deployment does not have both a concurrency limit and global concurrency limit."""
+        if not isinstance(values, dict):
+            return values
         if values.get("concurrency_limit") and values.get(
             "global_concurrency_limit_id"
         ):
@@ -842,10 +850,10 @@ class BlockDocumentCreate(ActionBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_name_is_present_if_not_anonymous(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
-        return validate_name_present_on_nonanonymous_blocks(values)
+    def validate_name_is_present_if_not_anonymous(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return validate_name_present_on_nonanonymous_blocks(values)
+        return values
 
 
 class BlockDocumentUpdate(ActionBaseModel):
@@ -877,8 +885,10 @@ class BlockDocumentReferenceCreate(ActionBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_parent_and_ref_are_different(cls, values):
-        return validate_parent_and_ref_diff(values)
+    def validate_parent_and_ref_are_different(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return validate_parent_and_ref_diff(values)
+        return values
 
 
 class LogCreate(ActionBaseModel):

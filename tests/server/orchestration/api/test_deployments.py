@@ -1335,6 +1335,13 @@ class TestCreateDeployment:
         response = await client.post("/deployments/", json=data)
         assert response.status_code == 201
 
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_create_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, body: Any
+    ):
+        response = await client.post("/deployments/", json=body)
+        assert response.status_code == 422, response.text
+
 
 class TestReadDeployment:
     async def test_read_deployment(
@@ -1885,6 +1892,13 @@ class TestUpdateDeployment:
         response = await client.get("/openapi.json")
         responses = response.json()["paths"]["/deployments/{id}"]["patch"]["responses"]
         assert set(responses) == {"204", "400", "404", "409", "422"}
+
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_update_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, deployment: Any, body: Any
+    ):
+        response = await client.patch(f"/deployments/{deployment.id}", json=body)
+        assert response.status_code == 422, response.text
 
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool

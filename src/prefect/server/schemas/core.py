@@ -132,8 +132,10 @@ class FlowRunPolicy(PrefectBaseModel):
     )
 
     @model_validator(mode="before")
-    def populate_deprecated_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return set_run_policy_deprecated_fields(values)
+    def populate_deprecated_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return set_run_policy_deprecated_fields(values)
+        return values
 
 
 class CreatedBy(BaseModel):
@@ -372,8 +374,10 @@ class TaskRunPolicy(PrefectBaseModel):
     )
 
     @model_validator(mode="before")
-    def populate_deprecated_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return set_run_policy_deprecated_fields(values)
+    def populate_deprecated_fields(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return set_run_policy_deprecated_fields(values)
+        return values
 
     @field_validator("retry_delay")
     @classmethod
@@ -831,10 +835,10 @@ class BlockDocument(ORMBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_name_is_present_if_not_anonymous(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
-        return validate_name_present_on_nonanonymous_blocks(values)
+    def validate_name_is_present_if_not_anonymous(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return validate_name_present_on_nonanonymous_blocks(values)
+        return values
 
     @classmethod
     async def from_orm_model(
@@ -904,10 +908,10 @@ class BlockDocumentReference(ORMBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_parent_and_ref_are_different(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
-        return validate_parent_and_ref_diff(values)
+    def validate_parent_and_ref_are_different(cls, values: Any) -> Any:
+        if isinstance(values, dict):
+            return validate_parent_and_ref_diff(values)
+        return values
 
 
 class Configuration(ORMBaseModel):
