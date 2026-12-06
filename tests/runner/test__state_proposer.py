@@ -7,7 +7,14 @@ import pytest
 
 from prefect.exceptions import Abort, ObjectNotFound
 from prefect.runner._state_proposer import StateProposer
-from prefect.states import AwaitingRetry, Crashed, Pending, Running, Submitting
+from prefect.states import (
+    AwaitingRetry,
+    Crashed,
+    InfrastructurePending,
+    Pending,
+    Running,
+    Submitting,
+)
 
 pytestmark = pytest.mark.clear_db
 
@@ -115,6 +122,29 @@ class TestStateProposerProposeSubmitting:
         client = AsyncMock()
         server_flow_run = MagicMock()
         server_flow_run.state = Submitting()
+        client.read_flow_run = AsyncMock(return_value=server_flow_run)
+        proposer = StateProposer(client=client)
+        flow_run = _make_flow_run()
+
+        with patch(
+            "prefect.runner._state_proposer.propose_state",
+            new_callable=AsyncMock,
+            side_effect=Abort("aborted"),
+        ):
+            result = await proposer.propose_submitting(flow_run)
+
+        assert result is True
+        client.read_flow_run.assert_awaited_once_with(flow_run.id)
+
+    async def test_propose_submitting_returns_true_on_abort_infrastructure_pending(
+        self,
+    ):
+        """When propose_state raises Abort because an observer moved the run
+        from Submitting to InfrastructurePending before the re-read,
+        propose_submitting should return True (#24153)."""
+        client = AsyncMock()
+        server_flow_run = MagicMock()
+        server_flow_run.state = InfrastructurePending()
         client.read_flow_run = AsyncMock(return_value=server_flow_run)
         proposer = StateProposer(client=client)
         flow_run = _make_flow_run()

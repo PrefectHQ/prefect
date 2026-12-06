@@ -77,8 +77,9 @@ class StateProposer:
                 self._client, Submitting(), flow_run_id=flow_run.id
             )
         except Abort as exc:
-            # Re-read authoritative state to distinguish "already Submitting"
-            # (worker/bundle paths) from a genuine rejection.
+            # Re-read authoritative state to distinguish "already Submitting" or
+            # progressed pending substates (e.g. InfrastructurePending) from a
+            # genuine rejection or a duplicate worker's plain Pending state.
             try:
                 current = await self._client.read_flow_run(flow_run.id)
             except Exception:
@@ -87,7 +88,7 @@ class StateProposer:
                 current is not None
                 and current.state is not None
                 and current.state.is_pending()
-                and current.state.name == "Submitting"
+                and current.state.name in {"Submitting", "InfrastructurePending"}
             ):
                 return True
             self._logger.info(
