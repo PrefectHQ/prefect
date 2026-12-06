@@ -347,9 +347,16 @@ async def shell_run_command(
         async with await anyio.open_process(
             shell_command, env=current_env, cwd=cwd
         ) as process:
+            # A line can be streamed in parts; it is added to `lines` once whole.
+            unfinished = ""
             async for text in _receive_text(process.stdout):
                 logger.log(level=stream_level, msg=text)
-                lines.extend(text.rstrip().split("\n"))
+                unfinished += text
+                if unfinished.endswith(("\n", "\r")):
+                    lines.extend(unfinished.rstrip().split("\n"))
+                    unfinished = ""
+            if unfinished:
+                lines.extend(unfinished.rstrip().split("\n"))
 
             await process.wait()
             if process.returncode:
@@ -419,11 +426,18 @@ class ShellProcess(JobRun[list[str]]):
         """
         Capture output from source (async version for anyio Process).
         """
+        # A line can be streamed in parts; it is added to `_output` once whole.
+        unfinished = ""
         async for output in _receive_text(source):
             text = output.rstrip()
             if self._shell_operation.stream_output:
                 self.logger.info(self._format_output_log(output_label, text))
-            self._output.extend(text.split(os.linesep))
+            unfinished += output
+            if unfinished.endswith(("\n", "\r")):
+                self._output.extend(unfinished.rstrip().split(os.linesep))
+                unfinished = ""
+        if unfinished:
+            self._output.extend(unfinished.rstrip().split(os.linesep))
 
     def _capture_output_sync(
         self,

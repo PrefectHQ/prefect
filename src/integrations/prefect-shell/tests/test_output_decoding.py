@@ -2,11 +2,16 @@ from collections.abc import AsyncIterator
 
 import anyio
 import pytest
+from prefect_shell import commands
 from prefect_shell.commands import (
+    ShellOperation,
     _decode_output,
     _is_windows_powershell,
     _receive_lines,
+    shell_run_command,
 )
+
+from prefect import flow
 
 
 async def chunks(*items: bytes) -> AsyncIterator[bytes]:
@@ -149,6 +154,37 @@ async def test_receive_lines_keeps_an_incomplete_character_undecided_when_output
 
     received = _receive_lines(source(), "cp1252")
     with anyio.fail_after(5):
-        assert await received.__anext__() == "caf"
+        assert await received.__anext__() == "café"[:-1]
     resume.set()
     assert "".join([part async for part in received]) == "é\r\n"
+
+
+@pytest.fixture
+def split_output(monkeypatch: pytest.MonkeyPatch):
+    # Stdout arrives in two parts, as `_receive_lines` streams an unfinished
+    # line without its last character while that character is undecided.
+    receive_text = commands._receive_text
+
+    async def fragments(source: object) -> AsyncIterator[str]:
+        if "".join([text async for text in receive_text(source)]):
+            yield "café"[:-1]
+            yield "é\n"
+
+    monkeypatch.setattr(commands, "_receive_text", fragments)
+
+
+@pytest.mark.usefixtures("split_output")
+async def test_shell_run_command_joins_a_line_streamed_in_parts():
+    @flow
+    async def test_flow() -> list[str] | str:
+        return await shell_run_command(command="echo x", return_all=True)
+
+    assert await test_flow() == ["café"]
+
+
+@pytest.mark.usefixtures("split_output")
+async def test_shell_operation_joins_a_line_streamed_in_parts():
+    async with ShellOperation(commands=["echo x"]) as op:
+        process = await op.atrigger()
+        await process.await_for_completion()
+        assert await process.afetch_result() == ["café"]
