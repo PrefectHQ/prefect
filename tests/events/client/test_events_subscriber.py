@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from datetime import timedelta
 from typing import Optional, Type
 from unittest.mock import AsyncMock
@@ -21,6 +22,7 @@ from prefect.events.clients import (
 )
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_KEY,
     PREFECT_API_URL,
     PREFECT_CLOUD_API_URL,
@@ -89,6 +91,33 @@ def cloud_settings():
 
 async def test_constructs_cloud_client(cloud_settings):
     assert isinstance(get_events_subscriber(), PrefectCloudEventSubscriber)
+
+
+def test_subscriber_sends_basic_auth_header():
+    """The upgrade request carries the auth string as a basic auth header so that
+    servers and proxies that authenticate it accept the connection"""
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert subscriber._connect.additional_headers == {"Authorization": f"Basic {token}"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    assert not subscriber._connect.additional_headers
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc):
