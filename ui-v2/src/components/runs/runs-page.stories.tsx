@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from "@storybook/react";
 import { buildApiUrl } from "@tests/utils/handlers";
 import { HttpResponse, http } from "msw";
 import { useState } from "react";
+import type { ServerError } from "@/api/error-utils";
 import type { TaskRunResponse } from "@/api/task-runs";
 import {
 	createFakeFlowRunWithDeploymentAndFlow,
@@ -105,6 +106,7 @@ type Story = StoryObj<typeof RunsPage>;
 
 const RunsPageWithState = ({
 	initialFlowRuns = MOCK_FLOW_RUNS,
+	initialFlowRunsError,
 	initialFlowRunsCount = 5,
 	initialTaskRuns = MOCK_TASK_RUNS,
 	initialTaskRunsCount = 3,
@@ -119,6 +121,7 @@ const RunsPageWithState = ({
 	initialSelectedWorkPools = new Set<string>(),
 }: {
 	initialFlowRuns?: typeof MOCK_FLOW_RUNS;
+	initialFlowRunsError?: ServerError;
 	initialFlowRunsCount?: number;
 	initialTaskRuns?: TaskRunResponse[];
 	initialTaskRunsCount?: number;
@@ -181,6 +184,7 @@ const RunsPageWithState = ({
 			hasAnyFlowRuns={initialFlowRunsCount > 0 || initialFlowRuns.length > 0}
 			hasAnyTaskRuns={initialTaskRunsCount > 0 || initialTaskRuns.length > 0}
 			flowRuns={initialFlowRuns}
+			flowRunsError={initialFlowRunsError}
 			onRetryFlowRuns={() => {}}
 			flowRunsPages={initialPages}
 			pagination={pagination}
@@ -265,6 +269,25 @@ export const EmptyState: Story = {
 			initialFlowRunsCount={0}
 			initialTaskRuns={[]}
 			initialTaskRunsCount={0}
+		/>
+	),
+};
+
+export const FlowRunsError: Story = {
+	name: "Flow Runs Error",
+	render: () => (
+		<RunsPageWithState
+			initialFlowRuns={[]}
+			initialFlowRunsCount={0}
+			initialTaskRuns={[]}
+			initialTaskRunsCount={0}
+			initialFlowRunsError={{
+				type: "server-error",
+				message: "Prefect server error",
+				details:
+					"The server returned an error (500). This may be a temporary issue.",
+				statusCode: 500,
+			}}
 		/>
 	),
 };
