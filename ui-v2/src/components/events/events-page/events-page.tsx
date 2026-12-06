@@ -15,6 +15,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import {
 	type DateRangeSelectValue,
+	mapValueToRange,
 	RichDateRangeSelector,
 } from "@/components/ui/date-range-select";
 import {
@@ -43,6 +44,26 @@ export type EventsPageProps = {
 	search: EventsSearchParams;
 	onSearchChange: (search: Partial<EventsSearchParams>) => void;
 };
+
+/**
+ * Converts a RichDateRangeSelector value into events search params.
+ * Spans are kept relative; every other kind of value ("around", "period",
+ * "range") is resolved to a concrete start/end range.
+ */
+export function dateRangeValueToSearchParams(
+	value: DateRangeSelectValue,
+): Partial<EventsSearchParams> | null {
+	if (value?.type === "span") {
+		return { rangeType: "span", seconds: value.seconds };
+	}
+	const range = mapValueToRange(value);
+	if (!range) return null;
+	return {
+		rangeType: "range",
+		start: range.startDate.toISOString(),
+		end: range.endDate.toISOString(),
+	};
+}
 
 export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 	// Get the date range using the same logic as the route loader
@@ -89,15 +110,8 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 	};
 
 	const handleDateRangeChange = (value: DateRangeSelectValue) => {
-		if (value?.type === "span") {
-			onSearchChange({ rangeType: "span", seconds: value.seconds });
-		} else if (value?.type === "range") {
-			onSearchChange({
-				rangeType: "range",
-				start: value.startDate.toISOString(),
-				end: value.endDate.toISOString(),
-			});
-		}
+		const params = dateRangeValueToSearchParams(value);
+		if (params) onSearchChange(params);
 	};
 
 	const handleChartSelectionChange = (start: Date, end: Date) => {
