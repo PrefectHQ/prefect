@@ -469,7 +469,7 @@ export const Route = createFileRoute("/runs/")({
 			data: flowRunsPage,
 			error: flowRunsQueryError,
 			isError: isFlowRunsQueryError,
-			isFetching: isFlowRunsQueryFetching,
+			isSuccess: isFlowRunsQuerySuccess,
 			refetch: refetchFlowRuns,
 		} = useQuery(
 			buildPaginateFlowRunsQuery(buildPaginationBody(search), 30_000),
@@ -483,7 +483,7 @@ export const Route = createFileRoute("/runs/")({
 		);
 		const flowRunsError = useRetainedQueryError(
 			currentFlowRunsError,
-			isFlowRunsQueryFetching,
+			isFlowRunsQuerySuccess,
 		);
 		const onRetryFlowRuns = useCallback(() => {
 			void refetchFlowRuns();

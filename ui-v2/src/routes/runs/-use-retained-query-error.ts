@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
 
 /**
- * Keep a query's last error visible while a retry is fetching without data.
+ * Keep a query's last error visible until a retry succeeds.
  */
 export function useRetainedQueryError<T>(
 	currentError: T | undefined,
-	isFetching: boolean,
+	isSuccess: boolean,
 ): T | undefined {
 	const [retainedError, setRetainedError] = useState<T>();
 
 	useEffect(() => {
 		if (currentError !== undefined) {
 			setRetainedError(currentError);
-		} else if (!isFetching) {
+		} else if (isSuccess) {
 			setRetainedError(undefined);
 		}
-	}, [currentError, isFetching]);
+	}, [currentError, isSuccess]);
 
-	return currentError ?? (isFetching ? retainedError : undefined);
+	return currentError ?? (isSuccess ? undefined : retainedError);
 }

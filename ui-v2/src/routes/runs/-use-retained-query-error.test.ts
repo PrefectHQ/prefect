@@ -4,32 +4,48 @@ import { useRetainedQueryError } from "./-use-retained-query-error";
 
 type HookProps = {
 	currentError: Error | undefined;
-	isFetching: boolean;
+	isSuccess: boolean;
 };
 
 describe("useRetainedQueryError", () => {
 	it("keeps the last error visible while a retry is fetching and clears it on success", () => {
 		const error: Error | undefined = new Error("Request failed");
-		const initialProps: HookProps = { currentError: error, isFetching: false };
+		const initialProps: HookProps = { currentError: error, isSuccess: false };
 		const { result, rerender } = renderHook(
-			({ currentError, isFetching }) =>
-				useRetainedQueryError(currentError, isFetching),
+			({ currentError, isSuccess }) =>
+				useRetainedQueryError(currentError, isSuccess),
 			{ initialProps },
 		);
 
 		expect(result.current).toBe(error);
 
 		act(() => {
-			rerender({ currentError: undefined, isFetching: true });
+			rerender({ currentError: undefined, isSuccess: false });
 		});
 
 		expect(result.current).toBe(error);
 
 		act(() => {
-			rerender({ currentError: undefined, isFetching: false });
+			rerender({ currentError: undefined, isSuccess: true });
 		});
 
 		expect(result.current).toBeUndefined();
+	});
+
+	it("keeps the last error visible while a retry is paused", () => {
+		const error: Error | undefined = new Error("Request failed");
+		const initialProps: HookProps = { currentError: error, isSuccess: false };
+		const { result, rerender } = renderHook(
+			({ currentError, isSuccess }) =>
+				useRetainedQueryError(currentError, isSuccess),
+			{ initialProps },
+		);
+
+		act(() => {
+			rerender({ currentError: undefined, isSuccess: false });
+		});
+
+		expect(result.current).toBe(error);
 	});
 
 	it("uses a new error after a retry fails", () => {
@@ -37,21 +53,21 @@ describe("useRetainedQueryError", () => {
 		const nextError = new Error("Second failure");
 		const initialProps: HookProps = {
 			currentError: firstError,
-			isFetching: false,
+			isSuccess: false,
 		};
 		const { result, rerender } = renderHook(
-			({ currentError, isFetching }) =>
-				useRetainedQueryError(currentError, isFetching),
+			({ currentError, isSuccess }) =>
+				useRetainedQueryError(currentError, isSuccess),
 			{ initialProps },
 		);
 
 		act(() => {
-			rerender({ currentError: undefined, isFetching: true });
+			rerender({ currentError: undefined, isSuccess: false });
 		});
 		expect(result.current).toBe(firstError);
 
 		act(() => {
-			rerender({ currentError: nextError, isFetching: false });
+			rerender({ currentError: nextError, isSuccess: false });
 		});
 
 		expect(result.current).toBe(nextError);
