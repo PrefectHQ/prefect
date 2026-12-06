@@ -49,6 +49,7 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { useRunsFilters } from "@/hooks/use-runs-filters";
+import { useRetainedQueryError } from "./-use-retained-query-error";
 
 export const searchParams = z.object({
 	tab: z.enum(["flow-runs", "task-runs"]).optional().default("flow-runs"),
@@ -468,13 +469,22 @@ export const Route = createFileRoute("/runs/")({
 			data: flowRunsPage,
 			error: flowRunsQueryError,
 			isError: isFlowRunsQueryError,
+			isFetching: isFlowRunsQueryFetching,
 			refetch: refetchFlowRuns,
 		} = useQuery(
 			buildPaginateFlowRunsQuery(buildPaginationBody(search), 30_000),
 		);
-		const flowRunsError = isFlowRunsQueryError
-			? categorizeError(flowRunsQueryError, "Failed to load flow runs")
-			: undefined;
+		const currentFlowRunsError = useMemo(
+			() =>
+				isFlowRunsQueryError
+					? categorizeError(flowRunsQueryError, "Failed to load flow runs")
+					: undefined,
+			[flowRunsQueryError, isFlowRunsQueryError],
+		);
+		const flowRunsError = useRetainedQueryError(
+			currentFlowRunsError,
+			isFlowRunsQueryFetching,
+		);
 		const onRetryFlowRuns = useCallback(() => {
 			void refetchFlowRuns();
 		}, [refetchFlowRuns]);
