@@ -181,46 +181,59 @@ def _ephemeral_readers_key(stream_name: str) -> str:
     return f"prefect:ephemeral-readers:{stream_name}"
 
 
-async def _redis_time_ms(redis_client: Redis) -> int:
-    seconds, microseconds = await redis_client.time()
-    return int(seconds) * 1000 + int(microseconds) // 1000
+_RECORD_EPHEMERAL_READER_SCRIPT = """
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2] .. ' ' .. tostring(now_ms))
+return now_ms
+"""
 
-
-def _parse_ephemeral_reader_entry(raw_value: str | bytes) -> tuple[str, int] | None:
-    if isinstance(raw_value, bytes):
-        raw_value = raw_value.decode()
-    parts = raw_value.split()
-    if len(parts) != 2:
-        return None
-    last_id, heartbeat_str = parts
-    try:
-        _parse_stream_id(last_id)
-        heartbeat_ms = int(heartbeat_str)
-    except ValueError:
-        return None
-    return last_id, heartbeat_ms
+_INSPECT_AND_EVICT_EPHEMERAL_READERS_SCRIPT = """
+local t = redis.call('TIME')
+local now_ms = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local threshold_ms = tonumber(ARGV[1])
+local entries = redis.call('HGETALL', KEYS[1])
+local active = {}
+local stale = {}
+for i = 1, #entries, 2 do
+    local reader = entries[i]
+    local val = entries[i + 1]
+    local last_id, hb_str = string.match(val, '^(%d+%-%d+)%s+(%d+)$')
+    local hb_ms = tonumber(hb_str)
+    if not last_id or not hb_ms then
+        redis.call('HDEL', KEYS[1], reader)
+        table.insert(stale, reader)
+        table.insert(stale, '')
+        table.insert(stale, 'malformed registry entry')
+    else
+        local idle_ms = now_ms - hb_ms
+        if idle_ms > threshold_ms then
+            redis.call('HDEL', KEYS[1], reader)
+            table.insert(stale, reader)
+            table.insert(stale, last_id)
+            table.insert(
+                stale,
+                'idle ' .. tostring(idle_ms) .. 'ms > ' .. tostring(threshold_ms) .. 'ms'
+            )
+        else
+            table.insert(active, last_id)
+        end
+    end
+end
+return {active, stale}
+"""
 
 
 async def _record_ephemeral_reader_position(
     redis_client: Redis, stream_name: str, reader_name: str, last_id: str
 ) -> None:
-    now_ms = await _redis_time_ms(redis_client)
-    await redis_client.hset(
+    await redis_client.eval(
+        _RECORD_EPHEMERAL_READER_SCRIPT,
+        1,
         _ephemeral_readers_key(stream_name),
         reader_name,
-        f"{last_id} {now_ms}",
+        last_id,
     )
-
-
-_HDEL_IF_VALUE_MATCHES_SCRIPT = """
-local deleted = 0
-for i = 1, #ARGV, 2 do
-    if redis.call('HGET', KEYS[1], ARGV[i]) == ARGV[i + 1] then
-        deleted = deleted + redis.call('HDEL', KEYS[1], ARGV[i])
-    end
-end
-return deleted
-"""
 
 
 async def _remove_ephemeral_reader(
@@ -518,6 +531,11 @@ class Consumer(_Consumer):
         last_id = self.starting_message_id
 
         try:
+            if self._owns_ephemeral_registration:
+                await self._heartbeat_ephemeral_reader(
+                    redis_client, last_id, force=True
+                )
+
             while True:
                 stream_entries = await redis_client.xread(
                     streams={self.stream: last_id},
@@ -980,46 +998,34 @@ async def _trim_stream_to_lowest_delivered_id(
         return
 
     readers_key = _ephemeral_readers_key(stream_name)
-    ephemeral_readers = await redis_client.hgetall(readers_key)
-    stale_ephemeral_readers: list[tuple[str, str | bytes, Optional[str], str]] = []
-    if ephemeral_readers:
-        now_ms = await _redis_time_ms(redis_client)
-        for raw_reader_name, raw_value in ephemeral_readers.items():
-            reader_name = (
-                raw_reader_name.decode()
-                if isinstance(raw_reader_name, bytes)
-                else raw_reader_name
-            )
-            parsed = _parse_ephemeral_reader_entry(raw_value)
-            if parsed is None:
-                stale_ephemeral_readers.append(
-                    (reader_name, raw_value, None, "malformed registry entry")
-                )
-                continue
-            reader_last_id, heartbeat_ms = parsed
-            idle_ms = now_ms - heartbeat_ms
-            if idle_ms > idle_threshold_ms:
-                reason = f"idle {idle_ms}ms > {idle_threshold_ms}ms"
-                logger.debug(
-                    "Skipping stale ephemeral reader %r on stream %s (%s)",
-                    reader_name,
-                    stream_name,
-                    reason,
-                )
-                stale_ephemeral_readers.append(
-                    (reader_name, raw_value, reader_last_id, reason)
-                )
-                continue
-            floor_ids.append(reader_last_id)
+    active_reader_ids, raw_stale_readers = await redis_client.eval(
+        _INSPECT_AND_EVICT_EPHEMERAL_READERS_SCRIPT,
+        1,
+        readers_key,
+        str(idle_threshold_ms),
+    )
+    for raw_last_id in active_reader_ids:
+        floor_ids.append(
+            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
+        )
 
-        if stale_ephemeral_readers:
-            eval_args: list[str | bytes] = []
-            for name, expected_value, _, _ in stale_ephemeral_readers:
-                eval_args.append(name)
-                eval_args.append(expected_value)
-            await redis_client.eval(
-                _HDEL_IF_VALUE_MATCHES_SCRIPT, 1, readers_key, *eval_args
-            )
+    stale_ephemeral_readers: list[tuple[str, Optional[str], str]] = []
+    for i in range(0, len(raw_stale_readers), 3):
+        raw_name, raw_last_id, raw_reason = raw_stale_readers[i : i + 3]
+        reader_name = raw_name.decode() if isinstance(raw_name, bytes) else raw_name
+        reader_last_id_str = (
+            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
+        )
+        reason = raw_reason.decode() if isinstance(raw_reason, bytes) else raw_reason
+        logger.debug(
+            "Skipping stale ephemeral reader %r on stream %s (%s)",
+            reader_name,
+            stream_name,
+            reason,
+        )
+        stale_ephemeral_readers.append(
+            (reader_name, reader_last_id_str or None, reason)
+        )
 
     if not groups:
         logger.debug(f"No consumer groups found for stream {stream_name}")
@@ -1085,7 +1091,7 @@ async def _trim_stream_to_lowest_delivered_id(
     for group, reason in skipped_groups:
         _warn_if_skipped_group_has_unprocessed_entries(stream_name, group, reason)
 
-    for reader_name, _, reader_last_id, reason in stale_ephemeral_readers:
+    for reader_name, reader_last_id, reason in stale_ephemeral_readers:
         if reader_last_id is not None and _parse_stream_id(
             lowest_id
         ) > _parse_stream_id(reader_last_id):
