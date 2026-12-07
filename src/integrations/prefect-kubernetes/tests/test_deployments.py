@@ -1,5 +1,11 @@
 import pytest
-from kubernetes_asyncio.client.models import V1DeleteOptions, V1Deployment
+from kubernetes_asyncio.client.models import (
+    V1DeleteOptions,
+    V1Deployment,
+    V1DeploymentSpec,
+    V1LabelSelector,
+    V1PodTemplateSpec,
+)
 from prefect_kubernetes.deployments import (
     create_namespaced_deployment,
     delete_namespaced_deployment,
@@ -10,11 +16,21 @@ from prefect_kubernetes.deployments import (
 )
 
 
+def _deployment() -> V1Deployment:
+    return V1Deployment(
+        metadata={"name": "test-deployment"},
+        spec=V1DeploymentSpec(
+            selector=V1LabelSelector(match_labels={"app": "test"}),
+            template=V1PodTemplateSpec(),
+        ),
+    )
+
+
 async def test_create_namespaced_deployment(
     kubernetes_credentials, _mock_api_app_client
 ):
     await create_namespaced_deployment.fn(
-        new_deployment=V1Deployment(metadata={"name": "test-deployment"}),
+        new_deployment=_deployment(),
         a="test",
         kubernetes_credentials=kubernetes_credentials,
     )
@@ -87,7 +103,7 @@ async def test_patch_namespaced_deployment(
 ):
     await patch_namespaced_deployment.fn(
         kubernetes_credentials=kubernetes_credentials,
-        deployment_updates=V1Deployment(metadata={"name": "test-deployment"}),
+        deployment_updates=_deployment(),
         deployment_name="test_deployment",
         a="test",
     )
@@ -136,7 +152,7 @@ async def test_replace_namespaced_deployment(
 ):
     await replace_namespaced_deployment.fn(
         deployment_name="test_deployment",
-        new_deployment=V1Deployment(metadata={"name": "test-deployment"}),
+        new_deployment=_deployment(),
         namespace="ns",
         a="test",
         kubernetes_credentials=kubernetes_credentials,
