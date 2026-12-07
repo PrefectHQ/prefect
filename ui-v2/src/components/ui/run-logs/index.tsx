@@ -199,25 +199,19 @@ function isTracebackFrame(line: string): boolean {
 }
 
 function isExceptionSummary(line: string): boolean {
-	const normalized = stripAnsiSequences(line).trimStart();
+	const withoutAnsi = stripAnsiSequences(line);
+	const normalized = withoutAnsi.trimStart();
 	if (normalized.length === 0 || isTracebackHeader(line)) {
 		return false;
 	}
 
-	const content = normalized.replace(/^[|+]\s*/, "");
-	if (/^(?:File\s|raise\s|return\s|await\s|\w+\()/.test(content)) {
-		return false;
+	if (!/^\s/.test(withoutAnsi)) {
+		return true;
 	}
 
-	return (
-		/^\s*[|+]?\s*(?:[\w.]+)?(?:Error|Exception|ExceptionGroup|BaseExceptionGroup|Warning|Exit|Interrupt)\b/.test(
-			normalized,
-		) ||
-		/^[\w.]*[A-Z][\w]*:/.test(content) ||
-		/^[\w.]*\.[\w.]*[A-Z][\w]*$/.test(content)
-	);
+	const groupPrefix = withoutAnsi.match(/^\s*\|(\s*)\S/);
+	return groupPrefix?.[1]?.length === 1;
 }
-
 function getTracebackSummary(message: string) {
 	const lines = message.split("\n");
 	const headerIndexes = lines.flatMap((line, index) =>
