@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import json
 import subprocess
@@ -1385,8 +1386,14 @@ async def test_container_auto_remove(
         assert bool(result)
         assert result.status_code == 0
         assert result.identifier
+        _, container_id = worker._parse_infrastructure_pid(result.identifier)
+        # the daemon removes an auto-remove container after it exits, so the
+        # run can return before the container is gone
+        with contextlib.suppress(NotFound):
+            docker_client_with_cleanup.api.wait(
+                container_id, condition="removed", timeout=30
+            )
         with pytest.raises(NotFound):
-            _, container_id = worker._parse_infrastructure_pid(result.identifier)
             docker_client_with_cleanup.containers.get(container_id)
 
 
