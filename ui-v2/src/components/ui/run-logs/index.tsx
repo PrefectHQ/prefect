@@ -2,11 +2,12 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { cva } from "class-variance-authority";
 import { isSameDay } from "date-fns";
 import { format } from "date-fns-tz";
-import { useCallback, useEffect, useRef } from "react";
+import { ChevronRight } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "@/api/prefect";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/utils";
-import { renderLogMessage } from "./render-log-message";
+import { renderLogMessage, renderLogMessageLines } from "./render-log-message";
 
 type RunLogsProps = {
 	logs: components["schemas"]["Log"][];
@@ -67,6 +68,17 @@ export const RunLogs = ({
 				size: 90,
 				start: i * 90,
 			}));
+
+	const [expandedTracebacks, setExpandedTracebacks] = useState<
+		Record<string, boolean>
+	>({});
+
+	const toggleTraceback = useCallback((logId: string) => {
+		setExpandedTracebacks((current) => ({
+			...current,
+			[logId]: !current[logId],
+		}));
+	}, []);
 
 	// Get the last visible item index for stable effect dependency
 	const lastVisibleIndex = virtualItems.at(-1)?.index;
@@ -140,7 +152,12 @@ export const RunLogs = ({
 							{shouldShowDivider && (
 								<LogDivider date={new Date(log.timestamp)} />
 							)}
-							<RunLogRow log={log} taskRunName={taskRun?.name} />
+							<RunLogRow
+								log={log}
+								taskRunName={taskRun?.name}
+								tracebackExpanded={Boolean(expandedTracebacks[log.id])}
+								onToggleTraceback={() => toggleTraceback(log.id)}
+							/>
 						</li>
 					);
 				})}
@@ -152,16 +169,103 @@ export const RunLogs = ({
 type RunLogRowProps = {
 	log: components["schemas"]["Log"];
 	taskRunName?: string;
+	tracebackExpanded: boolean;
+	onToggleTraceback: () => void;
 };
 
-const RunLogRow = ({ log, taskRunName }: RunLogRowProps) => {
+const ANSI_SEQUENCE_REGEX = new RegExp(
+	`${String.fromCharCode(27)}\\[[\\d;]*m`,
+	"g",
+);
+
+function stripAnsiSequences(value: string): string {
+	return value.replace(ANSI_SEQUENCE_REGEX, "");
+}
+
+function getTracebackSummary(message: string) {
+	const lines = message.split("\n");
+	const tracebackStart = lines.findIndex((line) =>
+		stripAnsiSequences(line)
+			.trimStart()
+			.startsWith("Traceback (most recent call last):"),
+	);
+
+	if (tracebackStart === -1) {
+		return null;
+	}
+
+	let exceptionLineIndex = -1;
+	for (let index = lines.length - 1; index > tracebackStart; index--) {
+		if (stripAnsiSequences(lines[index]).trim().length > 0) {
+			exceptionLineIndex = index;
+			break;
+		}
+	}
+
+	const hiddenLineCount = exceptionLineIndex - tracebackStart;
+	if (exceptionLineIndex === -1 || hiddenLineCount < 2) {
+		return null;
+	}
+
+	return {
+		tracebackStart,
+		exceptionLineIndex,
+		hiddenLineCount,
+	};
+}
+
+const RunLogRow = ({
+	log,
+	taskRunName,
+	tracebackExpanded,
+	onToggleTraceback,
+}: RunLogRowProps) => {
+	const traceback = getTracebackSummary(log.message);
+	const messageLines = renderLogMessageLines(log.message);
+
+	const renderLineRange = (start: number, end: number) => (
+		<div>{messageLines.slice(start, end)}</div>
+	);
+
 	return (
 		<div className="grid grid-cols-[84px_minmax(0,1fr)_150px] gap-2 text-sm py-2">
 			<div>
 				<LogLevelBadge level={log.level} />
 			</div>
 			<div className="select-auto whitespace-pre-wrap break-words">
-				{renderLogMessage(log.message)}
+				{traceback ? (
+					<div className="flex flex-col gap-1">
+						{traceback.tracebackStart > 0 &&
+							renderLineRange(0, traceback.tracebackStart)}
+						<button
+							type="button"
+							aria-expanded={tracebackExpanded}
+							onClick={onToggleTraceback}
+							className="flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+						>
+							<ChevronRight
+								className={cn(
+									"size-3 transition-transform",
+									tracebackExpanded && "rotate-90",
+								)}
+							/>
+							{tracebackExpanded
+								? "Hide traceback"
+								: `Show traceback (${traceback.hiddenLineCount} lines)`}
+						</button>
+						{tracebackExpanded
+							? renderLineRange(
+									traceback.tracebackStart,
+									traceback.exceptionLineIndex + 1,
+								)
+							: renderLineRange(
+									traceback.exceptionLineIndex,
+									traceback.exceptionLineIndex + 1,
+								)}
+					</div>
+				) : (
+					renderLogMessage(log.message)
+				)}
 			</div>
 			<div className="text-xs grid grid-cols-1 gap-1 justify-items-end text-muted-foreground truncate">
 				<span>{format(log.timestamp, "pp")}</span>

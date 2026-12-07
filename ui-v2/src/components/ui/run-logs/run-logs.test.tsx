@@ -104,4 +104,81 @@ describe("RunLogs", () => {
 		expect(screen.getByText("Jan 1, 2021")).toBeVisible();
 		expect(screen.getByText("Jan 2, 2021")).toBeVisible();
 	});
+
+	it("should collapse traceback frames by default and expand them on click", () => {
+		const log = createFakeLog({
+			message: [
+				"Encountered exception during execution:",
+				"Traceback (most recent call last):",
+				'  File "/app/flow.py", line 12, in my_flow',
+				"    raise ValueError('broken')",
+				"ValueError: broken",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(
+			screen.getByText("Encountered exception during execution:"),
+		).toBeVisible();
+		expect(screen.getByText("ValueError: broken")).toBeVisible();
+		expect(screen.queryByText(/raise ValueError/)).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: /show traceback/i }));
+
+		expect(screen.getByText(/raise ValueError/)).toBeVisible();
+		const expandedLeadingMessage = screen.getByText(
+			"Encountered exception during execution:",
+		);
+		const hideButton = screen.getByRole("button", {
+			name: /hide traceback/i,
+		});
+		expect(
+			expandedLeadingMessage.compareDocumentPosition(hideButton) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: /hide traceback/i }));
+
+		expect(screen.queryByText(/raise ValueError/)).not.toBeInTheDocument();
+		expect(screen.getByText("ValueError: broken")).toBeVisible();
+	});
+
+	it("should preserve ANSI rendering in expanded tracebacks", () => {
+		const esc = String.fromCharCode(27);
+		const log = createFakeLog({
+			message: [
+				"Encountered exception during execution:",
+				"Traceback (most recent call last):",
+				`${esc}[31m  File "/app/flow.py", line 12, in my_flow${esc}[0m`,
+				"    raise ValueError('broken')",
+				"ValueError: broken",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: /show traceback/i }));
+
+		const tracebackLine = screen.getByText(/File "\/app\/flow.py"/);
+		expect(tracebackLine).toHaveClass("text-red-600", "dark:text-red-500");
+	});
+
+	it("should not collapse multiline logs without a traceback", () => {
+		const log = createFakeLog({
+			message: ["first line", "second line", "third line"].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(screen.getByText(/first line/)).toBeVisible();
+		expect(screen.getByText(/second line/)).toBeVisible();
+		expect(screen.getByText(/third line/)).toBeVisible();
+		expect(
+			screen.queryByRole("button", { name: /traceback/i }),
+		).not.toBeInTheDocument();
+	});
 });
