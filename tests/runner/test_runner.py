@@ -71,6 +71,7 @@ from prefect.runner._process_manager import ProcessHandle
 from prefect.runner.runner import Runner
 from prefect.runner.server import perform_health_check, run_count
 from prefect.schedules import Cron, Interval
+from prefect.server.database import orm_models
 from prefect.settings import (
     PREFECT_CLIENT_MAX_RETRIES,
     PREFECT_CLIENT_RETRY_JITTER_FACTOR,
@@ -3667,9 +3668,9 @@ class TestDeploy:
     async def test_deploy_keeps_image_digest(
         self,
         image: str,
-        mock_build_image,
-        mock_docker_client,
-        work_pool_with_image_variable,
+        mock_build_image: MagicMock,
+        mock_docker_client: MagicMock,
+        work_pool_with_image_variable: orm_models.WorkPool,
         prefect_client: PrefectClient,
     ):
         deployment_ids = await deploy(
