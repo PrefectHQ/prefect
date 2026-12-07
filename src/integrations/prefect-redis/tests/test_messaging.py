@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -23,12 +24,8 @@ from prefect_redis.messaging import (
     _deduplication_key,
     _dlq_key,
     _dlq_message_key,
-    _ephemeral_readers_key,
     _stream_key,
     _trim_stream_to_lowest_delivered_id,
-)
-from prefect_redis.messaging import (
-    ephemeral_subscription as redis_ephemeral_subscription,
 )
 from redis.asyncio import Redis, RedisCluster
 from redis.cluster import key_slot
@@ -138,15 +135,12 @@ def test_messaging_keys_share_cluster_hash_slot(monkeypatch: pytest.MonkeyPatch)
     )
 
     topic = "message-tests"
-    stream_key = _stream_key(topic)
     dlq_message_key = _dlq_message_key(topic)
-    ephemeral_readers_key = _ephemeral_readers_key(stream_key)
     keys = [
-        stream_key,
+        _stream_key(topic),
         _deduplication_key(topic, "dedupe-id"),
         _dlq_key(topic),
         dlq_message_key,
-        ephemeral_readers_key,
     ]
 
     assert keys[:3] == [
@@ -155,7 +149,6 @@ def test_messaging_keys_share_cluster_hash_slot(monkeypatch: pytest.MonkeyPatch)
         "{message:message-tests}:dlq",
     ]
     assert dlq_message_key.startswith("{message:message-tests}:dlq:")
-    assert ephemeral_readers_key == "{message:message-tests}:stream:ephemeral-readers"
     assert len({key_slot(key.encode()) for key in keys}) == 1
 
 
@@ -167,10 +160,6 @@ def test_messaging_keys_preserve_standalone_names(monkeypatch: pytest.MonkeyPatc
     assert _deduplication_key(topic, "dedupe-id") == "message:message-tests:dedupe-id"
     assert _dlq_key(topic) == "dlq"
     assert _dlq_message_key(topic).startswith("dlq:")
-    assert (
-        _ephemeral_readers_key(_stream_key(topic))
-        == f"prefect:ephemeral-readers:{topic}"
-    )
 
 
 @pytest.mark.skipif(
@@ -593,6 +582,66 @@ async def test_ephemeral_subscription_does_not_skip_messages_received_during_han
     assert [message.data for message in captured_messages] == ["first", "second"]
 
 
+@pytest.fixture
+def immediate_trim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_MIN_AGE", "0")
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_trim_keeps_recent_messages_for_live_readers(
+    redis: Redis, broker: str, durable: bool, existing: bool
+):
+    topic = "recent"
+    if existing:
+        await redis.xadd(topic, {"n": "expired"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        first = await redis.xadd(topic, {"n": "first"})
+        second = await redis.xadd(topic, {"n": "second"})
+        if durable:
+            await redis.xgroup_create(topic, "fast", id="0")
+            await redis.xreadgroup("fast", "c", {topic: ">"}, noack=True)
+        await _trim_stream_to_lowest_delivered_id(topic, None if durable else second)
+
+        entries = await redis.xread({topic: subscription["starting_message_id"]})
+        assert [i for _, messages in entries for i, _ in messages] == [first, second]
+        assert await redis.xlen(topic) == 2
+
+
+@pytest.mark.parametrize("missed", [0, 1, 3])
+async def test_only_signal_a_gap_when_unread_messages_were_trimmed(
+    redis: Redis, broker: str, missed: int
+):
+    topic = "lag"
+    await redis.xadd(topic, {"data": "before subscription"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        seen = await redis.xadd(
+            topic, {"data": "seen", "attributes": "{}"}, id="1000-1"
+        )
+        observed: list[str] = []
+        consumer = create_consumer(**subscription)
+        consumer.on_gap = lambda: observed.append("gap")
+
+        async def handle(message: Message) -> None:
+            observed.append(str(message.data))
+            if message.data == "seen":
+                # Simulate a reader falling behind while processing a message.
+                clock.monotonic.return_value += 301
+                for i in range(missed):
+                    await redis.xadd(topic, {"data": "expired"}, id=f"1001-{i}")
+                for value in ["first", "second"]:
+                    await redis.xadd(topic, {"data": value, "attributes": "{}"})
+                await _trim_stream_to_lowest_delivered_id(topic, seen)
+            if message.data == "second":
+                raise StopConsumer(ack=True)
+
+        with anyio.fail_after(2), patch("prefect_redis.messaging.time") as clock:
+            clock.monotonic.return_value = time.monotonic()
+            await consumer.run(handle)
+        assert observed == ["seen"] + (["gap"] if missed else []) + ["first", "second"]
+
+
+@pytest.mark.usefixtures("immediate_trim")
 async def test_ephemeral_subscription_trims_stream_without_consumer_groups(
     redis: Redis, broker: str, publisher: Publisher
 ):
@@ -629,335 +678,6 @@ async def test_ephemeral_subscription_trims_stream_without_consumer_groups(
     assert await redis.xlen("message-tests") < 7
 
 
-@pytest.mark.parametrize("preexisting_entry", [False, True])
-async def test_trimming_preserves_unread_entries_for_ephemeral_subscriber(
-    redis: Redis, broker: str, preexisting_entry: bool
-):
-    """Trimming by a durable consumer group must not delete entries an active
-    ephemeral subscriber has not read yet, and exiting the subscription must
-    release the trim floor."""
-    stream_name = "ephemeral-trim-protection"
-    if preexisting_entry:
-        await redis.xadd(stream_name, {"n": "0"})
-
-    async with ephemeral_subscription(stream_name) as subscription:
-        await redis.xadd(stream_name, {"n": "1"})
-        await redis.xadd(stream_name, {"n": "2"})
-
-        await redis.xgroup_create(stream_name, "group", id="0")
-        await redis.xreadgroup("group", "c", {stream_name: ">"}, noack=True)
-        await _trim_stream_to_lowest_delivered_id(stream_name)
-
-        entries = await redis.xread({stream_name: subscription["starting_message_id"]})
-        assert [fields["n"] for _, messages in entries for _, fields in messages] == [
-            "1",
-            "2",
-        ]
-
-    # Exiting the subscription unregisters the reader so trimming can advance.
-    assert await redis.hgetall(_ephemeral_readers_key(stream_name)) == {}
-    await _trim_stream_to_lowest_delivered_id(stream_name)
-    remaining = [fields["n"] for _, fields in await redis.xrange(stream_name)]
-    assert remaining == ["2"]
-
-
-@pytest.mark.parametrize("pause_before", ["xinfo_groups", "xpending"])
-async def test_subscription_opened_during_trim_keeps_new_messages(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch, pause_before: str
-):
-    stream = "subscribe-during-trim"
-    old_id = await redis.xadd(stream, {"n": "old"})
-    await redis.xgroup_create(stream, "durable", id="0")
-    await redis.xreadgroup("durable", "c", {stream: ">"})
-
-    # Either the group's delivery position or its oldest pending ID can
-    # advance while the trim is in flight.
-    paused = asyncio.Event()
-    resume = asyncio.Event()
-    read_position = getattr(redis, pause_before)
-
-    async def wait_for_group_progress(*args, **kwargs):
-        paused.set()
-        await resume.wait()
-        return await read_position(*args, **kwargs)
-
-    monkeypatch.setattr(redis, pause_before, wait_for_group_progress)
-    async with asyncio.TaskGroup() as tasks:
-        trim = tasks.create_task(_trim_stream_to_lowest_delivered_id(stream))
-        await asyncio.wait_for(paused.wait(), timeout=5)
-        async with redis_ephemeral_subscription(stream) as subscription:
-            first_id = await redis.xadd(stream, {"n": "1"})
-            await redis.xadd(stream, {"n": "2"})
-            await redis.xreadgroup("durable", "c", {stream: ">"})
-            await redis.xack(stream, "durable", old_id, first_id)
-            resume.set()
-            await trim
-            entries = await redis.xread({stream: subscription["starting_message_id"]})
-
-    assert [fields["n"] for _, batch in entries for _, fields in batch] == ["1", "2"]
-
-
-async def test_concurrent_ephemeral_subscriptions_with_same_group_do_not_collide(
-    redis: Redis,
-):
-    """Two concurrent ephemeral subscriptions passing the same group name must
-    use distinct registry fields so exiting one does not unregister the other."""
-    stream_name = "ephemeral-shared-group"
-    await redis.xadd(stream_name, {"n": "0"})
-
-    async with redis_ephemeral_subscription(stream_name, group="shared") as sub_a:
-        async with redis_ephemeral_subscription(stream_name, group="shared") as sub_b:
-            assert sub_a["ephemeral_reader_id"] != sub_b["ephemeral_reader_id"]
-            assert len(await redis.hgetall(_ephemeral_readers_key(stream_name))) == 2
-
-        # sub_b exited, but sub_a must still be registered and protected from trim.
-        assert len(await redis.hgetall(_ephemeral_readers_key(stream_name))) == 1
-        await redis.xadd(stream_name, {"n": "1"})
-        await redis.xadd(stream_name, {"n": "2"})
-        await redis.xgroup_create(stream_name, "durable", id="0")
-        await redis.xreadgroup("durable", "c", {stream_name: ">"}, noack=True)
-        await _trim_stream_to_lowest_delivered_id(stream_name)
-
-        entries = await redis.xread({stream_name: sub_a["starting_message_id"]})
-        assert [fields["n"] for _, messages in entries for _, fields in messages] == [
-            "1",
-            "2",
-        ]
-
-    assert await redis.hgetall(_ephemeral_readers_key(stream_name)) == {}
-
-
-@pytest.mark.parametrize("starting_message_id", [None, "1000", "1000-0"])
-async def test_standalone_non_group_consumer_registers_before_xread_and_unregisters_on_stop(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch, starting_message_id: str | None
-):
-    """A Consumer constructed directly with use_consumer_group=False must
-    register its initial floor before its first XREAD and remove its registry
-    entry when run() exits."""
-    consumer = Consumer(
-        "message-tests",
-        name="standalone-reader",
-        use_consumer_group=False,
-        starting_message_id=starting_message_id,
-        block=timedelta(milliseconds=50),
-    )
-    stream = consumer.stream
-    await redis.xgroup_create(stream, "durable", id="0", mkstream=True)
-    original_xread = redis.xread
-
-    async def trim_before_read(*args, **kwargs):
-        for i in (1, 2):
-            await redis.xadd(
-                stream, {"data": str(i), "attributes": "{}"}, id=f"1000-{i}"
-            )
-        await redis.xreadgroup("durable", "c", {stream: ">"}, noack=True)
-        await _trim_stream_to_lowest_delivered_id(stream)
-        return await original_xread(*args, **kwargs)
-
-    monkeypatch.setattr(redis, "xread", trim_before_read)
-    message = await drain_one(consumer)
-    assert message is not None and message.data == "1"
-    assert await redis.hgetall(_ephemeral_readers_key(stream)) == {}
-
-
-async def test_busy_ephemeral_reader_refreshes_before_idle_threshold(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD", "1")
-    stream = "busy-reader"
-    seen = []
-    async with redis_ephemeral_subscription(stream) as subscription:
-        consumer = Consumer(**subscription, block=timedelta(seconds=10))
-        for i in range(1, 6):
-            await redis.xadd(
-                stream, {"data": str(i), "attributes": "{}"}, id=f"1000-{i}"
-            )
-        await redis.xgroup_create(stream, "durable", id="0")
-        await redis.xreadgroup("durable", "c", {stream: ">"}, noack=True)
-
-        async def handler(message: Message):
-            seen.append(message.data)
-            if message.data == "2":
-                # Advance the reader clock and age the first heartbeat in Redis.
-                # A refresh after this batch must replace the expired timestamp.
-                clock.monotonic.return_value += 0.75
-                await redis.hset(
-                    _ephemeral_readers_key(stream),
-                    subscription["ephemeral_reader_id"],
-                    "1000-1 0",
-                )
-            elif message.data == "3":
-                await _trim_stream_to_lowest_delivered_id(stream)
-            elif message.data == "5":
-                raise StopConsumer(ack=True)
-
-        with patch("prefect_redis.messaging.time") as clock:
-            clock.monotonic.return_value = 0.0
-            await consumer.run(handler)
-
-    assert seen == ["1", "2", "3", "4", "5"]
-
-
-async def test_atomic_ephemeral_reader_inspection_evicts_stale_and_preserves_active(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch
-):
-    """Trimming atomically evicts stale and malformed ephemeral reader entries
-    while keeping fresh entries and protecting their unread stream entries."""
-    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD", "10")
-    stream_name = "ephemeral-atomic-eviction"
-    id1 = await redis.xadd(stream_name, {"n": "1"})
-    id2 = await redis.xadd(stream_name, {"n": "2"})
-    await redis.xadd(stream_name, {"n": "3"})
-
-    await redis.xgroup_create(stream_name, "durable", id="0")
-    await redis.xreadgroup("durable", "c", {stream_name: ">"}, noack=True)
-
-    seconds, microseconds = await redis.time()
-    now_ms = int(seconds) * 1000 + int(microseconds) // 1000
-    readers_key = _ephemeral_readers_key(stream_name)
-    await redis.hset(
-        readers_key,
-        mapping={
-            "stale-reader": f"{id1} {now_ms - 60_000}",
-            "malformed-reader": "not-a-valid-entry",
-            "active-reader": f"{id2} {now_ms}",
-        },
-    )
-
-    await _trim_stream_to_lowest_delivered_id(stream_name)
-
-    remaining_readers = await redis.hgetall(readers_key)
-    assert list(remaining_readers.keys()) == ["active-reader"]
-    remaining_entries = [fields["n"] for _, fields in await redis.xrange(stream_name)]
-    assert remaining_entries == ["2", "3"]
-
-    # Stale entries are also evicted when the stream itself does not exist yet.
-    absent_stream = "ephemeral-absent-stream"
-    absent_readers_key = _ephemeral_readers_key(absent_stream)
-    await redis.hset(absent_readers_key, "stale-reader", f"0-0 {now_ms - 60_000}")
-    await _trim_stream_to_lowest_delivered_id(absent_stream)
-    assert await redis.hgetall(absent_readers_key) == {}
-
-
-async def test_trimming_preserves_unread_entries_for_slower_ephemeral_consumer(
-    redis: Redis, broker: str, publisher: Publisher
-):
-    """A fast ephemeral consumer trimming the stream must not delete entries
-    that a slower ephemeral consumer has not read yet."""
-    fast_messages: list[str] = []
-    slow_messages: list[str] = []
-    slow_started = asyncio.Event()
-    fast_done = asyncio.Event()
-    total_messages = 5
-
-    async def fast_handler(message: Message):
-        fast_messages.append(message.attributes["n"])
-        if len(fast_messages) == total_messages:
-            fast_done.set()
-            raise StopConsumer(ack=True)
-
-    async def slow_handler(message: Message):
-        slow_messages.append(message.attributes["n"])
-        if len(slow_messages) == 1:
-            slow_started.set()
-            await fast_done.wait()
-        if len(slow_messages) == total_messages:
-            raise StopConsumer(ack=True)
-
-    async with (
-        ephemeral_subscription("message-tests") as fast_kwargs,
-        ephemeral_subscription("message-tests") as slow_kwargs,
-    ):
-        fast_consumer = create_consumer(
-            **fast_kwargs,
-            trim_every=timedelta(seconds=0),
-            block=timedelta(milliseconds=50),
-        )
-        slow_consumer = create_consumer(
-            **slow_kwargs,
-            trim_every=timedelta(seconds=0),
-            block=timedelta(milliseconds=50),
-        )
-        fast_task = asyncio.create_task(fast_consumer.run(fast_handler))
-        slow_task = asyncio.create_task(slow_consumer.run(slow_handler))
-
-        try:
-            async with publisher as p:
-                for i in range(total_messages):
-                    await p.publish_data(f"msg-{i}".encode(), {"n": str(i)})
-            await asyncio.wait_for(slow_started.wait(), timeout=5.0)
-            await asyncio.wait_for(fast_task, timeout=5.0)
-            await asyncio.wait_for(slow_task, timeout=5.0)
-        finally:
-            for task in (fast_task, slow_task):
-                if not task.done():
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
-
-    expected = [str(i) for i in range(total_messages)]
-    assert fast_messages == expected
-    assert slow_messages == expected
-
-
-async def test_trimming_evicts_stale_ephemeral_reader(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch
-):
-    """An ephemeral reader whose heartbeat is older than trim_idle_threshold
-    (e.g. from a hard-killed process) must not pin the stream; trimming removes
-    it from the registry and logs a warning when unread entries may be trimmed."""
-    stream_name = "test-trim-stale-ephemeral"
-    for i in range(1, 4):
-        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
-
-    await redis.xgroup_create(stream_name, "active", id="0")
-    messages = await redis.xreadgroup("active", "c1", {stream_name: ">"})
-    await redis.xack(stream_name, "active", *[i for _, m in messages for i, _ in m])
-
-    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD", "1")
-    seconds, microseconds = await redis.time()
-    stale_ms = int(seconds) * 1000 + int(microseconds) // 1000 - 5000
-    readers_key = _ephemeral_readers_key(stream_name)
-    await redis.hset(readers_key, "ephemeral-dead-reader", f"1000-1 {stale_ms}")
-
-    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
-        await _trim_stream_to_lowest_delivered_id(stream_name)
-
-    mock_warning.assert_called_once()
-    assert "ephemeral-dead-reader" in mock_warning.call_args.args
-    assert await redis.hgetall(readers_key) == {}
-    remaining = [message_id for message_id, _ in await redis.xrange(stream_name)]
-    assert remaining == ["1000-3"]
-
-
-async def test_trimming_does_not_warn_for_stale_ephemeral_reader_that_has_caught_up(
-    redis: Redis, monkeypatch: pytest.MonkeyPatch
-):
-    stream_name = "test-trim-stale-ephemeral-caught-up"
-    for i in range(1, 4):
-        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
-
-    await redis.xgroup_create(stream_name, "active", id="0")
-    messages = await redis.xreadgroup("active", "c1", {stream_name: ">"}, count=2)
-    await redis.xack(stream_name, "active", *[i for _, m in messages for i, _ in m])
-
-    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD", "1")
-    seconds, microseconds = await redis.time()
-    stale_ms = int(seconds) * 1000 + int(microseconds) // 1000 - 5000
-    readers_key = _ephemeral_readers_key(stream_name)
-    await redis.hset(readers_key, "ephemeral-caught-up", f"1000-3 {stale_ms}")
-
-    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
-        await _trim_stream_to_lowest_delivered_id(stream_name)
-
-    mock_warning.assert_not_called()
-    assert await redis.hgetall(readers_key) == {}
-    remaining = [message_id for message_id, _ in await redis.xrange(stream_name)]
-    assert remaining == ["1000-2", "1000-3"]
-
-
 @pytest.mark.parametrize("batch_size", [1, 5])
 async def test_publisher_respects_batch_size(
     publisher: Publisher, consumer: Consumer, batch_size: int
@@ -988,6 +708,7 @@ async def test_publisher_respects_batch_size(
         assert message.attributes == {"id": str(i)}
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_streams(
     redis: Redis, publisher: Publisher, consumer_a: Consumer, consumer_b: Consumer
 ) -> None:
@@ -1092,6 +813,7 @@ class TestRedisMessagingSettings:
         assert settings.min_idle_time == timedelta(seconds=5)
         assert settings.max_retries == 3
         assert settings.trim_every == timedelta(seconds=60)
+        assert settings.trim_min_age == timedelta(minutes=5)
         assert settings.should_process_pending_messages is True
         assert settings.starting_message_id == "0"
         assert settings.automatically_acknowledge is True
@@ -1183,6 +905,7 @@ async def test_ephemeral_subscription_on_empty_topic_does_not_error(broker: str)
     mock_warning.assert_not_called()
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_skips_idle_consumer_groups(
     redis: Redis, monkeypatch: pytest.MonkeyPatch
 ):
