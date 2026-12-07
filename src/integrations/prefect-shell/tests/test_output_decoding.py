@@ -188,3 +188,29 @@ async def test_shell_operation_joins_a_line_streamed_in_parts():
         process = await op.atrigger()
         await process.await_for_completion()
         assert await process.afetch_result() == ["café"]
+
+
+async def test_shell_operation_returns_ended_lines_while_running(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Stdout ends a line and starts the next in one part, then pauses.
+    resume = anyio.Event()
+    receive_text = commands._receive_text
+
+    async def fragments(source: object) -> AsyncIterator[str]:
+        if "".join([text async for text in receive_text(source)]):
+            yield "first\nworking"
+            await resume.wait()
+            yield "\n"
+
+    monkeypatch.setattr(commands, "_receive_text", fragments)
+    async with ShellOperation(commands=["echo x"]) as op:
+        process = await op.atrigger()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(process.await_for_completion)
+            with anyio.fail_after(5):
+                while not await process.afetch_result():
+                    await anyio.sleep(0.01)
+            assert await process.afetch_result() == ["first"]
+            resume.set()
+        assert await process.afetch_result() == ["first", "working"]

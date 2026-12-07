@@ -352,9 +352,10 @@ async def shell_run_command(
             async for text in _receive_text(process.stdout):
                 logger.log(level=stream_level, msg=text)
                 unfinished += text
-                if unfinished.endswith(("\n", "\r")):
-                    lines.extend(unfinished.rstrip().split("\n"))
-                    unfinished = ""
+                end = max(unfinished.rfind("\n"), unfinished.rfind("\r")) + 1
+                if end:
+                    lines.extend(unfinished[:end].rstrip().split("\n"))
+                    unfinished = unfinished[end:]
             if unfinished:
                 lines.extend(unfinished.rstrip().split("\n"))
 
@@ -433,9 +434,10 @@ class ShellProcess(JobRun[list[str]]):
             if self._shell_operation.stream_output:
                 self.logger.info(self._format_output_log(output_label, text))
             unfinished += output
-            if unfinished.endswith(("\n", "\r")):
-                self._output.extend(unfinished.rstrip().split(os.linesep))
-                unfinished = ""
+            end = max(unfinished.rfind("\n"), unfinished.rfind("\r")) + 1
+            if end:
+                self._output.extend(unfinished[:end].rstrip().split(os.linesep))
+                unfinished = unfinished[end:]
         if unfinished:
             self._output.extend(unfinished.rstrip().split(os.linesep))
 
