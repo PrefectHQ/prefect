@@ -176,7 +176,9 @@ def _dlq_message_key(topic: str) -> str:
 
 
 def _ephemeral_readers_key(stream_name: str) -> str:
-    return f"{stream_name}:ephemeral-readers"
+    if stream_name.startswith("{"):
+        return f"{stream_name}:ephemeral-readers"
+    return f"prefect:ephemeral-readers:{stream_name}"
 
 
 async def _redis_time_ms(redis_client: Redis) -> int:
@@ -418,6 +420,7 @@ class Consumer(_Consumer):
         trim_every: Optional[timedelta] = None,
         read_batch_size: Optional[int] = 1,
         use_consumer_group: bool = True,
+        ephemeral_reader_id: Optional[str] = None,
     ):
         settings = RedisMessagingConsumerSettings()
 
@@ -458,6 +461,7 @@ class Consumer(_Consumer):
         self._last_ephemeral_heartbeat: Optional[float] = None
         self._read_batch_size: Optional[int] = read_batch_size
         self.use_consumer_group = use_consumer_group
+        self._ephemeral_reader_id = ephemeral_reader_id or self.name
 
     async def _ensure_stream_and_group(self, redis_client: Redis) -> None:
         """Ensure the stream and consumer group exist."""
@@ -483,13 +487,13 @@ class Consumer(_Consumer):
             return
         try:
             await _record_ephemeral_reader_position(
-                redis_client, self.stream, self.name, last_id
+                redis_client, self.stream, self._ephemeral_reader_id, last_id
             )
             self._last_ephemeral_heartbeat = now
         except Exception as exc:
             logger.debug(
                 "Unable to update ephemeral reader position for %r on stream %s: %s",
-                self.name,
+                self._ephemeral_reader_id,
                 self.stream,
                 exc,
             )
@@ -814,39 +818,47 @@ async def ephemeral_subscription(
     name = group or f"ephemeral-{socket.gethostname()}-{uuid.uuid4().hex}"
     redis_client: Redis = get_async_redis_client()
 
-    try:
-        stream_info = await redis_client.xinfo_stream(source_stream)
-        starting_message_id = stream_info["last-generated-id"]
-    except ResponseError as exc:
-        if not _is_missing_stream_error(exc):
-            raise
-        starting_message_id = "0-0"
-
+    reader_id = f"{name}:{uuid.uuid4().hex}"
     await _record_ephemeral_reader_position(
-        redis_client, source_stream, name, starting_message_id
+        redis_client, source_stream, reader_id, "0-0"
     )
 
     # Ephemeral subscribers only need live messages from this point forward; they do
     # not need durable consumer-group state. Using XREAD avoids leaking Redis
     # consumer groups when a process is killed before context manager cleanup runs,
     # while recording a heartbeated reader position prevents stream trimming from
-    # deleting unread entries.
+    # deleting unread entries. Registering "0-0" before snapshotting the stream
+    # prevents a concurrent trim from deleting entries added during setup.
     try:
+        try:
+            stream_info = await redis_client.xinfo_stream(source_stream)
+            starting_message_id = stream_info["last-generated-id"]
+        except ResponseError as exc:
+            if not _is_missing_stream_error(exc):
+                raise
+            starting_message_id = "0-0"
+
+        if starting_message_id != "0-0":
+            await _record_ephemeral_reader_position(
+                redis_client, source_stream, reader_id, starting_message_id
+            )
+
         yield {
             "topic": source,
             "name": name,
             "starting_message_id": starting_message_id,
             "use_consumer_group": False,
+            "ephemeral_reader_id": reader_id,
         }
     finally:
         try:
             await _remove_ephemeral_reader(
-                get_async_redis_client(), source_stream, name
+                get_async_redis_client(), source_stream, reader_id
             )
         except Exception as exc:
             logger.debug(
                 "Unable to remove ephemeral reader %r for stream %s: %s",
-                name,
+                reader_id,
                 source_stream,
                 exc,
             )

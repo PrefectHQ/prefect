@@ -27,6 +27,9 @@ from prefect_redis.messaging import (
     _stream_key,
     _trim_stream_to_lowest_delivered_id,
 )
+from prefect_redis.messaging import (
+    ephemeral_subscription as redis_ephemeral_subscription,
+)
 from redis.asyncio import Redis, RedisCluster
 from redis.cluster import key_slot
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -164,7 +167,10 @@ def test_messaging_keys_preserve_standalone_names(monkeypatch: pytest.MonkeyPatc
     assert _deduplication_key(topic, "dedupe-id") == "message:message-tests:dedupe-id"
     assert _dlq_key(topic) == "dlq"
     assert _dlq_message_key(topic).startswith("dlq:")
-    assert _ephemeral_readers_key(_stream_key(topic)) == f"{topic}:ephemeral-readers"
+    assert (
+        _ephemeral_readers_key(_stream_key(topic))
+        == f"prefect:ephemeral-readers:{topic}"
+    )
 
 
 @pytest.mark.skipif(
@@ -653,6 +659,36 @@ async def test_trimming_preserves_unread_entries_for_ephemeral_subscriber(
     await _trim_stream_to_lowest_delivered_id(stream_name)
     remaining = [fields["n"] for _, fields in await redis.xrange(stream_name)]
     assert remaining == ["2"]
+
+
+async def test_concurrent_ephemeral_subscriptions_with_same_group_do_not_collide(
+    redis: Redis,
+):
+    """Two concurrent ephemeral subscriptions passing the same group name must
+    use distinct registry fields so exiting one does not unregister the other."""
+    stream_name = "ephemeral-shared-group"
+    await redis.xadd(stream_name, {"n": "0"})
+
+    async with redis_ephemeral_subscription(stream_name, group="shared") as sub_a:
+        async with redis_ephemeral_subscription(stream_name, group="shared") as sub_b:
+            assert sub_a["ephemeral_reader_id"] != sub_b["ephemeral_reader_id"]
+            assert len(await redis.hgetall(_ephemeral_readers_key(stream_name))) == 2
+
+        # sub_b exited, but sub_a must still be registered and protected from trim.
+        assert len(await redis.hgetall(_ephemeral_readers_key(stream_name))) == 1
+        await redis.xadd(stream_name, {"n": "1"})
+        await redis.xadd(stream_name, {"n": "2"})
+        await redis.xgroup_create(stream_name, "durable", id="0")
+        await redis.xreadgroup("durable", "c", {stream_name: ">"}, noack=True)
+        await _trim_stream_to_lowest_delivered_id(stream_name)
+
+        entries = await redis.xread({stream_name: sub_a["starting_message_id"]})
+        assert [fields["n"] for _, messages in entries for _, fields in messages] == [
+            "1",
+            "2",
+        ]
+
+    assert await redis.hgetall(_ephemeral_readers_key(stream_name)) == {}
 
 
 async def test_trimming_preserves_unread_entries_for_slower_ephemeral_consumer(
