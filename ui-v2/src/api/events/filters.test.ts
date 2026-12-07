@@ -30,6 +30,40 @@ describe("events filter utilities", () => {
 			vi.useRealTimers();
 		});
 
+		describe("period mode", () => {
+			it("resolves Today to the current local day", () => {
+				const result = getDateRangeFromSearch({
+					rangeType: "period",
+					period: "Today",
+				});
+
+				const start = new Date("2024-01-15T12:30:45.123Z");
+				start.setHours(0, 0, 0, 0);
+				const end = new Date("2024-01-15T12:30:45.123Z");
+				end.setHours(23, 59, 59, 999);
+				expect(result.from).toBe(start.toISOString());
+				expect(result.to).toBe(end.toISOString());
+			});
+
+			it("re-resolves Today when revisited on a later day", () => {
+				const first = getDateRangeFromSearch({
+					rangeType: "period",
+					period: "Today",
+				});
+
+				vi.setSystemTime(new Date("2024-01-17T12:30:45.123Z"));
+				const later = getDateRangeFromSearch({
+					rangeType: "period",
+					period: "Today",
+				});
+
+				expect(later.from).not.toBe(first.from);
+				expect(new Date(later.from).getTime()).toBeGreaterThan(
+					new Date(first.to).getTime(),
+				);
+			});
+		});
+
 		describe("span mode", () => {
 			it("calculates date range for negative seconds (past)", () => {
 				const result = getDateRangeFromSearch({

@@ -15,17 +15,21 @@ const MAX_BUCKETS = 1000;
 
 /**
  * Search parameters for events filtering.
- * Supports both "span" mode (relative time from now) and "range" mode (explicit start/end).
+ * Supports "span" (relative time from now), "range" (explicit start/end) and
+ * "period" (e.g. Today, re-resolved on every load so revisiting a URL on a
+ * later day shows that day).
  */
 export type EventsSearchParams = {
 	/** Mode for date range selection */
-	rangeType?: "span" | "range";
+	rangeType?: "span" | "range" | "period";
 	/** Seconds offset from now for span mode (negative = past, positive = future) */
 	seconds?: number;
 	/** Start datetime ISO string for range mode */
 	start?: string;
 	/** End datetime ISO string for range mode */
 	end?: string;
+	/** Named period for period mode. Only "Today" is supported. */
+	period?: "Today";
 	/** Resource ID prefixes to filter by */
 	resource?: string[];
 	/** Event type selections to filter by. Items ending with ".*" are treated as prefix filters; others as exact name matches. */
@@ -71,6 +75,14 @@ export function getDateRangeFromSearch(search: EventsSearchParams): {
 } {
 	if (search.rangeType === "range" && search.start && search.end) {
 		return { from: search.start, to: search.end };
+	}
+
+	if (search.rangeType === "period" && search.period === "Today") {
+		const start = new Date();
+		start.setHours(0, 0, 0, 0);
+		const end = new Date();
+		end.setHours(23, 59, 59, 999);
+		return { from: start.toISOString(), to: end.toISOString() };
 	}
 
 	// Default to span mode (relative time from now)
