@@ -134,7 +134,6 @@
             "group": "Workflows",
             "pages": [
               "v3/how-to-guides/workflows/write-and-run",
-              "v3/how-to-guides/workflows/query-redis-adbc",
               "v3/how-to-guides/workflows/assets",
               "v3/how-to-guides/workflows/retries",
               "v3/how-to-guides/workflows/retry-flow-runs",
@@ -338,6 +337,7 @@
               "v3/examples/ai-data-analyst-with-pydantic-ai",
               "v3/examples/ai-database-cleanup-with-approval",
               "v3/examples/per-worker-task-concurrency",
+              "v3/examples/query-redis-adbc",
               "v3/examples/resume-flow-run-on-pr-merge"
             ]
           }
