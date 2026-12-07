@@ -173,6 +173,10 @@ export PREFECT_REDIS_MESSAGING_USERNAME="marvin"
 export PREFECT_REDIS_MESSAGING_PASSWORD="dontpanic!"
 ```
 
+Prefect tracks which events and logs live subscribers have read in `prefect:ephemeral-readers:*` keys.
+If you use Redis access control lists (ACLs), grant the messaging user read and write access to these keys and permission to run `EVAL`, `TIME`, `HSET`, `HGETALL`, and `HDEL`.
+During a rolling upgrade, older consumers can still trim unread messages until you upgrade `prefect-redis` on all API servers and background services.
+
 For Redis instances that require an encrypted connection, you can enable SSL/TLS:
 
 ```bash

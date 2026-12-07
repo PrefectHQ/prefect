@@ -227,7 +227,8 @@ return {active, stale}
 async def _record_ephemeral_reader_position(
     redis_client: Redis, stream_name: str, reader_name: str, last_id: str
 ) -> None:
-    normalized_id = "0-0" if last_id == "0" else last_id
+    # XREAD treats a missing sequence number as zero.
+    normalized_id = f"{last_id}-0" if last_id.isdecimal() else last_id
     await redis_client.eval(
         _RECORD_EPHEMERAL_READER_SCRIPT,
         1,
@@ -454,6 +455,12 @@ class Consumer(_Consumer):
         self.stream = _stream_key(topic)
         self.group = group or topic  # Use topic as default group name
         self.block = block if block is not None else settings.block
+        if not use_consumer_group and settings.trim_idle_threshold > timedelta(0):
+            # A read can start just before a heartbeat is due and then block
+            # for another full interval. Leave time for both plus scheduling
+            # delays. Redis treats BLOCK 0 as an indefinite wait.
+            max_block = settings.trim_idle_threshold / 3
+            self.block = min(self.block or max_block, max_block)
         self.min_idle_time = (
             min_idle_time if min_idle_time is not None else settings.min_idle_time
         )
@@ -538,7 +545,7 @@ class Consumer(_Consumer):
             stream_entries = await redis_client.xread(
                 streams={self.stream: last_id},
                 count=self._read_batch_size,
-                block=int(self.block.total_seconds() * 1000),
+                block=max(1, int(self.block.total_seconds() * 1000)),
             )
 
             if not stream_entries:
@@ -990,53 +997,18 @@ async def _trim_stream_to_lowest_delivered_id(
     if latest_delivered_id and _parse_stream_id(latest_delivered_id) != (0, 0):
         floor_ids.append(latest_delivered_id)
 
-    readers_key = _ephemeral_readers_key(stream_name)
-    active_reader_ids, raw_stale_readers = await redis_client.eval(
-        _INSPECT_AND_EVICT_EPHEMERAL_READERS_SCRIPT,
-        1,
-        readers_key,
-        str(idle_threshold_ms),
-    )
-    for raw_last_id in active_reader_ids:
-        floor_ids.append(
-            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
-        )
-
-    stale_ephemeral_readers: list[tuple[str, Optional[str], str]] = []
-    for i in range(0, len(raw_stale_readers), 3):
-        raw_name, raw_last_id, raw_reason = raw_stale_readers[i : i + 3]
-        reader_name = raw_name.decode() if isinstance(raw_name, bytes) else raw_name
-        reader_last_id_str = (
-            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
-        )
-        reason = raw_reason.decode() if isinstance(raw_reason, bytes) else raw_reason
-        logger.debug(
-            "Skipping stale ephemeral reader %r on stream %s (%s)",
-            reader_name,
-            stream_name,
-            reason,
-        )
-        stale_ephemeral_readers.append(
-            (reader_name, reader_last_id_str or None, reason)
-        )
-
     # Get information about all consumer groups for this stream
     try:
         groups = await redis_client.xinfo_groups(stream_name)
     except ResponseError as exc:
         if not _is_missing_stream_error(exc):
             raise
-        # Nothing has been published to this stream yet, so there is nothing to trim
+        # Still evict stale registrations for a topic that has never been published.
         logger.debug(f"Stream {stream_name} does not exist yet, skipping trim")
-        return
-
-    if not groups:
-        logger.debug(f"No consumer groups found for stream {stream_name}")
-        if not floor_ids:
-            return
+        groups = None
 
     skipped_groups: list[tuple[dict[str, Any], str]] = []
-    for group in groups:
+    for group in groups or []:
         if _parse_stream_id(group["last-delivered-id"]) == (0, 0):
             # Skip groups that haven't consumed anything
             skipped_groups.append((group, "it has not read any entries yet"))
@@ -1080,6 +1052,42 @@ async def _trim_stream_to_lowest_delivered_id(
                 group_floor = pending_summary["min"]
 
         floor_ids.append(group_floor)
+
+    # Read the registry last. A subscription that opens after this snapshot
+    # starts at the stream tail, at or beyond every position collected above.
+    # Reading a newer group position afterwards could trim its live messages.
+    readers_key = _ephemeral_readers_key(stream_name)
+    active_reader_ids, raw_stale_readers = await redis_client.eval(
+        _INSPECT_AND_EVICT_EPHEMERAL_READERS_SCRIPT,
+        1,
+        readers_key,
+        str(idle_threshold_ms),
+    )
+    if groups is None:
+        return
+
+    for raw_last_id in active_reader_ids:
+        floor_ids.append(
+            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
+        )
+
+    stale_ephemeral_readers: list[tuple[str, Optional[str], str]] = []
+    for i in range(0, len(raw_stale_readers), 3):
+        raw_name, raw_last_id, raw_reason = raw_stale_readers[i : i + 3]
+        reader_name = raw_name.decode() if isinstance(raw_name, bytes) else raw_name
+        reader_last_id_str = (
+            raw_last_id.decode() if isinstance(raw_last_id, bytes) else raw_last_id
+        )
+        reason = raw_reason.decode() if isinstance(raw_reason, bytes) else raw_reason
+        logger.debug(
+            "Skipping stale ephemeral reader %r on stream %s (%s)",
+            reader_name,
+            stream_name,
+            reason,
+        )
+        stale_ephemeral_readers.append(
+            (reader_name, reader_last_id_str or None, reason)
+        )
 
     if not floor_ids:
         logger.debug(f"No active consumer groups found for stream {stream_name}")
