@@ -79,9 +79,9 @@ async def read_all_deployments(page_size: int = 200):
 ### Page through flows and deployments by ID
 
 Large `offset` values force the server to scan every skipped row, so deep pages get slower as the collection grows.
-For `read_flows` and `read_deployments`, page by ID instead: sort with `ID_DESC` and pass the last ID from each page as the `lt_` bound of the next request.
+For `read_flows` and `read_deployments`, sort by `ID_DESC` and pass the last ID from each page as the `lt_` bound of the next request.
+Omit `limit` to use the server's configured page size and stop when a page is empty.
 
-{/* pmd-metadata: notest */}
 ```python
 from uuid import UUID
 
@@ -90,7 +90,7 @@ from prefect.client.schemas.filters import DeploymentFilter, DeploymentFilterId
 from prefect.client.schemas.sorting import DeploymentSort
 
 
-async def read_all_deployments_by_id(page_size: int = 200):
+async def read_all_deployments_by_id():
     all_deployments = []
     last_id: UUID | None = None
 
@@ -99,13 +99,10 @@ async def read_all_deployments_by_id(page_size: int = 200):
             page = await client.read_deployments(
                 deployment_filter=DeploymentFilter(id=DeploymentFilterId(lt_=last_id)),
                 sort=DeploymentSort.ID_DESC,
-                limit=page_size,
             )
             if not page:
                 break
             all_deployments.extend(page)
-            if len(page) < page_size:
-                break
             last_id = page[-1].id
 
     return all_deployments
@@ -113,8 +110,8 @@ async def read_all_deployments_by_id(page_size: int = 200):
 
 To page through flows, use `FlowFilter(id=FlowFilterId(lt_=last_id))` with `FlowSort.ID_DESC` in `read_flows`.
 Through the REST API, send the same filter and sort in the request body.
-For `POST /deployments/filter`, use `{"deployments": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC", "limit": 200}`.
-For `POST /flows/filter`, put the cursor under `flows` instead: `{"flows": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC", "limit": 200}`.
+For `POST /deployments/filter`, use `{"deployments": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC"}`.
+For `POST /flows/filter`, use `{"flows": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC"}`.
 
 
 ## Configure custom headers
