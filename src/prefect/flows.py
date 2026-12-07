@@ -2341,6 +2341,18 @@ class FlowDecorator:
                 pass
             ```
         """
+        if (
+            __fn is not None
+            and not callable(__fn)
+            and not isinstance(__fn, (classmethod, staticmethod))
+        ):
+            raise TypeError(
+                "Expected a function, classmethod, or staticmethod for the first "
+                "positional argument to '@flow'; got "
+                f"{type(__fn).__name__} instead. Use keyword arguments to "
+                'configure a flow, e.g. `@flow(name="Some name")`.'
+            )
+
         if __fn:
             return Flow(
                 fn=__fn,
