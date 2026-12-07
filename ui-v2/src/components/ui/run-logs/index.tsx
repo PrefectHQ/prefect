@@ -6,6 +6,7 @@ import { ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "@/api/prefect";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/utils";
 import { renderLogMessage, renderLogMessageLines } from "./render-log-message";
 
@@ -182,61 +183,112 @@ function stripAnsiSequences(value: string): string {
 	return value.replace(ANSI_SEQUENCE_REGEX, "");
 }
 
+function isTracebackHeader(line: string): boolean {
+	const normalized = stripAnsiSequences(line)
+		.trimStart()
+		.replace(/^\+\s*/, "")
+		.replace(/^\|\s*/, "");
+	return (
+		normalized.startsWith("Traceback (most recent call last):") ||
+		normalized.startsWith("Exception Group Traceback (most recent call last):")
+	);
+}
+
+function isTracebackFrame(line: string): boolean {
+	return /^\s*(?:[|+]\s*)*File ".*", line \d+/.test(stripAnsiSequences(line));
+}
+
+function isExceptionSummary(line: string): boolean {
+	const normalized = stripAnsiSequences(line).trimStart();
+	if (normalized.length === 0 || isTracebackHeader(line)) {
+		return false;
+	}
+
+	const content = normalized.replace(/^[|+]\s*/, "");
+	if (/^(?:File\s|raise\s|return\s|await\s|\w+\()/.test(content)) {
+		return false;
+	}
+
+	return (
+		/^\s*[|+]?\s*(?:[\w.]+)?(?:Error|Exception|ExceptionGroup|BaseExceptionGroup|Warning|Exit|Interrupt)\b/.test(
+			normalized,
+		) || /^[A-Z][\w.]*:/.test(content)
+	);
+}
+
+function isChainSeparator(line: string): boolean {
+	return /^(?:The above exception was the direct cause|During handling of the above exception)/.test(
+		stripAnsiSequences(line).trim(),
+	);
+}
+
 function getTracebackSummary(message: string) {
 	const lines = message.split("\n");
-	const tracebackStart = lines.findIndex((line) => {
-		const normalized = stripAnsiSequences(line)
-			.trimStart()
-			.replace(/^\+\s*/, "");
-		return (
-			normalized.startsWith("Traceback (most recent call last):") ||
-			normalized.startsWith(
-				"Exception Group Traceback (most recent call last):",
-			)
-		);
-	});
+	const headerIndexes = lines.flatMap((line, index) =>
+		isTracebackHeader(line) ? [index] : [],
+	);
+	const tracebackStart = headerIndexes[0];
 
-	if (tracebackStart === -1) {
+	if (tracebackStart === undefined) {
 		return null;
 	}
 
-	let lastFrameIndex = tracebackStart;
-	let exceptionLineIndex = -1;
-	for (let index = tracebackStart + 1; index < lines.length; index++) {
-		const line = stripAnsiSequences(lines[index]);
-		if (/^\s*(?:[|+]\s*)*File ".*", line \d+/.test(line)) {
-			lastFrameIndex = index;
-			continue;
-		}
+	const hiddenLineIndexes = new Set<number>();
+	const visibleLineIndexes = new Set<number>();
 
-		if (
-			lastFrameIndex > tracebackStart &&
-			line.trim().length > 0 &&
-			(!/^\s/.test(line) || /^\s*[|+]/.test(line))
-		) {
-			exceptionLineIndex = index;
-			break;
-		}
-	}
+	for (const [sectionIndex, headerIndex] of headerIndexes.entries()) {
+		const sectionEnd = headerIndexes[sectionIndex + 1] ?? lines.length;
+		let lastFrameIndex = -1;
+		let exceptionLineIndex = -1;
 
-	if (exceptionLineIndex === -1) {
-		for (let index = lines.length - 1; index > tracebackStart; index--) {
-			if (stripAnsiSequences(lines[index]).trim().length > 0) {
+		for (let index = headerIndex + 1; index < sectionEnd; index++) {
+			const line = lines[index];
+			if (isTracebackFrame(line)) {
+				lastFrameIndex = index;
+				continue;
+			}
+
+			if (lastFrameIndex !== -1 && isExceptionSummary(line)) {
 				exceptionLineIndex = index;
 				break;
 			}
 		}
+
+		if (exceptionLineIndex === -1) {
+			continue;
+		}
+
+		for (let index = headerIndex; index < exceptionLineIndex; index++) {
+			hiddenLineIndexes.add(index);
+		}
+		visibleLineIndexes.add(exceptionLineIndex);
+
+		for (
+			let index = exceptionLineIndex + 1;
+			index < sectionEnd && !isTracebackHeader(lines[index]);
+			index++
+		) {
+			const line = stripAnsiSequences(lines[index]);
+			if (line.trim().length === 0 || isChainSeparator(line)) {
+				visibleLineIndexes.add(index);
+				continue;
+			}
+			if (!/^\s/.test(line) || /^\s*[|+]/.test(line)) {
+				visibleLineIndexes.add(index);
+				continue;
+			}
+			hiddenLineIndexes.add(index);
+		}
 	}
 
-	const hiddenLineCount = exceptionLineIndex - tracebackStart;
-	if (exceptionLineIndex === -1 || hiddenLineCount < 2) {
+	if (hiddenLineIndexes.size < 2 || visibleLineIndexes.size === 0) {
 		return null;
 	}
 
 	return {
 		tracebackStart,
-		exceptionLineIndex,
-		hiddenLineCount,
+		hiddenLineCount: hiddenLineIndexes.size,
+		isHiddenLine: (index: number) => hiddenLineIndexes.has(index),
 	};
 }
 
@@ -263,11 +315,13 @@ const RunLogRow = ({
 					<div className="flex flex-col gap-1">
 						{traceback.tracebackStart > 0 &&
 							renderLineRange(0, traceback.tracebackStart)}
-						<button
+						<Button
 							type="button"
+							variant="ghost"
+							size="sm"
 							aria-expanded={tracebackExpanded}
 							onClick={onToggleTraceback}
-							className="flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+							className="h-auto w-fit justify-start gap-1 px-1 py-0 text-xs text-muted-foreground hover:text-foreground"
 						>
 							<ChevronRight
 								className={cn(
@@ -278,13 +332,18 @@ const RunLogRow = ({
 							{tracebackExpanded
 								? "Hide traceback"
 								: `Show traceback (${traceback.hiddenLineCount} lines)`}
-						</button>
-						{tracebackExpanded
-							? renderLineRange(traceback.tracebackStart, messageLines.length)
-							: renderLineRange(
-									traceback.exceptionLineIndex,
-									messageLines.length,
+						</Button>
+						{tracebackExpanded ? (
+							renderLineRange(traceback.tracebackStart, messageLines.length)
+						) : (
+							<div>
+								{messageLines.filter(
+									(_, index) =>
+										index >= traceback.tracebackStart &&
+										!traceback.isHiddenLine(index),
 								)}
+							</div>
+						)}
 					</div>
 				) : (
 					renderLogMessage(log.message)

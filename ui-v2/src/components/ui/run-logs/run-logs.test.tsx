@@ -240,6 +240,56 @@ describe("RunLogs", () => {
 		expect(screen.getByText(/first\.py/)).toBeVisible();
 	});
 
+	it("should collapse every traceback in chained exceptions", () => {
+		const log = createFakeLog({
+			message: [
+				"Traceback (most recent call last):",
+				'  File "/app/first.py", line 3, in first',
+				'    raise ValueError("first")',
+				"ValueError: first",
+				"",
+				"The above exception was the direct cause of the following exception:",
+				"",
+				"Traceback (most recent call last):",
+				'  File "/app/second.py", line 8, in second',
+				'    raise RuntimeError("second") from exc',
+				"RuntimeError: second",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(screen.getByText("ValueError: first")).toBeVisible();
+		expect(screen.getByText("RuntimeError: second")).toBeVisible();
+		expect(
+			screen.getByText(/direct cause of the following exception/),
+		).toBeVisible();
+		expect(screen.queryByText(/first\.py/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/second\.py/)).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: /show traceback/i }));
+		expect(screen.getByText(/first\.py/)).toBeVisible();
+		expect(screen.getByText(/second\.py/)).toBeVisible();
+	});
+
+	it("should hide exception-group frame source lines when collapsed", () => {
+		const log = createFakeLog({
+			message: [
+				"+ Exception Group Traceback (most recent call last):",
+				'  |   File "/app/flow.py", line 12, in run',
+				'  |     raise ExceptionGroup("broken", [])',
+				"  | ExceptionGroup: broken (1 sub-exception)",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(screen.getByText(/ExceptionGroup: broken/)).toBeVisible();
+		expect(screen.queryByText(/raise ExceptionGroup/)).not.toBeInTheDocument();
+	});
+
 	it("should not collapse multiline logs without a traceback", () => {
 		const log = createFakeLog({
 			message: ["first line", "second line", "third line"].join("\n"),
