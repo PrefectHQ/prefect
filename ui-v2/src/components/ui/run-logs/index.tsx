@@ -184,21 +184,52 @@ function stripAnsiSequences(value: string): string {
 
 function getTracebackSummary(message: string) {
 	const lines = message.split("\n");
-	const tracebackStart = lines.findIndex((line) =>
-		stripAnsiSequences(line)
+	const tracebackStart = lines.findIndex((line) => {
+		const normalized = stripAnsiSequences(line)
 			.trimStart()
-			.startsWith("Traceback (most recent call last):"),
-	);
+			.replace(/^\+\s*/, "");
+		return (
+			normalized.startsWith("Traceback (most recent call last):") ||
+			normalized.startsWith(
+				"Exception Group Traceback (most recent call last):",
+			)
+		);
+	});
 
 	if (tracebackStart === -1) {
 		return null;
 	}
 
+	let lastFrameIndex = tracebackStart;
+	for (let index = tracebackStart + 1; index < lines.length; index++) {
+		if (
+			/^\s*(?:[|+]\s*)*File ".*", line \d+/.test(
+				stripAnsiSequences(lines[index]),
+			)
+		) {
+			lastFrameIndex = index;
+		}
+	}
+
 	let exceptionLineIndex = -1;
-	for (let index = lines.length - 1; index > tracebackStart; index--) {
-		if (stripAnsiSequences(lines[index]).trim().length > 0) {
+	for (let index = lastFrameIndex + 1; index < lines.length; index++) {
+		const line = stripAnsiSequences(lines[index]);
+		if (line.trim().length === 0) {
+			continue;
+		}
+
+		if (!/^\s/.test(line) || /^\s*[|+]/.test(line)) {
 			exceptionLineIndex = index;
 			break;
+		}
+	}
+
+	if (exceptionLineIndex === -1) {
+		for (let index = lines.length - 1; index > tracebackStart; index--) {
+			if (stripAnsiSequences(lines[index]).trim().length > 0) {
+				exceptionLineIndex = index;
+				break;
+			}
 		}
 	}
 
@@ -260,7 +291,7 @@ const RunLogRow = ({
 								)
 							: renderLineRange(
 									traceback.exceptionLineIndex,
-									traceback.exceptionLineIndex + 1,
+									messageLines.length,
 								)}
 					</div>
 				) : (

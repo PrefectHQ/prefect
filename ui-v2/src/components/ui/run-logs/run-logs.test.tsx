@@ -166,6 +166,45 @@ describe("RunLogs", () => {
 		expect(tracebackLine).toHaveClass("text-red-600", "dark:text-red-500");
 	});
 
+	it("should recognize exception-group tracebacks", () => {
+		const log = createFakeLog({
+			message: [
+				"+ Exception Group Traceback (most recent call last):",
+				'  |   File "/app/flow.py", line 12, in run',
+				'  |     raise ExceptionGroup("broken", [])',
+				"  | ExceptionGroup: broken (1 sub-exception)",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(
+			screen.getByRole("button", { name: /show traceback/i }),
+		).toBeVisible();
+	});
+
+	it("should retain multiline exception details when collapsed", () => {
+		const log = createFakeLog({
+			message: [
+				"Traceback (most recent call last):",
+				'  File "/app/flow.py", line 12, in run',
+				'    raise ValueError("summary\\ndetail one")',
+				"ValueError: summary",
+				"detail one",
+				"detail two",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(screen.getByText("ValueError: summary")).toBeVisible();
+		expect(screen.getByText("detail one")).toBeVisible();
+		expect(screen.getByText("detail two")).toBeVisible();
+		expect(screen.queryByText(/raise ValueError/)).not.toBeInTheDocument();
+	});
+
 	it("should not collapse multiline logs without a traceback", () => {
 		const log = createFakeLog({
 			message: ["first line", "second line", "third line"].join("\n"),
