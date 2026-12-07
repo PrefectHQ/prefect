@@ -212,7 +212,7 @@ function isExceptionSummary(line: string): boolean {
 	return (
 		/^\s*[|+]?\s*(?:[\w.]+)?(?:Error|Exception|ExceptionGroup|BaseExceptionGroup|Warning|Exit|Interrupt)\b/.test(
 			normalized,
-		) || /^[A-Z][\w.]*:/.test(content)
+		) || /^[\w.]*[A-Z][\w]*:/.test(content)
 	);
 }
 
