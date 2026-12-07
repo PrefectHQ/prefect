@@ -1531,11 +1531,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.4"
+version = "4.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d8/28/3893324bcadf8f89b1616637468d766af3f625008c0735bf704fdfa86617/filelock-4.2.4.tar.gz", hash = "sha256:c6d8663535e1650ee430507b4ffbac7b464dd64b7647ea0112a9f406499d163d", size = 652444, upload-time = "2026-10-19T01:57:51.001Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/bf/a895b0b8e83d0a64d134f658e393e83998abfc22bbb8b58181ce55268706/filelock-4.3.0.tar.gz", hash = "sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1", size = 742199, upload-time = "2026-11-22T02:15:03.187Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/1b/5e74289a1878e666bb4b65fe5805a04cafcac2aa5f519ef1ead67ef91c56/filelock-4.2.4-py3-none-any.whl", hash = "sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e", size = 162475, upload-time = "2026-10-19T01:57:49.419Z" },
+    { url = "https://files.pythonhosted.org/packages/68/66/870b527908a06c7ec0e91239bd2c4d0bb22921efd4f915428b4e47d461a6/filelock-4.3.0-py3-none-any.whl", hash = "sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979", size = 244553, upload-time = "2026-11-22T02:15:01.667Z" },
 ]
 
 [[package]]
@@ -4618,7 +4618,7 @@ type-checking = [
 
 [[package]]
 name = "prefect-aws"
-version = "0.8.1"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiobotocore" },
@@ -4630,9 +4630,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/11/13e2437b579c9d21edf1e3424087f73c38623dcb2b8b64403961eb926d0e/prefect_aws-0.8.1.tar.gz", hash = "sha256:d661f296ea897531694c2a7065b094bf8a13ebe57d9ecc1707717d3f2741adcb", size = 199512, upload-time = "2026-11-19T18:14:17.499Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e6/4a/92a46e6e6276eec2b4b5058bbb5062205d8910fec4975b65dc7eed57ccf3/prefect_aws-0.8.2.tar.gz", hash = "sha256:2e7239750c813b968ed633a1070f6d96db341747b8dd6f912fb1a784a07ab61f", size = 200314, upload-time = "2026-12-04T15:12:22.472Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/ea/7eff38a89e0ec9faf3439b2b6a376b4fada3a1c14028a9728e2d7370ae45/prefect_aws-0.8.1-py3-none-any.whl", hash = "sha256:d4ffd1d75a549c2fb9ad35c79b633e48f62d47f2a62b14be31232308ad9f152d", size = 108715, upload-time = "2026-11-19T18:14:15.917Z" },
+    { url = "https://files.pythonhosted.org/packages/14/1f/8e78a524bb633c1a537d81d328c72e166a86bda0e70a130e4e7e0adbc0ea/prefect_aws-0.8.2-py3-none-any.whl", hash = "sha256:d63ef043c63c06d98e004bafcd4ebd16eb1058c61a1d6983787b30b916ae3cd4", size = 109089, upload-time = "2026-12-04T15:12:21.054Z" },
 ]
 
 [[package]]
@@ -4735,7 +4735,7 @@ wheels = [
 
 [[package]]
 name = "prefect-gcp"
-version = "0.7.0"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-api-python-client" },
@@ -4745,9 +4745,9 @@ dependencies = [
     { name = "python-slugify" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/75/61/5d615e181696384bec5a690aa7fcec5c8d31480cbc6c703a08765b0f9ae5/prefect_gcp-0.7.0.tar.gz", hash = "sha256:6c9e20327e47ad536de7649f425b5f342bb2ab7e6f9c089b5216784ad2d992ff", size = 114482, upload-time = "2026-11-30T15:57:04.552Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e2/70/73b9a58b665f6563d55b4087fee16ac726259048f670c865764a7c7b357c/prefect_gcp-0.7.1.tar.gz", hash = "sha256:8337b0a442f8fa7970aa975a792b0a17e4763f7ee11e1f39cb33316d7448f441", size = 115465, upload-time = "2026-12-04T15:12:25.903Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a5/1f/643dc1bdc1e133629d2b0d2a88f490ddd1b6e9bc31e4ee59ecb5a8174b42/prefect_gcp-0.7.0-py3-none-any.whl", hash = "sha256:ba5ccac122eb052293d02b888d689c341054a3312639e19201caccc5a028d872", size = 74388, upload-time = "2026-11-30T15:57:03.317Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/b2/9ef7f3c315a6b0653b9bb080425aa13059342643c08ef7fa55c031cc8a35/prefect_gcp-0.7.1-py3-none-any.whl", hash = "sha256:63e3258b8cf4e4a8c681df8bcbd29b568baa8d830e10f8800316025dfb043e12", size = 74776, upload-time = "2026-12-04T15:12:24.802Z" },
 ]
 
 [[package]]
@@ -6504,11 +6504,11 @@ wheels = [
 
 [[package]]
 name = "semver"
-version = "3.0.4"
+version = "3.2.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/72/d1/d3159231aec234a59dd7d601e9dd9fe96f3afff15efd33c1070019b26132/semver-3.0.4.tar.gz", hash = "sha256:afc7d8c584a5ed0a11033af086e8af226a9c0b206f313e0301f8dd7b6b589602", size = 269730, upload-time = "2025-01-24T13:19:27.617Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/4c/2a055b8b795e8df3c21f72a2a2ba0fb5e3b740d70d271add8738f1c67036/semver-3.2.1.tar.gz", hash = "sha256:0758c6e930eaa92d1fa6522cdfaed9f1d7d960e969e690a9438bbcf87fbe8cde", size = 298720, upload-time = "2026-12-06T07:29:12.889Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/24/4d91e05817e92e3a61c8a21e08fd0f390f5301f1c448b137c57c4bc6e543/semver-3.0.4-py3-none-any.whl", hash = "sha256:9c824d87ba7f7ab4a1890799cec8596f15c1241cb473404ea1cb0c55e4b04746", size = 17912, upload-time = "2025-01-24T13:19:24.949Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/13/2c23d0ff6afa5e70478bf372a5e2e6289aafb45d9719c4bdaaf5763d25c1/semver-3.2.1-py3-none-any.whl", hash = "sha256:51f2a9e3d7104549ee62a6e8951a9bcec81d4b9b99b4525b268ce2d42f137278", size = 20346, upload-time = "2026-12-06T07:29:11.247Z" },
 ]
 
 [[package]]

@@ -1,7 +1,9 @@
+import asyncio
 import copy
 import json
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -1385,9 +1387,18 @@ async def test_container_auto_remove(
         assert bool(result)
         assert result.status_code == 0
         assert result.identifier
-        with pytest.raises(NotFound):
-            _, container_id = worker._parse_infrastructure_pid(result.identifier)
+        _, container_id = worker._parse_infrastructure_pid(result.identifier)
+
+    # The daemon removes an auto-removed container after it exits, not before
+    # `wait` returns, so give it a moment.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
             docker_client_with_cleanup.containers.get(container_id)
+        except NotFound:
+            break
+        assert time.monotonic() < deadline, "container was not auto-removed"
+        await asyncio.sleep(0.1)
 
 
 async def test_container_metadata(

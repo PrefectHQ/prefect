@@ -96,6 +96,9 @@ async def email_send_message(
         )
 
     for key, val in email_to_dict.items():
+        # an empty To or Cc header is not valid, so leave out the ones not given
+        if not val:
+            continue
         if isinstance(val, list):
             val = ", ".join(val)
         message[key] = val
