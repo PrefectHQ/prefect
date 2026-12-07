@@ -73,6 +73,43 @@ async def read_all_deployments():
     return all_deployments
 ```
 
+### Page through flows and deployments by ID
+
+Large `offset` values force the server to scan every skipped row, so deep pages get slower as the collection grows.
+For `read_flows` and `read_deployments`, sort by `ID_DESC` and pass the last ID from each page as the `lt_` bound of the next request.
+Omit `limit` to use the server's configured page size and stop when a page is empty.
+
+```python
+from uuid import UUID
+
+from prefect import get_client
+from prefect.client.schemas.filters import DeploymentFilter, DeploymentFilterId
+from prefect.client.schemas.sorting import DeploymentSort
+
+
+async def read_all_deployments_by_id():
+    all_deployments = []
+    last_id: UUID | None = None
+
+    async with get_client() as client:
+        while True:
+            page = await client.read_deployments(
+                deployment_filter=DeploymentFilter(id=DeploymentFilterId(lt_=last_id)),
+                sort=DeploymentSort.ID_DESC,
+            )
+            if not page:
+                break
+            all_deployments.extend(page)
+            last_id = page[-1].id
+
+    return all_deployments
+```
+
+To page through flows, use `FlowFilter(id=FlowFilterId(lt_=last_id))` with `FlowSort.ID_DESC` in `read_flows`.
+Through the REST API, send the same filter and sort in the request body.
+For `POST /deployments/filter`, use `{"deployments": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC"}`.
+For `POST /flows/filter`, use `{"flows": {"id": {"lt_": "<last id>"}}, "sort": "ID_DESC"}`.
+
 
 ## Configure custom headers
 
