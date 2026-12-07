@@ -98,7 +98,8 @@ async def email_send_message(
     for key, val in email_to_dict.items():
         if isinstance(val, list):
             val = ", ".join(val)
-        message[key] = val
+        if val:
+            message[key] = val
 
     # The plain text and HTML versions are the same content, so they go in a
     # multipart/alternative part; otherwise email clients show both of them.

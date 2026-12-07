@@ -85,6 +85,7 @@ async def test_email_send_message(
     for key, val in email_to_dict.items():
         if isinstance(val, list):
             val = ", ".join(val)
+        assert (key in message) is (val is not None)
         assert message[key] == val
 
 
@@ -140,3 +141,27 @@ async def test_email_send_message_plain_and_html_are_alternatives(
         (part.get_content_type(), part.get_content().strip())
         for part in alternatives[0].iter_parts()
     ] == [("text/plain", "Hello"), ("text/html", "<h1>Hello</h1>")]
+
+
+@pytest.mark.parametrize(
+    ("recipients", "expected_headers"),
+    [
+        ({"email_to": "someone@email.com"}, {"To": "someone@email.com"}),
+        ({"email_to_cc": "cc@email.com"}, {"Cc": "cc@email.com"}),
+        ({"email_to_bcc": "hidden@email.com"}, {"Bcc": "hidden@email.com"}),
+    ],
+)
+async def test_email_send_message_omits_unset_recipient_headers(
+    recipients, expected_headers, email_server_credentials
+):
+    message = await email_send_message.fn(
+        email_server_credentials=email_server_credentials,
+        subject="Report",
+        msg="<h1>Hello</h1>",
+        **recipients,
+    )
+
+    recipient_headers = {
+        key: value for key, value in message.items() if key in {"To", "Cc", "Bcc"}
+    }
+    assert recipient_headers == expected_headers
