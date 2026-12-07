@@ -212,6 +212,17 @@ async def _record_ephemeral_reader_position(
     )
 
 
+_HDEL_IF_VALUE_MATCHES_SCRIPT = """
+local deleted = 0
+for i = 1, #ARGV, 2 do
+    if redis.call('HGET', KEYS[1], ARGV[i]) == ARGV[i + 1] then
+        deleted = deleted + redis.call('HDEL', KEYS[1], ARGV[i])
+    end
+end
+return deleted
+"""
+
+
 async def _remove_ephemeral_reader(
     redis_client: Redis, stream_name: str, reader_name: str
 ) -> None:
@@ -461,7 +472,10 @@ class Consumer(_Consumer):
         self._last_ephemeral_heartbeat: Optional[float] = None
         self._read_batch_size: Optional[int] = read_batch_size
         self.use_consumer_group = use_consumer_group
-        self._ephemeral_reader_id = ephemeral_reader_id or self.name
+        self._owns_ephemeral_registration = ephemeral_reader_id is None
+        self._ephemeral_reader_id = (
+            ephemeral_reader_id or f"{self.name}:{uuid.uuid4().hex}"
+        )
 
     async def _ensure_stream_and_group(self, redis_client: Redis) -> None:
         """Ensure the stream and consumer group exist."""
@@ -503,48 +517,62 @@ class Consumer(_Consumer):
     ) -> None:
         last_id = self.starting_message_id
 
-        while True:
-            stream_entries = await redis_client.xread(
-                streams={self.stream: last_id},
-                count=self._read_batch_size,
-                block=int(self.block.total_seconds() * 1000),
-            )
+        try:
+            while True:
+                stream_entries = await redis_client.xread(
+                    streams={self.stream: last_id},
+                    count=self._read_batch_size,
+                    block=int(self.block.total_seconds() * 1000),
+                )
 
-            if not stream_entries:
+                if not stream_entries:
+                    await self._heartbeat_ephemeral_reader(redis_client, last_id)
+                    await self._trim_stream_if_necessary(last_id)
+                    continue
+
+                for _, messages in stream_entries:
+                    for message_id, message in messages:
+                        last_id = (
+                            message_id.decode()
+                            if isinstance(message_id, bytes)
+                            else message_id
+                        )
+                        self.starting_message_id = last_id
+                        try:
+                            await self._handle_message(
+                                message_id,
+                                message,
+                                handler,
+                                _noop_ack,
+                            )
+                        except StopConsumer:
+                            await self._heartbeat_ephemeral_reader(
+                                redis_client, last_id, force=True
+                            )
+                            await self._trim_stream_if_necessary(last_id)
+                            return
+                        except Exception:
+                            logger.exception(
+                                "Error handling message %s in consumer %s, continuing",
+                                message_id,
+                                self.name,
+                            )
+
                 await self._heartbeat_ephemeral_reader(redis_client, last_id)
                 await self._trim_stream_if_necessary(last_id)
-                continue
-
-            for _, messages in stream_entries:
-                for message_id, message in messages:
-                    last_id = (
-                        message_id.decode()
-                        if isinstance(message_id, bytes)
-                        else message_id
+        finally:
+            if self._owns_ephemeral_registration:
+                try:
+                    await _remove_ephemeral_reader(
+                        redis_client, self.stream, self._ephemeral_reader_id
                     )
-                    self.starting_message_id = last_id
-                    try:
-                        await self._handle_message(
-                            message_id,
-                            message,
-                            handler,
-                            _noop_ack,
-                        )
-                    except StopConsumer:
-                        await self._heartbeat_ephemeral_reader(
-                            redis_client, last_id, force=True
-                        )
-                        await self._trim_stream_if_necessary(last_id)
-                        return
-                    except Exception:
-                        logger.exception(
-                            "Error handling message %s in consumer %s, continuing",
-                            message_id,
-                            self.name,
-                        )
-
-            await self._heartbeat_ephemeral_reader(redis_client, last_id)
-            await self._trim_stream_if_necessary(last_id)
+                except Exception as exc:
+                    logger.debug(
+                        "Unable to remove ephemeral reader %r for stream %s: %s",
+                        self._ephemeral_reader_id,
+                        self.stream,
+                        exc,
+                    )
 
     async def process_pending_messages(
         self,
@@ -953,7 +981,7 @@ async def _trim_stream_to_lowest_delivered_id(
 
     readers_key = _ephemeral_readers_key(stream_name)
     ephemeral_readers = await redis_client.hgetall(readers_key)
-    stale_ephemeral_readers: list[tuple[str, Optional[str], str]] = []
+    stale_ephemeral_readers: list[tuple[str, str | bytes, Optional[str], str]] = []
     if ephemeral_readers:
         now_ms = await _redis_time_ms(redis_client)
         for raw_reader_name, raw_value in ephemeral_readers.items():
@@ -965,7 +993,7 @@ async def _trim_stream_to_lowest_delivered_id(
             parsed = _parse_ephemeral_reader_entry(raw_value)
             if parsed is None:
                 stale_ephemeral_readers.append(
-                    (reader_name, None, "malformed registry entry")
+                    (reader_name, raw_value, None, "malformed registry entry")
                 )
                 continue
             reader_last_id, heartbeat_ms = parsed
@@ -978,13 +1006,19 @@ async def _trim_stream_to_lowest_delivered_id(
                     stream_name,
                     reason,
                 )
-                stale_ephemeral_readers.append((reader_name, reader_last_id, reason))
+                stale_ephemeral_readers.append(
+                    (reader_name, raw_value, reader_last_id, reason)
+                )
                 continue
             floor_ids.append(reader_last_id)
 
         if stale_ephemeral_readers:
-            await redis_client.hdel(
-                readers_key, *(name for name, _, _ in stale_ephemeral_readers)
+            eval_args: list[str | bytes] = []
+            for name, expected_value, _, _ in stale_ephemeral_readers:
+                eval_args.append(name)
+                eval_args.append(expected_value)
+            await redis_client.eval(
+                _HDEL_IF_VALUE_MATCHES_SCRIPT, 1, readers_key, *eval_args
             )
 
     if not groups:
@@ -1051,7 +1085,7 @@ async def _trim_stream_to_lowest_delivered_id(
     for group, reason in skipped_groups:
         _warn_if_skipped_group_has_unprocessed_entries(stream_name, group, reason)
 
-    for reader_name, reader_last_id, reason in stale_ephemeral_readers:
+    for reader_name, _, reader_last_id, reason in stale_ephemeral_readers:
         if reader_last_id is not None and _parse_stream_id(
             lowest_id
         ) > _parse_stream_id(reader_last_id):

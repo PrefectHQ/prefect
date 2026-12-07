@@ -691,6 +691,66 @@ async def test_concurrent_ephemeral_subscriptions_with_same_group_do_not_collide
     assert await redis.hgetall(_ephemeral_readers_key(stream_name)) == {}
 
 
+async def test_standalone_non_group_consumer_unregisters_on_stop(
+    redis: Redis, publisher: Publisher
+):
+    """A Consumer constructed directly with use_consumer_group=False must
+    remove its own registry entry when run() exits."""
+    consumer = Consumer(
+        "message-tests",
+        name="standalone-reader",
+        starting_message_id="0-0",
+        use_consumer_group=False,
+        block=timedelta(milliseconds=50),
+    )
+
+    async def handler(message: Message):
+        raise StopConsumer(ack=True)
+
+    async with publisher as p:
+        await p.publish_data(b"hello", {"id": "1"})
+
+    await consumer.run(handler)
+
+    assert await redis.hgetall(_ephemeral_readers_key("message-tests")) == {}
+
+
+async def test_stale_reader_eviction_does_not_delete_concurrently_refreshed_reader(
+    redis: Redis, monkeypatch: pytest.MonkeyPatch
+):
+    """If an ephemeral reader refreshes its heartbeat between HGETALL and
+    stale-entry eviction, trimming must not delete the refreshed entry."""
+    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_TRIM_IDLE_THRESHOLD", "10")
+    stream_name = "ephemeral-cas-eviction"
+    id1 = await redis.xadd(stream_name, {"n": "1"})
+    await redis.xadd(stream_name, {"n": "2"})
+
+    await redis.xgroup_create(stream_name, "durable", id="0")
+    await redis.xreadgroup("durable", "c", {stream_name: ">"}, noack=True)
+
+    seconds, microseconds = await redis.time()
+    now_ms = int(seconds) * 1000 + int(microseconds) // 1000
+    readers_key = _ephemeral_readers_key(stream_name)
+    await redis.hset(readers_key, "refreshed-reader", f"{id1} {now_ms - 60_000}")
+
+    # Simulate the reader refreshing its heartbeat right after HGETALL returns
+    # the stale value, before the trimmer executes its conditional delete.
+    original_hgetall = redis.hgetall
+    refreshed_value = f"{id1} {now_ms}"
+
+    async def hgetall_then_refresh(key: str):
+        result = await original_hgetall(key)
+        if key == readers_key:
+            await redis.hset(readers_key, "refreshed-reader", refreshed_value)
+        return result
+
+    monkeypatch.setattr(redis, "hgetall", hgetall_then_refresh)
+
+    await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    assert await redis.hget(readers_key, "refreshed-reader") == refreshed_value
+
+
 async def test_trimming_preserves_unread_entries_for_slower_ephemeral_consumer(
     redis: Redis, broker: str, publisher: Publisher
 ):
