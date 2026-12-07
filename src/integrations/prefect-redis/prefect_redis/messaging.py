@@ -227,12 +227,13 @@ return {active, stale}
 async def _record_ephemeral_reader_position(
     redis_client: Redis, stream_name: str, reader_name: str, last_id: str
 ) -> None:
+    normalized_id = "0-0" if last_id == "0" else last_id
     await redis_client.eval(
         _RECORD_EPHEMERAL_READER_SCRIPT,
         1,
         _ephemeral_readers_key(stream_name),
         reader_name,
-        last_id,
+        normalized_id,
     )
 
 
@@ -530,67 +531,51 @@ class Consumer(_Consumer):
     ) -> None:
         last_id = self.starting_message_id
 
-        try:
-            if self._owns_ephemeral_registration:
-                await self._heartbeat_ephemeral_reader(
-                    redis_client, last_id, force=True
-                )
+        if self._owns_ephemeral_registration:
+            await self._heartbeat_ephemeral_reader(redis_client, last_id, force=True)
 
-            while True:
-                stream_entries = await redis_client.xread(
-                    streams={self.stream: last_id},
-                    count=self._read_batch_size,
-                    block=int(self.block.total_seconds() * 1000),
-                )
+        while True:
+            stream_entries = await redis_client.xread(
+                streams={self.stream: last_id},
+                count=self._read_batch_size,
+                block=int(self.block.total_seconds() * 1000),
+            )
 
-                if not stream_entries:
-                    await self._heartbeat_ephemeral_reader(redis_client, last_id)
-                    await self._trim_stream_if_necessary(last_id)
-                    continue
-
-                for _, messages in stream_entries:
-                    for message_id, message in messages:
-                        last_id = (
-                            message_id.decode()
-                            if isinstance(message_id, bytes)
-                            else message_id
-                        )
-                        self.starting_message_id = last_id
-                        try:
-                            await self._handle_message(
-                                message_id,
-                                message,
-                                handler,
-                                _noop_ack,
-                            )
-                        except StopConsumer:
-                            await self._heartbeat_ephemeral_reader(
-                                redis_client, last_id, force=True
-                            )
-                            await self._trim_stream_if_necessary(last_id)
-                            return
-                        except Exception:
-                            logger.exception(
-                                "Error handling message %s in consumer %s, continuing",
-                                message_id,
-                                self.name,
-                            )
-
+            if not stream_entries:
                 await self._heartbeat_ephemeral_reader(redis_client, last_id)
                 await self._trim_stream_if_necessary(last_id)
-        finally:
-            if self._owns_ephemeral_registration:
-                try:
-                    await _remove_ephemeral_reader(
-                        redis_client, self.stream, self._ephemeral_reader_id
+                continue
+
+            for _, messages in stream_entries:
+                for message_id, message in messages:
+                    last_id = (
+                        message_id.decode()
+                        if isinstance(message_id, bytes)
+                        else message_id
                     )
-                except Exception as exc:
-                    logger.debug(
-                        "Unable to remove ephemeral reader %r for stream %s: %s",
-                        self._ephemeral_reader_id,
-                        self.stream,
-                        exc,
-                    )
+                    self.starting_message_id = last_id
+                    try:
+                        await self._handle_message(
+                            message_id,
+                            message,
+                            handler,
+                            _noop_ack,
+                        )
+                    except StopConsumer:
+                        await self._heartbeat_ephemeral_reader(
+                            redis_client, last_id, force=True
+                        )
+                        await self._trim_stream_if_necessary(last_id)
+                        return
+                    except Exception:
+                        logger.exception(
+                            "Error handling message %s in consumer %s, continuing",
+                            message_id,
+                            self.name,
+                        )
+
+            await self._heartbeat_ephemeral_reader(redis_client, last_id)
+            await self._trim_stream_if_necessary(last_id)
 
     async def process_pending_messages(
         self,
@@ -670,100 +655,118 @@ class Consumer(_Consumer):
         base_delay = 1.0
         max_delay = 60.0
 
-        while True:  # Outer loop for connection resilience
-            try:
-                redis_client: Redis = get_async_redis_client()
+        try:
+            while True:  # Outer loop for connection resilience
+                try:
+                    redis_client: Redis = get_async_redis_client()
 
-                if not self.use_consumer_group:
-                    await self._run_without_consumer_group(handler, redis_client)
-                    return
+                    if not self.use_consumer_group:
+                        await self._run_without_consumer_group(handler, redis_client)
+                        return
 
-                # Ensure stream and group exist before processing messages
-                await self._ensure_stream_and_group(redis_client)
+                    # Ensure stream and group exist before processing messages
+                    await self._ensure_stream_and_group(redis_client)
 
-                # Reset attempt counter on successful connection
-                if attempt > 0:
-                    logger.info(
-                        f"Consumer {self.name} reconnected to Redis successfully"
-                    )
-                attempt = 0
-
-                # Process messages
-                while True:
-                    if self.should_process_pending_messages:
-                        try:
-                            await self.process_pending_messages(
-                                handler, redis_client, self._read_batch_size
-                            )
-                        except StopConsumer:
-                            return
-                        except Exception:
-                            logger.exception(
-                                "Error processing pending messages in "
-                                "consumer %s, continuing",
-                                self.name,
-                            )
-
-                    # Read new messages
-                    try:
-                        stream_entries = await redis_client.xreadgroup(
-                            groupname=self.group,
-                            consumername=self.name,
-                            streams={self.stream: ">"},
-                            count=self._read_batch_size,
-                            block=int(self.block.total_seconds() * 1000),
+                    # Reset attempt counter on successful connection
+                    if attempt > 0:
+                        logger.info(
+                            f"Consumer {self.name} reconnected to Redis successfully"
                         )
-                    except ResponseError as e:
-                        logger.error(f"Failed to read from stream: {e}")
-                        raise
+                    attempt = 0
 
-                    if not stream_entries:
-                        await self._trim_stream_if_necessary()
-                        continue
-
-                    acker = partial(redis_client.xack, self.stream, self.group)
-                    ids_to_ack: list[bytes] = []
-
-                    for _, messages in stream_entries:
-                        for message_id, message in messages:
+                    # Process messages
+                    while True:
+                        if self.should_process_pending_messages:
                             try:
-                                should_ack = await self._handle_message(
-                                    message_id, message, handler, acker
+                                await self.process_pending_messages(
+                                    handler, redis_client, self._read_batch_size
                                 )
-                                if should_ack:
-                                    ids_to_ack.append(message_id)
-                            except StopConsumer as e:
-                                if e.ack:
-                                    ids_to_ack.append(message_id)
-                                if self.automatically_acknowledge:
-                                    await self._batch_ack(redis_client, ids_to_ack)
+                            except StopConsumer:
                                 return
                             except Exception:
                                 logger.exception(
-                                    "Error handling message %s in "
+                                    "Error processing pending messages in "
                                     "consumer %s, continuing",
-                                    message_id,
                                     self.name,
                                 )
 
-                    if self.automatically_acknowledge:
-                        await self._batch_ack(redis_client, ids_to_ack)
+                        # Read new messages
+                        try:
+                            stream_entries = await redis_client.xreadgroup(
+                                groupname=self.group,
+                                consumername=self.name,
+                                streams={self.stream: ">"},
+                                count=self._read_batch_size,
+                                block=int(self.block.total_seconds() * 1000),
+                            )
+                        except ResponseError as e:
+                            logger.error(f"Failed to read from stream: {e}")
+                            raise
 
-                    await self._trim_stream_if_necessary()
+                        if not stream_entries:
+                            await self._trim_stream_if_necessary()
+                            continue
 
-            except RedisError as e:
-                # Connection lost or Redis error - log and retry with backoff
-                delay = exponential_backoff_with_jitter(attempt, base_delay, max_delay)
-                logger.warning(
-                    f"Redis connection error in consumer {self.name}, "
-                    f"reconnecting in {delay:.1f}s (attempt {attempt + 1}): {e}"
-                )
+                        acker = partial(redis_client.xack, self.stream, self.group)
+                        ids_to_ack: list[bytes] = []
 
-                # Clear cached clients to force fresh connections
-                await clear_cached_clients()
+                        for _, messages in stream_entries:
+                            for message_id, message in messages:
+                                try:
+                                    should_ack = await self._handle_message(
+                                        message_id, message, handler, acker
+                                    )
+                                    if should_ack:
+                                        ids_to_ack.append(message_id)
+                                except StopConsumer as e:
+                                    if e.ack:
+                                        ids_to_ack.append(message_id)
+                                    if self.automatically_acknowledge:
+                                        await self._batch_ack(redis_client, ids_to_ack)
+                                    return
+                                except Exception:
+                                    logger.exception(
+                                        "Error handling message %s in "
+                                        "consumer %s, continuing",
+                                        message_id,
+                                        self.name,
+                                    )
 
-                await asyncio.sleep(delay)
-                attempt += 1
+                        if self.automatically_acknowledge:
+                            await self._batch_ack(redis_client, ids_to_ack)
+
+                        await self._trim_stream_if_necessary()
+
+                except RedisError as e:
+                    # Connection lost or Redis error - log and retry with backoff
+                    delay = exponential_backoff_with_jitter(
+                        attempt, base_delay, max_delay
+                    )
+                    logger.warning(
+                        f"Redis connection error in consumer {self.name}, "
+                        f"reconnecting in {delay:.1f}s (attempt {attempt + 1}): {e}"
+                    )
+
+                    # Clear cached clients to force fresh connections
+                    await clear_cached_clients()
+
+                    await asyncio.sleep(delay)
+                    attempt += 1
+        finally:
+            if not self.use_consumer_group and self._owns_ephemeral_registration:
+                try:
+                    await _remove_ephemeral_reader(
+                        get_async_redis_client(),
+                        self.stream,
+                        self._ephemeral_reader_id,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "Unable to remove ephemeral reader %r for stream %s: %s",
+                        self._ephemeral_reader_id,
+                        self.stream,
+                        exc,
+                    )
 
     async def _handle_message(
         self,
@@ -987,16 +990,6 @@ async def _trim_stream_to_lowest_delivered_id(
     if latest_delivered_id and _parse_stream_id(latest_delivered_id) != (0, 0):
         floor_ids.append(latest_delivered_id)
 
-    # Get information about all consumer groups for this stream
-    try:
-        groups = await redis_client.xinfo_groups(stream_name)
-    except ResponseError as exc:
-        if not _is_missing_stream_error(exc):
-            raise
-        # Nothing has been published to this stream yet, so there is nothing to trim
-        logger.debug(f"Stream {stream_name} does not exist yet, skipping trim")
-        return
-
     readers_key = _ephemeral_readers_key(stream_name)
     active_reader_ids, raw_stale_readers = await redis_client.eval(
         _INSPECT_AND_EVICT_EPHEMERAL_READERS_SCRIPT,
@@ -1026,6 +1019,16 @@ async def _trim_stream_to_lowest_delivered_id(
         stale_ephemeral_readers.append(
             (reader_name, reader_last_id_str or None, reason)
         )
+
+    # Get information about all consumer groups for this stream
+    try:
+        groups = await redis_client.xinfo_groups(stream_name)
+    except ResponseError as exc:
+        if not _is_missing_stream_error(exc):
+            raise
+        # Nothing has been published to this stream yet, so there is nothing to trim
+        logger.debug(f"Stream {stream_name} does not exist yet, skipping trim")
+        return
 
     if not groups:
         logger.debug(f"No consumer groups found for stream {stream_name}")

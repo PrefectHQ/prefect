@@ -700,7 +700,6 @@ async def test_standalone_non_group_consumer_registers_before_xread_and_unregist
     consumer = Consumer(
         "message-tests",
         name="standalone-reader",
-        starting_message_id="0-0",
         use_consumer_group=False,
         block=timedelta(milliseconds=50),
     )
@@ -761,6 +760,13 @@ async def test_atomic_ephemeral_reader_inspection_evicts_stale_and_preserves_act
     assert list(remaining_readers.keys()) == ["active-reader"]
     remaining_entries = [fields["n"] for _, fields in await redis.xrange(stream_name)]
     assert remaining_entries == ["2", "3"]
+
+    # Stale entries are also evicted when the stream itself does not exist yet.
+    absent_stream = "ephemeral-absent-stream"
+    absent_readers_key = _ephemeral_readers_key(absent_stream)
+    await redis.hset(absent_readers_key, "stale-reader", f"0-0 {now_ms - 60_000}")
+    await _trim_stream_to_lowest_delivered_id(absent_stream)
+    assert await redis.hgetall(absent_readers_key) == {}
 
 
 async def test_trimming_preserves_unread_entries_for_slower_ephemeral_consumer(
