@@ -5,6 +5,7 @@ Full schemas of Prefect REST API objects.
 from __future__ import annotations
 
 import datetime
+from collections.abc import Mapping
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -133,8 +134,8 @@ class FlowRunPolicy(PrefectBaseModel):
 
     @model_validator(mode="before")
     def populate_deprecated_fields(cls, values: Any) -> Any:
-        if isinstance(values, dict):
-            return set_run_policy_deprecated_fields(values)
+        if isinstance(values, Mapping):
+            return set_run_policy_deprecated_fields(dict(values))
         return values
 
 
@@ -375,8 +376,8 @@ class TaskRunPolicy(PrefectBaseModel):
 
     @model_validator(mode="before")
     def populate_deprecated_fields(cls, values: Any) -> Any:
-        if isinstance(values, dict):
-            return set_run_policy_deprecated_fields(values)
+        if isinstance(values, Mapping):
+            return set_run_policy_deprecated_fields(dict(values))
         return values
 
     @field_validator("retry_delay")
@@ -836,7 +837,7 @@ class BlockDocument(ORMBaseModel):
 
     @model_validator(mode="before")
     def validate_name_is_present_if_not_anonymous(cls, values: Any) -> Any:
-        if isinstance(values, dict):
+        if isinstance(values, Mapping):
             return validate_name_present_on_nonanonymous_blocks(values)
         return values
 
@@ -909,7 +910,7 @@ class BlockDocumentReference(ORMBaseModel):
 
     @model_validator(mode="before")
     def validate_parent_and_ref_are_different(cls, values: Any) -> Any:
-        if isinstance(values, dict):
+        if isinstance(values, Mapping):
             return validate_parent_and_ref_diff(values)
         return values
 
