@@ -198,14 +198,17 @@ function isTracebackFrame(line: string): boolean {
 	return /^\s*(?:[|+]\s*)*File ".*", line \d+/.test(stripAnsiSequences(line));
 }
 
-function isExceptionSummary(line: string): boolean {
+function isExceptionSummary(line: string, headerLine: string): boolean {
 	const withoutAnsi = stripAnsiSequences(line);
 	const normalized = withoutAnsi.trimStart();
 	if (normalized.length === 0 || isTracebackHeader(line)) {
 		return false;
 	}
 
-	if (!/^\s/.test(withoutAnsi)) {
+	const indentation = withoutAnsi.match(/^\s*/)?.[0].length ?? 0;
+	const headerIndentation =
+		stripAnsiSequences(headerLine).match(/^\s*/)?.[0].length ?? 0;
+	if (indentation <= headerIndentation) {
 		return true;
 	}
 
@@ -238,7 +241,10 @@ function getTracebackSummary(message: string) {
 				continue;
 			}
 
-			if (lastFrameIndex !== -1 && isExceptionSummary(line)) {
+			if (
+				lastFrameIndex !== -1 &&
+				isExceptionSummary(line, lines[headerIndex])
+			) {
 				exceptionLineIndex = index;
 				break;
 			}

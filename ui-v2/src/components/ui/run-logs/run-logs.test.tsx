@@ -372,6 +372,25 @@ describe("RunLogs", () => {
 		expect(screen.getByText("StopIteration")).toBeVisible();
 	});
 
+	it("should collapse tracebacks embedded with a common indentation prefix", () => {
+		const log = createFakeLog({
+			message: [
+				"  Traceback (most recent call last):",
+				'    File "/app/flow.py", line 12, in run',
+				"      raise ValueError('broken')",
+				"  ValueError: broken",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(
+			screen.getByRole("button", { name: /show traceback/i }),
+		).toBeVisible();
+		expect(screen.getByText("ValueError: broken")).toBeVisible();
+	});
+
 	it("should not collapse multiline logs without a traceback", () => {
 		const log = createFakeLog({
 			message: ["first line", "second line", "third line"].join("\n"),
