@@ -201,24 +201,19 @@ function getTracebackSummary(message: string) {
 	}
 
 	let lastFrameIndex = tracebackStart;
-	for (let index = tracebackStart + 1; index < lines.length; index++) {
-		if (
-			/^\s*(?:[|+]\s*)*File ".*", line \d+/.test(
-				stripAnsiSequences(lines[index]),
-			)
-		) {
-			lastFrameIndex = index;
-		}
-	}
-
 	let exceptionLineIndex = -1;
-	for (let index = lastFrameIndex + 1; index < lines.length; index++) {
+	for (let index = tracebackStart + 1; index < lines.length; index++) {
 		const line = stripAnsiSequences(lines[index]);
-		if (line.trim().length === 0) {
+		if (/^\s*(?:[|+]\s*)*File ".*", line \d+/.test(line)) {
+			lastFrameIndex = index;
 			continue;
 		}
 
-		if (!/^\s/.test(line) || /^\s*[|+]/.test(line)) {
+		if (
+			lastFrameIndex > tracebackStart &&
+			line.trim().length > 0 &&
+			(!/^\s/.test(line) || /^\s*[|+]/.test(line))
+		) {
 			exceptionLineIndex = index;
 			break;
 		}
@@ -285,10 +280,7 @@ const RunLogRow = ({
 								: `Show traceback (${traceback.hiddenLineCount} lines)`}
 						</button>
 						{tracebackExpanded
-							? renderLineRange(
-									traceback.tracebackStart,
-									traceback.exceptionLineIndex + 1,
-								)
+							? renderLineRange(traceback.tracebackStart, messageLines.length)
 							: renderLineRange(
 									traceback.exceptionLineIndex,
 									messageLines.length,

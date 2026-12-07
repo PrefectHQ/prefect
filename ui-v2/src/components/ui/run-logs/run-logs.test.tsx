@@ -203,6 +203,41 @@ describe("RunLogs", () => {
 		expect(screen.getByText("detail one")).toBeVisible();
 		expect(screen.getByText("detail two")).toBeVisible();
 		expect(screen.queryByText(/raise ValueError/)).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: /show traceback/i }));
+
+		expect(screen.getByText(/raise ValueError/)).toBeVisible();
+		expect(screen.getByText("detail one")).toBeVisible();
+		expect(screen.getByText("detail two")).toBeVisible();
+	});
+
+	it("should retain exception-group summaries when collapsed", () => {
+		const log = createFakeLog({
+			message: [
+				"+ Exception Group Traceback (most recent call last):",
+				'  |   File "/app/flow.py", line 12, in run',
+				'  |     raise ExceptionGroup("broken", [first, second])',
+				"  | ExceptionGroup: broken (2 sub-exceptions)",
+				"  +-+---------------- 1 ----------------",
+				"    | Traceback (most recent call last):",
+				'    |   File "/app/first.py", line 3, in first',
+				"    | ValueError: first failure",
+				"    +---------------- 2 ----------------",
+				"    | Traceback (most recent call last):",
+				'    |   File "/app/second.py", line 5, in second',
+				"    | TypeError: second failure",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(screen.getByText(/ExceptionGroup: broken/)).toBeVisible();
+		expect(screen.getByText(/TypeError: second failure/)).toBeVisible();
+		expect(screen.getByText(/ValueError: first failure/)).toBeVisible();
+
+		fireEvent.click(screen.getByRole("button", { name: /show traceback/i }));
+		expect(screen.getByText(/first\.py/)).toBeVisible();
 	});
 
 	it("should not collapse multiline logs without a traceback", () => {
