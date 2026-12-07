@@ -45,24 +45,73 @@ export type EventsPageProps = {
 	onSearchChange: (search: Partial<EventsSearchParams>) => void;
 };
 
+const CLEARED_DATE_PARAMS = {
+	seconds: undefined,
+	start: undefined,
+	end: undefined,
+	period: undefined,
+} satisfies Partial<EventsSearchParams>;
+
 /**
  * Converts a RichDateRangeSelector value into events search params.
- * Spans are kept relative; every other kind of value ("around", "period",
- * "range") is resolved to a concrete start/end range.
+ * Spans and periods are stored as chosen, so a period like "Today" is
+ * re-resolved each time the URL is loaded. Anything else (e.g. "around a time")
+ * becomes a concrete range. Params of other kinds are cleared.
  */
 export function dateRangeValueToSearchParams(
 	value: DateRangeSelectValue,
 ): Partial<EventsSearchParams> | null {
-	if (value?.type === "span") {
-		return { rangeType: "span", seconds: value.seconds };
+	switch (value?.type) {
+		case "span":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "span",
+				seconds: value.seconds,
+			};
+		case "range":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "range",
+				start: value.startDate.toISOString(),
+				end: value.endDate.toISOString(),
+			};
+		case "period":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "period",
+				period: value.period,
+			};
+		default: {
+			const range = mapValueToRange(value);
+			if (!range) return null;
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "range",
+				start: range.startDate.toISOString(),
+				end: range.endDate.toISOString(),
+			};
+		}
 	}
-	const range = mapValueToRange(value);
-	if (!range) return null;
-	return {
-		rangeType: "range",
-		start: range.startDate.toISOString(),
-		end: range.endDate.toISOString(),
-	};
+}
+
+/**
+ * Converts events search params back into the value shown by the
+ * RichDateRangeSelector. Inverse of `dateRangeValueToSearchParams`.
+ */
+export function searchToDateRangeValue(
+	search: EventsSearchParams,
+): DateRangeSelectValue {
+	if (search.rangeType === "range" && search.start && search.end) {
+		return {
+			type: "range",
+			startDate: new Date(search.start),
+			endDate: new Date(search.end),
+		};
+	}
+	if (search.rangeType === "period" && search.period) {
+		return { type: "period", period: search.period };
+	}
+	return { type: "span", seconds: search.seconds ?? -86400 };
 }
 
 export function EventsPage({ search, onSearchChange }: EventsPageProps) {
@@ -189,15 +238,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 					/>
 					<div className="flex justify-center pt-3">
 						<RichDateRangeSelector
-							value={
-								search.rangeType === "range" && search.start && search.end
-									? {
-											type: "range",
-											startDate: new Date(search.start),
-											endDate: new Date(search.end),
-										}
-									: { type: "span", seconds: search.seconds ?? -86400 }
-							}
+							value={searchToDateRangeValue(search)}
 							onValueChange={handleDateRangeChange}
 						/>
 					</div>
