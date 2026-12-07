@@ -4,6 +4,17 @@ sidebarTitle: prefect-email
 description: Release notes for prefect-email 0.4.3 and 0.5.0, which add Python 3.13 and 3.14 support, drop Python 3.9 and 3.10, and quote attachment filenames.
 ---
 
+## 0.5.1
+
+_Released on December 07, 2026_
+
+**Bug Fixes**
+
+- Send plain text and HTML bodies as alternatives in `email_send_message` so clients do not render both; when both `msg` and `msg_plain` are given, the returned MIME tree nests them under `multipart/alternative` [#24114](https://github.com/PrefectHQ/prefect/pull/24114) by [@anishmehta24](https://github.com/anishmehta24)
+- Omit unset To/Cc/Bcc headers in `email_send_message` [#24218](https://github.com/PrefectHQ/prefect/pull/24218) by [@anishmehta24](https://github.com/anishmehta24)
+
+---
+
 ## 0.5.0
 
 _Released on November 19, 2026_
