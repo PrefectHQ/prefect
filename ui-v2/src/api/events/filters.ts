@@ -49,6 +49,22 @@ function roundToMinute(date: Date): Date {
 }
 
 /**
+ * Returns which kind of date range `getDateRangeFromSearch` resolves:
+ * a fixed "range", the "period" Today, or a "span" relative to now.
+ */
+export function getDateRangeKind(
+	search: EventsSearchParams,
+): "range" | "period" | "span" {
+	if (search.rangeType === "range" && search.start && search.end) {
+		return "range";
+	}
+	if (search.rangeType === "period" && search.period === "Today") {
+		return "period";
+	}
+	return "span";
+}
+
+/**
  * Calculates the date range from search parameters.
  * Supports both "span" mode (relative time) and "range" mode (explicit dates).
  *
@@ -73,11 +89,12 @@ export function getDateRangeFromSearch(search: EventsSearchParams): {
 	from: string;
 	to: string;
 } {
-	if (search.rangeType === "range" && search.start && search.end) {
+	const kind = getDateRangeKind(search);
+	if (kind === "range" && search.start && search.end) {
 		return { from: search.start, to: search.end };
 	}
 
-	if (search.rangeType === "period" && search.period === "Today") {
+	if (kind === "period") {
 		const start = new Date();
 		start.setHours(0, 0, 0, 0);
 		const end = new Date();

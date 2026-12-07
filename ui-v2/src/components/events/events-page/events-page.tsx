@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Suspense, useEffect, useState } from "react";
 import { buildEventsHistoryQuery } from "@/api/events";
 import {
@@ -6,6 +6,7 @@ import {
 	buildEventsFilterFromSearch,
 	type EventsSearchParams,
 	getDateRangeFromSearch,
+	getDateRangeKind,
 } from "@/api/events/filters";
 import {
 	Breadcrumb,
@@ -39,6 +40,7 @@ import { EventsResourceFilter } from "../events-resource-filter";
 import { EventsTimeline } from "../events-timeline";
 import { EventsTypeFilter } from "../events-type-filter";
 import { useEventsPagination } from "./use-events-pagination";
+import { useRelativeDateRangeRefresh } from "./use-relative-date-range-refresh";
 
 export type EventsPageProps = {
 	search: EventsSearchParams;
@@ -119,13 +121,14 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 	// This ensures query keys match and prevents infinite Suspense retries
 	const dateRange = getDateRangeFromSearch(search);
 
-	const eventsFilter = buildEventsFilterFromSearch(search);
-	const countFilter = buildEventsCountFilterFromSearch({
+	const resolvedSearch: EventsSearchParams = {
 		...search,
 		rangeType: "range",
 		start: dateRange.from,
 		end: dateRange.to,
-	});
+	};
+	const eventsFilter = buildEventsFilterFromSearch(resolvedSearch);
+	const countFilter = buildEventsCountFilterFromSearch(resolvedSearch);
 
 	// Create separate filter for type dropdown (without event filter)
 	// This ensures all event types are shown regardless of current selection
@@ -136,6 +139,10 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 		end: dateRange.to,
 	});
 
+	// Spans are polled by `useRelativeDateRangeRefresh` moving their bounds
+	const refetchInterval =
+		getDateRangeKind(search) === "span" ? false : undefined;
+
 	// Pagination
 	const {
 		events,
@@ -144,10 +151,20 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 		isLoadingNextPage,
 		goToNextPage,
 		goToPreviousPage,
-	} = useEventsPagination({ filter: eventsFilter });
+	} = useEventsPagination({ filter: eventsFilter, refetchInterval });
+
+	// Keep later pages in place instead of resetting them as the range moves
+	useRelativeDateRangeRefresh({
+		search,
+		dateRange,
+		enabled: currentPage === 1,
+	});
 
 	// Chart histogram data
-	const { data: historyData } = useQuery(buildEventsHistoryQuery(countFilter));
+	const { data: historyData } = useQuery({
+		...buildEventsHistoryQuery(countFilter, refetchInterval),
+		placeholderData: keepPreviousData,
+	});
 
 	// Handlers - using correct property names that match EventsSearchParams
 	const handleResourceIdsChange = (resourceIds: string[]) => {
@@ -216,6 +233,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 							filter={countFilterForTypeDropdown}
 							selectedEventTypes={search.events ?? []}
 							onEventTypesChange={handleEventTypesChange}
+							refetchInterval={refetchInterval}
 						/>
 					</Suspense>
 				</div>
