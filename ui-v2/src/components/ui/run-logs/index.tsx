@@ -216,12 +216,6 @@ function isExceptionSummary(line: string): boolean {
 	);
 }
 
-function isChainSeparator(line: string): boolean {
-	return /^(?:The above exception was the direct cause|During handling of the above exception)/.test(
-		stripAnsiSequences(line).trim(),
-	);
-}
-
 function getTracebackSummary(message: string) {
 	const lines = message.split("\n");
 	const headerIndexes = lines.flatMap((line, index) =>
@@ -268,16 +262,7 @@ function getTracebackSummary(message: string) {
 			index < sectionEnd && !isTracebackHeader(lines[index]);
 			index++
 		) {
-			const line = stripAnsiSequences(lines[index]);
-			if (line.trim().length === 0 || isChainSeparator(line)) {
-				visibleLineIndexes.add(index);
-				continue;
-			}
-			if (!/^\s/.test(line) || /^\s*[|+]/.test(line)) {
-				visibleLineIndexes.add(index);
-				continue;
-			}
-			hiddenLineIndexes.add(index);
+			visibleLineIndexes.add(index);
 		}
 	}
 

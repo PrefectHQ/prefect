@@ -240,6 +240,31 @@ describe("RunLogs", () => {
 		expect(screen.getByText(/first\.py/)).toBeVisible();
 	});
 
+	it("should retain indented exception details when collapsed", () => {
+		const log = createFakeLog({
+			message: [
+				"Traceback (most recent call last):",
+				'  File "/app/flow.py", line 12, in run',
+				"    raise ParameterTypeError.from_validation_error(exc)",
+				"prefect.exceptions.ParameterTypeError: Flow run received invalid parameters:",
+				" - name: Field required",
+				" - count: Input should be a valid integer",
+			].join("\n"),
+		});
+		const screen = render(
+			<RunLogs logs={[log]} onBottomReached={vi.fn()} virtualize={false} />,
+		);
+
+		expect(
+			screen.getByText(/Flow run received invalid parameters/),
+		).toBeVisible();
+		expect(screen.getByText(/name: Field required/)).toBeVisible();
+		expect(screen.getByText(/count: Input should be/)).toBeVisible();
+		expect(
+			screen.queryByText(/raise ParameterTypeError/),
+		).not.toBeInTheDocument();
+	});
+
 	it("should collapse every traceback in chained exceptions", () => {
 		const log = createFakeLog({
 			message: [
