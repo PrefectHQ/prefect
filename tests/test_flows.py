@@ -253,7 +253,7 @@ class TestDecorator:
         with pytest.raises(
             TypeError,
             match=(
-                "Expected callable for the first positional argument to '@flow'; "
+                "Expected a function, classmethod, or staticmethod for the first positional argument to '@flow'; "
                 "got str instead. Use keyword arguments to configure a flow"
             ),
         ):
@@ -267,6 +267,16 @@ class TestDecorator:
 
         assert isinstance(decorated_flow, Flow)
         assert decorated_flow.fn is my_flow
+
+    def test_flow_decorator_accepts_classmethod_positionally(self):
+        class MyClass:
+            @flow
+            @classmethod
+            def my_flow(cls):
+                return cls.__name__
+
+        assert isinstance(MyClass.my_flow, Flow)
+        assert MyClass.my_flow() == "MyClass"
 
     def test_flow_decorator_initializes(self):
         # TODO: We should cover initialization with a task runner once introduced
