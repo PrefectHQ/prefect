@@ -1,3 +1,5 @@
+import inspect
+
 import pytest
 
 from prefect.blocks.core import Block
@@ -12,6 +14,7 @@ def find_module_blocks():
         block
         for block in blocks.values()
         if to_qualified_name(block).startswith("prefect_shell")
+        and not inspect.isabstract(block)
     ]
     return module_blocks
 
