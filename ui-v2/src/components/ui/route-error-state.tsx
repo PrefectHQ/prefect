@@ -24,6 +24,14 @@ export function RouteErrorState({ error, onRetry }: RouteErrorStateProps) {
 		getRetryInterval(0) / 1000,
 	);
 	const [isRetrying, setIsRetrying] = useState(false);
+	const retryingTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+	const scheduleRetryingReset = useCallback(() => {
+		clearTimeout(retryingTimeoutRef.current);
+		retryingTimeoutRef.current = setTimeout(() => setIsRetrying(false), 500);
+	}, []);
+
+	useEffect(() => () => clearTimeout(retryingTimeoutRef.current), []);
 
 	const handleAutoRetry = useCallback(() => {
 		setIsRetrying(true);
@@ -31,16 +39,16 @@ export function RouteErrorState({ error, onRetry }: RouteErrorStateProps) {
 		retryAttemptRef.current += 1;
 		const nextInterval = getRetryInterval(retryAttemptRef.current);
 		setSecondsUntilRetry(nextInterval / 1000);
-		setTimeout(() => setIsRetrying(false), 500);
-	}, [onRetry]);
+		scheduleRetryingReset();
+	}, [onRetry, scheduleRetryingReset]);
 
 	const handleManualRetry = useCallback(() => {
 		setIsRetrying(true);
 		onRetry();
 		retryAttemptRef.current = 0;
 		setSecondsUntilRetry(getRetryInterval(0) / 1000);
-		setTimeout(() => setIsRetrying(false), 500);
-	}, [onRetry]);
+		scheduleRetryingReset();
+	}, [onRetry, scheduleRetryingReset]);
 
 	useEffect(() => {
 		const interval = setInterval(() => {
