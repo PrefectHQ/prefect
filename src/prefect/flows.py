@@ -2341,6 +2341,13 @@ class FlowDecorator:
                 pass
             ```
         """
+        if __fn is not None and not callable(__fn):
+            raise TypeError(
+                "Expected callable for the first positional argument to '@flow'; "
+                f"got {type(__fn).__name__} instead. Use keyword arguments to "
+                'configure a flow, e.g. `@flow(name="Some name")`.'
+            )
+
         if __fn:
             return Flow(
                 fn=__fn,
