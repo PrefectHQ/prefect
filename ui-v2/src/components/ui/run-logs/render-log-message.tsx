@@ -106,36 +106,42 @@ function applySgrParams(params: string[], activeClasses: string[]): string[] {
 }
 
 /**
- * Renders a log message as React nodes, translating ANSI SGR escape codes into
- * styled spans and linkifying any URLs within the resulting text. Unrecognized
- * escape sequences are stripped so they never appear literally in the output.
+ * Renders a log message as one React node per line, translating ANSI SGR escape
+ * codes into styled spans and carrying active styles across line boundaries.
  */
-export function renderLogMessage(message: string): ReactNode {
-	const children: ReactNode[] = [];
+export function renderLogMessageLines(message: string): ReactNode[] {
+	const lines: ReactNode[][] = [[]];
 	let activeClasses: string[] = [];
 	let lastIndex = 0;
 	let key = 0;
 
-	const pushSegment = (text: string) => {
-		if (text.length === 0) {
-			return;
-		}
+	const pushText = (text: string) => {
+		const textLines = text.split("\n");
 
-		const className = activeClasses.join(" ") || undefined;
-		children.push(
-			createElement(
-				Fragment,
-				{ key: `segment-${key++}` },
-				linkify(text, className),
-			),
-		);
+		for (const [index, textLine] of textLines.entries()) {
+			if (index > 0) {
+				lines.push([]);
+			}
+			if (textLine.length === 0) {
+				continue;
+			}
+
+			const className = activeClasses.join(" ") || undefined;
+			lines[lines.length - 1].push(
+				createElement(
+					Fragment,
+					{ key: `segment-${key++}` },
+					linkify(textLine, className),
+				),
+			);
+		}
 	};
 
 	for (const match of message.matchAll(ANSI_SGR_REGEX)) {
 		const index = match.index ?? 0;
 
 		if (index > lastIndex) {
-			pushSegment(message.slice(lastIndex, index));
+			pushText(message.slice(lastIndex, index));
 		}
 
 		const [fullMatch, code] = match;
@@ -147,8 +153,24 @@ export function renderLogMessage(message: string): ReactNode {
 	}
 
 	if (lastIndex < message.length) {
-		pushSegment(message.slice(lastIndex));
+		pushText(message.slice(lastIndex));
 	}
 
-	return createElement(Fragment, null, ...children);
+	return lines.map((line, index) =>
+		createElement(
+			Fragment,
+			{ key: `line-${index}` },
+			...line,
+			index < lines.length - 1 ? "\n" : null,
+		),
+	);
+}
+
+/**
+ * Renders a log message as React nodes, translating ANSI SGR escape codes into
+ * styled spans and linkifying any URLs within the resulting text. Unrecognized
+ * escape sequences are stripped so they never appear literally in the output.
+ */
+export function renderLogMessage(message: string): ReactNode {
+	return createElement(Fragment, null, ...renderLogMessageLines(message));
 }
