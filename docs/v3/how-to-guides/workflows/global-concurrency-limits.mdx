@@ -297,7 +297,8 @@ if __name__ == "__main__":
 Prevent exhausting your database connection pool by limiting concurrent queries:
 
 ```python
-from prefect import flow, task, concurrency
+from prefect import flow, task
+from prefect.concurrency.sync import concurrency
 from myproject import db
 
 @task

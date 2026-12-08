@@ -348,7 +348,7 @@ data without interrupting the flow. Another example is having a long-running flo
 low latency. For example, if you're building a chatbot, you could have a flow that starts a GPT Assistant and manages a conversation thread.
 </Note>
 
-The most important parameter to the `send_input` and `receive_input` functions is `run_type`, which should be one of the following:
+The most important argument to `receive_input` is `input_type`, the type of input to receive. It should be one of the following:
 
 - A built-in type such as `int` or `str`
 - A `pydantic.BaseModel` class
@@ -617,8 +617,9 @@ With a `greeter` flow in place, create the flow that sends `greeter` names.
 
 ### Send input
 
-Send input to a flow with the `send_input` function. This works similarly to `receive_input` and, like that function,
-accepts the same `run_input` argument. This can be a built-in type such as `str`, or else a `BaseModel` or `RunInput` subclass.
+Send input to a flow with the `send_input` function. Its `run_input` argument is the value to send, rather than a type:
+an instance of a built-in type such as `str`, or an instance of a `BaseModel` or `RunInput` subclass. Its type must match
+the `input_type` that the receiving flow passes to `receive_input`.
 
 <Note>
 **When to send input to a flow run**

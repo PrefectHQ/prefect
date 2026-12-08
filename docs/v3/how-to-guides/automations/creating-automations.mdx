@@ -49,6 +49,10 @@ enabled: true
 trigger:
   type: event
   posture: Proactive
+  match:
+    prefect.resource.id: prefect.flow-run.*
+  after:
+    - prefect.flow-run.Running
   expect:
     - prefect.flow-run.Completed
   threshold: 1
@@ -70,10 +74,15 @@ automations:
     enabled: true
     trigger:
       type: event
-      posture: Reactive
-      expect:
+      posture: Proactive
+      match:
+        prefect.resource.id: prefect.flow-run.*
+      after:
         - prefect.flow-run.Running
+      expect:
+        - prefect.flow-run.Completed
       threshold: 1
+      within: 1800  # 30 minutes
       for_each:
         - prefect.resource.id
     actions:
@@ -90,6 +99,7 @@ automations:
       threshold: 1
     actions:
       - type: send-notification
+        block_document_id: <your-notification-block-id>  # ID of a notification block, such as a Slack webhook
         subject: "Flow Failed: {{ event.resource.name }}"
         body: "Flow run {{ event.resource.name }} has failed."
 ```

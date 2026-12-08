@@ -172,7 +172,7 @@ PrefectFutures now have a standard synchronous interface, with an asynchronous o
 This change affects you if: you rely on side effects in your tasks
 </info>
 
-Prefect 3.0 introduces a powerful idempotency engine. By default, tasks in a flow run are automatically cached if they are called more than once with the same inputs. If you rely on tasks with side effects, this may result in surprising behavior. To disable caching, pass `cache_policy=None` to your task.
+Prefect 3.0 introduces a powerful idempotency engine. Every task gets a default cache policy, and once result persistence is on, tasks in a flow run are cached if they are called more than once with the same inputs. Result persistence is off by default, so this happens when you set `PREFECT_RESULTS_PERSIST_BY_DEFAULT=true`, or when you turn on persistence for a task, for example by passing `persist_result=True`, `result_storage`, or a `cache_policy`. If you rely on tasks with side effects, this may result in surprising behavior. To disable caching, pass `cache_policy=None` to your task. See [caching](/v3/concepts/caching) for details.
 
 ### Unmapped mutable objects in mapped tasks
 
@@ -344,9 +344,11 @@ See the [Futures interface section](#futures-interface) for more information on 
 
 #### `TypeError: Flow.deploy() got an unexpected keyword argument 'schedule'`
 
-In Prefect 3.0, the `schedule` argument has been removed in favor of the `schedules` argument.
+Prefect 3.0 removed the `schedule` argument from the `Flow.serve` and `Flow.deploy` methods in favor of the `schedules` argument.
+Prefect 3.2 added `schedule` back, so if you see this error on an earlier 3.x release, either upgrade to 3.2 or later or switch to `schedules`.
 
-This applies to both the `Flow.serve` and `Flow.deploy` methods.
+From Prefect 3.2 on, `schedule` accepts a single schedule object from `prefect.schedules`, and `schedules` accepts a list of them.
+The `prefect.schedules` module used in the example below also arrived in 3.2. On 3.0 and 3.1, put the classes from `prefect.client.schemas.schedules`, such as `IntervalSchedule`, in the `schedules` list instead.
 
 <CodeGroup>
 ```python Prefect 2.0 {11}
