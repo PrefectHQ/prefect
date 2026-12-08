@@ -216,12 +216,12 @@ async def shell_run_command(
                     await asyncio.wait([stderr_reader], timeout=_STDERR_DRAIN_SECONDS)
             finally:
                 stderr_reader.cancel()
-                # Wait for the reader without suppressing CancelledError, which
-                # could swallow a cancellation of the caller, and still raise
-                # any error the reader hit.
+                # Unlike suppressing CancelledError around `await stderr_reader`,
+                # this can't swallow a cancellation of the caller.
                 await asyncio.wait([stderr_reader])
-                if not stderr_reader.cancelled():
-                    stderr_reader.result()
+            reader_error = (
+                None if stderr_reader.cancelled() else stderr_reader.exception()
+            )
 
             if process.returncode:
                 data = bytes(stderr_tail)
@@ -241,7 +241,9 @@ async def shell_run_command(
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"
-                raise RuntimeError(msg)
+                raise RuntimeError(msg) from reader_error
+            if reader_error is not None:
+                raise reader_error
     finally:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)
