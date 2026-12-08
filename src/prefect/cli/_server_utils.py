@@ -303,15 +303,27 @@ def _run_in_background(
     if no_services:
         env["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
 
-    process = subprocess.Popen(
-        command,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-    process_id = process.pid
-    pid_file.write_text(str(process_id))
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pid_file.write_text(str(process.pid))
+    except BaseException:
+        # Without a valid PID file, `prefect server stop` cannot find the server,
+        # so don't leave a running process or an empty PID file behind
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        pid_file.unlink(missing_ok=True)
+        raise
 
     console.print(
         "The Prefect server is running in the background. Run `prefect"
