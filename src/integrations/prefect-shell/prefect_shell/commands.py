@@ -216,6 +216,12 @@ async def shell_run_command(
                     await asyncio.wait([stderr_reader], timeout=_STDERR_DRAIN_SECONDS)
             finally:
                 stderr_reader.cancel()
+                # Wait for the reader without suppressing CancelledError, which
+                # could swallow a cancellation of the caller, and still raise
+                # any error the reader hit.
+                await asyncio.wait([stderr_reader])
+                if not stderr_reader.cancelled():
+                    stderr_reader.result()
 
             if process.returncode:
                 data = bytes(stderr_tail)
@@ -226,8 +232,10 @@ async def shell_run_command(
                     # Don't start inside a multi-byte UTF-8 character.
                     data = data.lstrip(bytes(range(0x80, 0xC0)))
                 # Reading can stop at the drain deadline inside a multi-byte
-                # UTF-8 character; leave that partial character out.
-                stderr = codecs.getincrementaldecoder("utf-8")().decode(
+                # UTF-8 character; leave that partial character out. Invalid
+                # bytes, including a command's output ending inside a
+                # character, become U+FFFD.
+                stderr = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(
                     data, final=stderr_complete
                 )
                 if not stderr and lines:
