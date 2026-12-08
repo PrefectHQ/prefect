@@ -78,8 +78,6 @@ In-page anchors (`#...`) must match Mintlify's heading slugs, not GitHub's: back
 
 When renaming or moving a page, add a redirect in `docs/docs.json` `redirects` array so existing links continue to work. Never remove existing redirects unless you are certain the old URL has no inbound traffic. Paths should not include `.mdx`. When a page moves, also retarget existing redirects whose `destination` is the old path — a destination must be a live page, never another redirect's `source` (chain) or a deleted page.
 
-Link to the current page, never to a redirect `source`: llms.txt and llms-full.txt pass page text to coding agents as-is, so old paths reach them even though the redirect works in a browser. When a page moves, update the links to it too. `python scripts/check_docs_redirected_links.py` lists any that remain, and CI runs it.
-
 Missing pages return a real 404 (`errors.404.redirect` is `false`), so a broken `https://www.prefect.io/docs/...` URL in source, CLI messages, `ui-v2/`, or READMEs is not masked by a homepage fallback — point it at a real page or add a redirect. Exact `source` matches beat wildcards, but among wildcard (`:slug*`) rules the first match in the array wins — place narrower wildcard sources before broader ones.
 
 ## Terminology and casing
