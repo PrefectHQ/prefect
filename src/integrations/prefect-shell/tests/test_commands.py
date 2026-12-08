@@ -8,6 +8,7 @@ from typing import Union
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import anyio
 import pytest
 from prefect_shell.commands import ShellOperation, shell_run_command
 
@@ -207,6 +208,74 @@ async def test_shell_run_command_error_when_stderr_ends_inside_a_character():
     with pytest.raises(RuntimeError) as exc_info:
         await asyncio.wait_for(test_flow(), timeout=10)
     assert str(exc_info.value) == "Command failed with exit code 3:\noops \ufffd"
+
+
+@pytest.fixture
+def failing_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make reading the command's stderr yield one chunk and then fail."""
+    open_process = anyio.open_process
+
+    async def read_then_fail():
+        yield b"partial "
+        raise OSError("stderr read failed")
+
+    class ProcessWithFailingStderr:
+        def __init__(self, process):
+            self._process = process
+            self.stderr = read_then_fail()
+
+        def __getattr__(self, name):
+            return getattr(self._process, name)
+
+        async def __aenter__(self):
+            await self._process.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return await self._process.__aexit__(*exc_info)
+
+    async def open_process_with_failing_stderr(*args, **kwargs):
+        return ProcessWithFailingStderr(await open_process(*args, **kwargs))
+
+    monkeypatch.setattr(
+        "prefect_shell.commands.anyio.open_process", open_process_with_failing_stderr
+    )
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_error_when_reading_stderr_fails():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="echo out; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\npartial "
+    assert isinstance(exc_info.value.__cause__, OSError)
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_raises_stderr_read_error_of_successful_command():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="echo ok")
+
+    with pytest.raises(OSError, match="stderr read failed"):
+        await asyncio.wait_for(test_flow(), timeout=10)
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_cancellation_after_stderr_read_error():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="sleep 3")
+
+    task = asyncio.ensure_future(test_flow())
+    await asyncio.sleep(1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=10)
+    assert task.cancelled()
 
 
 class AsyncIter:
