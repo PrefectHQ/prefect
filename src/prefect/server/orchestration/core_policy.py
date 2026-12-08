@@ -1883,7 +1883,8 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
 
     FROM_STATES = {StateType.CANCELLED}
     TO_STATES = {StateType.RUNNING}
-                         @db_injector
+
+    @db_injector
     async def before_transition(
         self,
         db: PrefectDBInterface,
@@ -1901,7 +1902,7 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
             select(sa.func.max(db.FlowRunState.timestamp))
             .where(
                 db.FlowRunState.flow_run_id == context.run.id,
-                                db.FlowRunState.type.in_([StateType.SCHEDULED, StateType.PENDING]),
+                db.FlowRunState.type.in_([StateType.SCHEDULED, StateType.PENDING]),
             )
             .scalar_subquery()
         )
@@ -1915,15 +1916,16 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
                         db.FlowRunState.timestamp > attempt_began_at,
                     ),
                 )
+            )
         )
-)
-if not attempt_ran:
-        await self.abort_transition(
+        if not attempt_ran:
+            await self.abort_transition(
                 "Flow run was cancelled before it started; it cannot start without "
-            "being rescheduled."
-        )
-            
-        class PreventResultDataLoss(FlowRunOrchestrationRule):
+                "being rescheduled."
+            )
+
+
+class PreventResultDataLoss(FlowRunOrchestrationRule):
     """Reject terminal-to-terminal transitions that would discard persisted result data.
 
     This is intentionally lightweight so it can be included in MinimalFlowPolicy
