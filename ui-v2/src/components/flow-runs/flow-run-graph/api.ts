@@ -76,17 +76,67 @@ type GraphResponseArtifact = GraphResponse["artifacts"][number];
 type GraphResponseState = NonNullable<GraphResponse["states"]>[number];
 type EventsResponse = components["schemas"]["EventPage"];
 
+function createRunGraphDataForNode(
+	node: RunGraphNode,
+	nestedTaskRunGraphs: Map<string, RunGraphData>,
+): RunGraphData {
+	return {
+		root_node_ids: [],
+		start_time: node.start_time,
+		end_time: node.end_time,
+		nodes: new Map(),
+		nested_task_run_graphs: nestedTaskRunGraphs,
+	};
+}
+
 function mapApiResponseToRunGraphData(response: GraphResponse): RunGraphData {
 	if (!response.start_time) {
 		throw new Error("Start time is required");
 	}
 
+	const nodes = new Map(response.nodes.map((node) => mapNode(node)));
+	const nestedTaskRunGraphs = new Map<string, RunGraphData>();
+	const rootNodeIdSet = new Set(response.root_node_ids);
+	const movedNodeIds = new Set<string>();
+
+	for (const [nodeId, rawNode] of response.nodes) {
+		if (rawNode.encapsulating?.length !== 1) {
+			continue;
+		}
+
+		const parentRunId = rawNode.encapsulating[0].id;
+		const parentNode = nodes.get(parentRunId);
+		const node = nodes.get(nodeId);
+
+		if (!parentNode || !node || parentRunId === nodeId) {
+			continue;
+		}
+
+		const parentRunGraph =
+			nestedTaskRunGraphs.get(parentRunId) ??
+			createRunGraphDataForNode(parentNode, nestedTaskRunGraphs);
+
+		parentRunGraph.nodes.set(nodeId, node);
+
+		if (rootNodeIdSet.has(nodeId)) {
+			parentRunGraph.root_node_ids.push(nodeId);
+		}
+
+		nestedTaskRunGraphs.set(parentRunId, parentRunGraph);
+		movedNodeIds.add(nodeId);
+	}
+
+	for (const nodeId of movedNodeIds) {
+		nodes.delete(nodeId);
+	}
+
 	return {
-		root_node_ids: response.root_node_ids,
+		root_node_ids: response.root_node_ids.filter((id) => !movedNodeIds.has(id)),
 		start_time: parseISO(response.start_time),
 		end_time: response.end_time ? parseISO(response.end_time) : null,
-		nodes: new Map(response.nodes.map((node) => mapNode(node))),
+		nodes,
 		states: response.states?.map(mapState) ?? [],
+		nested_task_run_graphs: nestedTaskRunGraphs,
 	};
 }
 
