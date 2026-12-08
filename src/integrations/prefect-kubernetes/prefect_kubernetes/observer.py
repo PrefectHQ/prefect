@@ -23,6 +23,7 @@ from tenacity import (
     AsyncRetrying,
     RetryCallState,
     retry_if_exception,
+    stop_after_attempt,
     wait_exponential_jitter,
 )
 
@@ -923,22 +924,30 @@ async def _get_kubernetes_client() -> ApiClient:
 
 async def _get_k8s_jobs(
     flow_run_id: str, namespace: str, logger: kopf.Logger
-) -> list[V1Job]:
-    """Get all jobs from the k8s API with the given flow run id as a label.
-
-    Uses kubernetes-asyncio to list jobs.
-    """
+) -> list[V1Job] | None:
+    """List jobs for the flow run, returning `None` if the lookup failed."""
     client: ApiClient | None = None
     try:
         client = await _get_kubernetes_client()
         batch_client = BatchV1Api(client)
-        jobs = await batch_client.list_namespaced_job(  # type: ignore
-            namespace=namespace, label_selector=f"prefect.io/flow-run-id={flow_run_id}"
-        )
+        # Kopf doesn't retry raw events. A failed final lookup could otherwise
+        # leave an orphaned run pending until another event arrives.
+        async for attempt in AsyncRetrying(
+            retry=retry_if_exception(_is_transient_kubernetes_error),
+            wait=_JOB_LOOKUP_RETRY_WAIT,
+            stop=stop_after_attempt(3),
+            reraise=True,
+        ):
+            with attempt:
+                jobs = await batch_client.list_namespaced_job(  # type: ignore
+                    namespace=namespace,
+                    label_selector=f"prefect.io/flow-run-id={flow_run_id}",
+                    _request_timeout=_JOB_LOOKUP_REQUEST_TIMEOUT,
+                )
         return jobs.items  # type: ignore
     except Exception as e:
         logger.error(f"Failed to get jobs for flow run {flow_run_id}: {e}")
-        return []
+        return None
     finally:
         if client is not None:
             await client.close()  # type: ignore
@@ -1013,22 +1022,27 @@ def _flow_run_state_is_settled(state: State) -> bool:
     )
 
 
-async def _pending_attempt_started_before(
+async def _job_matches_pending_attempt(
     client: PrefectClient,
     flow_run_id: uuid.UUID,
     state: State,
-    completed_at: DateTime | None,
+    created_at: datetime,
+    completed_at: datetime | None = None,
 ) -> bool:
     """
-    Return whether the run is PENDING and entered PENDING before `completed_at`.
+    Check that the job was created during the current PENDING attempt.
 
     Pending substates (e.g. `InfrastructurePending`) can be proposed after the job
-    completes, so a newer current state is traced back through the state history
-    to the first state of its PENDING streak.
+    starts or completes, so trace newer substates back to the first PENDING state.
     """
-    if completed_at is None or not state.is_pending():
+    if not state.is_pending():
         return False
-    if state.timestamp < completed_at:
+    # Kubernetes truncates creation timestamps to seconds. Allow a worker to
+    # submit in the same second, but ignore a previous job that finished late.
+    cutoff = created_at + timedelta(seconds=1)
+    if completed_at is not None:
+        cutoff = min(completed_at, cutoff)
+    if state.timestamp < cutoff:
         return True
 
     entered_at = state.timestamp
@@ -1037,7 +1051,7 @@ async def _pending_attempt_started_before(
         if not previous.is_pending():
             break
         entered_at = min(entered_at, previous.timestamp)
-    return entered_at < completed_at
+    return entered_at < cutoff
 
 
 def _is_replacement_job(job: V1Job) -> bool:
@@ -1092,9 +1106,11 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     job_deleted = event["type"] == "DELETED" and not status.get("succeeded")
     # A succeeded job usually means the run is terminal, but the process can exit
     # 0 without ever starting the flow, leaving the run PENDING with nothing behind
-    # it. Only runs that entered their pending state before the job completed are
-    # crashed, so a stale job can't crash a run that was resubmitted since.
+    # it. Check the job's lifetime against the current pending attempt below.
     job_succeeded = bool(status.get("succeeded")) and not current_job_failed
+    job_created_at = _parse_k8s_datetime(
+        kwargs.get("meta", {}).get("creationTimestamp")
+    )
     job_completed_at = _parse_k8s_datetime(status.get("completionTime"))
 
     # If the job is still active, don't mark as crashed
@@ -1107,9 +1123,15 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             return True
         if not job_succeeded:
             return False
+        if job_created_at is None or job_completed_at is None:
+            return True
         assert orchestration_client is not None
-        return not await _pending_attempt_started_before(
-            orchestration_client, uuid.UUID(flow_run_id), state, job_completed_at
+        return not await _job_matches_pending_attempt(
+            orchestration_client,
+            uuid.UUID(flow_run_id),
+            state,
+            job_created_at,
+            job_completed_at,
         )
 
     if orchestration_client is None:
@@ -1186,11 +1208,13 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
     #
     # If the flow run is PENDING, it's possible that the job hasn't been created yet, so we'll wait and query new state
     # to make a determination.
-    async def find_other_active_job() -> bool:
+    async def find_other_active_job() -> bool | None:
         # Check if there are any other jobs with this flow run label
         k8s_jobs = await _get_k8s_jobs(
             flow_run_id, namespace=kwargs["namespace"], logger=logger
         )
+        if k8s_jobs is None:
+            return None
 
         # Filter out the current job from the list. Compare by UID when
         # available, since a replacement job can reuse the same name.
@@ -1200,14 +1224,23 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             if (job.metadata.uid != uid if uid else job.metadata.name != name)  # type: ignore
         ]
 
-        # Check if any other job is still running or about to run
-        has_active = any(_is_replacement_job(job) for job in other_jobs)
-        logger.debug(
-            f"Other jobs status - count: {len(other_jobs)}, has_active: {has_active}"
-        )
-        return has_active
+        replacements = [job for job in other_jobs if _is_replacement_job(job)]
+        if not job_succeeded or not replacements:
+            return bool(replacements)
 
-    has_other_active_job = False
+        # A previous attempt can still be winding down when this one exits.
+        # Only the newest candidate needs checking. If its creation predates
+        # this attempt, all the others do too. Treat unknown ages as active.
+        created = [job.metadata.creation_timestamp for job in replacements]
+        if None in created:
+            return True
+        assert orchestration_client is not None
+        assert flow_run.state is not None
+        return await _job_matches_pending_attempt(
+            orchestration_client, uuid.UUID(flow_run_id), flow_run.state, max(created)
+        )
+
+    has_other_active_job: bool | None = None
     with anyio.move_on_after(30) as wait_scope:
         while True:
             has_other_active_job = await find_other_active_job()
@@ -1228,7 +1261,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
             )
             await anyio.sleep(5)
 
-    if job_succeeded and wait_scope.cancelled_caught:
+    if wait_scope.cancelled_caught:
         # The deadline can fire mid-sleep, so don't act on stale checks.
         has_other_active_job = await find_other_active_job()
         flow_run = await orchestration_client.read_flow_run(
@@ -1239,7 +1272,7 @@ async def _mark_flow_run_as_crashed(  # pyright: ignore[reportUnusedFunction]
         logger.debug(f"Flow run {flow_run_id} is in {flow_run.state.name!r}, skipping")
         return
 
-    if not has_other_active_job:
+    if has_other_active_job is False:
         if job_succeeded:
             job_outcome = "completed before the flow run started"
             crash_message = "Kubernetes job completed before the flow run started"

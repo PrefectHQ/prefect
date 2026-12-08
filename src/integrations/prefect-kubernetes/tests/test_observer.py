@@ -2352,7 +2352,7 @@ class TestPodLifecycleDiagnosis:
 
 
 class TestGetK8sJobs:
-    async def test_returns_empty_list_when_client_creation_fails(
+    async def test_returns_unknown_when_client_creation_fails(
         self, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(
@@ -2363,7 +2363,7 @@ class TestGetK8sJobs:
 
         result = await _get_k8s_jobs("abc", "default", logger)
 
-        assert result == []
+        assert result is None
         logger.error.assert_called_once_with(
             "Failed to get jobs for flow run abc: could not load kubeconfig"
         )
@@ -2386,8 +2386,26 @@ class TestGetK8sJobs:
 
         result = await _get_k8s_jobs("abc", "default", MagicMock())
 
-        assert result == []
+        assert result is None
         api_client.close.assert_awaited_once()
+
+    async def test_retries_transient_listing_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        replacement = V1Job(metadata=V1ObjectMeta(name="replacement"))
+        client = MagicMock(
+            close=AsyncMock(),
+            call_api=AsyncMock(
+                side_effect=[ApiException(status=503), MagicMock(items=[replacement])]
+            ),
+        )
+        monkeypatch.setattr(
+            observer, "_get_kubernetes_client", AsyncMock(return_value=client)
+        )
+        monkeypatch.setattr(observer, "_JOB_LOOKUP_RETRY_WAIT", wait_none())
+
+        assert await _get_k8s_jobs("abc", "default", MagicMock()) == [replacement]
+        client.close.assert_awaited_once()
 
 
 class TestMarkFlowRunAsCrashed:
@@ -2982,6 +3000,7 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         completed_at = state_entered_at + timedelta(seconds=11)
         return {
             "event": {"type": "MODIFIED"},
+            "meta": {"creationTimestamp": "2026-01-01T09:58:30Z"},
             "name": "test-job",
             "labels": {"prefect.io/flow-run-id": str(flow_run_id)},
             "status": {
@@ -3192,6 +3211,45 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
 
         mock_propose.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("creation_time", "should_crash"),
+        [
+            ("2026-01-01T09:57:00Z", False),
+            ("2026-01-01T09:58:30Z", True),
+            (None, False),
+        ],
+    )
+    async def test_matches_job_to_start_of_current_pending_attempt(
+        self,
+        mock_orchestration_client,
+        mock_propose,
+        flow_run_id,
+        base_kwargs,
+        state_entered_at,
+        creation_time,
+        should_crash,
+    ):
+        # Both Jobs finish after resubmission. Only the new one belongs to it.
+        entered = state_entered_at + timedelta(microseconds=500000)
+        run = self.flow_run(
+            flow_run_id,
+            "PENDING",
+            "InfrastructurePending",
+            entered + timedelta(seconds=2),
+        )
+        mock_orchestration_client.read_flow_run.return_value = run
+        mock_orchestration_client.read_flow_run_states.return_value = [
+            State(type="PENDING", timestamp=entered - timedelta(minutes=2)),
+            State(type="SCHEDULED", timestamp=entered - timedelta(seconds=5)),
+            State(type="PENDING", name="Submitting", timestamp=entered),
+            run.state,
+        ]
+        base_kwargs["meta"] = {"creationTimestamp": creation_time}
+
+        await _mark_flow_run_as_crashed(**base_kwargs)
+
+        assert mock_propose.await_count == int(should_crash)
+
     async def test_crashes_run_whose_pending_substate_is_newer_than_job(
         self,
         mock_orchestration_client: AsyncMock,
@@ -3279,8 +3337,12 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         assert mock_orchestration_client.read_flow_run.await_count == 3
         mock_propose.assert_not_called()
 
+    @pytest.mark.parametrize("listing_failed", [False, True])
+    @pytest.mark.parametrize("job_failed", [False, True])
     async def test_rechecks_replacement_jobs_after_wait_deadline(
         self,
+        listing_failed: bool,
+        job_failed: bool,
         mock_orchestration_client: AsyncMock,
         mock_propose: AsyncMock,
         mock_get_k8s_jobs: AsyncMock,
@@ -3296,10 +3358,9 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
             metadata=V1ObjectMeta(name="replacement-job", uid="replacement-uid"),
             status=V1JobStatus(active=1),
         )
-        job_listings = [[]]
-        mock_get_k8s_jobs.side_effect = lambda *_, **__: (
-            job_listings.pop(0) if job_listings else [replacement]
-        )
+        mock_get_k8s_jobs.side_effect = [[], None if listing_failed else [replacement]]
+        if job_failed:
+            base_kwargs["status"] = {"failed": 7}
 
         async def sleep_past_deadline(_seconds: float) -> None:
             await asyncio.sleep(1)
@@ -3386,7 +3447,11 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
 
         assert mock_propose.called is should_crash
 
-    async def test_does_not_crash_run_with_replacement_job(
+    @pytest.mark.parametrize(
+        ("created_offset", "should_crash"),
+        [(-60, True), (0, False), (1, False), (None, False)],
+    )
+    async def test_only_current_attempt_jobs_can_replace_a_succeeded_job(
         self,
         mock_orchestration_client: AsyncMock,
         mock_propose: AsyncMock,
@@ -3394,20 +3459,31 @@ class TestMarkFlowRunAsCrashedWhenJobSucceeded:
         flow_run_id,
         base_kwargs,
         state_entered_at,
+        created_offset,
+        should_crash,
     ):
         mock_orchestration_client.read_flow_run.return_value = self.flow_run(
             flow_run_id, "PENDING", "InfrastructurePending", state_entered_at
         )
+        created_at = (
+            state_entered_at + timedelta(seconds=created_offset)
+            if created_offset is not None
+            else None
+        )
         mock_get_k8s_jobs.return_value = [
             V1Job(
-                metadata=V1ObjectMeta(name="replacement-job", uid="replacement-uid"),
+                metadata=V1ObjectMeta(
+                    name="replacement-job",
+                    uid="replacement-uid",
+                    creation_timestamp=created_at,
+                ),
                 status=V1JobStatus(active=1),
             )
         ]
 
         await _mark_flow_run_as_crashed(**base_kwargs)
 
-        mock_propose.assert_not_called()
+        assert mock_propose.called is should_crash
 
     @pytest.mark.parametrize(
         ("state_type", "state_name", "timestamp_offset"),
