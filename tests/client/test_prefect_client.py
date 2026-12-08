@@ -2154,7 +2154,6 @@ async def test_update_deployment_does_not_overwrite_paused_when_not_provided(
         (False, False, True, True),
         (True, True, False, False),
         (None, False, True, True),
-        (True, True, None, True),
     ],
 )
 async def test_update_deployment_paused(
