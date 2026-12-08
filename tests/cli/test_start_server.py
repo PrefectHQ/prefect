@@ -393,19 +393,60 @@ class TestBackgroundServer:
         )
 
     @pytest.mark.parametrize("contents", ["", "not-a-pid"])
-    def test_stop_invalid_pid_file(self, contents: str):
+    def test_stop_invalid_pid_file_keeps_pid_file(self, contents: str):
         pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
         pid_file.write_text(contents)
         try:
             invoke_and_assert(
                 command=["server", "stop"],
-                expected_output_contains="Cleaning up stale PID file.",
+                expected_output_contains="does not contain a valid PID",
                 expected_output_does_not_contain="Server stopped!",
-                expected_code=0,
+                expected_code=1,
             )
-            assert not pid_file.exists(), "Server PID file exists"
+            assert pid_file.read_text() == contents
         finally:
             pid_file.unlink(missing_ok=True)
+
+    def test_stop_unreadable_pid_file_keeps_pid_file_and_server(
+        self, unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        invoke_and_assert(
+            command=[
+                "server",
+                "start",
+                "--port",
+                str(unused_tcp_port),
+                "--background",
+            ],
+            expected_output_contains="The Prefect server is running in the background.",
+            expected_code=0,
+        )
+        pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
+        pid = int(pid_file.read_text())
+        try:
+            original_read_text = Path.read_text
+
+            def read_text(self: Path, *args: object, **kwargs: object) -> str:
+                if self == pid_file:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                return original_read_text(self, *args, **kwargs)
+
+            with monkeypatch.context() as m:
+                m.setattr(Path, "read_text", read_text)
+                invoke_and_assert(
+                    command=["server", "stop"],
+                    expected_output_contains="Could not read the server PID file",
+                    expected_output_does_not_contain="Server stopped!",
+                    expected_code=1,
+                )
+
+            assert pid_file.read_text() == str(pid)
+        finally:
+            invoke_and_assert(
+                command=["server", "stop"],
+                expected_output_contains="Server stopped!",
+                expected_code=0,
+            )
 
 
 @pytest.mark.service("process")

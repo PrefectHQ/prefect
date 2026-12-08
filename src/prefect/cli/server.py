@@ -371,16 +371,27 @@ async def status(
 @with_cli_exception_handling
 async def stop():
     """Stop a Prefect server instance running in the background."""
-    from prefect.cli._server_utils import SERVER_PID_FILE_NAME, _read_pid_file
+    from prefect.cli._server_utils import SERVER_PID_FILE_NAME
     from prefect.settings import PREFECT_HOME
 
     pid_file = Path(PREFECT_HOME.value()) / SERVER_PID_FILE_NAME
 
-    if not pid_file.exists():
+    try:
+        contents = pid_file.read_text()
+    except FileNotFoundError:
         exit_with_success("No server running in the background.")
-    if (pid := _read_pid_file(pid_file)) is None:
-        pid_file.unlink(missing_ok=True)
-        exit_with_success("The server PID file is invalid. Cleaning up stale PID file.")
+    except OSError as exc:
+        exit_with_error(f"Could not read the server PID file at {pid_file}: {exc}")
+    try:
+        pid = int(contents)
+    except ValueError:
+        # `server start --background` creates an empty PID file before it writes
+        # the PID, so the server may still be starting. Keep the file.
+        exit_with_error(
+            f"The server PID file at {pid_file} does not contain a valid PID. A"
+            " server may still be starting in the background. If no server is"
+            " running, delete this file and try again."
+        )
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
