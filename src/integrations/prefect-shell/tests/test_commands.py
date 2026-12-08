@@ -198,6 +198,17 @@ async def test_shell_run_command_error_when_stderr_drain_ends_inside_a_character
     assert str(exc_info.value) == "Command failed with exit code 3:\noops "
 
 
+async def test_shell_run_command_error_when_stderr_ends_inside_a_character():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # stderr ends with the first two bytes of the three-byte "€"
+        return await shell_run_command(command="printf 'oops \\xe2\\x82' >&2; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\noops \ufffd"
+
+
 class AsyncIter:
     def __init__(self, items: list[str]):
         self.items = items
