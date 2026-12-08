@@ -85,6 +85,12 @@
         Maintained by <a href="https://prefect.io"> Prefect </a>
     </Card>
 
+    <Card title="Paymos">
+        <a href="https://github.com/Paymos-labs/prefect-paymos"> <img src="/images/integrations/paymos.png" alt="prefect-paymos"/>
+        </a>
+        Maintained by <a href="https://paymos.io"> Paymos </a>
+    </Card>
+
     <Card title="Ray">
         <a href="/integrations/prefect-ray"> <img src="/images/integrations/ray.png" alt="prefect-ray"/>
         </a>
