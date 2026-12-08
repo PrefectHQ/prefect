@@ -1039,7 +1039,8 @@ async def _job_matches_pending_attempt(
         return False
     # Kubernetes truncates creation timestamps to seconds. Allow a worker to
     # submit in the same second, but ignore a previous job that finished late.
-    cutoff = created_at + timedelta(seconds=1)
+    # Pendulum's `DateTime` (Python < 3.13) drops the tzinfo on arithmetic.
+    cutoff = datetime.fromtimestamp(created_at.timestamp() + 1, tz=timezone.utc)
     if completed_at is not None:
         cutoff = min(completed_at, cutoff)
     if state.timestamp < cutoff:
