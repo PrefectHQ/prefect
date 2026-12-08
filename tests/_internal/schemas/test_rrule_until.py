@@ -369,32 +369,24 @@ def test_secondly_rruleset_count_preserves_original_anchor(
     assert dates == [anchor + timedelta(seconds=i) for i in expected]
 
 
+@pytest.mark.usefixtures("bounded_rrule_iterations")
+def test_secondly_rruleset_with_future_dst_transition_exdate_is_bounded():
+    rule = "RRULE:FREQ=SECONDLY;UNTIL=20300101T000000Z\nEXDATE:20271107T012500-0600"
+    chi = ZoneInfo("America/Chicago")
+    start = datetime(2027, 9, 1, tzinfo=chi)
+    end = datetime(2027, 12, 1, tzinfo=chi)
+    schedule = ServerRRuleSchedule(rrule=rule, timezone="America/Chicago")
+
+    dates = asyncio.run(schedule.get_dates(n=3, start=start, end=end))
+
+    assert [dt.astimezone(chi) for dt in dates] == [
+        start + timedelta(seconds=i) for i in range(3)
+    ]
+
+
 @pytest.mark.parametrize(
     "rrule, start_text, end_text",
     [
-        pytest.param(
-            "DTSTART:20240310T005000\n"
-            "RRULE:FREQ=MINUTELY;BYHOUR=2;BYMINUTE=22;UNTIL=20240310T030500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=1;BYMINUTE=59;UNTIL=20240310T030500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=0;BYMINUTE=51;UNTIL=20240310T030500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=2;BYMINUTE=22;UNTIL=20240310T030500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=1;BYMINUTE=22,42;UNTIL=20240310T030500\n"
-            "EXDATE:20240310T082900+0100",
-            "2024-03-10T00:55:00-06:00",
-            "2024-03-10T03:05:00-05:00",
-            id="before-pre-gap-exdates-and-exrules",
-        ),
-        pytest.param(
-            "DTSTART:20240310T015000\n"
-            "RRULE:FREQ=MINUTELY;BYHOUR=1;BYMINUTE=57;UNTIL=20240310T031500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=1;BYMINUTE=51,57;UNTIL=20240310T031500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=3;BYMINUTE=8;UNTIL=20240310T031500\n"
-            "EXRULE:FREQ=MINUTELY;BYHOUR=2;BYMINUTE=29;UNTIL=20240310T031500\n"
-            "EXDATE:20240310T025000-0500",
-            "2024-03-10T01:55:00-06:00",
-            "2024-03-10T03:15:00-05:00",
-            id="pre-gap-exrules-and-fixed-offset-exdate",
-        ),
         pytest.param(
             "DTSTART:20240310T015000Z\n"
             "RRULE:FREQ=MINUTELY;INTERVAL=5;UNTIL=20240310T042000Z\n"

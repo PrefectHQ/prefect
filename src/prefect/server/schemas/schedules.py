@@ -865,34 +865,6 @@ def _seek_rrule(
     return rule
 
 
-def _rruleset_has_transition_dates(
-    rruleset: dateutil.rrule.rruleset,
-    timezone: datetime.tzinfo | None,
-    start: datetime.datetime,
-    end: datetime.datetime | None,
-) -> bool:
-    """Whether seeking can change dateutil's merge near an offset transition.
-
-    Dateutil compares localized rules by wall time and foreign-zone dates by
-    instant. Near a gap or fold, that merge can depend on the iteration history.
-    """
-    start_ts = start.timestamp()
-    end_ts = end.timestamp() if end is not None else None
-    for date in (*rruleset._rdate, *rruleset._exdate):
-        if date.tzinfo is timezone:
-            continue
-        nearby = _nearby_rrule_transition(date.astimezone(start.tzinfo))
-        if nearby is None:
-            continue
-        transition, change = nearby
-        transition_ts = _whenever_to_stdlib(transition).timestamp()
-        if start_ts < transition_ts + abs(change) and (
-            end_ts is None or end_ts >= transition_ts - abs(change)
-        ):
-            return True
-    return False
-
-
 class RRuleSchedule(PrefectBaseModel):
     """
     RRule schedule, based on the iCalendar standard
@@ -1100,9 +1072,7 @@ class RRuleSchedule(PrefectBaseModel):
         rrule = self._to_rrule(self.rrule, cache=False)
         if isinstance(rrule, dateutil.rrule.rrule):
             rrule = _seek_rrule(rrule, start)
-        elif not _rruleset_has_transition_dates(
-            rrule, dateutil.tz.gettz(self.timezone), start, end
-        ):
+        else:
             rrule._rrule = [_seek_rrule(rule, start) for rule in rrule._rrule]
             rrule._exrule = [_seek_rrule(rule, start) for rule in rrule._exrule]
 
