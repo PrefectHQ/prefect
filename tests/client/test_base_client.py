@@ -347,6 +347,26 @@ class TestPrefectHttpxAsyncClient:
         # 5 retries + 1 first attempt
         assert base_client_send.call_count == 6
 
+    @pytest.mark.usefixtures("disable_jitter")
+    async def test_prefect_httpx_client_does_not_sleep_after_final_retry(
+        self, monkeypatch, mock_anyio_sleep
+    ):
+        client = PrefectHttpxAsyncClient()
+        base_client_send = AsyncMock(return_value=RESPONSE_429_RETRY_AFTER_MISSING)
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: 2}):
+                async with client:
+                    await client.post(
+                        url="fake.url/fake/route",
+                        data={"evenmorefake": "data"},
+                    )
+
+        assert base_client_send.call_count == 3
+        mock_anyio_sleep.assert_has_awaits([mock.call(2), mock.call(4)])
+        assert mock_anyio_sleep.await_count == 2
+
     @pytest.mark.parametrize(
         "error_code",
         [status.HTTP_429_TOO_MANY_REQUESTS, status.HTTP_503_SERVICE_UNAVAILABLE],
@@ -936,6 +956,26 @@ class TestPrefectHttpxSyncClientRetryAfter:
 
         assert response.status_code == status.HTTP_200_OK
         assert [c.args[0] for c in mock_time_sleep.call_args_list] == expected_sleeps
+
+    @pytest.mark.usefixtures("disable_jitter")
+    def test_sync_client_does_not_sleep_after_final_retry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_time_sleep: mock.MagicMock,
+    ):
+        base_client_send = mock.MagicMock(return_value=RESPONSE_429_RETRY_AFTER_MISSING)
+        monkeypatch.setattr(Client, "send", base_client_send)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: 2}):
+                with PrefectHttpxSyncClient() as client:
+                    client.post(
+                        url="fake.url/fake/route",
+                        data={"evenmorefake": "data"},
+                    )
+
+        assert base_client_send.call_count == 3
+        assert [c.args[0] for c in mock_time_sleep.call_args_list] == [2, 4]
 
 
 class TestCsrfSupport:
