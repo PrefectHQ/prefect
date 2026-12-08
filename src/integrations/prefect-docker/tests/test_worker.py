@@ -599,6 +599,53 @@ async def test_worker_result_uses_wait_exit_code(
     assert bool(result) is (exit_code == 0)
 
 
+@pytest.mark.parametrize("stream_output", [False, True])
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.ReadTimeout("Read timed out."),
+        docker.errors.APIError(
+            "500 Server Error", explanation="something else went wrong"
+        ),
+    ],
+    ids=["timeout", "api_error"],
+)
+async def test_worker_result_uses_wait_exit_code_when_final_inspection_fails(
+    caplog,
+    mock_docker_client,
+    flow_run,
+    default_docker_worker_job_configuration,
+    stream_output,
+    error,
+):
+    configuration = default_docker_worker_job_configuration
+    configuration.stream_output = stream_output
+    container = mock_docker_client.containers.get.return_value
+    waited = False
+    reload = container.reload.side_effect
+
+    def wait(*args, **kwargs):
+        nonlocal waited
+        waited = True
+        return {"StatusCode": 3}
+
+    def reload_until_waited():
+        if waited:
+            raise error
+        reload()
+
+    container.client.api.wait.side_effect = wait
+    container.reload.side_effect = reload_until_waited
+
+    async with DockerWorker(work_pool_name="test") as worker:
+        result = await worker.run(flow_run=flow_run, configuration=configuration)
+
+    assert result.status_code == 3
+    assert "Could not inspect Docker container 'fake-name' after it exited" in (
+        caplog.text
+    )
+
+
 async def test_container_wait_timeout_raises_when_exceeded(
     mock_docker_client, flow_run, default_docker_worker_job_configuration
 ):

@@ -1114,10 +1114,20 @@ class DockerWorker(BaseWorker[DockerWorkerJobConfiguration, Any, DockerWorkerRes
         wait_result = container.wait(timeout=configuration.container_wait_timeout)
         try:
             container.reload()
-        finally:
-            # The wait response remains authoritative if auto-removal prevents
-            # inspecting the container after it exits.
-            container.attrs["State"]["ExitCode"] = wait_result["StatusCode"]
+        except Exception as exc:
+            # The wait response already has the exit code, so inspecting the
+            # exited container is best-effort: auto-removal can delete it first,
+            # and the Docker API can fail or time out.
+            if not (
+                configuration.auto_remove
+                and isinstance(exc, docker.errors.APIError)
+                and _is_missing_container_error(exc)
+            ):
+                self._logger.warning(
+                    f"Could not inspect Docker container {container.name!r} after"
+                    f" it exited, so its status may be out of date: {exc}"
+                )
+        container.attrs["State"]["ExitCode"] = wait_result["StatusCode"]
         self._logger.info(
             f"Docker container {container.name!r} has status {container.status!r}"
         )
