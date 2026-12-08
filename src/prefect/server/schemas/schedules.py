@@ -33,8 +33,8 @@ from whenever import Instant, ZonedDateTime
 
 from prefect._internal.schemas.validators import (
     default_timezone,
-    normalize_rrule_string,
     parse_rrule_with_anchor,
+    rrule_period_seconds,
     validate_cron_string,
     validate_rrule_string,
 )
@@ -809,6 +809,90 @@ def _localize_rdate(
     return dt
 
 
+def _nearby_rrule_transition(
+    dt: datetime.datetime,
+) -> tuple[ZonedDateTime, float] | None:
+    """Find an offset change close enough for its gap or fold to affect `dt`."""
+    instant: ZonedDateTime = _whenever_zdt_from_py(
+        datetime.datetime.combine(dt, dt.timetz())
+    )
+    for transition in (
+        instant.add(nanoseconds=1).prev_transition(),
+        instant.next_transition(),
+    ):
+        if transition is None:
+            continue
+        change = (transition.offset - transition.subtract(seconds=1).offset).total(
+            "seconds"
+        )
+        if -abs(change) <= (instant - transition).total("seconds") < abs(change):
+            return transition, change
+    return None
+
+
+def _seek_rrule(
+    rule: dateutil.rrule.rrule, start: datetime.datetime
+) -> dateutil.rrule.rrule:
+    """Advance an uncounted rule by whole periods in local wall time."""
+    period = rrule_period_seconds(rule)
+    dtstart = rule._dtstart
+    if period is None or dtstart >= start:
+        return rule
+
+    start_wall = datetime.datetime.combine(start, start.timetz()).replace(tzinfo=None)
+    nearby = _nearby_rrule_transition(start)
+    if nearby is not None:
+        transition, change = nearby
+        transition_dt = _whenever_to_stdlib(transition)
+        if change > 0 and start.timestamp() >= transition_dt.timestamp():
+            # An imaginary wall time from the gap can still be at or after
+            # `start` by instant. Begin before the gap to retain those dates.
+            start_wall = _whenever_to_stdlib(transition.subtract(seconds=1)).replace(
+                tzinfo=None
+            )
+
+    elapsed = start_wall - dtstart.replace(tzinfo=None)
+    steps = (elapsed // datetime.timedelta(seconds=1)) // period
+    while steps > 0:
+        candidate = dtstart + datetime.timedelta(seconds=steps * period)
+        if (
+            candidate <= start
+            and dateutil.tz.datetime_exists(candidate)
+            and not dateutil.tz.datetime_ambiguous(candidate)
+        ):
+            return rule.replace(dtstart=candidate)
+        steps -= 1
+    return rule
+
+
+def _rruleset_has_transition_dates(
+    rruleset: dateutil.rrule.rruleset,
+    timezone: datetime.tzinfo | None,
+    start: datetime.datetime,
+    end: datetime.datetime | None,
+) -> bool:
+    """Whether seeking can change dateutil's merge near an offset transition.
+
+    Dateutil compares localized rules by wall time and foreign-zone dates by
+    instant. Near a gap or fold, that merge can depend on the iteration history.
+    """
+    start_ts = start.timestamp()
+    end_ts = end.timestamp() if end is not None else None
+    for date in (*rruleset._rdate, *rruleset._exdate):
+        if date.tzinfo is timezone:
+            continue
+        nearby = _nearby_rrule_transition(date.astimezone(start.tzinfo))
+        if nearby is None:
+            continue
+        transition, change = nearby
+        transition_ts = _whenever_to_stdlib(transition).timestamp()
+        if start_ts < transition_ts + abs(change) and (
+            end_ts is None or end_ts >= transition_ts - abs(change)
+        ):
+            return True
+    return False
+
+
 class RRuleSchedule(PrefectBaseModel):
     """
     RRule schedule, based on the iCalendar standard
@@ -1011,17 +1095,16 @@ class RRuleSchedule(PrefectBaseModel):
         dates = set()
         counter = 0
 
-        # Phase-advance legacy unanchored high-frequency rules to `start` in
-        # memory (and disable single-use dateutil caching) so pre-existing
-        # unanchored UTC-UNTIL rows do not walk millions of occurrences from
-        # 2020 on every scheduling pass.
-        start_utc = datetime.datetime.fromtimestamp(
-            start.timestamp(), tz=datetime.timezone.utc
-        )
-        rrule_str = normalize_rrule_string(
-            self.rrule, now=start_utc, timezone=self.timezone
-        )
-        rrule = self._to_rrule(rrule_str, cache=False)
+        # Seek each component independently. Stored anchors, mixed frequencies,
+        # and large common periods can all leave rules far behind `start`.
+        rrule = self._to_rrule(self.rrule, cache=False)
+        if isinstance(rrule, dateutil.rrule.rrule):
+            rrule = _seek_rrule(rrule, start)
+        elif not _rruleset_has_transition_dates(
+            rrule, dateutil.tz.gettz(self.timezone), start, end
+        ):
+            rrule._rrule = [_seek_rrule(rule, start) for rule in rrule._rrule]
+            rrule._exrule = [_seek_rrule(rule, start) for rule in rrule._exrule]
 
         # pass count = None to account for discrepancies with duplicates around DST
         # boundaries
