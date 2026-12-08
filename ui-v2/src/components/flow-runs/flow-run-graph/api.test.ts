@@ -301,5 +301,78 @@ describe("fetchFlowRunGraph", () => {
 			expect(result.root_node_ids).toEqual(["node-1"]);
 			expect(result.nested_task_run_graphs?.size).toBe(0);
 		});
+
+		it("reconciles cross-boundary dependencies and graph-local roots", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["upstream", "job"],
+							nodes: [
+								createMockNode("upstream", {
+									children: [{ id: "step-1" }],
+								}),
+								createMockNode("job", {
+									encapsulating: [],
+								}),
+								createMockNode("step-1", {
+									parents: [{ id: "upstream" }],
+									children: [{ id: "step-2" }],
+									encapsulating: [{ id: "job" }],
+								}),
+								createMockNode("step-2", {
+									parents: [{ id: "step-1" }],
+									children: [{ id: "downstream" }],
+									encapsulating: [{ id: "job" }],
+								}),
+								createMockNode("downstream", {
+									parents: [{ id: "step-2" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+			const nestedGraph = result.nested_task_run_graphs?.get("job");
+
+			expect(Array.from(result.nodes.keys())).toEqual([
+				"upstream",
+				"job",
+				"downstream",
+			]);
+			expect(result.root_node_ids).toEqual(["upstream", "job", "downstream"]);
+			expect(result.nodes.get("upstream")?.children).toEqual([]);
+			expect(result.nodes.get("downstream")?.parents).toEqual([]);
+
+			expect(nestedGraph).toBeDefined();
+			if (!nestedGraph) {
+				throw new Error("Expected nested graph for job");
+			}
+			expect(nestedGraph.root_node_ids).toEqual(["step-1"]);
+			expect(nestedGraph.nodes.get("step-1")?.parents).toEqual([]);
+			expect(nestedGraph.nodes.get("step-1")?.children).toEqual([
+				{ id: "step-2" },
+			]);
+			expect(nestedGraph.nodes.get("step-2")?.parents).toEqual([
+				{ id: "step-1" },
+			]);
+			expect(nestedGraph.nodes.get("step-2")?.children).toEqual([]);
+
+			expect(getColumns(result)).toEqual(
+				new Map([
+					["upstream", 0],
+					["job", 0],
+					["downstream", 0],
+				]),
+			);
+			expect(getColumns(nestedGraph)).toEqual(
+				new Map([
+					["step-1", 0],
+					["step-2", 1],
+				]),
+			);
+		});
 	});
 });

@@ -89,6 +89,28 @@ function createRunGraphDataForNode(
 	};
 }
 
+function reconcileGraphEdgesAndRoots(
+	nodes: Map<string, RunGraphNode>,
+	originalRootIds: Set<string>,
+): string[] {
+	const rootNodeIds: string[] = [];
+
+	for (const [nodeId, node] of nodes) {
+		const hadParents = node.parents.length > 0;
+		node.parents = node.parents.filter((parent) => nodes.has(parent.id));
+		node.children = node.children.filter((child) => nodes.has(child.id));
+
+		if (
+			originalRootIds.has(nodeId) ||
+			(hadParents && node.parents.length === 0)
+		) {
+			rootNodeIds.push(nodeId);
+		}
+	}
+
+	return rootNodeIds;
+}
+
 function mapApiResponseToRunGraphData(response: GraphResponse): RunGraphData {
 	if (!response.start_time) {
 		throw new Error("Start time is required");
@@ -117,11 +139,6 @@ function mapApiResponseToRunGraphData(response: GraphResponse): RunGraphData {
 			createRunGraphDataForNode(parentNode, nestedTaskRunGraphs);
 
 		parentRunGraph.nodes.set(nodeId, node);
-
-		if (rootNodeIdSet.has(nodeId)) {
-			parentRunGraph.root_node_ids.push(nodeId);
-		}
-
 		nestedTaskRunGraphs.set(parentRunId, parentRunGraph);
 		movedNodeIds.add(nodeId);
 	}
@@ -130,8 +147,21 @@ function mapApiResponseToRunGraphData(response: GraphResponse): RunGraphData {
 		nodes.delete(nodeId);
 	}
 
+	let rootNodeIds = response.root_node_ids;
+
+	if (movedNodeIds.size > 0) {
+		rootNodeIds = reconcileGraphEdgesAndRoots(nodes, rootNodeIdSet);
+
+		for (const nestedGraph of nestedTaskRunGraphs.values()) {
+			nestedGraph.root_node_ids = reconcileGraphEdgesAndRoots(
+				nestedGraph.nodes,
+				rootNodeIdSet,
+			);
+		}
+	}
+
 	return {
-		root_node_ids: response.root_node_ids.filter((id) => !movedNodeIds.has(id)),
+		root_node_ids: rootNodeIds,
 		start_time: parseISO(response.start_time),
 		end_time: response.end_time ? parseISO(response.end_time) : null,
 		nodes,
