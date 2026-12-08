@@ -1,3 +1,4 @@
+import gc
 from unittest import mock
 
 import pytest
@@ -97,39 +98,47 @@ class TestUISchemasValidate:
         self,
         client: AsyncClient,
     ):
-        res = await client.post(
-            "/ui/schemas/validate",
-            json={
-                "schema": {
-                    "title": "Parameters",
-                    "type": "object",
-                    "properties": {
-                        "param": {
-                            "title": "param",
-                            "position": 0,
-                            "allOf": [{"$ref": "#/definitions/City"}],
-                        }
-                    },
-                    "required": ["param"],
-                    "definitions": {
-                        "City": {
-                            "title": "City",
-                            "properties": {
-                                "population": {
-                                    "title": "Population",
-                                    "type": "integer",
+        # Circular refs are detected by recursing until `RecursionError`. If
+        # the garbage collector runs near the recursion limit and finalizes an
+        # object whose finalizer raises, pytest's unraisable hook can't format
+        # the traceback and fails the test, so keep GC from running meanwhile.
+        gc.disable()
+        try:
+            res = await client.post(
+                "/ui/schemas/validate",
+                json={
+                    "schema": {
+                        "title": "Parameters",
+                        "type": "object",
+                        "properties": {
+                            "param": {
+                                "title": "param",
+                                "position": 0,
+                                "allOf": [{"$ref": "#/definitions/City"}],
+                            }
+                        },
+                        "required": ["param"],
+                        "definitions": {
+                            "City": {
+                                "title": "City",
+                                "properties": {
+                                    "population": {
+                                        "title": "Population",
+                                        "type": "integer",
+                                    },
+                                    "name": {"title": "Name", "type": "string"},
                                 },
-                                "name": {"title": "Name", "type": "string"},
-                            },
-                            "required": ["population", "name"],
-                            # City definition references itself here
-                            "allOf": [{"$ref": "#/definitions/City"}],
-                        }
+                                "required": ["population", "name"],
+                                # City definition references itself here
+                                "allOf": [{"$ref": "#/definitions/City"}],
+                            }
+                        },
                     },
+                    "values": {"param": "maybe a city, but we'll never know"},
                 },
-                "values": {"param": "maybe a city, but we'll never know"},
-            },
-        )
+            )
+        finally:
+            gc.enable()
         assert res.status_code == 422, res.text
         res = res.json()
         assert (

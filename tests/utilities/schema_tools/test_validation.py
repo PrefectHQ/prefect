@@ -1,3 +1,4 @@
+import gc
 import uuid
 from collections import deque
 from copy import deepcopy
@@ -81,8 +82,16 @@ async def test_circular_schema_ref():
         },
     }
 
-    with pytest.raises(CircularSchemaRefError):
-        validate({"param": {"maybe a city, but we'll never know"}}, circular_schema)
+    # Circular refs are detected by recursing until `RecursionError`. If the
+    # garbage collector runs near the recursion limit and finalizes an object
+    # whose finalizer raises, pytest's unraisable hook can't format the
+    # traceback and fails the test, so keep GC from running during validation.
+    gc.disable()
+    try:
+        with pytest.raises(CircularSchemaRefError):
+            validate({"param": {"maybe a city, but we'll never know"}}, circular_schema)
+    finally:
+        gc.enable()
 
 
 async def test_ignore_required():
