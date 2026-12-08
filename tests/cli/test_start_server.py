@@ -18,7 +18,11 @@ import pytest
 import readchar
 from anyio.abc import Process
 
-from prefect.cli._server_utils import SERVER_PID_FILE_NAME, _format_host_for_url
+from prefect.cli._server_utils import (
+    SERVER_PID_FILE_NAME,
+    _format_host_for_url,
+    _run_in_background,
+)
 from prefect.context import get_settings_context
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
@@ -923,8 +927,6 @@ class TestRunInBackground:
                 entry["process"].wait()
 
     def _run(self, pid_file: Path) -> None:
-        from prefect.cli._server_utils import _run_in_background
-
         _run_in_background(MagicMock(), pid_file, {}, "127.0.0.1", 4200, 5, False, 1)
 
     def test_does_not_pipe_output_of_background_server(
