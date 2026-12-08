@@ -99,7 +99,7 @@ allocated to Kubernetes jobs created by workers in this work pool, but the limit
 is hard-coded and cannot be changed by deployments.
 
 For more information about work pools and workers,
-checkout out the [Prefect docs](https://www.prefect.io/docs/concepts/work-pools/).
+checkout out the [Prefect docs](https://www.prefect.io/docs/v3/concepts/work-pools).
 """
 
 from __future__ import annotations

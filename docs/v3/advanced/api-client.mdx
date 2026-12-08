@@ -11,7 +11,7 @@ keywords: ["API client", "REST API", "PrefectClient", "HTTP", "programmatic acce
 The [`PrefectClient`](https://reference.prefect.io/prefect/client/) 
 offers methods to simplify common operations against Prefect's REST API that may not be abstracted away by the SDK.
 
-For example, to [reschedule flow runs](/v3/develop/interact-with-api/#reschedule-late-flow-runs), one might use methods like:
+For example, to [reschedule flow runs](#reschedule-late-flow-runs), one might use methods like:
   - `read_flow_runs` with a `FlowRunFilter` to read certain flow runs
   - `create_flow_run_from_deployment` to schedule new flow runs
   - `delete_flow_run` to delete a very `Late` flow run
