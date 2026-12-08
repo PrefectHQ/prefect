@@ -4127,6 +4127,155 @@ class TestPreventStartingFlowRunsCancelledBeforeStart:
         assert ctx.response_status == expected
 
 
+    @pytest.mark.parametrize(
+        "previous_final_state_type",
+        [
+            StateType.COMPLETED,
+            StateType.FAILED,
+            StateType.CRASHED,
+            StateType.CANCELLED,
+        ],
+    )
+    async def test_aborts_starting_infrastructure_bound_retry_cancelled_before_it_ran(
+        self,
+        session: AsyncSession,
+        flow: orm.Flow,
+        previous_final_state_type: StateType,
+    ):
+        """Retrying an infrastructure-bound flow run forces it from any final state
+        to Pending."""
+        flow_run, cancelled = await self.flow_run_with_history(
+            session,
+            flow,
+            [
+                StateType.PENDING,
+                StateType.RUNNING,
+                previous_final_state_type,
+                StateType.PENDING,
+                StateType.CANCELLING,
+                StateType.CANCELLED,
+            ],
+        )
+
+        ctx = await self.propose_running(session, flow_run, cancelled)
+
+        assert ctx.response_status == SetStateStatus.ABORT
+
+    async def test_aborts_starting_retry_cancelled_while_awaiting_it(
+        self, session: AsyncSession, flow: orm.Flow
+    ):
+        """A retry is scheduled by rejecting the Failed state, so no final state
+        separates the attempt that ran from the retry."""
+        flow_run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                infrastructure_pid="my-pid-42",
+                empirical_policy=schemas.core.FlowRunPolicy(retries=1),
+                state=states.Pending(),
+            ),
+        )
+        await session.commit()
+
+        results: list[tuple[SetStateStatus, str | None]] = []
+        for make_state in (
+            states.Running,
+            states.Failed,
+            states.Cancelling,
+            states.Cancelled,
+            states.Running,
+        ):
+            result = await flow_runs.set_flow_run_state(
+                session=session,
+                flow_run_id=flow_run.id,
+                state=make_state(),
+                flow_policy=CoreFlowPolicy,
+            )
+            await session.commit()
+            results.append((result.status, result.state and result.state.name))
+
+        assert results == [
+            (SetStateStatus.ACCEPT, "Running"),
+            (SetStateStatus.REJECT, "AwaitingRetry"),
+            (SetStateStatus.ACCEPT, "Cancelling"),
+            (SetStateStatus.ACCEPT, "Cancelled"),
+            (SetStateStatus.ABORT, "Cancelled"),
+        ]
+
+    @pytest.mark.parametrize(
+        "final_state_type",
+        [StateType.FAILED, StateType.CRASHED, StateType.COMPLETED],
+    )
+    async def test_does_not_check_other_final_states(
+        self, session: AsyncSession, flow: orm.Flow, final_state_type: StateType
+    ):
+        flow_run, final_state = await self.flow_run_with_history(
+            session, flow, [StateType.PENDING, final_state_type]
+        )
+
+        ctx = await self.propose_running(session, flow_run, final_state)
+
+        assert ctx.response_status == SetStateStatus.ACCEPT
+
+    async def test_rescheduling_lets_a_flow_run_cancelled_before_it_started_run(
+        self, session: AsyncSession, deployment: orm.Deployment
+    ):
+        flow_run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=deployment.flow_id,
+                deployment_id=deployment.id,
+                infrastructure_pid="my-pid-42",
+                state=states.Pending(),
+            ),
+        )
+        await session.commit()
+
+        for state in (
+            states.Cancelling(),
+            states.Cancelled(),
+            states.Scheduled(),
+            states.Pending(),
+            states.Running(),
+        ):
+            result = await flow_runs.set_flow_run_state(
+                session=session,
+                flow_run_id=flow_run.id,
+                state=state,
+                flow_policy=CoreFlowPolicy,
+            )
+            await session.commit()
+            assert result.status == SetStateStatus.ACCEPT, (state.type, result.details)
+
+    async def test_accepts_starting_flow_run_without_infrastructure_pid(
+        self, session: AsyncSession, flow: orm.Flow
+    ):
+        flow_run, cancelled = await self.flow_run_with_history(
+            session, flow, [StateType.PENDING, StateType.CANCELLING, StateType.CANCELLED],
+            infrastructure_pid=None,
+        )
+
+        ctx = await self.propose_running(session, flow_run, cancelled)
+
+        assert ctx.response_status == SetStateStatus.ACCEPT
+
+    async def test_forced_transitions_are_not_checked(
+        self, session: AsyncSession, flow: orm.Flow
+    ):
+        flow_run, _ = await self.flow_run_with_history(
+            session, flow, [StateType.PENDING, StateType.CANCELLED]
+        )
+
+        result = await flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Running(),
+            force=True,
+        )
+
+        assert result.status == SetStateStatus.ACCEPT
+
+
 class TestPreventDuplicateTransitions:
     async def test_no_transition_ids(
         self,
