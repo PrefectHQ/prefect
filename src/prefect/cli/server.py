@@ -371,14 +371,16 @@ async def status(
 @with_cli_exception_handling
 async def stop():
     """Stop a Prefect server instance running in the background."""
-    from prefect.cli._server_utils import SERVER_PID_FILE_NAME
+    from prefect.cli._server_utils import SERVER_PID_FILE_NAME, _read_pid_file
     from prefect.settings import PREFECT_HOME
 
     pid_file = Path(PREFECT_HOME.value()) / SERVER_PID_FILE_NAME
 
     if not pid_file.exists():
         exit_with_success("No server running in the background.")
-    pid = int(pid_file.read_text())
+    if (pid := _read_pid_file(pid_file)) is None:
+        pid_file.unlink(missing_ok=True)
+        exit_with_success("The server PID file is invalid. Cleaning up stale PID file.")
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
