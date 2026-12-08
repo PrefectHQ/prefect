@@ -1,23 +1,28 @@
 """Module to define tasks for interacting with Kubernetes jobs."""
 
 from asyncio import sleep
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Type, Union
+from typing import Any, Self, TypeAlias, get_args
 
 import yaml
 from kubernetes_asyncio.client.models import V1DeleteOptions, V1Job, V1JobList, V1Status
-from pydantic import Field
-from typing_extensions import Self, TypeAlias
+from pydantic import Field, field_validator
 
 from prefect import task
 from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect._internal.concurrency.api import create_call, from_sync
-from prefect.blocks.abstract import JobBlock, JobRun
-from prefect_kubernetes.credentials import KubernetesCredentials
+from prefect.blocks.abstract import CredentialsBlock, JobBlock, JobRun
+from prefect.utilities.dispatch import lookup_type
+from prefect_kubernetes.credentials import (
+    BaseKubernetesCredentials,
+    KubernetesApiKeyCredentials,
+    KubernetesCredentials,
+)
 from prefect_kubernetes.exceptions import KubernetesJobTimeoutError
 from prefect_kubernetes.pods import list_namespaced_pod, read_namespaced_pod_log
 
-KubernetesManifest: TypeAlias = Union[Dict, Path, str]
+KubernetesManifest: TypeAlias = dict | Path | str
 
 
 def _get_pod_selector(v1_job: V1Job) -> str:
@@ -31,15 +36,15 @@ def _get_pod_selector(v1_job: V1Job) -> str:
 
 @task
 async def create_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
-    new_job: Union[V1Job, Dict[str, Any]],
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    kubernetes_credentials: BaseKubernetesCredentials,
+    new_job: V1Job | dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Job:
     """Task for creating a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         new_job: A Kubernetes `V1Job` specification.
         namespace: The Kubernetes namespace to create this job in.
@@ -75,16 +80,16 @@ async def create_namespaced_job(
 
 @task
 async def delete_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     job_name: str,
-    delete_options: Optional[V1DeleteOptions] = None,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    delete_options: V1DeleteOptions | None = None,
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Status:
     """Task for deleting a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to delete.
         delete_options: A Kubernetes `V1DeleteOptions` object.
@@ -125,14 +130,14 @@ async def delete_namespaced_job(
 
 @task
 async def list_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    kubernetes_credentials: BaseKubernetesCredentials,
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1JobList:
     """Task for listing namespaced Kubernetes jobs.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         namespace: The Kubernetes namespace to list jobs from.
         **kube_kwargs: Optional extra keyword arguments to pass to the
@@ -165,16 +170,16 @@ async def list_namespaced_job(
 
 @task
 async def patch_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     job_name: str,
     job_updates: V1Job,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Job:
     """Task for patching a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: KubernetesCredentials block
+        kubernetes_credentials: BaseKubernetesCredentials block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to patch.
         job_updates: A Kubernetes `V1Job` specification.
@@ -218,15 +223,15 @@ async def patch_namespaced_job(
 
 @task
 async def read_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     job_name: str,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Job:
     """Task for reading a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to read.
         namespace: The Kubernetes namespace to read this job in.
@@ -264,16 +269,16 @@ async def read_namespaced_job(
 
 @task
 async def replace_namespaced_job(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     job_name: str,
     new_job: V1Job,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Job:
     """Task for replacing a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to replace.
         new_job: A Kubernetes `V1Job` specification.
@@ -311,15 +316,15 @@ async def replace_namespaced_job(
 
 @task
 async def read_namespaced_job_status(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     job_name: str,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Job:
     """Task for fetching status of a namespaced Kubernetes job.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block
+        kubernetes_credentials: `BaseKubernetesCredentials` block
             holding authentication needed to generate the required API client.
         job_name: The name of a job to fetch status for.
         namespace: The Kubernetes namespace to fetch status of job in.
@@ -352,13 +357,13 @@ async def read_namespaced_job_status(
         )
 
 
-class KubernetesJobRun(JobRun[Dict[str, Any]]):
+class KubernetesJobRun(JobRun[dict[str, Any]]):
     """A container representing a run of a Kubernetes job."""
 
     def __init__(
         self,
         kubernetes_job: "KubernetesJob",
-        v1_job_model: Union[V1Job, Dict[str, Any]],
+        v1_job_model: V1Job | dict[str, Any],
     ):
         self.pod_logs = None
 
@@ -389,7 +394,7 @@ class KubernetesJobRun(JobRun[Dict[str, Any]]):
         )
         self.logger.info(f"Job {job_name} deleted with {deleted_v1_job.status!r}.")
 
-    async def await_for_completion(self, print_func: Optional[Callable] = None):
+    async def await_for_completion(self, print_func: Callable | None = None):
         """Async implementation: waits for the job to complete.
 
         If the job has `delete_after_completion` set to `True`,
@@ -488,7 +493,7 @@ class KubernetesJobRun(JobRun[Dict[str, Any]]):
             await self._cleanup()
 
     @async_dispatch(await_for_completion)
-    def wait_for_completion(self, print_func: Optional[Callable] = None):
+    def wait_for_completion(self, print_func: Callable | None = None):
         """Waits for the job to complete.
 
         If the job has `delete_after_completion` set to `True`,
@@ -503,7 +508,7 @@ class KubernetesJobRun(JobRun[Dict[str, Any]]):
             create_call(self.await_for_completion, print_func)
         ).result()
 
-    async def afetch_result(self) -> Dict[str, Any]:
+    async def afetch_result(self) -> dict[str, Any]:
         """Async implementation: fetch the results of the job.
 
         Returns:
@@ -522,7 +527,7 @@ class KubernetesJobRun(JobRun[Dict[str, Any]]):
         return self.pod_logs
 
     @async_dispatch(afetch_result)
-    def fetch_result(self) -> Dict[str, Any]:
+    def fetch_result(self) -> dict[str, Any]:
         """Fetch the results of the job.
 
         Returns:
@@ -540,7 +545,7 @@ class KubernetesJobRun(JobRun[Dict[str, Any]]):
 class KubernetesJob(JobBlock):
     """A block representing a Kubernetes job configuration."""
 
-    v1_job: Dict[str, Any] = Field(
+    v1_job: dict[str, Any] = Field(
         default=...,
         title="Job Manifest",
         description=(
@@ -548,16 +553,53 @@ class KubernetesJob(JobBlock):
             "using `yaml.safe_load`."
         ),
     )
-    api_kwargs: Dict[str, Any] = Field(
+    api_kwargs: dict[str, Any] = Field(
         default_factory=dict,
         title="Additional API Arguments",
         description="Additional arguments to include in Kubernetes API calls.",
         examples=[{"pretty": "true"}],
     )
-    credentials: KubernetesCredentials = Field(
+    credentials: KubernetesApiKeyCredentials | KubernetesCredentials = Field(
         default_factory=KubernetesCredentials,
         description="The credentials to configure a client from.",
     )
+
+    @field_validator("credentials", mode="before")
+    @classmethod
+    def validate_credentials(cls, value: Any) -> Any:
+        """Resolve dict payloads into the matching Kubernetes credentials block."""
+        if isinstance(value, dict):
+            value = value.copy()
+            block_type_slug = value.pop("block_type_slug", None)
+            if block_type_slug:
+                credential_classes = (
+                    lookup_type(CredentialsBlock, dispatch_key=block_type_slug),
+                )
+            else:
+                api_key_fields = set(KubernetesApiKeyCredentials.model_fields) - set(
+                    KubernetesCredentials.model_fields
+                )
+                if api_key_fields.intersection(value):
+                    credential_classes = (KubernetesApiKeyCredentials,)
+                else:
+                    credential_classes = get_args(
+                        cls.model_fields["credentials"].annotation
+                    )
+
+            for credentials_cls in credential_classes:
+                try:
+                    return credentials_cls(**value)
+                except ValueError:
+                    pass
+
+            valid_classes = ", ".join(c.__name__ for c in credential_classes)
+            raise ValueError(
+                f"Invalid credentials data: does not match any credential type. "
+                f"Valid types: {valid_classes}"
+            )
+
+        return value
+
     delete_after_completion: bool = Field(
         default=True,
         description="Whether to delete the job after it has completed.",
@@ -570,7 +612,7 @@ class KubernetesJob(JobBlock):
         default="default",
         description="The namespace to create and run the job in.",
     )
-    timeout_seconds: Optional[int] = Field(
+    timeout_seconds: int | None = Field(
         default=None,
         description="The number of seconds to wait for the job run before timing out.",
     )
@@ -599,9 +641,7 @@ class KubernetesJob(JobBlock):
         return from_sync.call_soon_in_loop_thread(create_call(self.atrigger)).result()
 
     @classmethod
-    def from_yaml_file(
-        cls: Type[Self], manifest_path: Union[Path, str], **kwargs
-    ) -> Self:
+    def from_yaml_file(cls: type[Self], manifest_path: Path | str, **kwargs) -> Self:
         """Create a `KubernetesJob` from a YAML file.
 
         Args:

@@ -67,7 +67,9 @@ async def init(
     recipe_paths = prefect.__module_path__ / "deployments" / "recipes"
 
     for field in fields:
-        key, value = field.split("=", 1)
+        key, sep, value = field.partition("=")
+        if not sep:
+            exit_with_error(f"Invalid field {field!r}. Expected format 'key=value'.")
         inputs[key] = value
 
     from prefect.cli._prompts import prompt_select_from_table
@@ -259,7 +261,8 @@ async def deploy(
             json_list=False,
             help=(
                 "One or more job variable overrides for the work pool provided in the"
-                " format of key=value string or a JSON object"
+                " format of key=value or a JSON object. In key=value, the value is"
+                " parsed as JSON when possible and otherwise kept as a string."
             ),
         ),
     ] = None,

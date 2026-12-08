@@ -10,11 +10,24 @@ from prefect_kubernetes.deployments import (
 )
 
 
+def _deployment(name: str) -> V1Deployment:
+    return V1Deployment(
+        metadata={"name": name},
+        spec={
+            "selector": {"matchLabels": {"app": name}},
+            "template": {
+                "metadata": {"labels": {"app": name}},
+                "spec": {"containers": [{"name": "app", "image": "nginx"}]},
+            },
+        },
+    )
+
+
 async def test_create_namespaced_deployment(
     kubernetes_credentials, _mock_api_app_client
 ):
     await create_namespaced_deployment.fn(
-        new_deployment=V1Deployment(metadata={"name": "test-deployment"}),
+        new_deployment=_deployment("test-deployment"),
         a="test",
         kubernetes_credentials=kubernetes_credentials,
     )
@@ -87,13 +100,13 @@ async def test_patch_namespaced_deployment(
 ):
     await patch_namespaced_deployment.fn(
         kubernetes_credentials=kubernetes_credentials,
-        deployment_updates=V1Deployment(metadata={"name": "test-deployment"}),
+        deployment_updates={"metadata": {"labels": {"foo": "bar"}}},
         deployment_name="test_deployment",
         a="test",
     )
     assert _mock_api_app_client.return_value.patch_namespaced_deployment.call_args[1][
         "body"
-    ].metadata == {"name": "test-deployment"}
+    ] == {"metadata": {"labels": {"foo": "bar"}}}
     assert (
         _mock_api_app_client.return_value.patch_namespaced_deployment.call_args[1][
             "name"
@@ -136,7 +149,7 @@ async def test_replace_namespaced_deployment(
 ):
     await replace_namespaced_deployment.fn(
         deployment_name="test_deployment",
-        new_deployment=V1Deployment(metadata={"name": "test-deployment"}),
+        new_deployment=_deployment("test-deployment"),
         namespace="ns",
         a="test",
         kubernetes_credentials=kubernetes_credentials,

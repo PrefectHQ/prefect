@@ -5,14 +5,20 @@ import pathlib
 import socket
 import sqlite3
 import sys
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import asyncpg
 import httpx
+import jsonschema
 import pytest
 import sqlalchemy as sa
 import toml
+from fastapi import Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
@@ -104,6 +110,117 @@ async def test_validation_error_handler_422(client):
         }
     ]
     assert response.json()["request_body"] == bad_flow_data
+
+
+@pytest.fixture
+async def openapi_schema(client: AsyncClient) -> dict[str, Any]:
+    response = await client.get("/openapi.json")
+    assert response.status_code == status.HTTP_200_OK
+    return response.json()
+
+
+def _documented_422_schema(
+    openapi_schema: dict[str, Any], path: str, method: str
+) -> dict[str, Any]:
+    response = openapi_schema["paths"][path][method]["responses"]["422"]
+    return {
+        **response["content"]["application/json"]["schema"],
+        "components": openapi_schema["components"],
+    }
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/flows/", {}),
+        ("/flow_runs/filter", {"limit": "ten"}),
+        ("/flow_runs/filter", {"limit": 500}),
+        ("/templates/validate", "{{ broken"),
+        ("/templates/validate", 5),
+        ("/automations/templates/validate", "{{ broken"),
+        ("/automations/templates/validate", 5),
+    ],
+)
+async def test_422_responses_match_openapi_schema(
+    client: AsyncClient, openapi_schema: dict[str, Any], path: str, body: Any
+):
+    response = await client.post(path, json=body)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    jsonschema.validate(
+        response.json(), _documented_422_schema(openapi_schema, path, "post")
+    )
+
+
+def test_create_app_openapi_documents_prefect_422_responses():
+    app = create_app(ephemeral=True)
+    schema = app.openapi()
+    validation = schema["components"]["schemas"]["InvalidRequestResponse"]
+    assert set(validation["properties"]) == {
+        "exception_message",
+        "exception_detail",
+        "request_body",
+    }
+    assert validation["properties"]["exception_message"]["type"] == "string"
+    assert validation["properties"]["exception_detail"]["type"] == "array"
+    assert _documented_422_schema(schema, "/flows/", "post") == _documented_422_schema(
+        app.api_app.openapi(), "/flows/", "post"
+    )
+
+
+@pytest.mark.parametrize(
+    "fast_api_app_kwargs",
+    [
+        {},
+        {"exception_handlers": None},
+        {
+            "exception_handlers": {
+                RequestValidationError: request_validation_exception_handler
+            }
+        },
+    ],
+)
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/flows/", {}),
+        ("/templates/validate", 5),
+        ("/automations/templates/validate", 5),
+    ],
+)
+async def test_api_app_keeps_fastapi_validation_handler(
+    fast_api_app_kwargs: dict[str, Any], path: str, body: Any
+):
+    api_app = create_api_app(ignore_cache=True, fast_api_app_kwargs=fast_api_app_kwargs)
+    async with AsyncClient(
+        transport=ASGITransport(app=api_app), base_url="http://test"
+    ) as client:
+        response = await client.post(path, json=body)
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert set(response.json()) == {"detail"}
+    assert isinstance(response.json()["detail"], list)
+    jsonschema.validate(
+        response.json(), _documented_422_schema(api_app.openapi(), path, "post")
+    )
+
+
+async def test_api_app_keeps_custom_validation_handler():
+    async def custom_validation_handler(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse({"custom": exc.body}, status_code=400)
+
+    api_app = create_api_app(
+        ignore_cache=True,
+        fast_api_app_kwargs={
+            "exception_handlers": {RequestValidationError: custom_validation_handler}
+        },
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=api_app), base_url="http://test"
+    ) as client:
+        response = await client.post("/flows/", json={})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json() == {"custom": {}}
 
 
 async def test_validation_error_handler_renders_non_finite_floats(client: AsyncClient):
@@ -821,6 +938,27 @@ def test_create_ui_app_uses_v1_default_when_v2_disabled(
     assert settings_response.json()["available_uis"] == ["v1", "v2"]
 
 
+@pytest.mark.parametrize("v2_enabled", [True, False])
+def test_create_ui_app_warns_that_v2_enabled_setting_is_deprecated(
+    caplog: pytest.LogCaptureFixture,
+    v2_enabled: bool,
+):
+    with temporary_settings({PREFECT_SERVER_UI_V2_ENABLED: v2_enabled}):
+        create_ui_app(ephemeral=False)
+
+    deprecation_messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "PREFECT_SERVER_UI_V2_ENABLED" in record.getMessage()
+    ]
+    if v2_enabled:
+        assert deprecation_messages == []
+    else:
+        assert len(deprecation_messages) == 1
+        assert "deprecated" in deprecation_messages[0]
+        assert "V1 UI will be removed in Prefect 3.10" in deprecation_messages[0]
+
+
 def test_create_ui_app_respects_v1_cookie_at_neutral_root(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1392,6 +1530,31 @@ class TestSubprocessASGIServer:
         server.start()
 
         assert popen_mock.call_count == 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectError("connection refused"),
+            httpx.RemoteProtocolError(
+                "Server disconnected without sending a response."
+            ),
+            httpx.ReadError("connection reset"),
+        ],
+    )
+    def test_start_retries_health_check_on_transient_connection_errors(
+        self, respx_mock, monkeypatch, error: httpx.TransportError
+    ):
+        monkeypatch.setattr(SubprocessASGIServer, "_instances", {})
+        popen_mock = MagicMock()
+        popen_mock.return_value.poll.return_value = None
+        monkeypatch.setattr("prefect.server.api.server.subprocess.Popen", popen_mock)
+        health_route = respx_mock.get("http://127.0.0.1:8000/api/health")
+        health_route.side_effect = [error, httpx.Response(status_code=200)]
+        server = SubprocessASGIServer(port=8000)
+        server.start()
+
+        assert server.running
+        assert health_route.call_count == 2
 
     def test_address_returns_correct_address(self):
         server = SubprocessASGIServer(port=8000)

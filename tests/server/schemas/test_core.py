@@ -1,4 +1,8 @@
+from collections import UserDict
+from collections.abc import Callable, Mapping
 from datetime import timedelta
+from types import MappingProxyType
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -381,3 +385,77 @@ class TestConcurrencyOptions:
             collision_strategy=schemas.core.ConcurrencyLimitStrategy.ENQUEUE
         )
         assert options.grace_period_seconds is None
+
+
+class TestWrongTypedInput:
+    """Wrongly-typed input must raise a `ValidationError` (a 422 from the API),
+    not an error from a `mode="before"` validator that assumes its input type."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            schemas.core.BlockDocument,
+            schemas.core.BlockDocumentReference,
+            schemas.core.FlowRunPolicy,
+            schemas.core.TaskRunPolicy,
+        ],
+    )
+    @pytest.mark.parametrize("value", [[None, None], "not-an-object", 1])
+    def test_non_dict_input_raises_validation_error(
+        self, model: type[PrefectBaseModel], value: Any
+    ):
+        with pytest.raises(ValidationError):
+            model.model_validate(value)
+
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    def test_non_string_work_pool_name_raises_validation_error(self, name: Any):
+        with pytest.raises(ValidationError):
+            schemas.core.WorkPool(name=name, type="test")
+
+
+MAPPING_TYPES = [UserDict, MappingProxyType]
+
+
+class TestNonDictMappingInput:
+    """Validators must still run for `Mapping` inputs that aren't `dict`s, so
+    guarding against wrongly-typed input doesn't skip them."""
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    @pytest.mark.parametrize(
+        "policy", [schemas.core.FlowRunPolicy, schemas.core.TaskRunPolicy]
+    )
+    def test_run_policy_populates_deprecated_fields(
+        self,
+        policy: type[PrefectBaseModel],
+        mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]],
+    ):
+        result = policy.model_validate(
+            mapping_type({"max_retries": 3, "retry_delay_seconds": 5})
+        )
+        assert result.retries == 3
+        assert result.retry_delay == 5
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    def test_block_document_requires_name(
+        self, mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]]
+    ):
+        with pytest.raises(ValidationError, match="Names must be provided"):
+            schemas.core.BlockDocument.model_validate(
+                mapping_type({"block_schema_id": uuid4(), "block_type_id": uuid4()})
+            )
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    def test_block_document_reference_different_parent_and_ref(
+        self, mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]]
+    ):
+        same_id = uuid4()
+        with pytest.raises(ValidationError, match="cannot be the same"):
+            schemas.core.BlockDocumentReference.model_validate(
+                mapping_type(
+                    {
+                        "parent_block_document_id": same_id,
+                        "reference_block_document_id": same_id,
+                        "name": "name",
+                    }
+                )
+            )

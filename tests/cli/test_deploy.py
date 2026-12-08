@@ -127,6 +127,19 @@ def test_deploy_init_field_value_can_contain_equals(
     assert captured_inputs == {"api_key": "aGVsbG8gd29ybGQ="}
 
 
+def test_deploy_init_field_without_equals_exits_with_error(tmp_path: Path):
+    invoke_and_assert(
+        ["deploy", "init", "--recipe", "local", "--field", "image_name"],
+        temp_dir=str(tmp_path),
+        expected_code=1,
+        expected_output_contains=(
+            "Invalid field 'image_name'. Expected format 'key=value'."
+        ),
+        expected_output_does_not_contain="Traceback",
+    )
+    assert not (tmp_path / "prefect.yaml").exists()
+
+
 @pytest.fixture
 def project_dir(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
@@ -6815,6 +6828,40 @@ class TestDeployInfraOverrides:
         assert deployment.job_variables == {
             "env": "prod",
             "resources": {"limits": {"cpu": 1}},
+        }
+
+    async def test_uses_json_job_variable_values(
+        self,
+        project_dir: Path,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                "deploy ./flows/hello.py:my_flow -n test-name -p test-pool"
+                """ -jv 'subnet_ids=["a","b"]' -jv enabled=true -jv count=2"""
+                """ -jv 'label="123"' -jv 'image=foo:latest' -jv 'legacy=[a,b]'"""
+                """ -jv placeholder=NaN -jv ratio=1.5 -jv limit=1e309"""
+                """ -jv 'nested={"values":[-1e309]}'"""
+            ),
+            expected_code=0,
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.job_variables == {
+            "subnet_ids": ["a", "b"],
+            "enabled": True,
+            "count": 2,
+            "label": "123",
+            "image": "foo:latest",
+            "legacy": "[a,b]",
+            "placeholder": "NaN",
+            "ratio": 1.5,
+            "limit": "1e309",
+            "nested": '{"values":[-1e309]}',
         }
 
     @pytest.mark.usefixtures("project_dir", "work_pool")
