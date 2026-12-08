@@ -760,6 +760,7 @@ async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     # be open in event time.  This is checked before any events are evaluated below so
     # that the sweep only uses an offset from a known clock.
     offset = await get_known_events_clock_offset(now)
+    reset_at = _events_clock_reset
 
     logger.debug("Running periodic evaluation at %s (offset %ss)", now, offset)
 
@@ -785,6 +786,15 @@ async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
         return
 
     as_of = now + timedelta(seconds=offset)
+    # Cleanup and proactive evaluation run independently. Give the evaluator
+    # one tick after the idle wait to handle windows that were still within
+    # the cleanup buffer at startup. Older buckets can be swept immediately.
+    if reset_at is not None:
+        elapsed = timedelta(seconds=now.timestamp() - reset_at)
+        interval = get_current_settings().server.events.proactive_granularity
+        if elapsed <= EVENTS_CLOCK_IDLE_THRESHOLD + interval:
+            as_of = min(as_of, now - elapsed)
+
     async with automations_session() as session:
         await sweep_closed_buckets(
             session,

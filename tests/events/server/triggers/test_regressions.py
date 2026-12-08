@@ -23,6 +23,8 @@ from prefect.server.events.schemas.events import Event, ReceivedEvent
 from prefect.server.models import work_queues
 from prefect.server.schemas.actions import WorkQueueCreate
 from prefect.server.schemas.core import WorkQueue
+from prefect.settings import PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER
+from prefect.settings.context import get_current_settings
 from prefect.types._datetime import DateTime
 
 pytestmark = pytest.mark.clear_db
@@ -762,6 +764,62 @@ async def proactive_flow_run_automation(
     triggers.load_automation(automation)
     await automations_session.commit()
     return automation
+
+
+@pytest.mark.parametrize("evaluate", [True, False])
+async def test_idle_restart_gives_recent_buckets_one_proactive_tick(
+    proactive_flow_run_automation: Automation,
+    automations_session: AsyncSession,
+    advance_time: Callable[[timedelta], DateTime],
+    act: mock.AsyncMock,
+    evaluate: bool,
+):
+    """Cleanup can run before the first proactive evaluation after a restart."""
+    trigger = proactive_flow_run_automation.trigger
+    assert isinstance(trigger, EventTrigger)
+    now = advance_time(timedelta())
+    cutoff = now - PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    recent = f"prefect.flow-run.{uuid4()}"
+    stale = f"prefect.flow-run.{uuid4()}"
+    for resource_id, end in [
+        (stale, cutoff - timedelta(seconds=1)),
+        (recent, cutoff + triggers.EVENTS_CLOCK_IDLE_THRESHOLD / 2),
+    ]:
+        await triggers.reactive_evaluation(
+            Event(
+                occurred=end - trigger.within,
+                event="prefect.flow-run.Running",
+                resource={"prefect.resource.id": resource_id},
+                id=uuid4(),
+            ).receive()
+        )
+        assert await triggers.read_bucket(automations_session, trigger, (resource_id,))
+        await automations_session.commit()
+
+    await triggers.reset_events_clock()
+    await triggers.evaluate_proactive_triggers()
+    act.assert_not_awaited()
+    await triggers.periodic_evaluation(
+        advance_time(triggers.EVENTS_CLOCK_IDLE_THRESHOLD)
+    )
+    assert await triggers.read_bucket(automations_session, trigger, (stale,)) is None
+    assert await triggers.read_bucket(automations_session, trigger, (recent,))
+    await automations_session.commit()
+
+    if evaluate:
+        await triggers.evaluate_proactive_triggers()
+        act.assert_awaited_once()
+        assert act.await_args.args[0].triggering_labels == {
+            "prefect.resource.id": recent
+        }
+    else:
+        # A stopped evaluator must not prevent eventual cleanup.
+        interval = get_current_settings().server.events.proactive_granularity
+        await triggers.periodic_evaluation(
+            advance_time(interval + timedelta(seconds=1))
+        )
+
+    assert await triggers.read_bucket(automations_session, trigger, (recent,)) is None
 
 
 async def test_proactive_flow_run_automation_includes_triggering_event(

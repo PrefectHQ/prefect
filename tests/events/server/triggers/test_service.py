@@ -259,7 +259,6 @@ async def test_loads_automations_at_startup(
 
 
 async def test_resets_the_events_clock_at_startup_and_shutdown(
-    effective_automations,
     frozen_time: DateTime,
 ):
     event = ReceivedEvent(
