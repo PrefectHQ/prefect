@@ -4069,6 +4069,30 @@ class TestScheduleDeployment:
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
 
+    async def test_schedule_deployment_with_null_rrule_timezone(
+        self, client, session, flow
+    ):
+        # a REST client can send an explicit null timezone for an RRule schedule
+        response = await client.post(
+            "/deployments/",
+            json={
+                "name": "null-rrule-timezone",
+                "flow_id": str(flow.id),
+                "schedules": [
+                    {"schedule": {"cron": "0 9 * * *"}},
+                    {"schedule": {"rrule": "FREQ=DAILY", "timezone": None}},
+                ],
+            },
+        )
+        assert response.status_code == 201
+        deployment_id = response.json()["id"]
+
+        response = await client.post(f"/deployments/{deployment_id}/schedule")
+        assert response.status_code == 200
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+
     async def test_schedule_deployment_provide_runs(
         self, client, session, deployment, deployment_schedule
     ):

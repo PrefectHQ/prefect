@@ -1631,6 +1631,14 @@ class TestCreateRRuleSchedule:
         s = RRuleSchedule(rrule=RRDaily)
         assert s.timezone == "UTC"
 
+    async def test_null_timezone_is_utc(self):
+        s = RRuleSchedule(rrule=RRDaily, timezone=None)
+        assert s.timezone == "UTC"
+
+        start = datetime(2025, 1, 15, tzinfo=ZoneInfo("UTC"))
+        dates = await s.get_dates(2, start=start)
+        assert dates == [start, start + timedelta(days=1)]
+
     async def test_create_with_dtstart(self):
         s = RRuleSchedule(rrule="DTSTART:20210905T000000\nFREQ=DAILY")
         assert "DTSTART:20210905T000000" in str(s.rrule)
