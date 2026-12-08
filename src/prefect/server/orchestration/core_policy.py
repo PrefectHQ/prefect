@@ -1901,9 +1901,8 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
             select(sa.func.max(db.FlowRunState.timestamp))
             .where(
                 db.FlowRunState.flow_run_id == context.run.id,
-                db.FlowRunState.type.in_([StateType.SCHEDULED, StateType.PENDING]),,
+                                db.FlowRunState.type.in_([StateType.SCHEDULED, StateType.PENDING]),
             )
-                        )
             .scalar_subquery()
         )
         attempt_ran = await context.session.scalar(
