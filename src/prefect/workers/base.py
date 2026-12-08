@@ -52,7 +52,7 @@ from prefect.client.schemas.worker_channel import (
     CleanupKind,
 )
 from prefect.client.utilities import inject_client
-from prefect.context import FlowRunContext, TagsContext
+from prefect.context import FlowRunContext, SettingsContext, TagsContext
 from prefect.events import Event, RelatedResource, emit_event
 from prefect.events.filters import EventAnyResourceFilter, EventFilter, EventNameFilter
 from prefect.events.related import object_as_related_resource, tags_as_related_resources
@@ -77,6 +77,7 @@ from prefect.settings import (
     PREFECT_WORKER_QUERY_SECONDS,
     get_current_settings,
 )
+from prefect.settings.legacy import _is_logging_override_setting
 from prefect.states import (
     Cancelled,
     Crashed,
@@ -454,7 +455,12 @@ class BaseJobConfiguration(BaseModel):
 
         These values should be overridable with the `env` field.
         """
-        return get_current_settings().to_environment_variables(exclude_unset=True)
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        if (settings_ctx := SettingsContext.get()) is not None:
+            for key, value in settings_ctx.profile.to_environment_variables().items():
+                if key not in env and _is_logging_override_setting(key):
+                    env[key] = os.environ.get(key, value)
+        return env
 
     @staticmethod
     def _base_flow_run_environment(flow_run: "FlowRun | None") -> dict[str, str]:

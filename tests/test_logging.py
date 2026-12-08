@@ -242,6 +242,207 @@ def test_setup_logging_uses_env_var_overrides(
     dictConfigMock.assert_called_once_with(expected_config)
 
 
+def test_config_set_and_unset_logging_override_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from prefect.context import use_profile
+    from prefect.settings import (
+        PREFECT_PROFILES_PATH,
+        Profile,
+        ProfilesCollection,
+        load_profiles,
+        save_profiles,
+    )
+    from prefect.testing.cli import invoke_and_assert
+
+    monkeypatch.delenv("PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL", raising=False)
+    profiles_path = tmp_path / "profiles.toml"
+
+    try:
+        with temporary_settings({PREFECT_PROFILES_PATH: profiles_path}):
+            save_profiles(
+                ProfilesCollection(
+                    [Profile(name="logging-cli", settings={})], active=None
+                )
+            )
+
+            invoke_and_assert(
+                [
+                    "--profile",
+                    "logging-cli",
+                    "config",
+                    "set",
+                    "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL=ERROR",
+                ],
+                expected_output_contains="Set 'PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL' to 'ERROR'.",
+            )
+
+            profiles = load_profiles()
+            assert (
+                profiles["logging-cli"].to_environment_variables()[
+                    "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL"
+                ]
+                == "ERROR"
+            )
+
+            invoke_and_assert(
+                ["--profile", "logging-cli", "config", "validate"],
+                expected_output_contains="Configuration valid!",
+            )
+
+            with use_profile("logging-cli"):
+                invoke_and_assert(
+                    ["config", "view"],
+                    expected_output_contains="PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL='ERROR' (from profile)",
+                )
+
+            invoke_and_assert(
+                [
+                    "--profile",
+                    "logging-cli",
+                    "config",
+                    "unset",
+                    "--yes",
+                    "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL",
+                ],
+                expected_output_contains="Unset 'PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL'.",
+            )
+
+            assert (
+                "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL"
+                not in load_profiles()["logging-cli"].to_environment_variables()
+            )
+    finally:
+        setup_logging(incremental=False)
+
+
+def test_config_set_unknown_logging_override_rejected(tmp_path: Path):
+    from prefect.settings import (
+        PREFECT_PROFILES_PATH,
+        Profile,
+        ProfilesCollection,
+        save_profiles,
+    )
+    from prefect.testing.cli import invoke_and_assert
+
+    profiles_path = tmp_path / "profiles.toml"
+
+    try:
+        with temporary_settings({PREFECT_PROFILES_PATH: profiles_path}):
+            save_profiles(
+                ProfilesCollection(
+                    [Profile(name="logging-cli", settings={})], active=None
+                )
+            )
+            invoke_and_assert(
+                [
+                    "--profile",
+                    "logging-cli",
+                    "config",
+                    "set",
+                    "PREFECT_LOGGING_NONEXISTENT_KEY=ERROR",
+                ],
+                expected_output_contains="Unknown setting name 'PREFECT_LOGGING_NONEXISTENT_KEY'.",
+                expected_code=1,
+            )
+    finally:
+        setup_logging(incremental=False)
+
+
+def test_load_logging_config_uses_profile_overrides_with_env_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from prefect.context import use_profile
+    from prefect.settings import Profile
+
+    monkeypatch.delenv("PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL", raising=False)
+    monkeypatch.delenv("PREFECT_LOGGING_ROOT_LEVEL", raising=False)
+
+    profile = Profile(
+        name="logging-override",
+        settings={
+            "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL": "ERROR",
+            "PREFECT_LOGGING_ROOT_LEVEL": "DEBUG",
+        },
+    )
+
+    with temporary_settings(
+        {PREFECT_LOGGING_SETTINGS_PATH: tmp_path.joinpath("does-not-exist.yaml")}
+    ):
+        with use_profile(profile):
+            config = load_logging_config(DEFAULT_LOGGING_SETTINGS_PATH)
+            assert config["loggers"]["prefect.flow_runs"]["level"] == "ERROR"
+            assert config["root"]["level"] == "DEBUG"
+            assert (
+                BaseJobConfiguration._base_environment()[
+                    "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL"
+                ]
+                == "ERROR"
+            )
+
+            monkeypatch.setenv(
+                "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL", "CRITICAL"
+            )
+            config_with_env = load_logging_config(DEFAULT_LOGGING_SETTINGS_PATH)
+            assert (
+                config_with_env["loggers"]["prefect.flow_runs"]["level"] == "CRITICAL"
+            )
+            assert (
+                BaseJobConfiguration._base_environment()[
+                    "PREFECT_LOGGING_LOGGERS_PREFECT_FLOW_RUNS_LEVEL"
+                ]
+                == "CRITICAL"
+            )
+
+
+def test_config_set_custom_logging_yml_override(tmp_path: Path):
+    from prefect.settings import (
+        PREFECT_PROFILES_PATH,
+        Profile,
+        ProfilesCollection,
+        load_profiles,
+        save_profiles,
+    )
+    from prefect.testing.cli import invoke_and_assert
+
+    custom_logging_yml = tmp_path / "logging.yml"
+    custom_logging_yml.write_text(
+        "version: 1\nloggers:\n  custom.lib:\n    level: INFO\n"
+    )
+    profiles_path = tmp_path / "profiles.toml"
+
+    try:
+        with temporary_settings(
+            {
+                PREFECT_PROFILES_PATH: profiles_path,
+                PREFECT_LOGGING_SETTINGS_PATH: custom_logging_yml,
+            }
+        ):
+            save_profiles(
+                ProfilesCollection(
+                    [Profile(name="custom-log", settings={})], active=None
+                )
+            )
+            invoke_and_assert(
+                [
+                    "--profile",
+                    "custom-log",
+                    "config",
+                    "set",
+                    "PREFECT_LOGGING_LOGGERS_CUSTOM_LIB_LEVEL=WARNING",
+                ],
+                expected_output_contains="Set 'PREFECT_LOGGING_LOGGERS_CUSTOM_LIB_LEVEL' to 'WARNING'.",
+            )
+            assert (
+                load_profiles()["custom-log"].to_environment_variables()[
+                    "PREFECT_LOGGING_LOGGERS_CUSTOM_LIB_LEVEL"
+                ]
+                == "WARNING"
+            )
+    finally:
+        setup_logging(incremental=False)
+
+
 def test_default_console_class_override_accepts_existing_handler(
     monkeypatch: pytest.MonkeyPatch,
 ):

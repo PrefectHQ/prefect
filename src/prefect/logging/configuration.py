@@ -29,10 +29,30 @@ PROCESS_LOGGING_CONFIG: dict[str, Any] = {}
 to_envvar: Callable[[str], str] = partial(re.sub, re.compile(r"[^0-9a-zA-Z]+"), "_")
 
 
+def get_logging_config_env_vars(path: Path | None = None) -> set[str]:
+    """Return valid `PREFECT_LOGGING_*` override names derived from the logging YAML."""
+    if path is None:
+        config_path = PREFECT_LOGGING_SETTINGS_PATH.value()
+        path = config_path if config_path.exists() else DEFAULT_LOGGING_SETTINGS_PATH
+
+    config = yaml.safe_load(path.read_text())
+    if not isinstance(config, dict):
+        return set()
+
+    return {
+        to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        for key_tup in dict_to_flatdict(config)
+    }
+
+
 def load_logging_config(path: Path) -> dict[str, Any]:
     """
     Loads logging configuration from a path allowing override from the environment
     """
+    # Deferred to avoid circular imports with prefect.context and prefect.settings.sources
+    from prefect.context import SettingsContext
+    from prefect.settings.sources import _read_dotenv_file
+
     current_settings = get_current_settings()
     template = string.Template(path.read_text())
 
@@ -45,13 +65,23 @@ def load_logging_config(path: Path) -> dict[str, Any]:
             )
         )
 
-    # Load overrides from the environment
+    dotenv_vars = _read_dotenv_file(Path(".env")) if Path(".env").is_file() else {}
+    settings_ctx = SettingsContext.get()
+    profile_vars = (
+        settings_ctx.profile.to_environment_variables()
+        if settings_ctx is not None
+        else {}
+    )
+
+    # Load overrides from the environment, .env, and active profile
     flat_config = dict_to_flatdict(config)
 
     for key_tup, val in flat_config.items():
-        env_val = os.environ.get(
-            # Generate a valid environment variable with nesting indicated with '_'
-            to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        env_var = to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        env_val = (
+            os.environ.get(env_var)
+            or dotenv_vars.get(env_var)
+            or profile_vars.get(env_var)
         )
         if env_val:
             if isinstance(val, list):
