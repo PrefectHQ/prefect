@@ -5,13 +5,13 @@ import {
 } from "@tanstack/react-query";
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { categorizeError } from "@/api/error-utils";
 import {
 	buildCountFlowRunsQuery,
 	buildFlowRunHistoryQuery,
-	buildPaginateFlowRunsQuery,
+	buildPaginateFlowRunsRelativeQuery,
 	type FlowRunHistoryFilter,
 	type FlowRunsPaginateFilter,
 } from "@/api/flow-runs";
@@ -84,7 +84,7 @@ type SearchParams = z.infer<typeof searchParams>;
 
 // Helper to get date range from search params
 const getDateRangeFilter = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): { after_?: string; before_?: string } | undefined => {
 	if (!search) return undefined;
 
@@ -131,7 +131,7 @@ const parseTagsFilter = (tagsString: string): string[] => {
 };
 
 export const buildPaginationBody = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): FlowRunsPaginateFilter => {
 	const hideSubflows = search?.["hide-subflows"];
 	const flowRunSearch = search?.["flow-run-search"];
@@ -205,8 +205,19 @@ export const buildPaginationBody = (
 	};
 };
 
+// Keyed on the range as written, not its dates: those change every second, and
+// each new key starts a new query that drops this one's error.
+const buildFlowRunsQuery = (search: Partial<SearchParams>) => {
+	const { range, ...rest } = search;
+	return buildPaginateFlowRunsRelativeQuery(
+		buildPaginationBody(rest),
+		range,
+		() => buildPaginationBody(search),
+	);
+};
+
 export const buildTaskRunsPaginationBody = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): TaskRunsPaginateFilter => {
 	const taskRunSearch = search?.["task-run-search"];
 	const stateFilter = buildStateFilter(
@@ -269,7 +280,7 @@ export const buildTaskRunsPaginationBody = (
 };
 
 export const buildHistoryFilter = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): FlowRunHistoryFilter => {
 	const hideSubflows = search?.["hide-subflows"];
 	const flowRunSearch = search?.["flow-run-search"];
@@ -464,8 +475,26 @@ export const Route = createFileRoute("/runs/")({
 
 		// Use useQuery for paginated flow runs to leverage placeholderData: keepPreviousData
 		// This prevents the page from suspending when search/filter changes
-		const { data: flowRunsPage } = useQuery(
-			buildPaginateFlowRunsQuery(buildPaginationBody(search), 30_000),
+		const {
+			data: flowRunsPage,
+			failureReason,
+			errorUpdatedAt,
+			dataUpdatedAt,
+			refetch: refetchFlowRuns,
+		} = useQuery(buildFlowRunsQuery(search));
+		// Refetching a query that has never loaded clears its error, so keep
+		// showing the last failure until runs load.
+		const [lastFailure, setLastFailure] = useState(failureReason);
+		if (failureReason && failureReason !== lastFailure) {
+			setLastFailure(failureReason);
+		}
+		const flowRunsError =
+			dataUpdatedAt === 0 && errorUpdatedAt > 0 && lastFailure
+				? categorizeError(lastFailure, "Failed to load flow runs")
+				: undefined;
+		const retryFlowRuns = useCallback(
+			() => void refetchFlowRuns(),
+			[refetchFlowRuns],
 		);
 
 		// Use useQuery for paginated task runs to leverage placeholderData: keepPreviousData
@@ -508,14 +537,10 @@ export const Route = createFileRoute("/runs/")({
 
 		const onPrefetchPage = useCallback(
 			(page: number) => {
-				const filter = buildPaginationBody({
-					...search,
-					page,
-				});
 				// Prefetch the page data, then chain prefetch of task run counts
 				void (async () => {
 					const pageData = await queryClient.ensureQueryData(
-						buildPaginateFlowRunsQuery(filter, 30_000),
+						buildFlowRunsQuery({ ...search, page }),
 					);
 					const flowRunIds = pageData?.results?.map((run) => run.id) ?? [];
 					if (flowRunIds.length > 0) {
@@ -573,12 +598,14 @@ export const Route = createFileRoute("/runs/")({
 			<RunsPage
 				tab={tab}
 				onTabChange={onTabChange}
-				flowRunsCount={flowRunsPage?.count ?? 0}
+				flowRunsCount={flowRunsPage?.count}
 				taskRunsCount={taskRunsPage?.count ?? 0}
 				hasAnyFlowRuns={(flowRunsCountAll ?? 0) > 0}
 				hasAnyTaskRuns={(taskRunsCountAll ?? 0) > 0}
-				flowRuns={flowRuns}
+				flowRuns={flowRunsPage?.results}
 				flowRunsPages={flowRunsPage?.pages ?? 0}
+				flowRunsError={flowRunsError}
+				onRetryFlowRuns={retryFlowRuns}
 				pagination={pagination}
 				onPaginationChange={onPaginationChange}
 				onPrefetchPage={onPrefetchPage}
@@ -631,11 +658,12 @@ export const Route = createFileRoute("/runs/")({
 			/>
 		);
 	},
-	loaderDeps: ({ search }) => ({
-		flowRunsDeps: buildPaginationBody(search),
-		taskRunsDeps: buildTaskRunsPaginationBody(search),
-		historyDeps: buildHistoryFilter(search),
-	}),
+	loaderDeps: ({ search }) => {
+		// The loader fetches both tabs, so switching tabs needn't rerun it.
+		const { tab, ...rest } = search;
+		void tab;
+		return rest;
+	},
 	beforeLoad: ({ search, cause }) => {
 		if (cause === "stay") return;
 		const defaults = defaultFilterSearch(search);
@@ -653,21 +681,19 @@ export const Route = createFileRoute("/runs/")({
 		// This allows the component to render immediately and use placeholderData
 		void context.queryClient.prefetchQuery(buildCountFlowRunsQuery());
 		void context.queryClient.prefetchQuery(buildCountTaskRunsQuery());
+		void context.queryClient.prefetchQuery(buildFlowRunsQuery(deps));
 		void context.queryClient.prefetchQuery(
-			buildPaginateFlowRunsQuery(deps.flowRunsDeps, 30_000),
+			buildPaginateTaskRunsQuery(buildTaskRunsPaginationBody(deps), 30_000),
 		);
 		void context.queryClient.prefetchQuery(
-			buildPaginateTaskRunsQuery(deps.taskRunsDeps, 30_000),
-		);
-		void context.queryClient.prefetchQuery(
-			buildFlowRunHistoryQuery(deps.historyDeps, 30_000),
+			buildFlowRunHistoryQuery(buildHistoryFilter(deps), 30_000),
 		);
 
 		// Background async chain: prefetch task run counts for each flow run
 		// This prevents suspense when FlowRunCard renders
 		void (async () => {
 			const pageData = await context.queryClient.ensureQueryData(
-				buildPaginateFlowRunsQuery(deps.flowRunsDeps, 30_000),
+				buildFlowRunsQuery(deps),
 			);
 			const flowRunIds = pageData?.results?.map((run) => run.id) ?? [];
 			if (flowRunIds.length > 0) {
@@ -675,7 +701,9 @@ export const Route = createFileRoute("/runs/")({
 					buildGetFlowRunsTaskRunsCountQuery(flowRunIds),
 				);
 			}
-		})();
+		})().catch(() => {
+			// The page shows the flow runs query's error.
+		});
 	},
 	errorComponent: function RunsErrorComponent({
 		error,
