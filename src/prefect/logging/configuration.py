@@ -62,6 +62,11 @@ def load_logging_config(path: Path) -> dict[str, Any]:
         # reassign the updated value
         flat_config[key_tup] = val
 
+    if path == DEFAULT_LOGGING_SETTINGS_PATH:
+        console = ("handlers", "console")
+        if flat_config[(*console, "class")] != config["handlers"]["console"]["class"]:
+            flat_config.pop((*console, "rich_tracebacks"), None)
+
     return flatdict_to_dict(flat_config)
 
 

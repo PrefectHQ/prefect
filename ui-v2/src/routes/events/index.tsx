@@ -18,15 +18,24 @@ import { usePageTitle } from "@/hooks/use-page-title";
  * Schema for validating URL search parameters for the events page.
  * Uses `events` (plural) to match the V1 URL param for backward compatibility.
  */
-const searchParams = z.object({
-	resource: z.array(z.string()).optional(),
-	events: z.array(z.string()).optional(),
-	rangeType: z.enum(["span", "range"]).optional().default("span"),
-	seconds: z.number().optional().default(-86400),
-	start: z.string().optional(),
-	end: z.string().optional(),
-	order: z.enum(["ASC", "DESC"]).optional(),
-});
+const searchParams = z
+	.object({
+		resource: z.array(z.string()).optional(),
+		events: z.array(z.string()).optional(),
+		rangeType: z.enum(["span", "range", "period"]).optional().default("span"),
+		seconds: z.number().optional(),
+		start: z.string().optional(),
+		end: z.string().optional(),
+		period: z.enum(["Today"]).optional(),
+		order: z.enum(["ASC", "DESC"]).optional(),
+	})
+	// Default to the last 24 hours only for span mode, so `seconds` is not
+	// re-added to the URL after switching to another kind of range.
+	.transform((search) =>
+		search.rangeType === "span" && search.seconds === undefined
+			? { ...search, seconds: -86400 }
+			: search,
+	);
 
 /**
  * Skeleton component shown while the events page is loading.

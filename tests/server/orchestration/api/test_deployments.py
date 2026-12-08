@@ -1,7 +1,7 @@
 import datetime
 from typing import Any, List
 from unittest import mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -1335,6 +1335,13 @@ class TestCreateDeployment:
         response = await client.post("/deployments/", json=data)
         assert response.status_code == 201
 
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_create_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, body: Any
+    ):
+        response = await client.post("/deployments/", json=body)
+        assert response.status_code == 422, response.text
+
 
 class TestReadDeployment:
     async def test_read_deployment(
@@ -1584,6 +1591,102 @@ class TestReadDeployments:
         assert response.json() == []
 
 
+class TestReadDeploymentsByIdCursor:
+    @pytest.fixture
+    async def deployment_ids(self, session, flow) -> list[UUID]:
+        ids = sorted(uuid4() for _ in range(7))
+        # names and creation order are shuffled relative to id order, so no other
+        # sort can produce id order by accident
+        name_ranks = [4, 1, 6, 0, 3, 5, 2]
+        for index in [3, 0, 5, 1, 6, 2, 4]:
+            await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    id=ids[index],
+                    name=f"deployment-{name_ranks[index]}",
+                    flow_id=flow.id,
+                    paused=index % 2 == 0,
+                ),
+            )
+        await session.commit()
+        return ids
+
+    async def test_id_desc_sorts_by_id_descending(self, deployment_ids, client):
+        response = await client.post(
+            "/deployments/filter",
+            json=dict(sort=schemas.sorting.DeploymentSort.ID_DESC),
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(d["id"]) for d in response.json()] == sorted(
+            deployment_ids, reverse=True
+        )
+
+    async def test_id_lt_cursor_pages_return_every_deployment_once_in_id_order(
+        self, deployment_ids, client
+    ):
+        pages: list[list[UUID]] = []
+        cursor: UUID | None = None
+        for _ in range(5):
+            response = await client.post(
+                "/deployments/filter",
+                json=dict(
+                    sort=schemas.sorting.DeploymentSort.ID_DESC,
+                    limit=3,
+                    deployments=schemas.filters.DeploymentFilter(
+                        id=schemas.filters.DeploymentFilterId(lt_=cursor)
+                    ).model_dump(mode="json"),
+                ),
+            )
+            assert response.status_code == status.HTTP_200_OK
+            page = [UUID(d["id"]) for d in response.json()]
+            if not page:
+                break
+            pages.append(page)
+            cursor = page[-1]
+
+        assert [len(page) for page in pages] == [3, 3, 1]
+        assert [id for page in pages for id in page] == sorted(
+            deployment_ids, reverse=True
+        )
+
+    async def test_id_lt_excludes_the_cursor_and_greater_ids(
+        self, deployment_ids, client
+    ):
+        response = await client.post(
+            "/deployments/filter",
+            json=dict(
+                sort=schemas.sorting.DeploymentSort.ID_DESC,
+                deployments=schemas.filters.DeploymentFilter(
+                    id=schemas.filters.DeploymentFilterId(lt_=deployment_ids[3])
+                ).model_dump(mode="json"),
+            ),
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(d["id"]) for d in response.json()] == [
+            deployment_ids[2],
+            deployment_ids[1],
+            deployment_ids[0],
+        ]
+
+    async def test_id_lt_combines_with_other_filters(self, deployment_ids, client):
+        response = await client.post(
+            "/deployments/filter",
+            json=dict(
+                sort=schemas.sorting.DeploymentSort.ID_DESC,
+                deployments=schemas.filters.DeploymentFilter(
+                    id=schemas.filters.DeploymentFilterId(lt_=deployment_ids[5]),
+                    paused=schemas.filters.DeploymentFilterPaused(eq_=True),
+                ).model_dump(mode="json"),
+            ),
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert [UUID(d["id"]) for d in response.json()] == [
+            deployment_ids[4],
+            deployment_ids[2],
+            deployment_ids[0],
+        ]
+
+
 class TestPaginateDeployments:
     @pytest.fixture
     async def deployment_id_1(self):
@@ -1789,6 +1892,13 @@ class TestUpdateDeployment:
         response = await client.get("/openapi.json")
         responses = response.json()["paths"]["/deployments/{id}"]["patch"]["responses"]
         assert set(responses) == {"204", "400", "404", "409", "422"}
+
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_update_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, deployment: Any, body: Any
+    ):
+        response = await client.patch(f"/deployments/{deployment.id}", json=body)
+        assert response.status_code == 422, response.text
 
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool
@@ -3958,6 +4068,30 @@ class TestScheduleDeployment:
         )
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
+
+    async def test_schedule_deployment_with_null_rrule_timezone(
+        self, client, session, flow
+    ):
+        # a REST client can send an explicit null timezone for an RRule schedule
+        response = await client.post(
+            "/deployments/",
+            json={
+                "name": "null-rrule-timezone",
+                "flow_id": str(flow.id),
+                "schedules": [
+                    {"schedule": {"cron": "0 9 * * *"}},
+                    {"schedule": {"rrule": "FREQ=DAILY", "timezone": None}},
+                ],
+            },
+        )
+        assert response.status_code == 201
+        deployment_id = response.json()["id"]
+
+        response = await client.post(f"/deployments/{deployment_id}/schedule")
+        assert response.status_code == 200
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
 
     async def test_schedule_deployment_provide_runs(
         self, client, session, deployment, deployment_schedule

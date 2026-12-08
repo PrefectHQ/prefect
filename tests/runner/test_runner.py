@@ -71,6 +71,7 @@ from prefect.runner._process_manager import ProcessHandle
 from prefect.runner.runner import Runner
 from prefect.runner.server import perform_health_check, run_count
 from prefect.schedules import Cron, Interval
+from prefect.server.database import orm_models
 from prefect.settings import (
     PREFECT_CLIENT_MAX_RETRIES,
     PREFECT_CLIENT_RETRY_JITTER_FACTOR,
@@ -3655,6 +3656,37 @@ class TestDeploy:
             ValueError, match="both 'test-tag' and 'bad-tag' were provided"
         ):
             DockerImage(name="test-registry/test-image:test-tag", tag="bad-tag")
+
+    @pytest.mark.parametrize(
+        "image",
+        [
+            "test-registry/test-image@sha256:" + "a" * 64,
+            "localhost:5000/test-image@sha256:" + "a" * 64,
+            "test-registry/test-image:test-tag@sha256:" + "a" * 64,
+        ],
+    )
+    async def test_deploy_keeps_image_digest(
+        self,
+        image: str,
+        mock_build_image: MagicMock,
+        mock_docker_client: MagicMock,
+        work_pool_with_image_variable: orm_models.WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        deployment_ids = await deploy(
+            await dummy_flow_1.to_deployment(__file__),
+            work_pool_name=work_pool_with_image_variable.name,
+            image=image,
+            build=False,
+            push=False,
+        )
+
+        deployment = await prefect_client.read_deployment(
+            deployment_id=deployment_ids[0]
+        )
+        assert deployment.job_variables["image"] == image
+        mock_build_image.assert_not_called()
+        mock_docker_client.api.push.assert_not_called()
 
     async def test_deploy_custom_dockerfile(
         self,

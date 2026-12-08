@@ -32,7 +32,7 @@ async def orchestration_api_docket() -> AsyncGenerator[None, None]:
     settings = get_current_settings()
     async with Docket(
         name=f"test-docket-{uuid4().hex[:8]}",
-        url=settings.server.docket.url,
+        url=settings.server.docket.url.get_secret_value(),
         execution_ttl=timedelta(0),
     ) as docket:
         docket.register_collection(

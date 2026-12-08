@@ -6115,6 +6115,11 @@ export interface components {
              * @description A list of deployment ids to exclude
              */
             not_any_?: string[] | null;
+            /**
+             * Lt
+             * @description Only include deployment ids less than this id
+             */
+            lt_?: string | null;
         };
         /**
          * DeploymentFilterName
@@ -6567,7 +6572,7 @@ export interface components {
          * @description Defines deployment sorting options.
          * @enum {string}
          */
-        DeploymentSort: "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
+        DeploymentSort: "ID_DESC" | "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
         /**
          * DeploymentStatus
          * @description Enumeration of deployment statuses.
@@ -7260,6 +7265,11 @@ export interface components {
              * @description A list of flow ids to exclude
              */
             not_any_?: string[] | null;
+            /**
+             * Lt
+             * @description Only include flow ids less than this id
+             */
+            lt_?: string | null;
         };
         /**
          * FlowFilterName
@@ -8377,7 +8387,7 @@ export interface components {
          * @description Defines flow sorting options.
          * @enum {string}
          */
-        FlowSort: "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
+        FlowSort: "ID_DESC" | "CREATED_DESC" | "UPDATED_DESC" | "NAME_ASC" | "NAME_DESC";
         /**
          * FlowUpdate
          * @description Data used by the Prefect REST API to update a flow.
@@ -8656,7 +8666,7 @@ export interface components {
          */
         "IntervalSchedule-Output": {
             /** Interval */
-            interval: number;
+            interval: number | string;
             /**
              * Anchor Date
              * Format: date-time
@@ -8978,6 +8988,11 @@ export interface components {
             name: string;
             /** Limit */
             limit: number;
+            /**
+             * Active
+             * @default true
+             */
+            active: boolean;
         };
         /** Node */
         Node: {
@@ -9917,7 +9932,7 @@ export interface components {
             /**
              * Keepalive Timeout
              * @description The API's keep alive timeout (defaults to `5`).
-             *             Refer to https://www.uvicorn.org/settings/#timeouts for details.
+             *             Refer to https://uvicorn.dev/settings/#timeouts for details.
              *
              *             When the API is hosted behind a load balancer, you may want to set this to a value
              *             greater than the load balancer's idle timeout.
@@ -10147,7 +10162,8 @@ export interface components {
             name: string;
             /**
              * Url
-             * @description The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1).
+             * Format: password
+             * @description The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1). Prefect masks this URL in settings output by default.
              * @default memory://
              */
             url: string;

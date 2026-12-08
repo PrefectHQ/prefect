@@ -4,7 +4,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import Any, List
 from unittest.mock import AsyncMock
 
 import pytest
@@ -387,6 +387,15 @@ class TestCreateWorkPool:
             response.text
         )
 
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    async def test_create_work_pool_with_non_string_name_returns_422(
+        self, client: AsyncClient, name: Any
+    ):
+        response = await client.post("/work_pools/", json=dict(name=name))
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
+            response.text
+        )
+
     @pytest.mark.parametrize("name", ["''", " ", "' ' "])
     async def test_create_work_pool_with_emptyish_name(self, client, name):
         response = await client.post("/work_pools/", json=dict(name=name))
@@ -620,6 +629,21 @@ class TestDeleteWorkPool:
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.text
         assert "reserved for internal use" in response.json()["detail"]
 
+    async def test_delete_work_pool_waits_for_concurrent_sqlite_write(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        work_pool,
+        commit_after_work_pool_read: list[threading.Thread],
+    ):
+        work_pool_id = work_pool.id
+        response = await client.delete(f"/work_pools/{work_pool.name}")
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.text
+        assert len(commit_after_work_pool_read) == 1
+        assert not await models.workers.read_work_pool(
+            session=session, work_pool_id=work_pool_id
+        )
+
 
 class TestUpdateWorkPool:
     async def test_update_work_pool(self, client, session, work_pool):
@@ -645,6 +669,30 @@ class TestUpdateWorkPool:
         event_types = {event.event for event in found_events}
         assert "prefect.work-pool.paused" in event_types
         assert "prefect.work-pool.updated" in event_types
+
+    async def test_update_work_pool_waits_for_concurrent_sqlite_write(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        work_pool,
+        commit_after_work_pool_read: list[threading.Thread],
+    ):
+        updated_template = _valid_base_job_template(["echo", "probe"])
+        response = await client.patch(
+            f"/work_pools/{work_pool.name}",
+            json=schemas.actions.WorkPoolUpdate(
+                base_job_template=updated_template,
+            ).model_dump(mode="json", exclude_unset=True),
+        )
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.text
+        assert len(commit_after_work_pool_read) == 1
+
+        session.expunge_all()
+        result = await models.workers.read_work_pool(
+            session=session, work_pool_id=work_pool.id
+        )
+        assert result is not None
+        assert result.base_job_template == updated_template
 
     async def test_update_work_pool_propagates_snapshot_publish_failure(
         self,

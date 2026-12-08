@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RouteErrorState } from "./route-error-state";
@@ -47,5 +47,16 @@ describe("RouteErrorState", () => {
 		});
 
 		expect(onRetry).toHaveBeenCalled();
+	});
+
+	it("clears pending timers on unmount after a retry", () => {
+		const { unmount } = render(
+			<RouteErrorState error={mockError} onRetry={() => {}} />,
+		);
+		fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+
+		unmount();
+
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

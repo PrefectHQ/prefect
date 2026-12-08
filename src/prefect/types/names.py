@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from functools import partial
-from typing import Annotated, overload
+from typing import Annotated, Any, overload
 
 from pydantic import AfterValidator, BeforeValidator, Field
 
@@ -80,8 +80,9 @@ WITHOUT_BANNED_CHARACTERS_EMPTY_OK = r"^[^" + "".join(BANNED_CHARACTERS) + "]*$"
 NameOrEmpty = Annotated[str, Field(pattern=WITHOUT_BANNED_CHARACTERS_EMPTY_OK)]
 
 
-def non_emptyish(value: str) -> str:
-    if not value.strip("' \""):
+def non_emptyish(value: Any) -> Any:
+    # Leave non-strings to the `str` type check so they get a validation error.
+    if isinstance(value, str) and not value.strip("' \""):
         raise ValueError("name cannot be an empty string")
 
     return value

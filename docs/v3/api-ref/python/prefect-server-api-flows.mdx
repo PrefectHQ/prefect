@@ -38,7 +38,7 @@ Updates a flow.
 ### `count_flows` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/flows.py#L69" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-count_flows(flows: schemas.filters.FlowFilter = None, flow_runs: schemas.filters.FlowRunFilter = None, task_runs: schemas.filters.TaskRunFilter = None, deployments: schemas.filters.DeploymentFilter = None, work_pools: schemas.filters.WorkPoolFilter = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
+count_flows(flows: schemas.filters.FlowFilter | None = None, flow_runs: schemas.filters.FlowRunFilter | None = None, task_runs: schemas.filters.TaskRunFilter | None = None, deployments: schemas.filters.DeploymentFilter | None = None, work_pools: schemas.filters.WorkPoolFilter | None = None, db: PrefectDBInterface = Depends(aprovide_database_interface)) -> int
 ```
 
 
@@ -68,7 +68,7 @@ Get a flow by id.
 ### `read_flows` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/server/api/flows.py#L126" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_flows(limit: int = dependencies.LimitBody(), offset: int = Body(0, ge=0), flows: schemas.filters.FlowFilter = None, flow_runs: schemas.filters.FlowRunFilter = None, task_runs: schemas.filters.TaskRunFilter = None, deployments: schemas.filters.DeploymentFilter = None, work_pools: schemas.filters.WorkPoolFilter = None, sort: schemas.sorting.FlowSort = Body(schemas.sorting.FlowSort.NAME_ASC), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[schemas.core.Flow]
+read_flows(limit: int = dependencies.LimitBody(), offset: int = Body(0, ge=0), flows: schemas.filters.FlowFilter | None = None, flow_runs: schemas.filters.FlowRunFilter | None = None, task_runs: schemas.filters.TaskRunFilter | None = None, deployments: schemas.filters.DeploymentFilter | None = None, work_pools: schemas.filters.WorkPoolFilter | None = None, sort: schemas.sorting.FlowSort | None = Body(schemas.sorting.FlowSort.NAME_ASC), db: PrefectDBInterface = Depends(aprovide_database_interface)) -> List[schemas.core.Flow]
 ```
 
 
