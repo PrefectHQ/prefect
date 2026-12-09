@@ -33,9 +33,14 @@ def get_logging_config_env_vars(path: Path | None = None) -> set[str]:
     """Return valid `PREFECT_LOGGING_*` override names derived from the logging YAML."""
     if path is None:
         config_path = PREFECT_LOGGING_SETTINGS_PATH.value()
-        path = config_path if config_path.exists() else DEFAULT_LOGGING_SETTINGS_PATH
+        if isinstance(config_path, Path) and config_path.exists():
+            resolved_path = config_path
+        else:
+            resolved_path = DEFAULT_LOGGING_SETTINGS_PATH
+    else:
+        resolved_path = path
 
-    config = yaml.safe_load(path.read_text())
+    config = yaml.safe_load(resolved_path.read_text())
     if not isinstance(config, dict):
         return set()
 
@@ -49,9 +54,8 @@ def load_logging_config(path: Path) -> dict[str, Any]:
     """
     Loads logging configuration from a path allowing override from the environment
     """
-    # Deferred to avoid circular imports with prefect.context and prefect.settings.sources
+    # Deferred to avoid circular imports with prefect.context
     from prefect.context import SettingsContext
-    from prefect.settings.sources import _read_dotenv_file
 
     current_settings = get_current_settings()
     template = string.Template(path.read_text())
@@ -65,11 +69,17 @@ def load_logging_config(path: Path) -> dict[str, Any]:
             )
         )
 
-    dotenv_vars = _read_dotenv_file(Path(".env")) if Path(".env").is_file() else {}
+    dotenv_path = Path(".env")
+    if dotenv_path.is_file():
+        import dotenv
+
+        dotenv_vars = dotenv.dotenv_values(dotenv_path)
+    else:
+        dotenv_vars = {}
     settings_ctx = SettingsContext.get()
     profile_vars = (
         settings_ctx.profile.to_environment_variables()
-        if settings_ctx is not None
+        if settings_ctx is not None and settings_ctx.profile.settings
         else {}
     )
 
