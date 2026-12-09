@@ -654,8 +654,9 @@ class GitRepository:
                     safe_url,
                     sanitized_stderr.strip(),
                 )
+            branch_info = f" (branch {self._branch!r})" if self._branch else ""
             error_message = (
-                f"Failed to clone repository {safe_url!r} with exit code"
+                f"Failed to clone repository {safe_url!r}{branch_info} with exit code"
                 f" {exc.returncode}."
             )
             hint = _get_git_clone_error_hint(exc)
