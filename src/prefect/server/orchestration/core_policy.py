@@ -1887,6 +1887,11 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
     deployment) mark a run as infrastructure-bound from creation, before any of
     that happens. Neither is mutable through the flow run update API.
 
+    Limitation: a run with no deployment and no infrastructure PID is marked
+    infrastructure-bound only by its `work_queue_id`, and deleting its work pool
+    clears that ID. A cancelled run in that state can slip past this guard and
+    start.
+
     Flow runs with none of the three were not launched by a worker or runner
     (for example, subflows running in their parent's process) and are left alone.
     """
