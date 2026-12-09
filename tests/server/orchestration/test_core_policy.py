@@ -200,19 +200,26 @@ class TestWaitForScheduledTimeRule:
     ):
         proposed_state_type = states.StateType.RUNNING
         intended_transition = (initial_state_type, proposed_state_type)
+        scheduled_time = now("UTC") + timedelta(minutes=5)
         ctx = await initialize_orchestration(
             session,
             run_type,
             *intended_transition,
-            initial_details={"scheduled_time": now("UTC") + timedelta(minutes=5)},
+            initial_details={"scheduled_time": scheduled_time},
         )
 
+        # Bracket the rule execution so slow DB setup in initialize_orchestration
+        # cannot shift delay_seconds outside a fixed 300s tolerance.
+        before = now("UTC")
         async with WaitForScheduledTime(ctx, *intended_transition) as ctx:
             await ctx.validate_proposed_state()
+        after = now("UTC")
 
         assert ctx.response_status == SetStateStatus.WAIT
         assert ctx.proposed_state is None
-        assert abs(ctx.response_details.delay_seconds - 300) < 2
+        min_delay = math.floor((scheduled_time - after).total_seconds())
+        max_delay = math.ceil((scheduled_time - before).total_seconds())
+        assert min_delay <= ctx.response_details.delay_seconds <= max_delay
 
     @pytest.mark.parametrize(
         "proposed_state_type",
