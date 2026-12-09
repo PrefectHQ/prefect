@@ -1097,9 +1097,8 @@ async def test_create_then_read_flow_run(prefect_client):
     assert lookup == flow_run
 
 
-@pytest.mark.parametrize("explicit_key", [False, True])
 def test_create_flow_run_reuses_run_after_response_loss(
-    flow_function: FlowObject[[int], int], explicit_key: bool
+    flow_function: FlowObject[[int], int],
 ):
     created_ids = []
 
@@ -1119,37 +1118,21 @@ def test_create_flow_run_reuses_run_after_response_loss(
         httpx_settings={"event_hooks": {"response": [lose_first_response]}},
     ) as client:
         value = uuid4()
-        run = client.create_flow_run(
-            flow_function,
-            parameters={"param": value},
-            idempotency_key=uuid4().hex if explicit_key else None,
-        )
+        run = client.create_flow_run(flow_function, parameters={"param": value})
 
     assert created_ids == [str(run.id), str(run.id)]
     assert run.parameters["param"] is value
 
 
-async def test_create_flow_run_idempotency_across_calls(
-    flow_function: FlowObject[[int], int],
-    prefect_client: PrefectClient,
-    sync_prefect_client: SyncPrefectClient,
+async def test_create_flow_run_creates_distinct_runs_for_separate_calls(
+    flow_function: FlowObject[[int], int], prefect_client: PrefectClient
 ):
-    first = await prefect_client.create_flow_run(flow_function, parameters={"param": 1})
-    second = sync_prefect_client.create_flow_run(flow_function, parameters={"param": 2})
+    first = await prefect_client.create_flow_run(flow_function)
+    second = await prefect_client.create_flow_run(flow_function)
     assert first.id != second.id
-    assert first.idempotency_key and second.idempotency_key
-
-    first_retry = sync_prefect_client.create_flow_run(
-        flow_function, idempotency_key=first.idempotency_key, parameters={"param": True}
-    )
-    second_retry = await prefect_client.create_flow_run(
-        flow_function, idempotency_key=second.idempotency_key, parameters={"param": 4}
-    )
-    assert first_retry.id == first.id
-    assert second_retry.id == second.id
-    assert first_retry.parameters == first.parameters
-    assert type(first_retry.parameters["param"]) is int
-    assert second_retry.parameters == second.parameters
+    assert first.idempotency_key
+    assert second.idempotency_key
+    assert first.idempotency_key != second.idempotency_key
 
 
 async def test_create_flow_run_retains_parameters(prefect_client):
