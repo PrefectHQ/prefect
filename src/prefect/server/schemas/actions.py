@@ -737,7 +737,7 @@ class SavedSearchCreate(ActionBaseModel):
 class ConcurrencyLimitCreate(ActionBaseModel):
     """Data used by the Prefect REST API to create a concurrency limit."""
 
-    tag: str = Field(
+    tag: NameOrEmpty = Field(
         default=..., description="A tag the concurrency limit is applied to."
     )
     concurrency_limit: NonNegativeInteger = Field(
