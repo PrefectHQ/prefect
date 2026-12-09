@@ -879,76 +879,76 @@ class TestSSRFProtectedAsyncBackendNonBlockingDNS:
         )
 
 
-    class TestSSRFProtectedBackendZeroConnectTimeout:
-        """A connect timeout that is already exhausted before the first attempt
-        must surface as a connect timeout, not an internal assertion failure."""
-    
+class TestSSRFProtectedBackendZeroConnectTimeout:
+    """A connect timeout that is already exhausted before the first attempt
+    must surface as a connect timeout, not an internal assertion failure."""
+
     async def test_async_backend_raises_connect_timeout_without_attempting(self):
         class RecordingBackend(httpcore.AsyncNetworkBackend):
             def __init__(self):
                 self.attempts = 0
-    
-    async def connect_tcp(
-        self, host, port, timeout=None, local_address=None, socket_options=None
+
+            async def connect_tcp(
+                self, host, port, timeout=None, local_address=None, socket_options=None
             ):
-                    self.attempts += 1
-                    raise httpcore.ConnectError("should not be reached")
-    
-    async def connect_unix_socket(self, *args, **kwargs):
-        raise NotImplementedError
-    
-    async def sleep(self, seconds):
-        pass
-        
+                self.attempts += 1
+                raise httpcore.ConnectError("should not be reached")
+
+            async def connect_unix_socket(self, *args, **kwargs):
+                raise NotImplementedError
+
+            async def sleep(self, seconds):
+                pass
+
         inner = RecordingBackend()
         backend = _SSRFProtectedAsyncBackend(inner)
-        
+
         with patch(
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["93.184.216.34"]),
         ):
             with pytest.raises(httpcore.ConnectTimeout):
                 await backend.connect_tcp("example.com", 443, timeout=0.0)
-        
+
         assert inner.attempts == 0
-        
-        def test_sync_backend_raises_connect_timeout_without_attempting(self):
-            class RecordingBackend(httpcore.NetworkBackend):
-                def __init__(self):
-                    self.attempts = 0
-        
-                def connect_tcp(
-                    self, host, port, timeout=None, local_address=None, socket_options=None
-                ):
-                    self.attempts += 1
-                    raise httpcore.ConnectError("should not be reached")
-                
-                def connect_unix_socket(self, *args, **kwargs):
-                    raise NotImplementedError
-                
-                def sleep(self, seconds):
-                    pass
-        
-            inner = RecordingBackend()
-            backend = _SSRFProtectedSyncBackend(inner)
-            
-            with patch(
-                "prefect.utilities.urls.socket.getaddrinfo",
-                side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+
+    def test_sync_backend_raises_connect_timeout_without_attempting(self):
+        class RecordingBackend(httpcore.NetworkBackend):
+            def __init__(self):
+                self.attempts = 0
+
+            def connect_tcp(
+                self, host, port, timeout=None, local_address=None, socket_options=None
             ):
-                with pytest.raises(httpcore.ConnectTimeout):
-                    backend.connect_tcp("example.com", 443, timeout=0.0)
-            
-            assert inner.attempts == 0
-        
-        def test_sync_transport_raises_connect_timeout_for_zero_connect_timeout(self):
-            with patch(
-                "prefect.utilities.urls.socket.getaddrinfo",
-                side_effect=_fake_getaddrinfo(["93.184.216.34"]),
-            ):
-                    with pytest.raises(httpx.ConnectTimeout):
-                        with httpx.Client(
-                            transport=SSRFProtectedHTTPTransport(),
-                            timeout=httpx.Timeout(5.0, connect=0.0),
-                        ) as client:
-                            client.get("http://example.com")                
+                self.attempts += 1
+                raise httpcore.ConnectError("should not be reached")
+
+            def connect_unix_socket(self, *args, **kwargs):
+                raise NotImplementedError
+
+            def sleep(self, seconds):
+                pass
+
+        inner = RecordingBackend()
+        backend = _SSRFProtectedSyncBackend(inner)
+
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            with pytest.raises(httpcore.ConnectTimeout):
+                backend.connect_tcp("example.com", 443, timeout=0.0)
+
+        assert inner.attempts == 0
+
+    def test_sync_transport_raises_connect_timeout_for_zero_connect_timeout(self):
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            with pytest.raises(httpx.ConnectTimeout):
+                with httpx.Client(
+                    transport=SSRFProtectedHTTPTransport(),
+                    timeout=httpx.Timeout(5.0, connect=0.0),
+                ) as client:
+                    client.get("http://example.com")
