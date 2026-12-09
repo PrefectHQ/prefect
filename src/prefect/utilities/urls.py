@@ -213,7 +213,12 @@ class _SSRFProtectedAsyncBackend(httpcore.AsyncNetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
+        if last_exc is None:
+            # No connection was attempted: the connect timeout was already
+            # exhausted before the first address (e.g. a zero connect
+            # timeout), so there is no failure to report. Surface it as a
+            # connect timeout instead of failing an internal assertion.
+            raise httpcore.ConnectTimeout()
         raise last_exc
 
     async def connect_unix_socket(
@@ -261,7 +266,12 @@ class _SSRFProtectedSyncBackend(httpcore.NetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
+        if last_exc is None:
+            # No connection was attempted: the connect timeout was already
+            # exhausted before the first address (e.g. a zero connect
+            # timeout), so there is no failure to report. Surface it as a
+            # connect timeout instead of failing an internal assertion.
+            raise httpcore.ConnectTimeout()
         raise last_exc
 
     def connect_unix_socket(
