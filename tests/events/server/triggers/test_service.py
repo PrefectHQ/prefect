@@ -282,6 +282,33 @@ async def test_resets_the_events_clock_at_startup_and_shutdown(
     assert await triggers.get_events_clock() is None
     assert await triggers.get_known_events_clock_offset(frozen_time) is None
 
+    # A late handler from the stopped consumer cannot make the clock known again.
+    await triggers.update_events_clock(event)
+    assert await triggers.get_known_events_clock_offset(frozen_time) is None
+
+
+async def test_events_clock_stays_unknown_while_the_consumer_is_stopping(
+    advance_time: Callable[[timedelta], DateTime],
+    periodic_evaluation: mock.AsyncMock,
+):
+    started = asyncio.Event()
+    offsets: list[float | None] = []
+
+    async def in_progress(now: DateTime) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Docket can still check the clock while the consumer drains its tasks.
+            later = advance_time(triggers.EVENTS_CLOCK_IDLE_THRESHOLD)
+            offsets.append(await triggers.get_known_events_clock_offset(later))
+
+    periodic_evaluation.side_effect = in_progress
+    async with triggers.consumer(periodic_granularity=timedelta()):
+        await started.wait()
+
+    assert offsets == [None]
+
 
 async def test_events_clock_idle_timer_starts_after_reconciling(
     advance_time: Callable[[timedelta], DateTime],
@@ -732,15 +759,8 @@ async def test_events_clock_starts_idling_when_first_checked(
     assert await triggers.get_known_events_clock_offset(frozen_time + threshold) == 0.0
 
 
-async def test_proactive_triggers_wait_for_the_events_clock(
-    advance_time: Callable[[timedelta], DateTime],
-    monkeypatch: pytest.MonkeyPatch,
-):
-    proactive_evaluation = mock.AsyncMock(spec=triggers.proactive_evaluation)
-    monkeypatch.setattr(
-        "prefect.server.events.triggers.proactive_evaluation", proactive_evaluation
-    )
-
+@pytest.fixture
+def proactive_automation() -> Automation:
     automation = Automation(
         name="proactive",
         trigger=EventTrigger(
@@ -752,7 +772,21 @@ async def test_proactive_triggers_wait_for_the_events_clock(
         actions=[actions.DoNothing()],
     )
     triggers.load_automation(automation)
+    return automation
 
+
+@pytest.fixture
+def proactive_evaluation(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
+    evaluate = mock.AsyncMock(spec=triggers.proactive_evaluation)
+    monkeypatch.setattr(triggers, "proactive_evaluation", evaluate)
+    return evaluate
+
+
+async def test_proactive_triggers_wait_for_the_events_clock(
+    advance_time: Callable[[timedelta], DateTime],
+    proactive_automation: Automation,
+    proactive_evaluation: mock.AsyncMock,
+):
     await triggers.reset_events_clock()
     await triggers.evaluate_proactive_triggers()
     proactive_evaluation.assert_not_awaited()
@@ -767,25 +801,10 @@ async def test_proactive_triggers_wait_for_the_events_clock(
 async def test_proactive_triggers_use_the_offset_they_checked(
     frozen_time: DateTime,
     monkeypatch: pytest.MonkeyPatch,
+    proactive_automation: Automation,
+    proactive_evaluation: mock.AsyncMock,
 ):
-    proactive_evaluation = mock.AsyncMock(spec=triggers.proactive_evaluation)
     proactive_evaluation.return_value = frozen_time + timedelta(minutes=10)
-    monkeypatch.setattr(
-        "prefect.server.events.triggers.proactive_evaluation", proactive_evaluation
-    )
-
-    automation = Automation(
-        name="proactive",
-        trigger=EventTrigger(
-            expect={"things.happened"},
-            posture=Posture.Proactive,
-            threshold=1,
-            within=timedelta(minutes=10),
-        ),
-        actions=[actions.DoNothing()],
-    )
-    triggers.load_automation(automation)
-
     await triggers.update_events_clock(
         ReceivedEvent(
             occurred=frozen_time - timedelta(hours=2),
@@ -807,7 +826,7 @@ async def test_proactive_triggers_use_the_offset_they_checked(
     await triggers.evaluate_proactive_triggers()
 
     proactive_evaluation.assert_awaited_once_with(
-        triggers.triggers[automation.trigger.id], frozen_time, offset=-7200.0
+        triggers.triggers[proactive_automation.trigger.id], frozen_time, offset=-7200.0
     )
 
 

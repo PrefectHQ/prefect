@@ -538,6 +538,10 @@ def _events_clock_lock() -> asyncio.Lock:
 async def update_events_clock(event: ReceivedEvent) -> None:
     global _events_clock, _events_clock_updated
     async with _events_clock_lock():
+        # An in-flight handler can finish after the consumer has stopped polling.
+        if _events_clock_paused:
+            return
+
         # we want the offset to be negative to represent that we are always
         # processing events behind realtime...
         now = prefect.types._datetime.now("UTC").timestamp()
@@ -1503,12 +1507,13 @@ async def consumer(
         logger.debug("Starting reactive evaluation task")
         yield message_handler
     finally:
+        # Docket can still evaluate proactive triggers while these tasks drain.
+        await reset_events_clock(paused=True)
         background_tasks = [t for t in (sync_task, proactive_task) if t is not None]
         for task in background_tasks:
             task.cancel()
         # Wait for tasks to finish
         await asyncio.gather(*background_tasks, return_exceptions=True)
-        await reset_events_clock(paused=True)
 
 
 async def proactive_evaluation(

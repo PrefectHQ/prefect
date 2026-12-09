@@ -1210,89 +1210,72 @@ async def test_increment_bucket_returns_fresh_bucket_from_identity_map(
     assert incremented.count == 3
 
 
-async def test_restarting_while_behind_keeps_buckets_open_in_event_time(
+def _heartbeat_automation(name: str = "no heartbeat for 10 minutes") -> Automation:
+    return Automation(
+        name=name,
+        trigger=EventTrigger(
+            match={"prefect.resource.id": "some.*"},
+            after={"heartbeat"},
+            expect={"heartbeat"},
+            for_each={"prefect.resource.id"},
+            posture=Posture.Proactive,
+            threshold=1,
+            within=timedelta(minutes=10),
+        ),
+        actions=[actions.DoNothing()],
+    )
+
+
+@pytest.fixture
+async def heartbeat_automation(
     cleared_buckets: None,
     cleared_automations: None,
+    automations_session: AsyncSession,
+) -> Automation:
+    automation = await automations.create_automation(
+        automations_session, _heartbeat_automation()
+    )
+    triggers.load_automation(automation)
+    await automations_session.commit()
+    return automation
+
+
+def _delayed_heartbeat(now: DateTime) -> ReceivedEvent:
+    return Event(
+        occurred=now - timedelta(hours=2),
+        event="heartbeat",
+        resource={"prefect.resource.id": "some.resource"},
+        id=uuid4(),
+    ).receive()
+
+
+async def test_restarting_while_behind_keeps_buckets_open_in_event_time(
+    heartbeat_automation: Automation,
     automations_session: AsyncSession,
     frozen_time: DateTime,
 ):
     """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where a
     restarted triggers process assumed it was caught up and swept buckets that were
     still open in event time"""
-    automation = await automations.create_automation(
-        automations_session,
-        Automation(
-            name="no heartbeat for 10 minutes",
-            trigger=EventTrigger(
-                match={"prefect.resource.id": "some.*"},
-                after={"heartbeat"},
-                expect={"heartbeat"},
-                for_each={"prefect.resource.id"},
-                posture=Posture.Proactive,
-                threshold=1,
-                within=timedelta(minutes=10),
-            ),
-            actions=[actions.DoNothing()],
-        ),
-    )
-    triggers.load_automation(automation)
-    await automations_session.commit()
-
-    # The consumer is 2 hours behind and handles a heartbeat.
-    await triggers.reactive_evaluation(
-        Event(
-            occurred=frozen_time - timedelta(hours=2),
-            event="heartbeat",
-            resource={"prefect.resource.id": "some.resource"},
-            id=uuid4(),
-        ).receive()
-    )
+    await triggers.reactive_evaluation(_delayed_heartbeat(frozen_time))
 
     # The process restarts and runs its first periodic pass.
     await triggers.reset_events_clock()
     await triggers.periodic_evaluation(frozen_time)
 
-    trigger = triggers.triggers[automation.trigger.id]
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
 
 
 async def test_periodic_evaluation_uses_the_offset_it_checked(
-    cleared_buckets: None,
-    cleared_automations: None,
+    heartbeat_automation: Automation,
     automations_session: AsyncSession,
     frozen_time: DateTime,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where a
     reset between checking the clock and reading its offset swept with wall time"""
-    automation = await automations.create_automation(
-        automations_session,
-        Automation(
-            name="no heartbeat for 10 minutes",
-            trigger=EventTrigger(
-                match={"prefect.resource.id": "some.*"},
-                after={"heartbeat"},
-                expect={"heartbeat"},
-                for_each={"prefect.resource.id"},
-                posture=Posture.Proactive,
-                threshold=1,
-                within=timedelta(minutes=10),
-            ),
-            actions=[actions.DoNothing()],
-        ),
-    )
-    triggers.load_automation(automation)
-    await automations_session.commit()
-
-    # The consumer is 2 hours behind and handles a heartbeat.
-    await triggers.reactive_evaluation(
-        Event(
-            occurred=frozen_time - timedelta(hours=2),
-            event="heartbeat",
-            resource={"prefect.resource.id": "some.resource"},
-            id=uuid4(),
-        ).receive()
-    )
+    await triggers.reactive_evaluation(_delayed_heartbeat(frozen_time))
 
     original_get_offset = triggers.get_known_events_clock_offset
 
@@ -1305,14 +1288,13 @@ async def test_periodic_evaluation_uses_the_offset_it_checked(
     monkeypatch.setattr(triggers, "get_known_events_clock_offset", reset_after_checking)
     await triggers.periodic_evaluation(frozen_time)
 
-    trigger = triggers.triggers[automation.trigger.id]
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
 
 
 @pytest.mark.parametrize("delay", [timedelta(), triggers.EVENTS_CLOCK_IDLE_THRESHOLD])
 async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time(
-    cleared_buckets: None,
-    cleared_automations: None,
+    heartbeat_automation: Automation,
     automations_session: AsyncSession,
     advance_time: Callable[[timedelta], DateTime],
     delay: timedelta,
@@ -1320,40 +1302,13 @@ async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time
     """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where
     handling a lost follower during the first periodic pass made the clock known,
     but the sweep still used the wall-time cutoff computed before it"""
-    heartbeat_time = advance_time(timedelta()) - timedelta(hours=2)
-    automation = await automations.create_automation(
-        automations_session,
-        Automation(
-            name="no heartbeat for 10 minutes",
-            trigger=EventTrigger(
-                match={"prefect.resource.id": "some.*"},
-                after={"heartbeat"},
-                expect={"heartbeat"},
-                for_each={"prefect.resource.id"},
-                posture=Posture.Proactive,
-                threshold=1,
-                within=timedelta(minutes=10),
-            ),
-            actions=[actions.DoNothing()],
-        ),
-    )
-    triggers.load_automation(automation)
-    await automations_session.commit()
-
-    # The consumer is 2 hours behind and handles a heartbeat.
-    await triggers.reactive_evaluation(
-        Event(
-            occurred=heartbeat_time,
-            event="heartbeat",
-            resource={"prefect.resource.id": "some.resource"},
-            id=uuid4(),
-        ).receive()
-    )
+    heartbeat = _delayed_heartbeat(advance_time(timedelta()))
+    await triggers.reactive_evaluation(heartbeat)
 
     # The follower becomes eligible for replay just before this sweep, either
     # on restart or once the idle fallback starts using wall time.
     lost_follower = Event(
-        occurred=heartbeat_time,
+        occurred=heartbeat.occurred,
         event="heartbeat",
         resource={"prefect.resource.id": "some.other-resource"},
         id=uuid4(),
@@ -1371,7 +1326,7 @@ async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time
         await triggers.reset_events_clock()
         await triggers.periodic_evaluation(advance_time(delay))
 
-    trigger = triggers.triggers[automation.trigger.id]
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
     assert await triggers.read_bucket(
         automations_session, trigger, ("some.other-resource",)
@@ -1390,30 +1345,13 @@ async def test_proactive_batch_waits_when_the_events_clock_is_reset(
     for index in range(2):
         automation = await automations.create_automation(
             automations_session,
-            Automation(
-                name=f"no heartbeat for 10 minutes {index}",
-                trigger=EventTrigger(
-                    match={"prefect.resource.id": "some.*"},
-                    after={"heartbeat"},
-                    expect={"heartbeat"},
-                    for_each={"prefect.resource.id"},
-                    posture=Posture.Proactive,
-                    threshold=1,
-                    within=timedelta(minutes=10),
-                ),
-                actions=[actions.DoNothing()],
-            ),
+            _heartbeat_automation(f"no heartbeat for 10 minutes {index}"),
         )
         triggers.load_automation(automation)
         loaded.append(automation)
     await automations_session.commit()
 
-    event = Event(
-        occurred=frozen_time - timedelta(hours=2),
-        event="heartbeat",
-        resource={"prefect.resource.id": "some.resource"},
-        id=uuid4(),
-    ).receive()
+    event = _delayed_heartbeat(frozen_time)
     await triggers.reactive_evaluation(event)
     original_evaluation = triggers.proactive_evaluation
 
