@@ -42,6 +42,7 @@ from prefect.types import (
     DateTime,
     KeyValueLabels,
     Name,
+    NameOrEmpty,
     NonEmptyishName,
     NonNegativeFloat,
     NonNegativeInteger,
@@ -187,7 +188,7 @@ class DeploymentScheduleUpdate(ActionBaseModel):
 class DeploymentCreate(ActionBaseModel):
     """Data used by the Prefect REST API to create a deployment."""
 
-    name: str = Field(
+    name: NameOrEmpty = Field(
         default=...,
         description="The name of the deployment.",
         examples=["my-deployment"],

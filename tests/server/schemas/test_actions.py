@@ -54,6 +54,11 @@ class TestFlowRunCreate:
 
 
 class TestDeploymentCreate:
+    @pytest.mark.parametrize("name", ["my/deployment", r"my%deployment"])
+    def test_name_with_invalid_characters_fails(self, name: str):
+        with pytest.raises(ValidationError, match="String should match pattern"):
+            DeploymentCreate(name=name, flow_id=uuid4())
+
     def test_create_with_worker_pool_queue_id_warns(self):
         with pytest.warns(
             UserWarning,

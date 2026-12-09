@@ -1342,6 +1342,22 @@ class TestCreateDeployment:
         response = await client.post("/deployments/", json=body)
         assert response.status_code == 422, response.text
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "my/deployment",
+            r"my%deployment",
+        ],
+    )
+    async def test_create_deployment_with_invalid_characters_fails(
+        self, client: AsyncClient, flow: Flow, name: str
+    ):
+        response = await client.post(
+            "/deployments/", json=dict(name=name, flow_id=str(flow.id))
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
 
 class TestReadDeployment:
     async def test_read_deployment(
