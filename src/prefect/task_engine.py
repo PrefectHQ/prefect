@@ -104,6 +104,8 @@ from prefect.states import (
 from prefect.telemetry.run_telemetry import RunTelemetry
 from prefect.transactions import (
     AsyncTransaction,
+    BaseTransaction,
+    CommitMode,
     IsolationLevel,
     Transaction,
     atransaction,
@@ -262,6 +264,7 @@ class BaseTaskRunEngine(Generic[P, R]):
     _is_started: bool = False
     _task_name_set: bool = False
     _last_event: Optional[PrefectEvent] = None
+    _pending_terminal_state: Optional[State[R]] = None
     _telemetry: RunTelemetry = field(default_factory=RunTelemetry)
 
     def __post_init__(self) -> None:
@@ -427,7 +430,16 @@ class BaseTaskRunEngine(Generic[P, R]):
             msg=msg,
         )
 
+    @staticmethod
+    def _commits_on_exit(txn: BaseTransaction) -> bool:
+        return txn.write_on_commit and (
+            txn.commit_mode == CommitMode.EAGER
+            or (txn.commit_mode == CommitMode.LAZY and txn.get_parent() is None)
+        )
+
     def handle_rollback(self, txn: Transaction) -> None:
+        if txn._commit_error is not None:
+            return
         assert self.task_run is not None
 
         rolled_back_state = Completed(
@@ -641,6 +653,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     def handle_success(
         self, result: R, transaction: Transaction
     ) -> Union[ResultRecord[R], None, Coroutine[Any, Any, R], R]:
+        self._pending_terminal_state = None
         # Handle the case where the task explicitly returns a failed state, in
         # which case we should retry the task if it has retries left.
         if isinstance(result, State) and result.is_failed():
@@ -696,12 +709,30 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
-        self.set_state(terminal_state)
         self._return_value = result
+        if not terminal_state.is_failed() and self._commits_on_exit(transaction):
+            self._pending_terminal_state = terminal_state
+            return None
+
+        self.set_state(terminal_state)
 
         if terminal_state.is_failed():
             self._telemetry.end_span_on_failure(terminal_state.message)
         else:
+            self._telemetry.end_span_on_success()
+
+    def handle_commit(self, txn: Transaction) -> None:
+        pending_state = self._pending_terminal_state
+        self._pending_terminal_state = None
+        if (
+            txn.write_on_commit
+            and txn._commit_error is not None
+            and (pending_state is not None or self.state.is_completed())
+        ):
+            self._return_value = NotSet
+            self.handle_exception(txn._commit_error)
+        elif pending_state is not None:
+            self.set_state(pending_state)
             self._telemetry.end_span_on_success()
 
     def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
@@ -1306,6 +1337,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     async def handle_success(
         self, result: R, transaction: AsyncTransaction
     ) -> Union[ResultRecord[R], None, Coroutine[Any, Any, R], R]:
+        self._pending_terminal_state = None
         if isinstance(result, State) and result.is_failed():
             if await self.handle_retry(result):
                 transaction.write_on_commit = False
@@ -1359,14 +1391,32 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
-        await self.set_state(terminal_state)
         self._return_value = result
+        if not terminal_state.is_failed() and self._commits_on_exit(transaction):
+            self._pending_terminal_state = terminal_state
+            return result
+
+        await self.set_state(terminal_state)
         if terminal_state.is_failed():
             self._telemetry.end_span_on_failure(terminal_state.message)
         else:
             self._telemetry.end_span_on_success()
 
         return result
+
+    async def handle_commit(self, txn: AsyncTransaction) -> None:
+        pending_state = self._pending_terminal_state
+        self._pending_terminal_state = None
+        if (
+            txn.write_on_commit
+            and txn._commit_error is not None
+            and (pending_state is not None or self.state.is_completed())
+        ):
+            self._return_value = NotSet
+            await self.handle_exception(txn._commit_error)
+        elif pending_state is not None:
+            await self.set_state(pending_state)
+            self._telemetry.end_span_on_success()
 
     async def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
         """Handle any task run retries.
@@ -1769,21 +1819,10 @@ def run_task_sync(
     with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             engine.wait_until_ready()
-            txn = None
-            with (
-                engine.asset_context(),
-                engine.run_context(),
-                engine.transaction_context() as txn,
-            ):
-                engine.call_task_fn(txn)
-            if (
-                txn is not None
-                and txn.write_on_commit
-                and txn._commit_error is not None
-                and engine.state.is_completed()
-            ):
-                engine._return_value = NotSet
-                engine.handle_exception(txn._commit_error)
+            with engine.asset_context(), engine.run_context():
+                with engine.transaction_context() as txn:
+                    engine.call_task_fn(txn)
+                engine.handle_commit(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else engine.result()
@@ -1810,21 +1849,10 @@ async def run_task_async(
     async with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             await engine.wait_until_ready()
-            txn = None
-            async with (
-                engine.asset_context(),
-                engine.run_context(),
-                engine.transaction_context() as txn,
-            ):
-                await engine.call_task_fn(txn)
-            if (
-                txn is not None
-                and txn.write_on_commit
-                and txn._commit_error is not None
-                and engine.state.is_completed()
-            ):
-                engine._return_value = NotSet
-                await engine.handle_exception(txn._commit_error)
+            async with engine.asset_context(), engine.run_context():
+                async with engine.transaction_context() as txn:
+                    await engine.call_task_fn(txn)
+                await engine.handle_commit(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else await engine.result()

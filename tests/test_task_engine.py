@@ -2377,9 +2377,7 @@ class TestPersistence:
             return "ready"
 
         method = "apersist_result_record" if is_async else "persist_result_record"
-        ctx = (
-            transaction(commit_mode=CommitMode.EAGER) if eager else nullcontext()
-        )
+        ctx = transaction(commit_mode=CommitMode.EAGER) if eager else nullcontext()
         with ctx:
             with patch.object(
                 ResultStore, method, side_effect=OSError("storage unavailable")
@@ -2393,6 +2391,58 @@ class TestPersistence:
                         sync_prepare()
                     state = sync_prepare(return_state=True)
         assert state.is_failed()
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_task_does_not_publish_completed_before_commit_succeeds(
+        self, is_async: bool, events_pipeline, prefect_client
+    ):
+        @task(persist_result=True, retries=1)
+        def sync_prepare() -> str:
+            return "ready"
+
+        @task(persist_result=True, retries=1)
+        async def async_prepare() -> str:
+            return "ready"
+
+        method = "apersist_result_record" if is_async else "persist_result_record"
+        orig = getattr(ResultStore, method)
+        attempts = 0
+
+        if is_async:
+
+            async def fail_once(self, *args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise OSError("storage unavailable")
+                return await orig(self, *args, **kwargs)
+        else:
+
+            def fail_once(self, *args, **kwargs):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise OSError("storage unavailable")
+                return orig(self, *args, **kwargs)
+
+        with patch.object(ResultStore, method, fail_once):
+            if is_async:
+                state = await async_prepare(return_state=True)
+            else:
+                state = sync_prepare(return_state=True)
+
+        assert state.is_completed()
+        assert await state.result() == "ready"
+        await events_pipeline.process_events()
+        task_run_states = await prefect_client.read_task_run_states(
+            state.state_details.task_run_id
+        )
+        assert [s.name for s in task_run_states] == [
+            "Pending",
+            "Running",
+            "Retrying",
+            "Completed",
+        ]
 
     async def test_task_can_return_result_record(self):
         @task
