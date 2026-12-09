@@ -951,5 +951,4 @@ def test_sync_transport_raises_connect_timeout_for_zero_connect_timeout(self):
                 transport=SSRFProtectedHTTPTransport(),
                 timeout=httpx.Timeout(5.0, connect=0.0),
             ) as client:
-                client.get("http://example.com")
-                
+                client.get("http://example.com")                
