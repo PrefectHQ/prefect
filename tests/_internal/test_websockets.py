@@ -9,6 +9,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
+from websockets.headers import build_authorization_basic
 from websockets.http11 import Response
 from websockets.protocol import Subprotocol
 
@@ -19,7 +20,7 @@ from prefect._internal.websockets import (
     websocket_connect,
 )
 from prefect.client.constants import SERVER_API_VERSION
-from prefect.events.clients import events_in_socket_from_api_url
+from prefect.events.clients import PrefectEventsClient, events_in_socket_from_api_url
 from prefect.settings import (
     PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
@@ -37,21 +38,41 @@ def test_websocket_connect_factory():
 @pytest.mark.parametrize(
     "location, same_origin",
     [
-        ("wss://FIRST.example.invalid:443/stream", True),
-        ("wss://second.example.invalid/stream", False),
-        ("wss://first.example.invalid:8443/stream", False),
+        ("ws://FIRST.example.invalid:80/stream", True),
+        ("ws://second.example.invalid/stream", False),
+        ("ws://first.example.invalid:8080/stream", False),
+        ("wss://first.example.invalid:80/stream", False),
     ],
 )
+def test_subscriber_sends_generated_basic_only_on_same_origin_redirects(
+    location: str, same_origin: bool
+):
+    with temporary_settings(
+        {PREFECT_API_AUTH_STRING: "example:example", PREFECT_CLIENT_CUSTOM_HEADERS: {}}
+    ):
+        connector = subscriber_connect("ws://first.example.invalid/events/out")
+
+    basic = build_authorization_basic("example", "example")
+    assert Headers(connector.additional_headers or {}).get_all("Authorization") == [
+        basic
+    ]
+    response = Response(307, "Temporary Redirect", Headers({"Location": location}))
+    assert connector.process_redirect(InvalidStatus(response)) == location
+    headers = Headers(connector.additional_headers or {})
+    assert headers.get_all("Authorization") == ([basic] if same_origin else [])
+
+
 @pytest.mark.parametrize(
     "custom_headers",
     [
-        {},
-        {"cOoKiE": "example", "proxy-authorization": "example", "X-Trace": "trace"},
+        {"Authorization": build_authorization_basic("example", "example")},
+        {"authorization": "Bearer custom"},
+        {"Cookie": "session=custom"},
     ],
-    ids=["generated-basic", "custom-headers"],
+    ids=["explicit-basic-matches-generated", "bearer", "cookie"],
 )
-def test_subscriber_sends_credentials_only_on_same_origin_redirects(
-    location: str, same_origin: bool, custom_headers: dict[str, str]
+def test_subscriber_uses_native_redirect_policy_for_custom_headers(
+    custom_headers: dict[str, str],
 ):
     with temporary_settings(
         {
@@ -59,18 +80,18 @@ def test_subscriber_sends_credentials_only_on_same_origin_redirects(
             PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
         }
     ):
-        connector = subscriber_connect("wss://first.example.invalid/events/out")
+        connector = subscriber_connect("ws://first.example.invalid/events/out")
 
-    response = Response(307, "Temporary Redirect", Headers({"Location": location}))
-    assert connector.process_redirect(InvalidStatus(response)) == location
-    headers = Headers(connector.additional_headers or {})
-    if custom_headers:
-        assert "Authorization" not in headers
-        assert headers["X-Trace"] == "trace"
-        for name in ("Cookie", "Proxy-Authorization"):
-            assert (name in headers) is same_origin
-    else:
-        assert ("Authorization" in headers) is same_origin
+    assert type(connector).process_redirect is connect.process_redirect
+
+
+def test_event_publisher_uses_native_redirect_policy_for_basic_auth():
+    with temporary_settings(
+        {PREFECT_API_AUTH_STRING: "example:example", PREFECT_CLIENT_CUSTOM_HEADERS: {}}
+    ):
+        publisher = PrefectEventsClient(api_url="http://first.example.invalid/api")
+
+    assert type(publisher._connect).process_redirect is connect.process_redirect
 
 
 def test_create_ssl_context_for_websocket_ws_scheme():

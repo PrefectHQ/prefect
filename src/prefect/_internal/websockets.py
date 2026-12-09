@@ -24,8 +24,8 @@ from prefect.client.constants import SERVER_API_VERSION
 from prefect.settings import get_current_settings
 
 
-class _RedirectSafeConnect(connect):
-    """Also strip credential headers on redirects with websockets < 16.1."""
+class _SubscriberBasicAuthConnect(connect):
+    """Strip the generated subscriber Basic header on cross-origin redirects."""
 
     def process_redirect(self, exc: Exception) -> Exception | str:
         redirect = super().process_redirect(exc)
@@ -38,9 +38,7 @@ class _RedirectSafeConnect(connect):
                 target.port,
             ):
                 headers = Headers(self.additional_headers)
-                for name in ("Authorization", "Cookie", "Proxy-Authorization"):
-                    if name in headers:
-                        del headers[name]
+                headers.pop("Authorization", None)
                 self.additional_headers = headers
         return redirect
 
@@ -74,7 +72,7 @@ def basic_auth_token(auth_string: str) -> str:
 def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
     """Use self-hosted Basic auth as a fallback for the subscriber upgrade."""
     settings = get_current_settings()
-    headers = {}
+    kwargs = _websocket_connect_kwargs(uri, subprotocols=[Subprotocol("prefect")])
     if settings.api.auth_string and not cloud:
         destination = httpx.URL(uri)
         cloud_api = httpx.URL(settings.cloud.api_url)
@@ -85,11 +83,10 @@ def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
         # URL credentials or custom headers may authenticate the gateway separately.
         if not (is_cloud_api or destination.userinfo or settings.client.custom_headers):
             token = basic_auth_token(settings.api.auth_string.get_secret_value())
-            headers["Authorization"] = f"Basic {token}"
+            kwargs["additional_headers"] = {"Authorization": f"Basic {token}"}
+            return _SubscriberBasicAuthConnect(uri, **kwargs)
 
-    return websocket_connect(
-        uri, subprotocols=[Subprotocol("prefect")], additional_headers=headers
-    )
+    return connect(uri, **kwargs)
 
 
 @wraps(connect)
@@ -100,6 +97,11 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
     Proxy support is automatic via HTTP_PROXY/HTTPS_PROXY environment variables.
     The websockets library handles proxy detection and connection automatically.
     """
+    return connect(uri, **_websocket_connect_kwargs(uri, **kwargs))
+
+
+def _websocket_connect_kwargs(uri: str, **kwargs: Any) -> dict[str, Any]:
+    """Apply shared TLS, user agent, and custom header settings."""
     # Configure SSL context for HTTPS connections
     ssl_context = create_ssl_context_for_websocket(uri)
     if ssl_context:
@@ -151,6 +153,4 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
 
         kwargs["additional_headers"] = additional_headers
 
-    if kwargs.get("additional_headers"):
-        return _RedirectSafeConnect(uri, **kwargs)
-    return connect(uri, **kwargs)
+    return kwargs
