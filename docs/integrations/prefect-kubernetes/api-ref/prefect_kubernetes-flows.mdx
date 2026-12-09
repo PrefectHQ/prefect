@@ -1,19 +1,18 @@
 ---
-title: flows
+title: prefect_kubernetes.flows
 sidebarTitle: flows
+description: "A module to define flows interacting with Kubernetes resources."
 ---
-
-# `prefect_kubernetes.flows`
 
 
 A module to define flows interacting with Kubernetes resources.
 
 ## Functions
 
-### `run_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/flows.py#L11" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `run_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/flows.py#L12" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-run_namespaced_job(kubernetes_job: KubernetesJob, print_func: Optional[Callable] = None) -> Dict[str, Any]
+run_namespaced_job(kubernetes_job: KubernetesJob, print_func: Callable | None = None) -> dict[str, Any]
 ```
 
 
@@ -44,10 +43,10 @@ Example:
     ```
 
 
-### `run_namespaced_job_async` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/flows.py#L48" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `run_namespaced_job_async` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/flows.py#L49" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-run_namespaced_job_async(kubernetes_job: KubernetesJob, print_func: Optional[Callable] = None) -> Dict[str, Any]
+run_namespaced_job_async(kubernetes_job: KubernetesJob, print_func: Callable | None = None) -> dict[str, Any]
 ```
 
 
