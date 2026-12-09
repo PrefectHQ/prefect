@@ -1755,7 +1755,19 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         """
         run_logger = self.get_flow_run_logger(flow_run)
 
-        if not await self._check_deployment_before_submission(flow_run, run_logger):
+        deployment_available = await self._check_deployment_before_submission(
+            flow_run, run_logger
+        )
+        # The deployment lookup can finish after SIGTERM cancels polling. Leave
+        # unclaimed runs scheduled for another worker instead of proposing Pending.
+        sigterm_entry = (
+            _worker_sigterm_handlers.get(asyncio.get_running_loop())
+            if self._drain_on_sigterm and sys.platform != "win32"
+            else None
+        )
+        if not deployment_available or (
+            sigterm_entry is not None and sigterm_entry["signal_count"]
+        ):
             self._release_limit_slot(flow_run.id)
             self._submitting_flow_run_ids.remove(flow_run.id)
             if self._cancelling_observer is not None:

@@ -1717,6 +1717,69 @@ async def test_process_worker_drains_active_runs_on_sigterm(
     assert signal.SIGTERM in removed_signals
 
 
+async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_lookup(
+    process_work_pool: WorkPool,
+    flow_run: FlowRun,
+    prefect_client: PrefectClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    loop = asyncio.get_running_loop()
+    handlers: dict[int, Any] = {}
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(
+        loop, "add_signal_handler", lambda sig, cb, *args: handlers.__setitem__(sig, cb)
+    )
+    monkeypatch.setattr(loop, "remove_signal_handler", lambda sig: True)
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    worker = ProcessWorker(work_pool_name=process_work_pool.name, limit=1)
+    observer = MagicMock()
+    monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+    propose_pending = AsyncMock(return_value=False)
+    monkeypatch.setattr(worker, "_propose_pending_state", propose_pending)
+
+    lookup_started = anyio.Event()
+    lookup_can_finish = anyio.Event()
+
+    async def read_deployment(*args, **kwargs):
+        lookup_started.set()
+        await lookup_can_finish.wait()
+
+    async def poll_once():
+        monkeypatch.setattr(worker.client, "read_deployment", read_deployment)
+        monkeypatch.setattr(worker, "_cancelling_observer", observer)
+        await worker._submit_scheduled_flow_runs(
+            [
+                client_schemas.responses.WorkerFlowRunResponse(
+                    work_pool_id=process_work_pool.id,
+                    work_queue_id=process_work_pool.default_queue_id,
+                    flow_run=flow_run,
+                )
+            ]
+        )
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(worker, "get_and_submit_flow_runs", poll_once)
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as group:
+            group.start_soon(partial(worker.start, printer=lambda _: None))
+            await lookup_started.wait()
+            handlers[signal.SIGTERM]()
+            lookup_can_finish.set()
+
+    propose_pending.assert_not_awaited()
+    persisted_run = await prefect_client.read_flow_run(flow_run.id)
+    assert persisted_run.state is not None and persisted_run.state.is_scheduled()
+    assert flow_run.id not in worker._submitting_flow_run_ids
+    assert worker._limiter is not None
+    assert worker._limiter.borrowed_tokens == 0
+    observer.remove_in_flight_flow_run_id.assert_called_once_with(flow_run.id)
+
+
 async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
