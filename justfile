@@ -40,7 +40,7 @@ api-ref-all:
     uvx --with-editable . \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.46' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \
@@ -56,7 +56,7 @@ api-ref-all:
 api-ref *MODULES:
     uvx --with-editable . \
         --refresh-package mdxify \
-        'mdxify>=0.2.46' \
+        'mdxify>=0.2.47' \
         {{MODULES}} \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \

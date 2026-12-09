@@ -12,7 +12,7 @@ def main() -> None:
         "uvx",
         "--with-editable",
         ".",
-        "mdxify>=0.2.46",
+        "mdxify>=0.2.47",
         "--all",
         "--root-module",
         "prefect",

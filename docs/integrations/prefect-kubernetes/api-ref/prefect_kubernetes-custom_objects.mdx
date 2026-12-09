@@ -4,14 +4,12 @@ sidebarTitle: custom_objects
 description: "API reference for the prefect_kubernetes.custom_objects module."
 ---
 
-# `prefect_kubernetes.custom_objects`
-
 ## Functions
 
 ### `create_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L8" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-create_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, body: Dict[str, Any], namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> object
+create_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, body: dict[str, Any], namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -35,7 +33,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `delete_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L71" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-delete_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> object
+delete_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -59,7 +57,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `get_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L130" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-get_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> object
+get_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -86,7 +84,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `get_namespaced_custom_object_status` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L190" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-get_namespaced_custom_object_status(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: str = 'default', **kube_kwargs: Dict[str, Any]) -> object
+get_namespaced_custom_object_status(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, namespace: str = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -110,7 +108,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `list_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L249" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-list_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, namespace: str = 'default', **kube_kwargs: Dict[str, Any]) -> object
+list_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, namespace: str = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -133,7 +131,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `patch_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L303" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-patch_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, body: Dict[str, Any], namespace: str = 'default', **kube_kwargs: Dict[str, Any]) -> object
+patch_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, body: dict[str, Any], namespace: str = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 
@@ -162,7 +160,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `replace_namespaced_custom_object` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/custom_objects.py#L376" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-replace_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, body: Dict[str, Any], namespace: str = 'default', **kube_kwargs: Dict[str, Any]) -> object
+replace_namespaced_custom_object(kubernetes_credentials: BaseKubernetesCredentials, group: str, version: str, plural: str, name: str, body: dict[str, Any], namespace: str = 'default', **kube_kwargs: dict[str, Any]) -> object
 ```
 
 

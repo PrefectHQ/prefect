@@ -4,8 +4,6 @@ sidebarTitle: base
 description: "API reference for the prefect.client.base module."
 ---
 
-# `prefect.client.base`
-
 ## Functions
 
 ### `app_lifespan_context` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L81" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
@@ -43,7 +41,7 @@ without closing the lifespan context and reference counts will be used to ensure
 the lifespan is closed once all of the clients are done.
 
 
-### `determine_server_type` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L845" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `determine_server_type` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L851" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 determine_server_type() -> ServerType
@@ -113,7 +111,7 @@ For more details on rate limit headers, see:
 
 **Methods:**
 
-#### `send` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L399" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `send` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L402" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 send(self, request: Request, *args: Any, **kwargs: Any) -> Response
@@ -129,7 +127,7 @@ Send a request with automatic retry behavior for the following status codes:
 - Any additional status codes provided in `PREFECT_CLIENT_RETRY_EXTRA_CODES`
 
 
-### `PrefectHttpxSyncClient` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L527" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `PrefectHttpxSyncClient` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L530" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 
 A Prefect wrapper for the async httpx client with support for retry-after headers
@@ -143,7 +141,7 @@ For more details on rate limit headers, see:
 
 **Methods:**
 
-#### `send` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L710" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `send` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L716" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 send(self, request: Request, *args: Any, **kwargs: Any) -> Response
@@ -159,7 +157,7 @@ Send a request with automatic retry behavior for the following status codes:
 - Any additional status codes provided in `PREFECT_CLIENT_RETRY_EXTRA_CODES`
 
 
-### `ServerType` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L838" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `ServerType` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L844" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 **Methods:**
 
