@@ -756,11 +756,8 @@ async def get_lost_followers() -> List[ReceivedEvent]:
 
 async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     """Periodic tasks that should be run regularly, but not as often as every event"""
-    # Until the events clock is known, buckets that look expired by wall time may still
-    # be open in event time.  This is checked before any events are evaluated below so
-    # that the sweep only uses an offset from a known clock.
+    # Keep the clock at entry as an upper bound on how far this pass can sweep.
     offset = await get_known_events_clock_offset(now)
-    reset_at = _events_clock_reset
 
     logger.debug("Running periodic evaluation at %s (offset %ss)", now, offset)
 
@@ -781,25 +778,31 @@ async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     for event in await get_lost_followers():
         await reactive_evaluation(event)
 
-    if offset is None:
+    # A lost follower can reveal a backlog even after the idle timeout. Never
+    # use the wall-time fallback to sweep buckets it just opened.
+    current_offset = await get_known_events_clock_offset(now)
+    if offset is None or current_offset is None:
         logger.debug("Skipping sweep of closed buckets until the events clock is known")
         return
 
-    as_of = now + timedelta(seconds=offset)
-    # Cleanup and proactive evaluation run independently. Give the evaluator
-    # one tick after the idle wait to handle windows that were still within
-    # the cleanup buffer at startup. Older buckets can be swept immediately.
-    if reset_at is not None:
-        elapsed = timedelta(seconds=now.timestamp() - reset_at)
+    as_of = now + timedelta(seconds=min(offset, current_offset))
+    buffer = PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    if _events_clock_reset is not None:
+        elapsed = timedelta(seconds=now.timestamp() - _events_clock_reset)
         interval = get_current_settings().server.events.proactive_granularity
-        if elapsed <= EVENTS_CLOCK_IDLE_THRESHOLD + interval:
+        # A trigger gets its next run only after evaluation succeeds. Protect
+        # recent buckets while the first evaluation is pending, allowing for a
+        # missed tick. Bound the wait because Docket may run on another worker.
+        grace = max(buffer, 2 * interval)
+        if elapsed <= EVENTS_CLOCK_IDLE_THRESHOLD + grace and any(
+            trigger.posture == Posture.Proactive
+            and trigger.id not in next_proactive_runs
+            for trigger in triggers.values()
+        ):
             as_of = min(as_of, now - elapsed)
 
     async with automations_session() as session:
-        await sweep_closed_buckets(
-            session,
-            as_of - PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value(),
-        )
+        await sweep_closed_buckets(session, as_of - buffer)
         await session.commit()
 
 

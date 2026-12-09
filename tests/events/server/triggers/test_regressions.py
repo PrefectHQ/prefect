@@ -23,7 +23,11 @@ from prefect.server.events.schemas.events import Event, ReceivedEvent
 from prefect.server.models import work_queues
 from prefect.server.schemas.actions import WorkQueueCreate
 from prefect.server.schemas.core import WorkQueue
-from prefect.settings import PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER
+from prefect.settings import (
+    PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER,
+    PREFECT_SERVER_EVENTS_CAUSAL_ORDERING,
+    temporary_settings,
+)
 from prefect.settings.context import get_current_settings
 from prefect.types._datetime import DateTime
 
@@ -766,19 +770,20 @@ async def proactive_flow_run_automation(
     return automation
 
 
-@pytest.mark.parametrize("evaluate", [True, False])
-async def test_idle_restart_gives_recent_buckets_one_proactive_tick(
+@pytest.mark.parametrize("evaluator", ["on_time", "delayed", "stopped"])
+async def test_idle_restart_protects_recent_buckets_until_proactive_evaluation(
     proactive_flow_run_automation: Automation,
     automations_session: AsyncSession,
     advance_time: Callable[[timedelta], DateTime],
     act: mock.AsyncMock,
-    evaluate: bool,
+    evaluator: str,
 ):
     """Cleanup can run before the first proactive evaluation after a restart."""
     trigger = proactive_flow_run_automation.trigger
     assert isinstance(trigger, EventTrigger)
     now = advance_time(timedelta())
-    cutoff = now - PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    buffer = PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    cutoff = now - buffer
     recent = f"prefect.flow-run.{uuid4()}"
     stale = f"prefect.flow-run.{uuid4()}"
     for resource_id, end in [
@@ -806,7 +811,14 @@ async def test_idle_restart_gives_recent_buckets_one_proactive_tick(
     assert await triggers.read_bucket(automations_session, trigger, (recent,))
     await automations_session.commit()
 
-    if evaluate:
+    if evaluator == "delayed":
+        # The next cleanup can beat a slightly late proactive tick.
+        interval = get_current_settings().server.events.proactive_granularity
+        await triggers.periodic_evaluation(
+            advance_time(interval + timedelta(milliseconds=100))
+        )
+
+    if evaluator != "stopped":
         await triggers.evaluate_proactive_triggers()
         act.assert_awaited_once()
         assert act.await_args.args[0].triggering_labels == {
@@ -814,10 +826,7 @@ async def test_idle_restart_gives_recent_buckets_one_proactive_tick(
         }
     else:
         # A stopped evaluator must not prevent eventual cleanup.
-        interval = get_current_settings().server.events.proactive_granularity
-        await triggers.periodic_evaluation(
-            advance_time(interval + timedelta(seconds=1))
-        )
+        await triggers.periodic_evaluation(advance_time(buffer + timedelta(seconds=1)))
 
     assert await triggers.read_bucket(automations_session, trigger, (recent,)) is None
 
@@ -1300,16 +1309,18 @@ async def test_periodic_evaluation_uses_the_offset_it_checked(
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
 
 
+@pytest.mark.parametrize("delay", [timedelta(), triggers.EVENTS_CLOCK_IDLE_THRESHOLD])
 async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time(
     cleared_buckets: None,
     cleared_automations: None,
     automations_session: AsyncSession,
-    frozen_time: DateTime,
-    monkeypatch: pytest.MonkeyPatch,
+    advance_time: Callable[[timedelta], DateTime],
+    delay: timedelta,
 ):
     """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where
     handling a lost follower during the first periodic pass made the clock known,
     but the sweep still used the wall-time cutoff computed before it"""
+    heartbeat_time = advance_time(timedelta()) - timedelta(hours=2)
     automation = await automations.create_automation(
         automations_session,
         Automation(
@@ -1332,30 +1343,39 @@ async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time
     # The consumer is 2 hours behind and handles a heartbeat.
     await triggers.reactive_evaluation(
         Event(
-            occurred=frozen_time - timedelta(hours=2),
+            occurred=heartbeat_time,
             event="heartbeat",
             resource={"prefect.resource.id": "some.resource"},
             id=uuid4(),
         ).receive()
     )
 
-    # The process restarts, and its first periodic pass finds a lagging lost follower.
+    # The follower becomes eligible for replay just before this sweep, either
+    # on restart or once the idle fallback starts using wall time.
     lost_follower = Event(
-        occurred=frozen_time - timedelta(hours=2),
+        occurred=heartbeat_time,
         event="heartbeat",
         resource={"prefect.resource.id": "some.other-resource"},
         id=uuid4(),
+        follows=uuid4(),
     ).receive()
-    monkeypatch.setattr(
-        "prefect.server.events.triggers.get_lost_followers",
-        mock.AsyncMock(return_value=[lost_follower]),
-    )
+    with temporary_settings(
+        updates={
+            PREFECT_SERVER_EVENTS_CAUSAL_ORDERING: "prefect.server.events.ordering.db"
+        }
+    ):
+        with pytest.raises(triggers.EventArrivedEarly):
+            await triggers.reactive_evaluation(lost_follower)
 
-    await triggers.reset_events_clock()
-    await triggers.periodic_evaluation(frozen_time)
+        advance_time(triggers.PRECEDING_EVENT_LOOKBACK - delay + timedelta(seconds=1))
+        await triggers.reset_events_clock()
+        await triggers.periodic_evaluation(advance_time(delay))
 
     trigger = triggers.triggers[automation.trigger.id]
     assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
+    assert await triggers.read_bucket(
+        automations_session, trigger, ("some.other-resource",)
+    )
 
 
 async def test_proactive_batch_waits_when_the_events_clock_is_reset(
