@@ -30,7 +30,11 @@ from websockets.exceptions import (
 
 import prefect.types._datetime
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import basic_auth_token, websocket_connect
+from prefect._internal.websockets import (
+    basic_auth_token,
+    subscriber_connect,
+    websocket_connect,
+)
 from prefect.events.schemas.events import Event
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -705,6 +709,7 @@ class PrefectEventSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "EventFilter"
     _seen_events: MutableMapping[UUID, bool]
@@ -745,19 +750,9 @@ class PrefectEventSubscriber:
         self._seen_events = TTLCache(maxsize=SEEN_EVENTS_SIZE, ttl=SEEN_EVENTS_TTL)
         self._backfill_since = None
 
-        self._socket_url = events_out_socket_from_api_url(api_url)
-
-        logger.debug("Connecting to %s", self._socket_url)
-
-        connect_kwargs: Dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
-        if self._auth_token:
-            # Servers and proxies that require basic authentication reject the
-            # HTTP upgrade request before the "prefect" subprotocol auth
-            # handshake can run, so also send the credentials as a header.
-            connect_kwargs["additional_headers"] = {
-                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
-            }
-        self._connect = websocket_connect(self._socket_url, **connect_kwargs)
+        socket_url = events_out_socket_from_api_url(api_url)
+        logger.debug("Connecting to %s", socket_url)
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -949,6 +944,8 @@ class PrefectEventSubscriber:
 
 
 class PrefectCloudEventSubscriber(PrefectEventSubscriber):
+    _cloud = True
+
     def __init__(
         self,
         api_url: Optional[str] = None,
@@ -976,12 +973,6 @@ class PrefectCloudEventSubscriber(PrefectEventSubscriber):
         )
 
         self._api_key = api_key
-        # Cloud authenticates with the API key in the "prefect" subprotocol auth
-        # handshake, so don't send the self-hosted basic auth header.
-        self._connect = websocket_connect(
-            self._socket_url,
-            subprotocols=[Subprotocol("prefect")],
-        )
 
 
 class PrefectCloudAccountEventSubscriber(PrefectCloudEventSubscriber):

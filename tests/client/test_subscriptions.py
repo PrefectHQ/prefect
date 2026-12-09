@@ -8,10 +8,13 @@ from websockets.asyncio.server import ServerConnection, serve
 
 from prefect.client.schemas import TaskRun
 from prefect.client.subscriptions import Subscription
+from prefect.events.clients import PrefectEventSubscriber
+from prefect.logging.clients import PrefectLogsSubscriber
 from prefect.settings import (
     PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
     PREFECT_CLIENT_CUSTOM_HEADERS,
+    PREFECT_CLOUD_API_URL,
     temporary_settings,
 )
 
@@ -119,6 +122,34 @@ def test_subscription_omits_basic_auth_header_without_auth_string():
         )
 
     assert not subscription._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "api_url,expect_basic",
+    [
+        ("https://API.example.test:443/cloud/accounts/a/workspaces/b", False),
+        ("https://api.example.test/cloud-local", True),
+        ("https://other.example.test/cloud", True),
+    ],
+)
+def test_subscriber_basic_auth_depends_on_destination(api_url: str, expect_basic: bool):
+    with temporary_settings(
+        {
+            PREFECT_CLOUD_API_URL: "https://api.example.test/cloud/",
+            PREFECT_API_AUTH_STRING: "test:password",
+        }
+    ):
+        subscribers = (
+            Subscription(
+                TaskRun, "/task_runs/subscriptions/scheduled", [], base_url=api_url
+            ),
+            PrefectEventSubscriber(api_url=api_url),
+            PrefectLogsSubscriber(api_url=api_url),
+        )
+
+    for subscriber in subscribers:
+        headers = subscriber._connect.additional_headers or {}
+        assert ("Authorization" in headers) is expect_basic
 
 
 def test_subscription_custom_authorization_header_overrides_basic_auth_header():

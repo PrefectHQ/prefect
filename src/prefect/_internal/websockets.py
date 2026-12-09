@@ -13,7 +13,9 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import certifi
+import httpx
 from websockets.asyncio.client import connect
+from websockets.protocol import Subprotocol
 
 import prefect
 from prefect.client.constants import SERVER_API_VERSION
@@ -44,6 +46,25 @@ def create_ssl_context_for_websocket(uri: str) -> Optional[ssl.SSLContext]:
 def basic_auth_token(auth_string: str) -> str:
     """Encode an auth string of the form 'user:password' for basic authentication"""
     return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
+
+
+def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
+    """Configure a subscriber upgrade with Basic auth only for self-hosted APIs."""
+    settings = get_current_settings()
+    headers = {}
+    if settings.api.auth_string and not cloud:
+        destination = httpx.URL(uri)
+        cloud_api = httpx.URL(settings.cloud.api_url)
+        cloud_path = cloud_api.path.rstrip("/") + "/"
+        if destination.netloc != cloud_api.netloc or not (
+            destination.path.rstrip("/") + "/"
+        ).startswith(cloud_path):
+            token = basic_auth_token(settings.api.auth_string.get_secret_value())
+            headers["Authorization"] = f"Basic {token}"
+
+    return websocket_connect(
+        uri, subprotocols=[Subprotocol("prefect")], additional_headers=headers
+    )
 
 
 @wraps(connect)

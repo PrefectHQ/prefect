@@ -3,7 +3,6 @@ from datetime import timedelta
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
-    Any,
     MutableMapping,
     Optional,
     Tuple,
@@ -16,7 +15,6 @@ import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
 from typing_extensions import Self
-from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import (
     ConnectionClosed,
@@ -25,11 +23,7 @@ from websockets.exceptions import (
 )
 
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import (
-    basic_auth_token,
-    create_ssl_context_for_websocket,
-    websocket_connect,
-)
+from prefect._internal.websockets import subscriber_connect
 from prefect.client.schemas.objects import Log
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -160,6 +154,7 @@ class PrefectLogsSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "LogFilter"
     _seen_logs: MutableMapping[UUID, bool]
@@ -197,23 +192,9 @@ class PrefectLogsSubscriber:
         self._filter = filter or LogFilter()  # type: ignore[call-arg]
         self._seen_logs = TTLCache(maxsize=SEEN_LOGS_SIZE, ttl=SEEN_LOGS_TTL)
 
-        self._socket_url = logs_out_socket_from_api_url(api_url)
-
-        logger.debug("Connecting to %s", self._socket_url)
-
-        # Configure SSL context for the connection
-        ssl_context = create_ssl_context_for_websocket(self._socket_url)
-        connect_kwargs: dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
-        if ssl_context:
-            connect_kwargs["ssl"] = ssl_context
-        if self._auth_token:
-            # Servers and proxies that require basic authentication reject the
-            # HTTP upgrade request before the "prefect" subprotocol auth
-            # handshake can run, so also send the credentials as a header.
-            connect_kwargs["additional_headers"] = {
-                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
-            }
-        self._connect = websocket_connect(self._socket_url, **connect_kwargs)
+        socket_url = logs_out_socket_from_api_url(api_url)
+        logger.debug("Connecting to %s", socket_url)
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -377,6 +358,8 @@ class PrefectLogsSubscriber:
 class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
     """Logs subscriber for Prefect Cloud"""
 
+    _cloud = True
+
     def __init__(
         self,
         api_url: Optional[str] = None,
@@ -406,9 +389,3 @@ class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
         )
 
         self._api_key = api_key
-        # Cloud authenticates with the API key in the "prefect" subprotocol auth
-        # handshake, so don't send the self-hosted basic auth header.
-        self._connect = websocket_connect(
-            self._socket_url,
-            subprotocols=[Subprotocol("prefect")],
-        )
