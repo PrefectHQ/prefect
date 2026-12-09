@@ -18,6 +18,8 @@ from kopf._cogs.clients import auth as kopf_auth
 from kopf._cogs.clients import fetching as kopf_fetching
 from kopf._cogs.clients import watching as kopf_watching
 from kopf._cogs.structs import credentials as kopf_credentials
+from kopf._core.engines import activities as kopf_activities
+from kopf._core.intents.causes import Activity as KopfActivity
 from kubernetes_asyncio.client import V1Job, V1JobStatus, V1ObjectMeta
 from kubernetes_asyncio.client.exceptions import ApiException
 from prefect_kubernetes import observer
@@ -40,7 +42,7 @@ from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
 from prefect.client.schemas.objects import FlowRun, State
-from prefect.events.clients import NullEventsClient
+from prefect.events.clients import AssertingEventsClient, NullEventsClient
 from prefect.events.schemas.events import RelatedResource, Resource
 from prefect.exceptions import Abort, ObjectNotFound, Pause
 from prefect.types import DateTime
@@ -3831,6 +3833,56 @@ class TestInitializeClients:
                 "Unable to connect to the events WebSocket"
                 in (logger.warning.call_args.args[0])
             )
+        finally:
+            await cleanup_fn(logger=MagicMock())
+
+    @pytest.mark.usefixtures("mock_orchestration_client")
+    async def test_pod_events_are_delivered_after_a_temporary_websocket_rejection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        unavailable = AsyncMock()
+        unavailable.__aenter__.side_effect = InvalidStatus(
+            Response(503, "Service Unavailable", Headers(), b"")
+        )
+        recovered = AssertingEventsClient()
+        handshakes = iter([unavailable, recovered])
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.get_events_client", lambda: next(handshakes)
+        )
+
+        # Drive startup through Kopf's own activity retry loop with no backoff.
+        registry = kopf.OperatorRegistry()
+        kopf.on.startup(registry=registry, backoff=0)(observer.initialize_clients)
+        await kopf_activities.run_activity(
+            lifecycle=kopf.lifecycles.all_at_once,
+            registry=registry,
+            settings=kopf.OperatorSettings(),
+            activity=KopfActivity.STARTUP,
+            indices={},
+            memo=kopf.Memo(),
+        )
+        try:
+            assert observer.events_client is recovered
+            pod_uid = str(uuid.uuid4())
+            await _replicate_pod_event(
+                event={"type": "MODIFIED"},
+                uid=pod_uid,
+                name="test",
+                namespace="test",
+                labels={
+                    "prefect.io/flow-run-id": str(uuid.uuid4()),
+                    "prefect.io/flow-run-name": "test",
+                },
+                status={"phase": "Running"},
+                logger=MagicMock(),
+            )
+
+            assert [(event.event, event.resource.id) for event in recovered.events] == [
+                (
+                    "prefect.kubernetes.pod.running",
+                    f"prefect.kubernetes.pod.{pod_uid}",
+                )
+            ]
         finally:
             await cleanup_fn(logger=MagicMock())
 

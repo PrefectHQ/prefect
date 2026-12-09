@@ -358,6 +358,8 @@ async def initialize_clients(logger: kopf.Logger, **kwargs: Any):
     try:
         events_client = await get_events_client().__aenter__()
     except InvalidStatus as exc:
+        if exc.response.status_code != 403:
+            raise
         logger.warning(
             "Unable to connect to the events WebSocket (%s). The observer will "
             "keep running but will not emit pod events. Check that your network "
