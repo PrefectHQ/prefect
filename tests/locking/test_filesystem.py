@@ -235,3 +235,192 @@ class TestFileSystemLockManagerAsyncAndTimeout:
 
         monkeypatch.setattr(manager, "_get_lock_info", get_and_unlink)
         assert manager.is_locked(key) is False
+
+    def test_is_locked_unlink_retry_does_not_delete_replacement_lock(
+        self,
+        manager: FileSystemLockManager,
+        clock: _Clock,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """If unlinking an expired lock hits a Windows sharing PermissionError
+        and another contender replaces the lock during the retry wait, the
+        retry must recheck lock identity and leave the new lock intact."""
+        key = str(uuid4())
+        assert manager.acquire_lock(key, holder="holder1", hold_timeout=10)
+        lock_path = manager._lock_path_for_key(key)
+        clock.advance(11)
+
+        monkeypatch.setattr(filesystem.sys, "platform", "win32")
+
+        original_unlink = Path.unlink
+        unlink_attempts = 0
+        replaced = False
+
+        def flaky_unlink(path_self: Path, missing_ok: bool = False) -> None:
+            nonlocal unlink_attempts
+            if path_self == lock_path:
+                unlink_attempts += 1
+                if unlink_attempts == 1:
+                    raise PermissionError("simulated Windows sharing violation")
+            original_unlink(path_self, missing_ok=missing_ok)
+
+        def sleep_and_replace(_seconds: float) -> None:
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                # Another contender removes the expired lock and acquires a fresh one
+                original_unlink(lock_path, missing_ok=True)
+                other_manager = FileSystemLockManager(
+                    lock_files_directory=manager.lock_files_directory
+                )
+                assert other_manager.acquire_lock(
+                    key, holder="holder2", hold_timeout=60
+                )
+
+        monkeypatch.setattr(Path, "unlink", flaky_unlink)
+        monkeypatch.setattr(filesystem.time, "sleep", sleep_and_replace)
+
+        assert manager.is_locked(key) is True
+        assert unlink_attempts == 1
+        assert lock_path.exists()
+        assert manager.is_lock_holder(key, holder="holder2") is True
+
+    def test_release_lock_unlink_retry_does_not_delete_replacement_lock(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """If release_lock hits a Windows sharing error and another holder
+        replaces the lock during retry backoff, the new holder's lock must not
+        be deleted."""
+        key = str(uuid4())
+        assert manager.acquire_lock(key, holder="holder1", hold_timeout=60)
+        lock_path = manager._lock_path_for_key(key)
+
+        monkeypatch.setattr(filesystem.sys, "platform", "win32")
+
+        original_unlink = Path.unlink
+        unlink_attempts = 0
+        replaced = False
+
+        def flaky_unlink(path_self: Path, missing_ok: bool = False) -> None:
+            nonlocal unlink_attempts
+            if path_self == lock_path:
+                unlink_attempts += 1
+                if unlink_attempts == 1:
+                    raise PermissionError("simulated Windows sharing violation")
+            original_unlink(path_self, missing_ok=missing_ok)
+
+        def sleep_and_replace(_seconds: float) -> None:
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                original_unlink(lock_path, missing_ok=True)
+                other_manager = FileSystemLockManager(
+                    lock_files_directory=manager.lock_files_directory
+                )
+                assert other_manager.acquire_lock(
+                    key, holder="holder2", hold_timeout=60
+                )
+
+        monkeypatch.setattr(Path, "unlink", flaky_unlink)
+        monkeypatch.setattr(filesystem.time, "sleep", sleep_and_replace)
+
+        manager.release_lock(key, holder="holder1")
+        assert unlink_attempts == 1
+        assert lock_path.exists()
+        assert manager.is_lock_holder(key, holder="holder2") is True
+
+    def test_acquire_lock_does_not_leak_when_temp_file_cleanup_raises(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """If removing the auxiliary temp file raises after lock_path has been
+        linked into place, acquire_lock must still succeed so the caller can
+        release the lock instead of leaking it indefinitely."""
+        key = str(uuid4())
+        leftover_temps: list[str] = []
+        original_os_unlink = filesystem.os.unlink
+
+        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+            path_str = filesystem.os.fspath(path)
+            if isinstance(path_str, bytes):
+                path_str = path_str.decode()
+            if Path(path_str).name.startswith(".lock_"):
+                leftover_temps.append(path_str)
+                raise PermissionError("simulated temp file cleanup failure")
+            original_os_unlink(path)
+
+        monkeypatch.setattr(filesystem.os, "unlink", failing_temp_unlink)
+        try:
+            assert manager.acquire_lock(key, holder="holder1") is True
+            assert manager.is_lock_holder(key, holder="holder1") is True
+            manager.release_lock(key, holder="holder1")
+            assert manager.is_locked(key) is False
+        finally:
+            monkeypatch.setattr(filesystem.os, "unlink", original_os_unlink)
+            for tmp_path in leftover_temps:
+                Path(tmp_path).unlink(missing_ok=True)
+
+    async def test_aacquire_lock_does_not_leak_when_temp_file_cleanup_raises(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        key = str(uuid4())
+        leftover_temps: list[str] = []
+        original_os_unlink = filesystem.os.unlink
+
+        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+            path_str = filesystem.os.fspath(path)
+            if isinstance(path_str, bytes):
+                path_str = path_str.decode()
+            if Path(path_str).name.startswith(".lock_"):
+                leftover_temps.append(path_str)
+                raise PermissionError("simulated temp file cleanup failure")
+            original_os_unlink(path)
+
+        monkeypatch.setattr(filesystem.os, "unlink", failing_temp_unlink)
+        try:
+            assert await manager.aacquire_lock(key, holder="holder1") is True
+            assert manager.is_lock_holder(key, holder="holder1") is True
+            manager.release_lock(key, holder="holder1")
+            assert manager.is_locked(key) is False
+        finally:
+            monkeypatch.setattr(filesystem.os, "unlink", original_os_unlink)
+            for tmp_path in leftover_temps:
+                Path(tmp_path).unlink(missing_ok=True)
+
+    def test_acquire_lock_preserves_file_exists_when_temp_cleanup_raises(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A temp-file cleanup failure during contention must not mask
+        FileExistsError."""
+        key = str(uuid4())
+        assert manager.acquire_lock(key, holder="holder1") is True
+        leftover_temps: list[str] = []
+        original_os_unlink = filesystem.os.unlink
+
+        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+            path_str = filesystem.os.fspath(path)
+            if isinstance(path_str, bytes):
+                path_str = path_str.decode()
+            if Path(path_str).name.startswith(".lock_"):
+                leftover_temps.append(path_str)
+                raise PermissionError("simulated temp file cleanup failure")
+            original_os_unlink(path)
+
+        monkeypatch.setattr(filesystem.os, "unlink", failing_temp_unlink)
+        try:
+            assert (
+                manager.acquire_lock(key, holder="holder2", acquire_timeout=0) is False
+            )
+            assert manager.is_lock_holder(key, holder="holder1") is True
+        finally:
+            monkeypatch.setattr(filesystem.os, "unlink", original_os_unlink)
+            for tmp_path in leftover_temps:
+                Path(tmp_path).unlink(missing_ok=True)
+            manager.release_lock(key, holder="holder1")

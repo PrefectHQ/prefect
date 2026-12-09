@@ -30,6 +30,24 @@ def _serialize_lock_info(holder: str, expiration: Optional[datetime.datetime]) -
     )
 
 
+_LockIdentity = tuple[tuple[int, int], bytes]
+
+
+def _read_lock_identity(lock_path: Path) -> _LockIdentity:
+    """Read `(st_dev, st_ino)` and raw bytes from `lock_path` via one open handle."""
+    with open(lock_path, "rb") as lock_file:
+        st = os.fstat(lock_file.fileno())
+        return ((st.st_dev, st.st_ino), lock_file.read())
+
+
+def _same_lock_identity(current: _LockIdentity, expected: _LockIdentity) -> bool:
+    (cur_dev, cur_ino), cur_data = current
+    (exp_dev, exp_ino), exp_data = expected
+    if exp_ino != 0 and cur_ino != 0 and (cur_dev, cur_ino) != (exp_dev, exp_ino):
+        return False
+    return cur_data == exp_data
+
+
 def _create_lock_file(lock_path: Path, data: bytes) -> None:
     """Atomically create a lock file populated with `data`.
 
@@ -49,7 +67,15 @@ def _create_lock_file(lock_path: Path, data: bytes) -> None:
             raise
         except OSError:
             with open(lock_path, "xb") as lock_file:
-                lock_file.write(data)
+                try:
+                    lock_file.write(data)
+                except BaseException:
+                    lock_file.close()
+                    try:
+                        lock_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
     finally:
         if fd >= 0:
             os.close(fd)
@@ -57,18 +83,53 @@ def _create_lock_file(lock_path: Path, data: bytes) -> None:
             os.unlink(tmp_path)
         except FileNotFoundError:
             pass
+        except OSError as exc:
+            # Never let best-effort cleanup of the auxiliary temp file mask an
+            # already-acquired lock (which would leak it indefinitely) or hide a
+            # FileExistsError/OSError raised during lock creation.
+            logger.debug(
+                "Failed to remove temporary lock file %s: %s", tmp_path, exc
+            )
 
 
-def _unlink_lock_file(lock_path: Path) -> None:
-    """Remove `lock_path`, ignoring missing files and retrying transient Windows sharing errors."""
+def _unlink_lock_file(
+    lock_path: Path,
+    expected_identity: Optional[_LockIdentity] = None,
+) -> bool:
+    """Remove `lock_path`, rechecking lock identity before unlinking and across retries.
+
+    Returns `True` if the expected lock was removed (or was already absent), or
+    `False` if `lock_path` was replaced by a different lock file.
+    """
+    if expected_identity is None:
+        try:
+            expected_identity = _read_lock_identity(lock_path)
+        except FileNotFoundError:
+            return True
+
     for attempt in range(5):
         try:
-            lock_path.unlink(missing_ok=True)
-            return
+            current_identity = _read_lock_identity(lock_path)
+        except FileNotFoundError:
+            return True
         except PermissionError:
             if sys.platform != "win32" or attempt == 4:
                 raise
             time.sleep(0.01)
+            continue
+
+        if not _same_lock_identity(current_identity, expected_identity):
+            return False
+
+        try:
+            lock_path.unlink(missing_ok=True)
+            return True
+        except PermissionError:
+            if sys.platform != "win32" or attempt == 4:
+                raise
+            time.sleep(0.01)
+
+    return False
 
 
 class _LockInfo(TypedDict):
@@ -97,6 +158,7 @@ class FileSystemLockManager(LockManager):
     def __init__(self, lock_files_directory: Path) -> None:
         self.lock_files_directory: Path = lock_files_directory.expanduser().resolve()
         self._locks: dict[str, _LockInfo] = {}
+        self._lock_identities: dict[str, _LockIdentity] = {}
 
     def _ensure_lock_files_directory_exists(self) -> None:
         self.lock_files_directory.mkdir(parents=True, exist_ok=True)
@@ -115,15 +177,19 @@ class FileSystemLockManager(LockManager):
 
         try:
             with open(lock_path, "rb") as lock_file:
-                lock_info = pydantic_core.from_json(lock_file.read())
+                st = os.fstat(lock_file.fileno())
+                raw_bytes = lock_file.read()
+                lock_info = pydantic_core.from_json(raw_bytes)
                 lock_info["path"] = lock_path
                 expiration = lock_info.get("expiration")
                 lock_info["expiration"] = (
                     parse_datetime(expiration) if expiration is not None else None
                 )
             self._locks[key] = lock_info
+            self._lock_identities[key] = ((st.st_dev, st.st_ino), raw_bytes)
             return lock_info
         except FileNotFoundError:
+            self._lock_identities.pop(key, None)
             return None
 
     async def _aget_lock_info(
@@ -198,6 +264,11 @@ class FileSystemLockManager(LockManager):
             "expiration": expiration,
             "path": lock_path,
         }
+        try:
+            st = os.stat(lock_path)
+            self._lock_identities[key] = ((st.st_dev, st.st_ino), lock_info_bytes)
+        except OSError:
+            self._lock_identities.pop(key, None)
 
         return True
 
@@ -253,14 +324,21 @@ class FileSystemLockManager(LockManager):
             "expiration": expiration,
             "path": lock_path,
         }
+        try:
+            st = os.stat(lock_path)
+            self._lock_identities[key] = ((st.st_dev, st.st_ino), lock_info_bytes)
+        except OSError:
+            self._lock_identities.pop(key, None)
 
         return True
 
     def release_lock(self, key: str, holder: str) -> None:
         lock_path = self._lock_path_for_key(key)
         if self.is_lock_holder(key, holder):
-            _unlink_lock_file(Path(lock_path))
+            expected_identity = self._lock_identities.get(key)
+            _unlink_lock_file(Path(lock_path), expected_identity=expected_identity)
             self._locks.pop(key, None)
+            self._lock_identities.pop(key, None)
             return
         if not self.is_locked(key):
             # The lock was already released or expired (e.g. its hold timeout
@@ -268,6 +346,7 @@ class FileSystemLockManager(LockManager):
             # between the checks above — so releasing it is a no-op, matching
             # RedisLockManager.
             self._locks.pop(key, None)
+            self._lock_identities.pop(key, None)
             return
         raise ValueError(f"No lock held by {holder} for transaction with key {key}")
 
@@ -280,8 +359,18 @@ class FileSystemLockManager(LockManager):
 
         expired = expiration < now("UTC")
         if expired:
-            _unlink_lock_file(Path(lock_info["path"]))
+            expected_identity = self._lock_identities.get(key)
+            unlinked = _unlink_lock_file(
+                Path(lock_info["path"]), expected_identity=expected_identity
+            )
             self._locks.pop(key, None)
+            self._lock_identities.pop(key, None)
+            if not unlinked:
+                replacement = self._get_lock_info(key, use_cache=False)
+                if replacement is None:
+                    return False
+                replacement_exp = replacement.get("expiration")
+                return replacement_exp is None or replacement_exp >= now("UTC")
             return False
         else:
             return True
