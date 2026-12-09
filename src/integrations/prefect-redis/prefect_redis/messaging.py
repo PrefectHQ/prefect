@@ -119,6 +119,7 @@ class RedisMessagingConsumerSettings(PrefectBaseSettings):
         PREFECT_REDIS_MESSAGING_CONSUMER_MIN_IDLE_TIME=10
         PREFECT_REDIS_MESSAGING_CONSUMER_MAX_RETRIES=3
         PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_EVERY=60
+        PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_MIN_AGE=300
         PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD=300
         ```
     """
@@ -134,6 +135,7 @@ class RedisMessagingConsumerSettings(PrefectBaseSettings):
     min_idle_time: TimeDelta = Field(default=timedelta(seconds=5))
     max_retries: int = Field(default=3)
     trim_every: TimeDelta = Field(default=timedelta(seconds=60))
+    trim_min_age: TimeDelta = Field(default=timedelta(minutes=5), ge=timedelta(0))
     trim_idle_threshold: TimeDelta = Field(default=timedelta(minutes=5))
     should_process_pending_messages: bool = Field(default=True)
     starting_message_id: str = Field(default="0")
@@ -377,6 +379,8 @@ class Consumer(_Consumer):
         trim_every: Optional[timedelta] = None,
         read_batch_size: Optional[int] = 1,
         use_consumer_group: bool = True,
+        entries_read: int = 0,
+        subscribed_at: float | None = None,
     ):
         settings = RedisMessagingConsumerSettings()
 
@@ -416,6 +420,12 @@ class Consumer(_Consumer):
         self._last_trimmed: Optional[float] = None
         self._read_batch_size: Optional[int] = read_batch_size
         self.use_consumer_group = use_consumer_group
+        self._entries_read = entries_read
+        self._min_age = settings.trim_min_age.total_seconds()
+        self._check_after = (
+            subscribed_at + self._min_age if subscribed_at is not None else 0.0
+        )
+        self.on_gap: Callable[[], None] | None = None
 
     async def _ensure_stream_and_group(self, redis_client: Redis) -> None:
         """Ensure the stream and consumer group exist."""
@@ -435,6 +445,7 @@ class Consumer(_Consumer):
         last_id = self.starting_message_id
 
         while True:
+            read_started = time.monotonic()
             stream_entries = await redis_client.xread(
                 streams={self.stream: last_id},
                 count=self._read_batch_size,
@@ -442,11 +453,41 @@ class Consumer(_Consumer):
             )
 
             if not stream_entries:
+                # An empty read also tells us we caught up, even on a quiet topic.
+                self._check_after = read_started + self._min_age
                 await self._trim_stream_if_necessary(last_id)
                 continue
 
+            # Check before dispatch so later events cannot advance a client's
+            # replay cursor past a gap. Only event distributors need this.
+            if self.on_gap and time.monotonic() >= self._check_after:
+                checked_at = time.monotonic()
+                info = await redis_client.xinfo_stream(self.stream)
+                if "entries-added" in info:
+                    # This broker only removes entries from the front.
+                    trimmed = info["entries-added"] - info["length"]
+                    if trimmed > self._entries_read:
+                        self.on_gap()
+                        # A trim can race XREAD. Re-read the retained prefix
+                        # from the same baseline instead of counting it twice.
+                        self._entries_read = trimmed
+                        self.starting_message_id = last_id = "0-0"
+                        continue
+                elif info["first-entry"] and _parse_stream_id(
+                    info["first-entry"][0]
+                ) > _parse_stream_id(last_id):
+                    # Before Redis 7 we can only tell the cursor disappeared.
+                    self.on_gap()
+
+                # Even if we're slightly behind, skip checks until the next
+                # unread ID could expire. Redis assigns IDs in increasing order.
+                last_ms, _ = _parse_stream_id(stream_entries[0][1][-1][0])
+                lag = max(0, await _redis_time_ms(redis_client) - last_ms) / 1000
+                self._check_after = checked_at + self._min_age - lag
+
             for _, messages in stream_entries:
                 for message_id, message in messages:
+                    self._entries_read += 1
                     last_id = (
                         message_id.decode()
                         if isinstance(message_id, bytes)
@@ -740,13 +781,16 @@ async def ephemeral_subscription(
     name = group or f"ephemeral-{socket.gethostname()}-{uuid.uuid4().hex}"
     redis_client: Redis = get_async_redis_client()
 
+    subscribed_at = time.monotonic()
     try:
         stream_info = await redis_client.xinfo_stream(source_stream)
         starting_message_id = stream_info["last-generated-id"]
+        entries_read = stream_info.get("entries-added", 0)
     except ResponseError as exc:
         if not _is_missing_stream_error(exc):
             raise
         starting_message_id = "0-0"
+        entries_read = 0
 
     # Ephemeral subscribers only need live messages from this point forward; they do
     # not need durable consumer-group state. Using XREAD avoids leaking Redis
@@ -756,6 +800,8 @@ async def ephemeral_subscription(
         "name": name,
         "starting_message_id": starting_message_id,
         "use_consumer_group": False,
+        "entries_read": entries_read,
+        "subscribed_at": subscribed_at,
     }
 
 
@@ -774,6 +820,12 @@ async def break_topic():
         publishing_mock,
     ):
         yield
+
+
+async def _redis_time_ms(redis_client: Redis) -> int:
+    """Use the same clock as Redis stream IDs, independent of the client host."""
+    seconds, micros = await redis_client.time()
+    return seconds * 1000 + micros // 1000
 
 
 def _parse_stream_id(stream_id: str | bytes) -> tuple[int, int]:
@@ -813,8 +865,8 @@ async def _trim_stream_to_lowest_delivered_id(
 
     Each consumer group's floor is its oldest pending (delivered but not yet
     acknowledged) entry if it has one, otherwise its last-delivered-id. This
-    function finds the lowest floor across all consumer groups and any
-    non-consumer-group reader, then trims the stream up to that point.
+    function also keeps a minimum window of recent entries for live readers.
+    A slow non-group reader cannot pin the stream beyond that window.
 
     Consumer groups with all consumers idle beyond the configured threshold, and
     groups that have not read anything yet, are excluded from the trimming
@@ -829,9 +881,6 @@ async def _trim_stream_to_lowest_delivered_id(
     idle_threshold_ms = int(settings.trim_idle_threshold.total_seconds() * 1000)
 
     floor_ids: list[str] = []
-    if latest_delivered_id and _parse_stream_id(latest_delivered_id) != (0, 0):
-        floor_ids.append(latest_delivered_id)
-
     # Get information about all consumer groups for this stream
     try:
         groups = await redis_client.xinfo_groups(stream_name)
@@ -843,7 +892,7 @@ async def _trim_stream_to_lowest_delivered_id(
         return
     if not groups:
         logger.debug(f"No consumer groups found for stream {stream_name}")
-        if not floor_ids:
+        if not latest_delivered_id:
             return
 
     skipped_groups: list[tuple[dict[str, Any], str]] = []
@@ -892,9 +941,20 @@ async def _trim_stream_to_lowest_delivered_id(
 
         floor_ids.append(group_floor)
 
+    if not floor_ids and latest_delivered_id:
+        # Without active groups, retain the tail so XREAD wakes up even if
+        # the entire unread backlog expired. A slow reader cannot pin it.
+        info = await redis_client.xinfo_stream(stream_name)
+        floor_ids.append(info["last-generated-id"])
+
     if not floor_ids:
         logger.debug(f"No active consumer groups found for stream {stream_name}")
         return
+
+    if settings.trim_min_age > timedelta(0):
+        age_ms = int(settings.trim_min_age.total_seconds() * 1000)
+        cutoff = max(0, await _redis_time_ms(redis_client) - age_ms)
+        floor_ids.append(f"{cutoff}-0")
 
     lowest_id = min(floor_ids, key=_parse_stream_id)
 

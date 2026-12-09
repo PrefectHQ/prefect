@@ -4723,14 +4723,14 @@ wheels = [
 
 [[package]]
 name = "prefect-email"
-version = "0.5.0"
+version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "prefect" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c2/2c/0614f79b7450c89fbde5775aaf03803ae28238a4b9bf017f8b7c33aebc23/prefect_email-0.5.0.tar.gz", hash = "sha256:d14d41cdb634462977a117f4f227dfe2dd1265470ed45021e3651aeaef2d9162", size = 17237, upload-time = "2026-11-19T17:53:05.732Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/a7/22617e7666867ee9bce48e634bd81f4c71994a66e49fdf059b8bb6d7103e/prefect_email-0.5.1.tar.gz", hash = "sha256:b19ef095f012161073a54819b4ac5f5c6f0ff36de7a6eb1c4dc583d7368001e1", size = 17861, upload-time = "2026-12-07T17:19:12.619Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/fb/c6/75e89f86c21949753ea32c0e7730c8ddde52ff012bc860393fd4e259f785/prefect_email-0.5.0-py3-none-any.whl", hash = "sha256:9d0c346b4d5ffbd826c8c84fe481c5e02f6d90b458946acc1a2849f0a4004431", size = 11087, upload-time = "2026-11-19T17:53:04.488Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/d2/985510d8c178993d42591d8dfe5f1cc2576e31a4165298d918aa079d652c/prefect_email-0.5.1-py3-none-any.whl", hash = "sha256:69da444261680ea18a228df82ef5dcfca37a45de1eaedf8a6445b26fb2d22404", size = 11255, upload-time = "2026-12-07T17:19:11.682Z" },
 ]
 
 [[package]]

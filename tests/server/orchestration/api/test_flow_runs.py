@@ -385,6 +385,17 @@ class TestCreateFlowRun:
 
 
 class TestUpdateFlowRun:
+    @pytest.mark.parametrize("policy", [[None, None], "not-an-object", 1])
+    async def test_update_flow_run_with_non_object_empirical_policy_returns_422(
+        self, client: AsyncClient, flow_run: FlowRun, policy: Any
+    ):
+        response = await client.patch(
+            f"flow_runs/{flow_run.id}", json={"empirical_policy": policy}
+        )
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
+            response.text
+        )
+
     async def test_update_flow_run_succeeds(self, flow, session, client):
         flow_run = await models.flow_runs.create_flow_run(
             session=session,

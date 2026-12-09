@@ -1,8 +1,10 @@
 import asyncio
 import contextlib
+import errno
 import os
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -16,7 +18,11 @@ import pytest
 import readchar
 from anyio.abc import Process
 
-from prefect.cli._server_utils import SERVER_PID_FILE_NAME, _format_host_for_url
+from prefect.cli._server_utils import (
+    SERVER_PID_FILE_NAME,
+    _format_host_for_url,
+    _run_in_background,
+)
 from prefect.context import get_settings_context
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
@@ -389,6 +395,62 @@ class TestBackgroundServer:
         assert not (PREFECT_HOME.value() / "server.pid").exists(), (
             "Server PID file exists"
         )
+
+    @pytest.mark.parametrize("contents", ["", "not-a-pid"])
+    def test_stop_invalid_pid_file_keeps_pid_file(self, contents: str):
+        pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
+        pid_file.write_text(contents)
+        try:
+            invoke_and_assert(
+                command=["server", "stop"],
+                expected_output_contains="does not contain a valid PID",
+                expected_output_does_not_contain="Server stopped!",
+                expected_code=1,
+            )
+            assert pid_file.read_text() == contents
+        finally:
+            pid_file.unlink(missing_ok=True)
+
+    def test_stop_unreadable_pid_file_keeps_pid_file_and_server(
+        self, unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        invoke_and_assert(
+            command=[
+                "server",
+                "start",
+                "--port",
+                str(unused_tcp_port),
+                "--background",
+            ],
+            expected_output_contains="The Prefect server is running in the background.",
+            expected_code=0,
+        )
+        pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
+        pid = int(pid_file.read_text())
+        try:
+            original_read_text = Path.read_text
+
+            def read_text(self: Path, *args: object, **kwargs: object) -> str:
+                if self == pid_file:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                return original_read_text(self, *args, **kwargs)
+
+            with monkeypatch.context() as m:
+                m.setattr(Path, "read_text", read_text)
+                invoke_and_assert(
+                    command=["server", "stop"],
+                    expected_output_contains="Could not read the server PID file",
+                    expected_output_does_not_contain="Server stopped!",
+                    expected_code=1,
+                )
+
+            assert pid_file.read_text() == str(pid)
+        finally:
+            invoke_and_assert(
+                command=["server", "stop"],
+                expected_output_contains="Server stopped!",
+                expected_code=0,
+            )
 
 
 @pytest.mark.service("process")
@@ -839,6 +901,80 @@ class TestWebsocketPingSettings:
         idx_timeout = command.index("--ws-ping-timeout")
         assert command[idx_interval + 1] == "60.0"
         assert command[idx_timeout + 1] == "45.0"
+
+
+class TestRunInBackground:
+    @pytest.fixture
+    def spawned(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict]]:
+        """Replace the uvicorn command with a long-running placeholder process."""
+        real_popen = subprocess.Popen
+        spawned: list[dict] = []
+
+        def fake_popen(command: list[str], **kwargs) -> subprocess.Popen[bytes]:
+            process = real_popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"], **kwargs
+            )
+            spawned.append({"process": process, "kwargs": kwargs})
+            return process
+
+        monkeypatch.setattr("prefect.cli._server_utils.subprocess.Popen", fake_popen)
+        try:
+            yield spawned
+        finally:
+            for entry in spawned:
+                if entry["process"].poll() is None:
+                    entry["process"].kill()
+                entry["process"].wait()
+
+    def _run(self, pid_file: Path) -> None:
+        _run_in_background(MagicMock(), pid_file, {}, "127.0.0.1", 4200, 5, False, 1)
+
+    def test_does_not_pipe_output_of_background_server(
+        self, tmp_path: Path, spawned: list[dict]
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        self._run(pid_file)
+
+        (entry,) = spawned
+        assert entry["kwargs"]["stdout"] == subprocess.DEVNULL
+        assert entry["kwargs"]["stderr"] == subprocess.DEVNULL
+        assert entry["process"].stdout is None
+        assert entry["process"].stderr is None
+        assert entry["process"].poll() is None
+        assert pid_file.read_text() == str(entry["process"].pid)
+
+    def test_pid_file_write_failure_stops_server_and_removes_pid_file(
+        self, tmp_path: Path, spawned: list[dict], monkeypatch: pytest.MonkeyPatch
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        pid_file.touch(mode=0o600, exist_ok=False)
+
+        def fail_write_text(self: Path, *args, **kwargs) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(Path, "write_text", fail_write_text)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            self._run(pid_file)
+
+        (entry,) = spawned
+        assert entry["process"].poll() is not None, "Server process is still running"
+        assert not pid_file.exists(), "Server PID file exists"
+
+    def test_spawn_failure_removes_pid_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        pid_file.touch(mode=0o600, exist_ok=False)
+        monkeypatch.setattr(
+            "prefect.cli._server_utils.subprocess.Popen",
+            MagicMock(side_effect=OSError("spawn failed")),
+        )
+
+        with pytest.raises(OSError, match="spawn failed"):
+            self._run(pid_file)
+
+        assert not pid_file.exists(), "Server PID file exists"
 
 
 class TestFormatHostForUrl:

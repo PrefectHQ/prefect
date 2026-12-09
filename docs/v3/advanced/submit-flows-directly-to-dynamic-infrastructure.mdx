@@ -61,7 +61,7 @@ Create work pools for each infrastructure type using the Prefect CLI:
 prefect work-pool create NAME --type WORK_POOL_TYPE
 ```
 
-For detailed information on creating and configuring work pools, refer to the [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools).
+For detailed information on creating and configuring work pools, refer to the [work pools documentation](/v3/concepts/work-pools).
 
 ### Configuring work pool storage
 
@@ -89,7 +89,7 @@ prefect work-pool storage configure azure-blob-storage WORK_POOL_NAME \
 ```
 </CodeGroup>
 
-To allow Prefect to upload and download serialized workflows, you can [create a block](/v3/develop/blocks) containing credentials with permission to access your configured storage location.
+To allow Prefect to upload and download serialized workflows, you can [create a block](/v3/advanced/custom-blocks) containing credentials with permission to access your configured storage location.
 
 If a credentials block is not provided, Prefect will use the default credentials (for example, a local profile or an IAM role) as determined by the corresponding cloud provider.
 

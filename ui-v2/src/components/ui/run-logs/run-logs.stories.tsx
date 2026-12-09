@@ -54,3 +54,36 @@ export const ansiColors: Story = {
 		onBottomReached: fn(),
 	},
 };
+
+export const collapsedTraceback: Story = {
+	name: "RunLogs (collapsible traceback)",
+	args: {
+		logs: [
+			createFakeLog({
+				level: 20,
+				message: "Flow run started",
+				timestamp: "2026-12-04T10:00:00.000Z",
+			}),
+			createFakeLog({
+				level: 40,
+				timestamp: "2026-12-04T10:01:00.000Z",
+				message: [
+					"Encountered exception during execution:",
+					"Traceback (most recent call last):",
+					'  File "/app/flows/upload_region_data.py", line 46, in upload_region_data',
+					"    check_data = make_pre_upload_check(",
+					'  File "/app/tasks/pre_upload_checks.py", line 97, in make_pre_upload_check',
+					"    raise PreDataUploadCheckError(",
+					"forest_flow.PreDataUploadCheckError: The region data did not pass the quality check!",
+				].join("\n"),
+			}),
+			createFakeLog({
+				level: 20,
+				message: "Flow run completed with errors",
+				timestamp: "2026-12-04T10:02:00.000Z",
+			}),
+		].sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
+		taskRun: createFakeTaskRun(),
+		onBottomReached: fn(),
+	},
+};

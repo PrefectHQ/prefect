@@ -3192,6 +3192,14 @@
     {
       "destination": "/v3/advanced/server-helm",
       "source": "/v3/manage/server/examples/helm"
+    },
+    {
+      "destination": "/v3/how-to-guides/workflows/global-concurrency-limits",
+      "source": "/v3/develop/global-concurrency-limits"
+    },
+    {
+      "destination": "/v3/concepts/task-runners",
+      "source": "/v3/develop/task-runners"
     }
   ],
   "seo": {

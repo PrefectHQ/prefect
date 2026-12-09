@@ -173,6 +173,12 @@ export PREFECT_REDIS_MESSAGING_USERNAME="marvin"
 export PREFECT_REDIS_MESSAGING_PASSWORD="dontpanic!"
 ```
 
+By default, Prefect keeps at least five minutes of messages in Redis streams so live subscribers have time to read them.
+To change this window, set `PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_MIN_AGE` in seconds on all API servers and background services. Use the same value everywhere. A longer window uses more Redis memory.
+
+If trimming overtakes an API server's event reader, that server closes its event WebSockets so clients can reconnect and replay persisted events within the backfill window (15 minutes by default).
+Clients can still miss events outside this window or events that haven't been stored yet. Live logs don't support replay.
+
 For Redis instances that require an encrypted connection, you can enable SSL/TLS:
 
 ```bash

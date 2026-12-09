@@ -209,7 +209,7 @@ def my_flow():
 This means that calling `.result()` will block the caller until the task run completes.
 - Only use `.result()` when you need to interact directly with the return value of your submitted task;
 for example, you **should** use `.result()` if passing the return value to a standard Python function (not a 
-Prefect task) but do not need to use `.result()` if you are passing the value to another task (as these futures will be [automatically resolved](/v3/develop/task-runners/#submit-tasks-to-a-task-runner)).
+Prefect task) but do not need to use `.result()` if you are passing the value to another task (as these futures will be [automatically resolved](#submit-tasks-to-a-task-runner)).
 </Note>
 
 
@@ -217,7 +217,7 @@ Prefect task) but do not need to use `.result()` if you are passing the value to
 
 When choosing how and when to achieve concurrency using task runners, consider the following:
 
-1. **Task granularity**: The "proper" size for tasks depends on the nature and complexity of the work you're doing, e.g. too many small tasks might create overhead - see [Writing tasks](/v3/develop/write-tasks) for more.
+1. **Task granularity**: The "proper" size for tasks depends on the nature and complexity of the work you're doing, e.g. too many small tasks might create overhead - see [Writing tasks](/v3/how-to-guides/workflows/write-and-run) for more.
 
 2. **Resource constraints**: Be aware of environment limitations. Using `.map` can create many task instances very quickly, which might exceed your resource availability.
 
