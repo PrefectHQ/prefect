@@ -572,7 +572,7 @@ async def test_events_subscriber_aexit_handles_failed_connection(
     def mock_connect(*args, **kwargs):
         return MockConnectFailsOnEnter()
 
-    monkeypatch.setattr("prefect.events.clients.websocket_connect", mock_connect)
+    monkeypatch.setattr("prefect.events.clients.subscriber_connect", mock_connect)
 
     with pytest.raises(ConnectionError, match="Connection failed"):
         async with PrefectEventSubscriber(api_url="http://localhost/api"):
