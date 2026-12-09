@@ -507,12 +507,33 @@ class BaseFlowRunEngine(Generic[P, R]):
         else:
             self._attempt_conclusion = None
 
-    def _report_attempt_conclusion(self) -> None:
-        if (
-            not self._started_with_in_process_parent_flow_run_context
-            and self._attempt_conclusion is not None
-        ):
-            report_engine_outcome(self._attempt_conclusion)
+    def _report_run_finished(self, *, non_completed_log_level: int) -> None:
+        """Report the attempt and log its final state while SIGTERM is captured."""
+        try:
+            if (
+                not self._started_with_in_process_parent_flow_run_context
+                and self._attempt_conclusion is not None
+            ):
+                report_engine_outcome(self._attempt_conclusion)
+
+            state = self.state
+            display_state = repr(state) if PREFECT_DEBUG_MODE else str(state)
+            self.logger.log(
+                logging.INFO
+                if state and state.is_completed()
+                else non_completed_log_level,
+                f"Finished in state {display_state}",
+            )
+        except TerminationSignal as exc:
+            # A raw signal can arrive while waiting for the outcome acknowledgment.
+            if (
+                not self._started_with_in_process_parent_flow_run_context
+                and self.flow_run
+                and self.flow_run.state
+                and self.flow_run.state.is_final()
+            ):
+                exc._after_final_state = True
+            raise
 
     def _build_heartbeat_event_template(
         self,
@@ -1400,17 +1421,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                                 exc_info=exc,
                             )
                     finally:
-                        self._report_attempt_conclusion()
-
-                        # If debugging, use the more complete `repr` than the usual `str` description
-                        display_state = (
-                            repr(self.state) if PREFECT_DEBUG_MODE else str(self.state)
-                        )
-                        self.logger.log(
-                            level=logging.INFO,
-                            msg=f"Finished in state {display_state}",
-                        )
-
+                        self._report_run_finished(non_completed_log_level=logging.INFO)
                         self._is_started = False
                         self._client = None
 
@@ -2207,19 +2218,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                                 exc_info=exc,
                             )
                     finally:
-                        self._report_attempt_conclusion()
-
-                        # If debugging, use the more complete `repr` than the usual `str` description
-                        display_state = (
-                            repr(self.state) if PREFECT_DEBUG_MODE else str(self.state)
-                        )
-                        self.logger.log(
-                            level=logging.INFO
-                            if self.state.is_completed()
-                            else logging.ERROR,
-                            msg=f"Finished in state {display_state}",
-                        )
-
+                        self._report_run_finished(non_completed_log_level=logging.ERROR)
                         self._is_started = False
                         self._client = None
 
@@ -2516,8 +2515,7 @@ def run_flow(
         # arrive after the run has already reached a final state already have
         # dedicated engine handling, so logging them again here is just noisy.
         is_handled_termination = isinstance(exc, TerminationSignal) and (
-            _termination_intent() is not None
-            or getattr(exc, "_after_final_state", False)
+            _termination_intent() is not None or exc._after_final_state
         )
         if error_logger and not is_handled_termination:
             error_logger.error(
