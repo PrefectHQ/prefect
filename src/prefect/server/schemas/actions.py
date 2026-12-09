@@ -1013,7 +1013,7 @@ class WorkQueueCreate(ActionBaseModel):
 class WorkQueueUpdate(ActionBaseModel):
     """Data used by the Prefect REST API to update a work queue."""
 
-    name: Optional[str] = Field(None)
+    name: Optional[Name] = Field(None)
     description: Optional[str] = Field(None)
     is_paused: bool = Field(
         default=False, description="Whether or not the work queue is paused."

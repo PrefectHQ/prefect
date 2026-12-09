@@ -1591,6 +1591,24 @@ class TestUpdateWorkQueue:
         assert result.description == "updated test queue"
         assert result.is_paused
 
+    async def test_update_work_queue_with_invalid_characters_fails(
+        self, client: AsyncClient, work_pool: WorkPool
+    ):
+        await client.post(
+            f"/work_pools/{work_pool.name}/queues", json=dict(name="test-queue")
+        )
+
+        update_response = await client.patch(
+            f"/work_pools/{work_pool.name}/queues/test-queue",
+            json=dict(name="test/queue"),
+        )
+        assert update_response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+        # the pool's queues can still be listed
+        read_response = await client.post(f"/work_pools/{work_pool.name}/queues/filter")
+        assert read_response.status_code == status.HTTP_200_OK
+        assert "test-queue" in [queue["name"] for queue in read_response.json()]
+
     async def test_update_work_queue_to_paused(
         self,
         client,
