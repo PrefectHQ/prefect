@@ -14,8 +14,8 @@ from urllib.parse import urlparse
 
 import certifi
 import httpx
+from websockets import Subprotocol
 from websockets.asyncio.client import connect
-from websockets.protocol import Subprotocol
 
 import prefect
 from prefect.client.constants import SERVER_API_VERSION
