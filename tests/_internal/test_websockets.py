@@ -6,16 +6,21 @@ from unittest.mock import patch
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 from websockets.protocol import Subprotocol
 
 import prefect
 from prefect._internal.websockets import (
     create_ssl_context_for_websocket,
+    subscriber_connect,
     websocket_connect,
 )
 from prefect.client.constants import SERVER_API_VERSION
 from prefect.events.clients import events_in_socket_from_api_url
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
     PREFECT_CLIENT_CUSTOM_HEADERS,
     temporary_settings,
@@ -26,6 +31,19 @@ def test_websocket_connect_factory():
     """Test that websocket_connect returns a connect instance"""
     connector = websocket_connect("wss://example.com")
     assert isinstance(connector, connect)
+
+
+def test_subscriber_drops_basic_auth_on_cross_origin_redirect():
+    with temporary_settings({PREFECT_API_AUTH_STRING: "example:example"}):
+        connector = subscriber_connect("wss://first.example.invalid/events/out")
+
+    assert (
+        connector.additional_headers and "Authorization" in connector.additional_headers
+    )
+    location = "wss://second.example.invalid/events/out"
+    response = Response(307, "Temporary Redirect", Headers({"Location": location}))
+    assert connector.process_redirect(InvalidStatus(response)) == location
+    assert "Authorization" not in (connector.additional_headers or {})
 
 
 def test_create_ssl_context_for_websocket_ws_scheme():
