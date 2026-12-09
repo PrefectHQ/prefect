@@ -1877,8 +1877,18 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
     flow run reaches a final state without one, and `run_count` carries over
     between attempts. Rescheduling the flow run begins a new attempt that can run.
 
-    Flow runs without an `infrastructure_pid` were not launched by a worker (for
-    example, subflows running in their parent's process) and are left alone.
+    A run is infrastructure-bound when it has an `infrastructure_pid`, a
+    `deployment_id`, or a `work_queue_id`. The pid alone cannot tell: a worker
+    records it only after infrastructure reports readiness
+    (`BaseWorker._submit_run`), and a run cancelled in the meantime is marked
+    Cancelled with no pid — so `deployment_id` (set at creation for every
+    deployment run, which is what runners execute) and `work_queue_id` (set at
+    creation for every run queued for a worker, including ad-hoc runs with no
+    deployment) mark a run as infrastructure-bound from creation, before any of
+    that happens. Neither is mutable through the flow run update API.
+
+    Flow runs with none of the three were not launched by a worker or runner
+    (for example, subflows running in their parent's process) and are left alone.
     """
 
     FROM_STATES = {StateType.CANCELLED}
@@ -1895,7 +1905,11 @@ class PreventStartingFlowRunsCancelledBeforeStart(FlowRunOrchestrationRule):
         if initial_state is None or proposed_state is None:
             return
 
-        if not context.run.infrastructure_pid:
+        if not (
+            context.run.infrastructure_pid
+            or context.run.deployment_id
+            or context.run.work_queue_id
+        ):
             return
 
         attempt_began_at = (
