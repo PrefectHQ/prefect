@@ -3929,12 +3929,17 @@ class TestPreventStartingFlowRunsCancelledBeforeStart:
         flow: orm.Flow,
         history: list[StateType],
         infrastructure_pid: str | None = "my-pid-42",
+        deployment_id: UUID | None = None,
+        work_queue_id: UUID | None = None,
     ) -> tuple[orm.FlowRun, states.State]:
         """Create a flow run whose states, oldest first, are `history`."""
         flow_run = await flow_runs.create_flow_run(
             session=session,
             flow_run=schemas.core.FlowRun(
-                flow_id=flow.id, infrastructure_pid=infrastructure_pid
+                flow_id=flow.id,
+                infrastructure_pid=infrastructure_pid,
+                deployment_id=deployment_id,
+                work_queue_id=work_queue_id,
             ),
         )
         first_state_at = now("UTC") - timedelta(minutes=10)
@@ -4126,7 +4131,6 @@ class TestPreventStartingFlowRunsCancelledBeforeStart:
 
         assert ctx.response_status == expected
 
-
     @pytest.mark.parametrize(
         "previous_final_state_type",
         [
@@ -4251,13 +4255,122 @@ class TestPreventStartingFlowRunsCancelledBeforeStart:
         self, session: AsyncSession, flow: orm.Flow
     ):
         flow_run, cancelled = await self.flow_run_with_history(
-            session, flow, [StateType.PENDING, StateType.CANCELLING, StateType.CANCELLED],
+            session,
+            flow,
+            [StateType.PENDING, StateType.CANCELLING, StateType.CANCELLED],
             infrastructure_pid=None,
         )
 
         ctx = await self.propose_running(session, flow_run, cancelled)
 
         assert ctx.response_status == SetStateStatus.ACCEPT
+
+    async def test_aborts_starting_deployment_run_cancelled_before_pid_recorded(
+        self,
+        session: AsyncSession,
+        flow: orm.Flow,
+        deployment: orm.Deployment,
+    ):
+        """A worker records the infrastructure_pid only after infrastructure
+        reports readiness, so a deployment run cancelled in the meantime is
+        marked Cancelled with no pid. Its deployment_id still marks it
+        infrastructure-bound, so the guard must apply."""
+        flow_run, cancelled = await self.flow_run_with_history(
+            session,
+            flow,
+            [StateType.PENDING, StateType.CANCELLING, StateType.CANCELLED],
+            infrastructure_pid=None,
+            deployment_id=deployment.id,
+        )
+
+        ctx = await self.propose_running(session, flow_run, cancelled)
+
+        assert ctx.response_status == SetStateStatus.ABORT
+        assert ctx.response_details.reason == (
+            "Flow run was cancelled before it started; it cannot start without "
+            "being rescheduled."
+        )
+
+    async def test_aborts_starting_queued_run_cancelled_before_pid_recorded(
+        self,
+        session: AsyncSession,
+        flow: orm.Flow,
+        deployment: orm.Deployment,
+    ):
+        """An ad-hoc run queued for a worker has no deployment_id, but its
+        work_queue_id still marks it infrastructure-bound."""
+        flow_run, cancelled = await self.flow_run_with_history(
+            session,
+            flow,
+            [StateType.PENDING, StateType.CANCELLING, StateType.CANCELLED],
+            infrastructure_pid=None,
+            work_queue_id=deployment.work_queue_id,
+        )
+
+        ctx = await self.propose_running(session, flow_run, cancelled)
+
+        assert ctx.response_status == SetStateStatus.ABORT
+        assert ctx.response_details.reason == (
+            "Flow run was cancelled before it started; it cannot start without "
+            "being rescheduled."
+        )
+
+    async def test_accepts_starting_deployment_run_that_ran(
+        self,
+        session: AsyncSession,
+        flow: orm.Flow,
+        deployment: orm.Deployment,
+    ):
+        """A deployment run cancelled after its attempt ran is unaffected by the
+        pid-less guard: the attempt ran, so starting it again is allowed."""
+        flow_run, cancelled = await self.flow_run_with_history(
+            session,
+            flow,
+            [
+                StateType.PENDING,
+                StateType.RUNNING,
+                StateType.CANCELLING,
+                StateType.CANCELLED,
+            ],
+            infrastructure_pid=None,
+            deployment_id=deployment.id,
+        )
+
+        ctx = await self.propose_running(session, flow_run, cancelled)
+
+        assert ctx.response_status == SetStateStatus.ACCEPT
+
+    async def test_rescheduling_lets_deployment_run_cancelled_before_pid_recorded_run(
+        self, session: AsyncSession, deployment: orm.Deployment
+    ):
+        """Rescheduling a deployment run cancelled before its pid was recorded
+        begins a new attempt that can run."""
+        flow_run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=deployment.flow_id,
+                deployment_id=deployment.id,
+                infrastructure_pid=None,
+                state=states.Pending(),
+            ),
+        )
+        await session.commit()
+
+        for state in (
+            states.Cancelling(),
+            states.Cancelled(),
+            states.Scheduled(),
+            states.Pending(),
+            states.Running(),
+        ):
+            result = await flow_runs.set_flow_run_state(
+                session=session,
+                flow_run_id=flow_run.id,
+                state=state,
+                flow_policy=CoreFlowPolicy,
+            )
+            await session.commit()
+            assert result.status == SetStateStatus.ACCEPT, (state.type, result.details)
 
     async def test_forced_transitions_are_not_checked(
         self, session: AsyncSession, flow: orm.Flow
