@@ -4,6 +4,7 @@ import warnings
 from typing import Any, Optional
 from unittest.mock import patch
 
+import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.datastructures import Headers
@@ -33,17 +34,35 @@ def test_websocket_connect_factory():
     assert isinstance(connector, connect)
 
 
-def test_subscriber_drops_basic_auth_on_cross_origin_redirect():
-    with temporary_settings({PREFECT_API_AUTH_STRING: "example:example"}):
+@pytest.mark.parametrize(
+    "location, same_origin",
+    [
+        ("wss://FIRST.example.invalid:443/stream", True),
+        ("wss://second.example.invalid/stream", False),
+        ("wss://first.example.invalid:8443/stream", False),
+    ],
+)
+def test_subscriber_sends_credentials_only_on_same_origin_redirects(
+    location: str, same_origin: bool
+):
+    with temporary_settings(
+        {
+            PREFECT_API_AUTH_STRING: "example:example",
+            PREFECT_CLIENT_CUSTOM_HEADERS: {
+                "cOoKiE": "example",
+                "proxy-authorization": "example",
+                "X-Trace": "trace",
+            },
+        }
+    ):
         connector = subscriber_connect("wss://first.example.invalid/events/out")
 
-    assert (
-        connector.additional_headers and "Authorization" in connector.additional_headers
-    )
-    location = "wss://second.example.invalid/events/out"
     response = Response(307, "Temporary Redirect", Headers({"Location": location}))
     assert connector.process_redirect(InvalidStatus(response)) == location
-    assert "Authorization" not in (connector.additional_headers or {})
+    headers = Headers(connector.additional_headers or {})
+    assert headers["X-Trace"] == "trace"
+    for name in ("Authorization", "Cookie", "Proxy-Authorization"):
+        assert (name in headers) is same_origin
 
 
 def test_create_ssl_context_for_websocket_ws_scheme():

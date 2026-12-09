@@ -16,10 +16,33 @@ import certifi
 import httpx
 from websockets import Subprotocol
 from websockets.asyncio.client import connect
+from websockets.datastructures import Headers
+from websockets.uri import parse_uri
 
 import prefect
 from prefect.client.constants import SERVER_API_VERSION
 from prefect.settings import get_current_settings
+
+
+class _RedirectSafeConnect(connect):
+    """Also strip credential headers on redirects with websockets < 16.1."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        redirect = super().process_redirect(exc)
+        if isinstance(redirect, str) and self.additional_headers:
+            current = parse_uri(self.uri)
+            target = parse_uri(redirect)
+            if (current.secure, current.host, current.port) != (
+                target.secure,
+                target.host,
+                target.port,
+            ):
+                headers = Headers(self.additional_headers)
+                for name in ("Authorization", "Cookie", "Proxy-Authorization"):
+                    if name in headers:
+                        del headers[name]
+                self.additional_headers = headers
+        return redirect
 
 
 def create_ssl_context_for_websocket(uri: str) -> Optional[ssl.SSLContext]:
@@ -126,4 +149,6 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
 
         kwargs["additional_headers"] = additional_headers
 
+    if kwargs.get("additional_headers"):
+        return _RedirectSafeConnect(uri, **kwargs)
     return connect(uri, **kwargs)
