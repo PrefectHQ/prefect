@@ -4,6 +4,7 @@ from typing import List
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect._internal.compatibility.starlette import status
@@ -182,7 +183,9 @@ class TestUpdateWorkQueue:
             r"work%queue",
         ],
     )
-    async def test_update_work_queue_with_invalid_characters_fails(self, client, name):
+    async def test_update_work_queue_with_invalid_characters_fails(
+        self, client: AsyncClient, name: str
+    ):
         response = await client.post("/work_queues/", json=dict(name="wq-rename"))
         work_queue_id = response.json()["id"]
 

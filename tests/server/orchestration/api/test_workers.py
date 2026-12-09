@@ -1592,7 +1592,7 @@ class TestUpdateWorkQueue:
         assert result.is_paused
 
     async def test_update_work_queue_with_invalid_characters_fails(
-        self, client, work_pool
+        self, client: AsyncClient, work_pool: WorkPool
     ):
         await client.post(
             f"/work_pools/{work_pool.name}/queues", json=dict(name="test-queue")
