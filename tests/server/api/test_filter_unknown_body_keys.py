@@ -6,7 +6,10 @@ than silently dropping misspelled filters and returning every row.
 
 from typing import Any
 
+import jsonschema
 import pytest
+import referencing
+import referencing.jsonschema
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -151,11 +154,74 @@ async def test_filter_and_count_openapi_body_schemas_forbid_additional_propertie
         )
 
 
-async def test_count_endpoints_tolerate_shared_pagination_keys_from_ui_filters(
+@pytest.mark.parametrize(
+    "endpoint,schema_name,ui_payload",
+    [
+        (
+            "/artifacts/count",
+            "Body_count_artifacts",
+            {
+                "artifacts": {
+                    "operator": "and_",
+                    "key": {"like_": "my-artifact"},
+                },
+                "offset": 0,
+                "sort": "ID_DESC",
+            },
+        ),
+        (
+            "/artifacts/count",
+            "Body_count_artifacts",
+            {"offset": 0, "limit": 10, "sort": "ID_DESC"},
+        ),
+        (
+            "/artifacts/latest/count",
+            "Body_count_latest_artifacts",
+            {"offset": 0, "sort": "ID_DESC"},
+        ),
+        (
+            "/deployments/count",
+            "Body_count_deployments",
+            {"offset": 0, "limit": 10, "sort": "NAME_ASC"},
+        ),
+        (
+            "/flows/count",
+            "Body_count_flows",
+            {"offset": 0, "limit": 10, "sort": "NAME_ASC"},
+        ),
+        (
+            "/variables/count",
+            "Body_count_variables",
+            {"offset": 0, "limit": 10, "sort": "NAME_ASC"},
+        ),
+    ],
+)
+async def test_count_endpoints_and_openapi_schemas_accept_ui_filter_payloads(
     client: AsyncClient,
+    endpoint: str,
+    schema_name: str,
+    ui_payload: dict[str, Any],
 ):
-    response = await client.post(
-        "/artifacts/count",
-        json={"offset": 0, "limit": 10, "sort": "ID_DESC"},
-    )
+    response = await client.post(endpoint, json=ui_payload)
     assert response.status_code == 200, response.text
+
+    openapi_resp = await client.get("/openapi.json")
+    assert openapi_resp.status_code == 200
+    full_openapi = openapi_resp.json()
+    body_schema = full_openapi["components"]["schemas"][schema_name]
+    assert body_schema.get("additionalProperties") is False
+
+    registry = referencing.Registry().with_resource(
+        "urn:prefect:openapi",
+        referencing.Resource.from_contents(
+            full_openapi, default_specification=referencing.jsonschema.DRAFT202012
+        ),
+    )
+    validator = jsonschema.Draft202012Validator(
+        {"$ref": f"urn:prefect:openapi#/components/schemas/{schema_name}"},
+        registry=registry,
+    )
+    validator.validate(ui_payload)
+
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**ui_payload, "unexpected_key": 123})

@@ -4434,16 +4434,34 @@ export interface components {
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             flows?: components["schemas"]["FlowFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_automations */
         Body_count_automations: {
             automations?: components["schemas"]["AutomationFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_block_documents */
         Body_count_block_documents: {
             block_documents?: components["schemas"]["BlockDocumentFilter"] | null;
             block_types?: components["schemas"]["BlockTypeFilter"] | null;
             block_schemas?: components["schemas"]["BlockSchemaFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_deployments */
         Body_count_deployments: {
@@ -4453,6 +4471,12 @@ export interface components {
             deployments?: components["schemas"]["DeploymentFilter"] | null;
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
             work_pool_queues?: components["schemas"]["WorkQueueFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_deployments_by_flow */
         Body_count_deployments_by_flow: {
@@ -4467,6 +4491,12 @@ export interface components {
             deployments?: components["schemas"]["DeploymentFilter"] | null;
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
             work_pool_queues?: components["schemas"]["WorkQueueFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_flows */
         Body_count_flows: {
@@ -4476,6 +4506,12 @@ export interface components {
             deployments?: components["schemas"]["DeploymentFilter"] | null;
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
             work_queues?: components["schemas"]["WorkQueueFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_latest_artifacts */
         Body_count_latest_artifacts: {
@@ -4484,6 +4520,12 @@ export interface components {
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             flows?: components["schemas"]["FlowFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_task_runs */
         Body_count_task_runs: {
@@ -4491,6 +4533,12 @@ export interface components {
             flow_runs?: components["schemas"]["FlowRunFilter"] | null;
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_task_runs_by_flow_run */
         Body_count_task_runs_by_flow_run: {
@@ -4500,10 +4548,22 @@ export interface components {
         /** Body_count_variables */
         Body_count_variables: {
             variables?: components["schemas"]["VariableFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_count_work_pools */
         Body_count_work_pools: {
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_create_flow_run_input */
         Body_create_flow_run_input: {
@@ -4701,9 +4761,9 @@ export interface components {
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
-            work_queues?: components["schemas"]["WorkQueueFilter"] | null;
             /** @default NAME_ASC */
             sort: components["schemas"]["FlowSort"];
+            work_queues?: components["schemas"]["WorkQueueFilter"] | null;
             /**
              * Limit
              * @description Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided.
@@ -4784,11 +4844,6 @@ export interface components {
             block_types?: components["schemas"]["BlockTypeFilter"] | null;
             block_schemas?: components["schemas"]["BlockSchemaFilter"] | null;
             /**
-             * Block Schema Type
-             * @description Deprecated legacy block schema type parameter sent by Prefect clients.
-             */
-            block_schema_type?: string | null;
-            /**
              * Include Secrets
              * @description Whether to include sensitive values in the block document.
              * @default false
@@ -4801,6 +4856,11 @@ export interface components {
              * @default 0
              */
             offset: number | null;
+            /**
+             * Block Schema Type
+             * @description Deprecated legacy block schema type parameter sent by Prefect clients.
+             */
+            block_schema_type?: string | null;
             /**
              * Limit
              * @description Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided.
@@ -4943,9 +5003,9 @@ export interface components {
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
             work_pools?: components["schemas"]["WorkPoolFilter"] | null;
-            work_queues?: components["schemas"]["WorkQueueFilter"] | null;
             /** @default NAME_ASC */
             sort: components["schemas"]["FlowSort"] | null;
+            work_queues?: components["schemas"]["WorkQueueFilter"] | null;
             /**
              * Limit
              * @description Defaults to PREFECT_SERVER_API_DEFAULT_LIMIT if not provided.
@@ -5007,6 +5067,12 @@ export interface components {
             flow_runs?: components["schemas"]["FlowRunFilter"] | null;
             task_runs?: components["schemas"]["TaskRunFilter"] | null;
             deployments?: components["schemas"]["DeploymentFilter"] | null;
+            /** Limit */
+            limit?: number | null;
+            /** Offset */
+            offset?: number | null;
+            /** Sort */
+            sort?: string | null;
         };
         /** Body_read_task_runs */
         Body_read_task_runs: {
@@ -8664,7 +8730,7 @@ export interface components {
          */
         "IntervalSchedule-Output": {
             /** Interval */
-            interval: number;
+            interval: number | string;
             /**
              * Anchor Date
              * Format: date-time

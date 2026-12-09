@@ -3,15 +3,16 @@ Utilities for the Prefect REST API server.
 """
 
 import re
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any, Callable, get_type_hints
+from typing import TYPE_CHECKING, Any, get_type_hints
 
 from fastapi import APIRouter, Request, Response, status
 from fastapi import params as fastapi_params
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.fields import FieldInfo
 from starlette.routing import BaseRoute
 
 
@@ -127,6 +128,24 @@ def configure_strict_body_field(route_like: Any) -> frozenset[str] | None:
     if not (isinstance(body_model, type) and issubclass(body_model, BaseModel)):
         return None
 
+    if path.rstrip("/").endswith("/count") and "/events/" not in path:
+        # The UI reuses shared `Body_read_*` filter objects (which include
+        # `limit`, `offset`, and `sort`) when calling `POST .../count`.
+        # Add them via `FieldInfo.from_annotated_attribute` so Pydantic v2
+        # populates `field_info.annotation` and emits accurate OpenAPI types
+        # under `additionalProperties: false`.
+        shared_pagination_fields: tuple[tuple[str, Any, Any], ...] = (
+            ("limit", int | None, Field(default=None, ge=0)),
+            ("offset", int | None, Field(default=None, ge=0)),
+            ("sort", str | None, Field(default=None)),
+        )
+        for field_name, field_type, field_default in shared_pagination_fields:
+            if field_name not in body_model.model_fields:
+                body_model.__annotations__[field_name] = field_type
+                body_model.model_fields[field_name] = body_model.__pydantic_fields__[
+                    field_name
+                ] = FieldInfo.from_annotated_attribute(field_type, field_default)
+
     body_model.model_config = ConfigDict(
         **dict(body_model.model_config), extra="forbid"
     )
@@ -138,10 +157,6 @@ def configure_strict_body_field(route_like: Any) -> frozenset[str] | None:
         (field_info.alias or name)
         for name, field_info in body_model.model_fields.items()
     }
-    if path.rstrip("/").endswith("/count"):
-        # The UI reuses shared `Body_read_*` filter objects (which include
-        # `limit`, `offset`, and `sort`) when calling `POST .../count`.
-        allowed.update(("limit", "offset", "sort"))
     return frozenset(allowed)
 
 
