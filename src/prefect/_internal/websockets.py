@@ -72,16 +72,18 @@ def basic_auth_token(auth_string: str) -> str:
 
 
 def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
-    """Configure a subscriber upgrade with Basic auth only for self-hosted APIs."""
+    """Use self-hosted Basic auth as a fallback for the subscriber upgrade."""
     settings = get_current_settings()
     headers = {}
     if settings.api.auth_string and not cloud:
         destination = httpx.URL(uri)
         cloud_api = httpx.URL(settings.cloud.api_url)
         cloud_path = cloud_api.path.rstrip("/") + "/"
-        if destination.netloc != cloud_api.netloc or not (
+        is_cloud_api = destination.netloc == cloud_api.netloc and (
             destination.path.rstrip("/") + "/"
-        ).startswith(cloud_path):
+        ).startswith(cloud_path)
+        # URL credentials or custom headers may authenticate the gateway separately.
+        if not (is_cloud_api or destination.userinfo or settings.client.custom_headers):
             token = basic_auth_token(settings.api.auth_string.get_secret_value())
             headers["Authorization"] = f"Basic {token}"
 

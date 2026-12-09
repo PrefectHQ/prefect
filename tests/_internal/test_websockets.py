@@ -42,17 +42,21 @@ def test_websocket_connect_factory():
         ("wss://first.example.invalid:8443/stream", False),
     ],
 )
+@pytest.mark.parametrize(
+    "custom_headers",
+    [
+        {},
+        {"cOoKiE": "example", "proxy-authorization": "example", "X-Trace": "trace"},
+    ],
+    ids=["generated-basic", "custom-headers"],
+)
 def test_subscriber_sends_credentials_only_on_same_origin_redirects(
-    location: str, same_origin: bool
+    location: str, same_origin: bool, custom_headers: dict[str, str]
 ):
     with temporary_settings(
         {
             PREFECT_API_AUTH_STRING: "example:example",
-            PREFECT_CLIENT_CUSTOM_HEADERS: {
-                "cOoKiE": "example",
-                "proxy-authorization": "example",
-                "X-Trace": "trace",
-            },
+            PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
         }
     ):
         connector = subscriber_connect("wss://first.example.invalid/events/out")
@@ -60,9 +64,13 @@ def test_subscriber_sends_credentials_only_on_same_origin_redirects(
     response = Response(307, "Temporary Redirect", Headers({"Location": location}))
     assert connector.process_redirect(InvalidStatus(response)) == location
     headers = Headers(connector.additional_headers or {})
-    assert headers["X-Trace"] == "trace"
-    for name in ("Authorization", "Cookie", "Proxy-Authorization"):
-        assert (name in headers) is same_origin
+    if custom_headers:
+        assert "Authorization" not in headers
+        assert headers["X-Trace"] == "trace"
+        for name in ("Cookie", "Proxy-Authorization"):
+            assert (name in headers) is same_origin
+    else:
+        assert ("Authorization" in headers) is same_origin
 
 
 def test_create_ssl_context_for_websocket_ws_scheme():
