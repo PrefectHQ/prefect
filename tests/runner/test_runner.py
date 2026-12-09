@@ -2816,6 +2816,12 @@ class TestRunnerDeployment:
         await copied.apply()
         assert (await prefect_client.read_deployment(deployment_id)).paused is True
 
+        legacy_copied = RunnerDeployment.from_flow(
+            dummy_flow_1, __file__, interval=3600
+        ).copy(update={"paused": False})
+        await legacy_copied.apply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is False
+
     @pytest.mark.parametrize(
         "from_flow_kwargs, apply_kwargs, expected_message",
         [

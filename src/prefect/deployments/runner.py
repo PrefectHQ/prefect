@@ -345,6 +345,21 @@ class RunnerDeployment(BaseModel):
             copied._paused_unset = update["paused"] is None
         return copied
 
+    def copy(
+        self,
+        *,
+        include: Any = None,
+        exclude: Any = None,
+        update: dict[str, Any] | None = None,
+        deep: bool = False,
+    ) -> "RunnerDeployment":
+        copied = super().copy(
+            include=include, exclude=exclude, update=update, deep=deep
+        )
+        if update is not None and "paused" in update:
+            copied._paused_unset = update["paused"] is None
+        return copied
+
     def _normalize_paused_for_runner(self) -> None:
         """Default an unset `paused` flag to `False` when registered with a Runner."""
         if self._paused_unset:
