@@ -35,8 +35,12 @@ from prefect_kubernetes.observer import (
     stop_observer,
 )
 from tenacity import wait_fixed, wait_none
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 
 from prefect.client.schemas.objects import FlowRun, State
+from prefect.events.clients import NullEventsClient
 from prefect.events.schemas.events import RelatedResource, Resource
 from prefect.exceptions import Abort, ObjectNotFound, Pause
 from prefect.types import DateTime
@@ -3798,6 +3802,50 @@ class TestFetchCrashedPodLogs:
         mock_propose.assert_called_once()
         # Logs must NOT be sent because the crash was rejected
         mock_send.assert_not_called()
+
+
+class TestInitializeClients:
+    @pytest.fixture
+    def rejecting_events_client(self, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+        client = AsyncMock()
+        client.__aenter__.side_effect = InvalidStatus(
+            Response(403, "Forbidden", Headers(), b"")
+        )
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.get_events_client", lambda: client
+        )
+        return client
+
+    @pytest.mark.usefixtures("mock_orchestration_client")
+    async def test_events_websocket_rejection_falls_back_to_null_client(
+        self, rejecting_events_client: AsyncMock
+    ):
+        logger = MagicMock()
+
+        await observer.initialize_clients(logger=logger)
+        try:
+            assert isinstance(observer.events_client, NullEventsClient)
+            rejecting_events_client.__aexit__.assert_not_called()
+            logger.warning.assert_called_once()
+            assert (
+                "Unable to connect to the events WebSocket"
+                in (logger.warning.call_args.args[0])
+            )
+        finally:
+            await cleanup_fn(logger=MagicMock())
+
+    @pytest.mark.usefixtures("mock_orchestration_client")
+    async def test_other_events_client_errors_propagate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        client = AsyncMock()
+        client.__aenter__.side_effect = RuntimeError("boom")
+        monkeypatch.setattr(
+            "prefect_kubernetes.observer.get_events_client", lambda: client
+        )
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await observer.initialize_clients(logger=MagicMock())
 
 
 class TestStartAndStopObserver:
