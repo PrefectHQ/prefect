@@ -274,7 +274,7 @@ async def create_deployment(
             "description": "The deployment parameters could not be hydrated."
         },
         status.HTTP_404_NOT_FOUND: {
-            "description": "The deployment or concurrency limit was not found."
+            "description": "The deployment, concurrency limit, or work pool was not found."
         },
         status.HTTP_409_CONFLICT: {
             "description": (
@@ -386,6 +386,11 @@ async def update_deployment(
             work_pool = await models.workers.read_work_pool_by_name(
                 session=session, work_pool_name=deployment.work_pool_name
             )
+            if work_pool is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f'Work pool "{deployment.work_pool_name}" not found.',
+                )
             try:
                 deployment.check_valid_configuration(work_pool.base_job_template)
             except (
