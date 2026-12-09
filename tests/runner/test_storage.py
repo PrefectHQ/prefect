@@ -1556,7 +1556,7 @@ class TestGitCloneErrorHints:
         ],
     )
     async def test_clone_repo_error_includes_branch_when_set(
-        self, monkeypatch, branch, expected
+        self, monkeypatch: pytest.MonkeyPatch, branch: str | None, expected: str
     ):
         monkeypatch.setattr("pathlib.Path.exists", lambda x: False)
 
