@@ -89,6 +89,18 @@ def _localize_rdate(
     return dt
 
 
+def _localize_until(
+    until: datetime.datetime, timezone: Optional[datetime.tzinfo]
+) -> datetime.datetime:
+    """
+    Convert an already-aware UNTIL (e.g. `...Z`) to `timezone` so its instant
+    is preserved, while localizing naive UNTIL values as wall-clock time.
+    """
+    if until.tzinfo is not None and timezone is not None:
+        return until.astimezone(timezone)
+    return until.replace(tzinfo=timezone)
+
+
 def is_valid_timezone(v: str) -> bool:
     """
     Validate that the provided timezone is a valid IANA timezone.
@@ -328,7 +340,7 @@ class RRuleSchedule(PrefectBaseModel):
             kwargs: dict[str, Any] = dict(dtstart=dtstart.replace(tzinfo=timezone))
             if until := _rrule_dt(rrule, "_until"):
                 kwargs.update(
-                    until=until.replace(tzinfo=timezone),
+                    until=_localize_until(until, timezone),
                 )
             return rrule.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 
@@ -339,7 +351,7 @@ class RRuleSchedule(PrefectBaseModel):
             assert dtstart is not None
             kwargs: dict[str, Any] = dict(dtstart=dtstart.replace(tzinfo=timezone))
             if until := _rrule_dt(rr, "_until"):
-                kwargs.update(until=until.replace(tzinfo=timezone))
+                kwargs.update(until=_localize_until(until, timezone))
             localized_rrules.append(rr.replace(**kwargs))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] missing type hints
         setattr(rrule, "_rrule", localized_rrules)
 
@@ -350,7 +362,7 @@ class RRuleSchedule(PrefectBaseModel):
             assert dtstart is not None
             kwargs = dict(dtstart=dtstart.replace(tzinfo=timezone))
             if until := _rrule_dt(exr, "_until"):
-                kwargs.update(until=until.replace(tzinfo=timezone))
+                kwargs.update(until=_localize_until(until, timezone))
             localized_exrules.append(exr.replace(**kwargs))  # pyright: ignore[reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType] missing type hints
         setattr(rrule, "_exrule", localized_exrules)
 

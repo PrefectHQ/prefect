@@ -807,6 +807,18 @@ def _localize_rdate(
     return dt
 
 
+def _localize_until(
+    until: datetime.datetime, timezone: Optional[datetime.tzinfo]
+) -> datetime.datetime:
+    """
+    Convert an already-aware UNTIL (e.g. `...Z`) to `timezone` so its instant
+    is preserved, while localizing naive UNTIL values as wall-clock time.
+    """
+    if until.tzinfo is not None and timezone is not None:
+        return until.astimezone(timezone)
+    return until.replace(tzinfo=timezone)
+
+
 class RRuleSchedule(PrefectBaseModel):
     """
     RRule schedule, based on the iCalendar standard
@@ -916,7 +928,7 @@ class RRuleSchedule(PrefectBaseModel):
             kwargs = dict(dtstart=rrule._dtstart.replace(tzinfo=timezone))
             if rrule._until:
                 kwargs.update(
-                    until=rrule._until.replace(tzinfo=timezone),
+                    until=_localize_until(rrule._until, timezone),
                 )
             return rrule.replace(**kwargs)
         elif isinstance(rrule, dateutil.rrule.rruleset):
@@ -926,7 +938,7 @@ class RRuleSchedule(PrefectBaseModel):
                 kwargs = dict(dtstart=rr._dtstart.replace(tzinfo=timezone))
                 if rr._until:
                     kwargs.update(
-                        until=rr._until.replace(tzinfo=timezone),
+                        until=_localize_until(rr._until, timezone),
                     )
                 localized_rrules.append(rr.replace(**kwargs))
             rrule._rrule = localized_rrules
@@ -937,7 +949,7 @@ class RRuleSchedule(PrefectBaseModel):
                 kwargs = dict(dtstart=exr._dtstart.replace(tzinfo=timezone))
                 if exr._until:
                     kwargs.update(
-                        until=exr._until.replace(tzinfo=timezone),
+                        until=_localize_until(exr._until, timezone),
                     )
                 localized_exrules.append(exr.replace(**kwargs))
             rrule._exrule = localized_exrules
