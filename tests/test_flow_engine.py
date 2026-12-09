@@ -3182,6 +3182,165 @@ class TestRunFlowBaseExceptionErrorLogger:
 
         error_logger.error.assert_not_called()
 
+    async def test_post_completion_termination_signal_does_not_log_error_sync(
+        self, prefect_client, monkeypatch: pytest.MonkeyPatch
+    ):
+        flow_name = f"post-completion-sigterm-sync-{uuid.uuid4()}"
+
+        @flow(name=flow_name)
+        def my_flow() -> int:
+            return 42
+
+        original_handle_success = FlowRunEngine.handle_success
+
+        def handle_success_with_sigterm(self: FlowRunEngine, result: Any):
+            original_handle_success(self, result)
+            raise TerminationSignal(signal=signal.SIGTERM)
+
+        monkeypatch.setattr(
+            FlowRunEngine, "handle_success", handle_success_with_sigterm
+        )
+        monkeypatch.setattr("prefect.utilities.engine.os.kill", MagicMock())
+
+        error_logger = MagicMock()
+
+        with pytest.raises(TerminationSignal) as exc_info:
+            run_flow(my_flow, error_logger=error_logger)
+
+        assert exc_info.value._after_final_state is True
+        error_logger.error.assert_not_called()
+
+        flow_runs = await prefect_client.read_flow_runs(
+            flow_filter=FlowFilter(name=FlowFilterName(any_=[flow_name]))
+        )
+        assert len(flow_runs) == 1
+        assert flow_runs[0].state.is_completed()
+
+    async def test_post_completion_termination_signal_marks_exception_async(
+        self, prefect_client, monkeypatch: pytest.MonkeyPatch
+    ):
+        flow_name = f"post-completion-sigterm-async-{uuid.uuid4()}"
+
+        @flow(name=flow_name)
+        async def my_flow() -> int:
+            return 42
+
+        original_handle_success = AsyncFlowRunEngine.handle_success
+
+        async def handle_success_with_sigterm(self: AsyncFlowRunEngine, result: Any):
+            await original_handle_success(self, result)
+            raise TerminationSignal(signal=signal.SIGTERM)
+
+        monkeypatch.setattr(
+            AsyncFlowRunEngine, "handle_success", handle_success_with_sigterm
+        )
+        monkeypatch.setattr("prefect.utilities.engine.os.kill", MagicMock())
+
+        error_logger = MagicMock()
+
+        with pytest.raises(TerminationSignal) as exc_info:
+            await run_flow(my_flow, error_logger=error_logger)
+
+        assert exc_info.value._after_final_state is True
+        error_logger.error.assert_not_called()
+
+        flow_runs = await prefect_client.read_flow_runs(
+            flow_filter=FlowFilter(name=FlowFilterName(any_=[flow_name]))
+        )
+        assert len(flow_runs) == 1
+        assert flow_runs[0].state.is_completed()
+
+    def test_pre_final_termination_signal_still_logs_via_error_logger(
+        self, prefect_client, monkeypatch: pytest.MonkeyPatch
+    ):
+        @flow
+        def completed_flow() -> int:
+            return 1
+
+        @flow
+        def interrupted_flow() -> int:
+            return 2
+
+        # Run an earlier flow to completion in the same process to ensure no
+        # process-global state suppresses error logging for a subsequent run.
+        assert run_flow(completed_flow) == 1
+
+        monkeypatch.setattr("prefect.utilities.engine.os.kill", MagicMock())
+
+        error_logger = MagicMock()
+        with mock.patch.object(
+            FlowRunEngine,
+            "begin_run",
+            side_effect=TerminationSignal(signal=signal.SIGTERM),
+        ):
+            with pytest.raises(TerminationSignal) as exc_info:
+                run_flow(interrupted_flow, error_logger=error_logger)
+
+        assert exc_info.value._after_final_state is False
+        error_logger.error.assert_called_once_with(
+            "Engine execution interrupted by base exception", exc_info=True
+        )
+
+        # Also verify a pre-engine TerminationSignal (e.g. in _flow_parameters)
+        # still logs after an earlier flow completed in the same process.
+        pre_engine_error_logger = MagicMock()
+        with mock.patch(
+            "prefect.flow_engine._flow_parameters",
+            side_effect=TerminationSignal(signal=signal.SIGTERM),
+        ):
+            with pytest.raises(TerminationSignal):
+                run_flow(interrupted_flow, error_logger=pre_engine_error_logger)
+
+        pre_engine_error_logger.error.assert_called_once_with(
+            "Engine execution interrupted by base exception", exc_info=True
+        )
+
+    async def test_completed_subflow_termination_signal_does_not_suppress_parent_error_log(
+        self, prefect_client, monkeypatch: pytest.MonkeyPatch
+    ):
+        parent_name = f"parent-sigterm-{uuid.uuid4()}"
+        child_name = f"child-sigterm-{uuid.uuid4()}"
+
+        @flow(name=child_name)
+        def child_flow() -> int:
+            return 1
+
+        @flow(name=parent_name)
+        def parent_flow() -> int:
+            return child_flow()
+
+        original_handle_success = FlowRunEngine.handle_success
+
+        def handle_success_with_child_sigterm(self: FlowRunEngine, result: Any):
+            original_handle_success(self, result)
+            if self.flow.name == child_name:
+                raise TerminationSignal(signal=signal.SIGTERM)
+
+        monkeypatch.setattr(
+            FlowRunEngine, "handle_success", handle_success_with_child_sigterm
+        )
+        monkeypatch.setattr("prefect.utilities.engine.os.kill", MagicMock())
+
+        error_logger = MagicMock()
+        with pytest.raises(TerminationSignal) as exc_info:
+            run_flow(parent_flow, error_logger=error_logger)
+
+        assert exc_info.value._after_final_state is False
+        error_logger.error.assert_called_once_with(
+            "Engine execution interrupted by base exception", exc_info=True
+        )
+
+        child_runs = await prefect_client.read_flow_runs(
+            flow_filter=FlowFilter(name=FlowFilterName(any_=[child_name]))
+        )
+        parent_runs = await prefect_client.read_flow_runs(
+            flow_filter=FlowFilter(name=FlowFilterName(any_=[parent_name]))
+        )
+        assert len(child_runs) == 1
+        assert child_runs[0].state.is_completed()
+        assert len(parent_runs) == 1
+        assert parent_runs[0].state.is_crashed()
+
 
 class TestHandleEngineSignals:
     @pytest.mark.parametrize("intent", ["cancel", "reschedule", "relinquish"])

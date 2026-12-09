@@ -1357,6 +1357,8 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                         if self.flow_run.state and self.flow_run.state.is_final():
                             # A termination signal that lands during teardown
                             # must not overwrite an already-reported final state
+                            if not self._started_with_in_process_parent_flow_run_context:
+                                exc._after_final_state = True
                             self.logger.debug(
                                 "Termination signal was received after the flow"
                                 " run reached a final state",
@@ -2138,6 +2140,8 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                         if self.flow_run.state and self.flow_run.state.is_final():
                             # A termination signal that lands during teardown
                             # must not overwrite an already-reported final state
+                            if not self._started_with_in_process_parent_flow_run_context:
+                                exc._after_final_state = True
                             self.logger.debug(
                                 "Termination signal was received after the flow"
                                 " run reached a final state",
@@ -2508,12 +2512,14 @@ def run_flow(
         # intentionally preserves per-run error logging for interrupts such
         # as KeyboardInterrupt and SystemExit that would otherwise bypass
         # the Exception handler above. Runner-delivered control intents
-        # (cancel today; suspend in a follow-up) already have dedicated
-        # engine handling, so logging them again here is just noisy.
-        is_control_termination = isinstance(exc, TerminationSignal) and (
+        # (cancel today; suspend in a follow-up) and termination signals that
+        # arrive after the run has already reached a final state already have
+        # dedicated engine handling, so logging them again here is just noisy.
+        is_handled_termination = isinstance(exc, TerminationSignal) and (
             _termination_intent() is not None
+            or getattr(exc, "_after_final_state", False)
         )
-        if error_logger and not is_control_termination:
+        if error_logger and not is_handled_termination:
             error_logger.error(
                 "Engine execution interrupted by base exception", exc_info=True
             )
