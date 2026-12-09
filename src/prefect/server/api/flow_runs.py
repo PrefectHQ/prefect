@@ -83,6 +83,7 @@ def _dump_json_compatible(model: Any) -> Any:
     except ValueError:
         return jsonable_encoder(
             model.model_dump(mode="python"),
+            sqlalchemy_safe=False,
             custom_encoder={datetime.timedelta: lambda td: td.total_seconds()},
         )
 

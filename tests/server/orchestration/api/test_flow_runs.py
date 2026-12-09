@@ -3711,6 +3711,48 @@ class TestPaginateFlowRuns:
         assert by_id[str(normal_run.id)]["parameters"] == {"ok": True}
         assert by_id[str(null_label_run.id)]["labels"] == {"good": "ok"}
 
+    async def test_paginate_flow_runs_preserves_sa_prefixed_keys_with_deep_run(
+        self,
+        flow: Flow,
+        session: AsyncSession,
+        client: AsyncClient,
+    ):
+        deep_value: Any = 1
+        for _ in range(300):
+            deep_value = [deep_value]
+
+        await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="deep-run",
+                parameters={"x": deep_value},
+            ),
+        )
+        sa_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="sa-prefixed-run",
+                parameters={"_sa_param": "keep", "normal": 1},
+                labels={"_sa_label": "keep", "normal": "yes"},
+            ),
+        )
+        await session.commit()
+
+        response = await client.post("/flow_runs/paginate")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        by_id = {row["id"]: row for row in response.json()["results"]}
+        assert by_id[str(sa_run.id)]["parameters"] == {
+            "_sa_param": "keep",
+            "normal": 1,
+        }
+        assert by_id[str(sa_run.id)]["labels"] == {
+            "prefect.flow.id": str(flow.id),
+            "_sa_label": "keep",
+            "normal": "yes",
+        }
+
     async def test_read_flow_runs_work_pool_fields(
         self,
         flow_runs,
