@@ -870,6 +870,19 @@ class TestRunner:
             await prefect_client.read_deployment(deployment_id)
         ).paused is expected_paused
 
+    async def test_reapplying_runner_deployment_preserves_manual_pause(
+        self, prefect_client: PrefectClient
+    ):
+        deployment = await dummy_flow_1.to_deployment(
+            name="reapply-after-registration", interval=3600
+        )
+        deployment_id = await Runner().aadd_deployment(deployment)
+        await prefect_client.set_deployment_paused_state(deployment_id, True)
+
+        await deployment.aapply()
+
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
+
     @pytest.mark.usefixtures("use_hosted_api_server")
     async def test_runner_executes_flow_runs(
         self,
