@@ -12,6 +12,24 @@ from prefect.utilities.engine import collect_task_run_inputs_sync
 
 
 class PrefectDaskClient(Client):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._prefect_futures: set[Future] = set()
+
+    def cancel_all(self) -> None:
+        """Cancel all Prefect futures submitted through this client."""
+        if self._prefect_futures:
+            self.cancel(list(self._prefect_futures), force=True)
+
+    def close_client_only(self) -> None:
+        """Close this client without closing a cluster it owns."""
+        start_arg = self._start_arg
+        self._start_arg = object()
+        try:
+            self.sync(self._close, fast=True, callback_timeout=0.001)
+        finally:
+            self._start_arg = start_arg
+
     def submit(
         self,
         func,
@@ -87,6 +105,8 @@ class PrefectDaskClient(Client):
             )
 
             future.task_run_id = run_task_kwargs["task_run_id"]
+            self._prefect_futures.add(future)
+            future.add_done_callback(self._prefect_futures.discard)
             return future
         else:
             return super().submit(

@@ -1,6 +1,7 @@
 import asyncio
 import time
 from typing import Generator, List
+from unittest.mock import MagicMock
 
 import dask.dataframe as dd
 import distributed
@@ -8,6 +9,7 @@ import pandas as pd
 import pytest
 from distributed import LocalCluster
 from prefect_dask import DaskTaskRunner
+from prefect_dask.client import PrefectDaskClient
 from prefect_dask.task_runners import PrefectDaskFuture
 
 from prefect import flow, task
@@ -83,6 +85,40 @@ class TestDaskTaskRunner:
         new = task_runner.duplicate()
         assert new == task_runner
         assert new is not task_runner
+
+    def test_cancel_all_cancels_prefect_futures(self):
+        client = object.__new__(distributed.Client)
+        future = MagicMock()
+        client._prefect_futures = {future}
+        client.cancel = MagicMock()
+
+        PrefectDaskClient.cancel_all(client)
+
+        client.cancel.assert_called_once_with([future], force=True)
+
+    def test_cancel_all_closes_client_and_cluster(self):
+        task_runner = DaskTaskRunner()
+        task_runner._client = MagicMock()
+        task_runner._exit_stack = MagicMock()
+
+        task_runner.cancel_all()
+
+        assert task_runner._client.loop.add_callback.call_args_list == [
+            ((task_runner._client.cancel_all,), {}),
+            ((task_runner._client.close_client_only,), {}),
+        ]
+        task_runner._exit_stack.pop_all.assert_called_once_with()
+
+    def test_cancel_all_preserves_external_cluster(self):
+        task_runner = DaskTaskRunner()
+        task_runner._client = MagicMock()
+        task_runner._cluster = MagicMock()
+        task_runner._cluster_created = False
+        task_runner._exit_stack = MagicMock()
+
+        task_runner.cancel_all()
+
+        task_runner._cluster.close.assert_not_called()
 
     async def test_successful_flow_run(self, task_runner: DaskTaskRunner):
         @task
