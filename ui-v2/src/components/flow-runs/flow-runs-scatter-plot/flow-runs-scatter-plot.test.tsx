@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { createWrapper } from "@tests/utils";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeSimpleFlowRuns } from "@/mocks";
 import { FlowRunsScatterPlot } from "./flow-runs-scatter-plot";
 import {
@@ -249,6 +249,57 @@ describe("createXAxisTickFormatter", () => {
 		const date = new Date("2024-01-15T12:00:00.000Z");
 		const result = formatter(date.getTime());
 		expect(result).toMatch(/12|PM|AM|noon/i);
+	});
+
+	describe("with a 24-hour clock preference", () => {
+		beforeEach(() => {
+			vi.spyOn(localStorage, "getItem").mockReturnValue('"24h"');
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("formats minutes past midnight as 00:mm, not 24:mm", () => {
+			const date = new Date(2024, 0, 15, 0, 30);
+			expect(formatter(date.getTime())).toBe("00:30");
+		});
+
+		// `hour12: false` resolves to the "h24" cycle on some ICU versions
+		// (e.g. Node 20 / older Chromium) and renders midnight as "24:30".
+		it.each([[new Date(2024, 0, 15, 0, 30)], [new Date(2024, 0, 15, 13, 0)]])(
+			"requests the h23 hour cycle instead of hour12: false (%s)",
+			(date) => {
+				const toLocaleTimeString = vi.spyOn(
+					Date.prototype,
+					"toLocaleTimeString",
+				);
+				formatter(date.getTime());
+				const options = toLocaleTimeString.mock.calls[0]?.[1];
+				expect(options).toMatchObject({ hourCycle: "h23" });
+				expect(options?.hour12).toBeUndefined();
+			},
+		);
+
+		it("formats afternoon hours without AM/PM", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(formatter(date.getTime())).toBe("13");
+		});
+	});
+
+	describe("with a 12-hour clock preference", () => {
+		beforeEach(() => {
+			vi.spyOn(localStorage, "getItem").mockReturnValue('"12h"');
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("formats afternoon hours with AM/PM", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(formatter(date.getTime())).toBe("1 PM");
+		});
 	});
 
 	it("formats weekday and day when crossing day boundary", () => {

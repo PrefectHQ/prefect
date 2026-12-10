@@ -4,6 +4,7 @@ import { Area, AreaChart, XAxis, YAxis } from "recharts";
 import type { EventsCount } from "@/api/events";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { cn } from "@/utils";
+import { formatWithTimeFormat } from "@/utils/date";
 
 type ChartDataPoint = {
 	time: number;
@@ -34,7 +35,7 @@ const EventsTooltipContent = ({ active, payload }: EventsTooltipProps) => {
 		<div className="bg-popover border rounded-lg p-2 shadow-md">
 			<div className="text-sm font-medium">{point.count} events</div>
 			<div className="text-xs text-muted-foreground">
-				{format(new Date(point.time), "PPp")}
+				{formatWithTimeFormat(point.time, "PPp")}
 			</div>
 		</div>
 	);
