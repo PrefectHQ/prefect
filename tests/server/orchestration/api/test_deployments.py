@@ -1916,6 +1916,16 @@ class TestUpdateDeployment:
         response = await client.patch(f"/deployments/{deployment.id}", json=body)
         assert response.status_code == 422, response.text
 
+    async def test_update_deployment_returns_404_for_non_existent_work_pool(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.patch(
+            f"/deployments/{deployment.id}",
+            json={"work_pool_name": "imaginary-work-pool"},
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == 'Work pool "imaginary-work-pool" not found.'
+
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool
     ):
