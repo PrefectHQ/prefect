@@ -149,6 +149,11 @@ def to_json_bytes(
         raise TypeError("Value cannot be serialized to JSON") from exc
 
 
+# The JSONSerializer backend protocol uses the standard library's method names.
+dumps = to_json_bytes
+loads = from_json
+
+
 def orjson_dumps(v: Any, *, default: Any) -> str:
     """Serialize a value to compact JSON using the supplied fallback."""
     return to_json_bytes(v, default=default).decode()
