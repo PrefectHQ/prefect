@@ -8,7 +8,7 @@ from pydantic_core import to_json
 from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect._internal.schemas.serializers import from_json, to_json_bytes
 from prefect.client.orchestration import get_client
-from prefect.client.utilities import client_injector
+from prefect.client.utilities import client_injector, get_or_create_client
 from prefect.context import FlowRunContext
 from prefect.exceptions import PrefectHTTPStatusError
 
@@ -48,9 +48,7 @@ def _model_input_sender(sender: str | None) -> str | None:
     return sender
 
 
-@client_injector
 async def acreate_flow_run_input_from_model(
-    client: "PrefectClient",
     key: str,
     model_instance: pydantic.BaseModel,
     flow_run_id: Optional[UUID] = None,
@@ -65,10 +63,13 @@ async def acreate_flow_run_input_from_model(
         flow_run_id: the flow run ID (defaults to current context)
         sender: optional sender identifier
     """
+    value = _model_input_json(model_instance)
+    flow_run_id = ensure_flow_run_id(flow_run_id)
+    client, _ = get_or_create_client()
     await client.create_flow_run_input(
         key=key,
-        value=_model_input_json(model_instance),
-        flow_run_id=ensure_flow_run_id(flow_run_id),
+        value=value,
+        flow_run_id=flow_run_id,
         sender=_model_input_sender(sender),
     )
 
@@ -89,11 +90,13 @@ def create_flow_run_input_from_model(
         flow_run_id: the flow run ID (defaults to current context)
         sender: optional sender identifier
     """
+    value = _model_input_json(model_instance)
+    flow_run_id = ensure_flow_run_id(flow_run_id)
     with get_client(sync_client=True) as client:
         client.create_flow_run_input(
             key=key,
-            value=_model_input_json(model_instance),
-            flow_run_id=ensure_flow_run_id(flow_run_id),
+            value=value,
+            flow_run_id=flow_run_id,
             sender=_model_input_sender(sender),
         )
 
