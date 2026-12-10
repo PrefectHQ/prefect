@@ -1,4 +1,6 @@
 import asyncio
+import os
+import socket
 import warnings
 from unittest.mock import MagicMock, patch
 
@@ -627,9 +629,6 @@ def test_cached_evicts_closed_loop_entries_across_transient_loops():
 
 def test_close_all_cached_connections_closes_real_transport_socket_after_loop_close():
     """Closing a real StreamWriter after its loop closes must unwrap TransportSocket and close the OS fd."""
-    import os
-    import socket
-
     _client_cache.clear()
     s1, s2 = socket.socketpair()
 
