@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 import pydantic
 import sqlalchemy as sa
+from fastapi import HTTPException
 from typing_extensions import Literal
 
 import prefect.server.models as models
 import prefect.server.schemas as schemas
+from prefect._internal.compatibility.starlette import status
 from prefect.logging import get_logger
 from prefect.server.database import PrefectDBInterface, db_injector
 from prefect.types import DateTime
@@ -20,6 +22,42 @@ if TYPE_CHECKING:
     import logging
 
 logger: "logging.Logger" = get_logger("server.api")
+
+
+def _history_interval_from_request(
+    history_end: DateTime, history_interval_seconds: float
+) -> datetime.timedelta:
+    """
+    Convert a history endpoint's `history_interval_seconds` to a timedelta,
+    raising a 422 if it's too small or too large to build the history with.
+    """
+    try:
+        history_interval = datetime.timedelta(seconds=history_interval_seconds)
+    except OverflowError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="History interval is too large.",
+        )
+
+    if history_interval < datetime.timedelta(seconds=1):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="History interval must not be less than 1 second.",
+        )
+
+    try:
+        # Every interval ends before `history_end + history_interval`
+        history_end + history_interval
+    except OverflowError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "History interval is too large: the last interval would end after"
+                " the latest supported date."
+            ),
+        )
+
+    return history_interval
 
 
 @db_injector

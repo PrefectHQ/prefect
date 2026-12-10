@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 from fastapi import status
-from httpx import Response
+from httpx import AsyncClient, Response
 from pydantic import TypeAdapter
 from whenever import Instant
 
@@ -1204,3 +1204,88 @@ async def test_history_normalizes_interval_boundaries_to_utc(
     history = response.json()[0]
     assert history["interval_start"] == "2021-07-01T00:00:00Z"
     assert history["interval_end"] == "2021-07-01T00:05:00Z"
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize(
+    "history_interval_seconds",
+    [
+        2.6e11,  # about 8,200 years, so the interval ends after the year 9999
+        1e15,  # too large for a `timedelta`
+        2**63,
+    ],
+)
+async def test_history_rejects_too_large_interval(
+    client: AsyncClient, route: str, history_interval_seconds: float
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end=str(dt + timedelta(days=1)),
+            history_interval_seconds=history_interval_seconds,
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize("history_interval_seconds", ["NaN", "Infinity"])
+async def test_history_rejects_non_finite_interval(
+    client: AsyncClient, route: str, history_interval_seconds: str
+):
+    # NaN and Infinity aren't valid JSON, so `json=` can't send them, but the
+    # server's JSON parser accepts them
+    response = await client.post(
+        f"/{route}/history",
+        content=(
+            f'{{"history_start": "{dt.isoformat()}",'
+            f' "history_end": "{(dt + timedelta(days=1)).isoformat()}",'
+            f' "history_interval_seconds": {history_interval_seconds}}}'
+        ),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_rejects_intervals_ending_after_latest_date(
+    client: AsyncClient, route: str
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-30T00:00:00Z",
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "latest supported date" in response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_large_interval_within_supported_dates(
+    client: AsyncClient, route: str
+):
+    history_interval = timedelta(seconds=2.5e11)  # about 7,900 years
+
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end=str(dt + timedelta(days=1)),
+            history_interval_seconds=history_interval.total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 1
+    assert parsed[0].interval_start == dt
+    assert parsed[0].interval_end == dt + history_interval

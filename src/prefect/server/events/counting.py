@@ -60,7 +60,10 @@ class TimeUnit(AutoEnum):
     ) -> None:
         MAX_ALLOWED_BUCKETS = 1000
 
-        delta = self.as_timedelta(interval)
+        try:
+            delta = self.as_timedelta(interval)
+        except OverflowError:
+            raise InvalidEventCountParameters("The given interval is too large.")
         start_in_utc = start_datetime.astimezone(ZoneInfo("UTC"))
         end_in_utc = end_datetime.astimezone(ZoneInfo("UTC"))
 
@@ -73,6 +76,24 @@ class TimeUnit(AutoEnum):
                 f"The given interval would create {number_of_buckets} buckets, "
                 "which is too many. Please increase the interval or reduce the "
                 f"time range to produce {MAX_ALLOWED_BUCKETS} buckets or fewer."
+            )
+
+        # Spans are laid out from PIVOT_DATETIME in `delta`-sized steps, up to the
+        # one containing the end (or the end of the current period), so their
+        # first and last boundaries must be valid datetimes. Checking here, before
+        # any query runs, keeps the database from overflowing on them first.
+        spans_end = (
+            end_of_period(now("UTC"), self.value)
+            if end_in_utc > now("UTC")
+            else end_in_utc
+        )
+        try:
+            PIVOT_DATETIME + delta * math.floor((start_in_utc - PIVOT_DATETIME) / delta)
+            spans_end + delta
+        except OverflowError:
+            raise InvalidEventCountParameters(
+                "The given interval is too large: the time spans would end after"
+                " the latest supported date."
             )
 
     def get_interval_spans(
