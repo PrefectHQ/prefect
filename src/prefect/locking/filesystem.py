@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import timedelta
 from logging import Logger
 from pathlib import Path
@@ -56,7 +56,7 @@ def _same_lock_identity(current: _LockIdentity, expected: _LockIdentity) -> bool
 
 
 @contextlib.contextmanager
-def _unlink_guard(lock_path: Path) -> Iterator[bool]:
+def _unlink_guard(lock_path: Path) -> Generator[bool, None, None]:
     """Serialize identity-checked unlinks of `lock_path` with a per-key guard file."""
     guard_path = lock_path.with_name(f".{lock_path.name}.unlink")
     acquired = False
