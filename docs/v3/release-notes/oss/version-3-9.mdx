@@ -34,7 +34,7 @@ description: Release notes for Prefect 3.9.0 through 3.9.7, including Python 3.1
 * Show an invalid parameter error from `prefect deploy` for `--param` values without `=` by [@LuisFigueroaG](https://github.com/LuisFigueroaG) in [#24118](https://github.com/PrefectHQ/prefect/pull/24118)
 * Clean up background server when `server.pid` write fails and stop piping its output by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24274](https://github.com/PrefectHQ/prefect/pull/24274)
 * Return 422 for deployment names with invalid characters by [@Krish231204](https://github.com/Krish231204) in [#24295](https://github.com/PrefectHQ/prefect/pull/24295)
-* Fix PATCH /deployments/{id} returning 500 for non-existent work pool by [@nv08-8](https://github.com/nv08-8) in [#24301](https://github.com/PrefectHQ/prefect/pull/24301)
+* Fix `PATCH /deployments/{id}` returning 500 for non-existent work pool by [@nv08-8](https://github.com/nv08-8) in [#24301](https://github.com/PrefectHQ/prefect/pull/24301)
 * Make flow run creation idempotent across client retries by [@ningsiyuan1024](https://github.com/ningsiyuan1024) in [#24210](https://github.com/PrefectHQ/prefect/pull/24210)
 * Keep open automation buckets when a lagging triggers service restarts by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23943](https://github.com/PrefectHQ/prefect/pull/23943)
 * Raise `httpcore.ConnectTimeout` instead of `AssertionError` when SSRF-protected connect_tcp timeout expires by [@xgbtxy](https://github.com/xgbtxy) in [#24103](https://github.com/PrefectHQ/prefect/pull/24103)
