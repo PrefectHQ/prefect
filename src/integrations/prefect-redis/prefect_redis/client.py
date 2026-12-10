@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import functools
 import warnings
 from typing import Any, Callable, Optional, Union
@@ -157,9 +158,59 @@ def _running_loop() -> Union[asyncio.AbstractEventLoop, None]:
         raise
 
 
+def _close_connection_pool_sync(pool: Any) -> None:
+    """Close sockets/transports on a connection pool whose event loop is closed."""
+    for attr in ("_available_connections", "_in_use_connections"):
+        connections = getattr(pool, attr, None)
+        if not connections:
+            continue
+        for conn in list(connections):
+            writer = getattr(conn, "_writer", None)
+            if writer is not None:
+                transport = getattr(writer, "transport", None)
+                if transport is not None:
+                    sock = transport.get_extra_info("socket")
+                    with contextlib.suppress(OSError, RuntimeError):
+                        transport.close()
+                    if sock is not None:
+                        with contextlib.suppress(OSError, RuntimeError):
+                            sock.close()
+                conn._writer = None
+            conn._reader = None
+        connections.clear()
+
+
+def _close_closed_loop_client(client: Redis) -> None:
+    """Release sockets held by a Redis client whose event loop is already closed."""
+    pool = getattr(client, "connection_pool", None)
+    if pool is None:
+        return
+    _close_connection_pool_sync(pool)
+    manager = getattr(pool, "sentinel_manager", None)
+    if manager is not None:
+        for daemon_client in getattr(manager, "sentinels", ()):
+            daemon_pool = getattr(daemon_client, "connection_pool", None)
+            if daemon_pool is not None:
+                _close_connection_pool_sync(daemon_pool)
+
+
+def _evict_closed_loop_clients() -> None:
+    """Evict and close cached clients bound to event loops that have closed."""
+    stale_keys = [
+        key
+        for key in list(_client_cache.keys())
+        if key[3] is not None and key[3].is_closed()
+    ]
+    for key in stale_keys:
+        client = _client_cache.pop(key, None)
+        if client is not None:
+            _close_closed_loop_client(client)
+
+
 def cached(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)
     def cached_fn(*args: Any, **kwargs: Any) -> Redis:
+        _evict_closed_loop_clients()
         key = (fn, args, tuple(kwargs.items()), _running_loop())
         if key not in _client_cache:
             _client_cache[key] = fn(*args, **kwargs)
@@ -177,24 +228,47 @@ def close_all_cached_connections() -> None:
     """
     loop: Union[asyncio.AbstractEventLoop, None]
 
-    for (_, _, _, loop), client in _client_cache.items():
-        if not loop or (loop and loop.is_closed()):
+    for key, client in list(_client_cache.items()):
+        _, _, _, loop = key
+        if loop is not None and loop.is_closed():
+            _close_closed_loop_client(client)
+            _client_cache.pop(key, None)
+            continue
+        if not loop:
             continue
         loop.run_until_complete(client.connection_pool.disconnect())
         loop.run_until_complete(aclose_redis_client(client))
+        _client_cache.pop(key, None)
 
 
 async def clear_cached_clients() -> None:
     """Clear cached Redis clients and the cached messaging settings.
 
-    The messaging URL and the publisher defaults are read again on next use.
+    Closes all cached clients before clearing so their connection pools and
+    sockets are not orphaned. The messaging URL and the publisher defaults are
+    read again on next use.
     """
     # Deferred because `prefect_redis.messaging` imports this module.
     from prefect_redis.messaging import _get_publisher_settings
 
     _get_redis_messaging_url.cache_clear()
     _get_publisher_settings.cache_clear()
+
+    entries = list(_client_cache.items())
     _client_cache.clear()
+
+    closed_ids: set[int] = set()
+    for (_, _, _, loop), client in entries:
+        if id(client) in closed_ids:
+            continue
+        closed_ids.add(id(client))
+        if loop is not None and loop.is_closed():
+            _close_closed_loop_client(client)
+        else:
+            try:
+                await aclose_redis_client(client)
+            except RuntimeError:
+                _close_closed_loop_client(client)
 
 
 @cached

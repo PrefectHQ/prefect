@@ -511,3 +511,115 @@ def test_close_all_cached_connections_closes_sentinel_daemons():
     finally:
         _client_cache.clear()
         loop.close()
+
+
+async def test_clear_cached_clients_closes_active_and_closed_loop_clients():
+    """clear_cached_clients must close cached clients rather than orphaning them."""
+    _client_cache.clear()
+    active_loop = asyncio.get_running_loop()
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+
+    active_client = MagicMock(spec=Redis)
+    closed_transport = MagicMock()
+    closed_sock = MagicMock()
+    closed_transport.get_extra_info.return_value = closed_sock
+    closed_conn = MagicMock()
+    closed_conn._writer = MagicMock(transport=closed_transport)
+    closed_client = MagicMock(spec=Redis)
+    closed_client.connection_pool = MagicMock(
+        _available_connections=[closed_conn],
+        _in_use_connections=[],
+        sentinel_manager=None,
+    )
+
+    _client_cache[(get_async_redis_client, (), (("active", 1),), active_loop)] = (
+        active_client
+    )
+    _client_cache[(get_async_redis_client, (), (("closed", 1),), closed_loop)] = (
+        closed_client
+    )
+
+    with patch("prefect_redis.client.aclose_redis_client") as mock_aclose:
+        await clear_cached_clients()
+
+    mock_aclose.assert_awaited_once_with(active_client)
+    closed_transport.close.assert_called_once()
+    closed_sock.close.assert_called_once()
+    assert closed_client.connection_pool._available_connections == []
+    assert len(_client_cache) == 0
+
+
+def test_close_all_cached_connections_closes_and_evicts_closed_loop_clients():
+    """close_all_cached_connections releases sockets and evicts closed-loop entries."""
+    _client_cache.clear()
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+
+    transport = MagicMock()
+    sock = MagicMock()
+    transport.get_extra_info.return_value = sock
+    conn = MagicMock()
+    conn._writer = MagicMock(transport=transport)
+    client = MagicMock(spec=Redis)
+    client.connection_pool = MagicMock(
+        _available_connections=[],
+        _in_use_connections=[conn],
+        sentinel_manager=None,
+    )
+    _client_cache[(get_async_redis_client, (), (), closed_loop)] = client
+
+    close_all_cached_connections()
+
+    transport.close.assert_called_once()
+    sock.close.assert_called_once()
+    assert client.connection_pool._in_use_connections == []
+    assert len(_client_cache) == 0
+
+
+def test_cached_evicts_closed_loop_entries_across_transient_loops():
+    """Repeated asyncio.run() calls must not grow _client_cache unbounded."""
+    _client_cache.clear()
+    transports: list[MagicMock] = []
+    socks: list[MagicMock] = []
+
+    def make_fake_client() -> MagicMock:
+        transport = MagicMock()
+        sock = MagicMock()
+        transport.get_extra_info.return_value = sock
+        transports.append(transport)
+        socks.append(sock)
+        conn = MagicMock()
+        conn._writer = MagicMock(transport=transport)
+        client = MagicMock(spec=Redis)
+        client.connection_pool = MagicMock(
+            _available_connections=[conn],
+            _in_use_connections=[],
+            sentinel_manager=None,
+        )
+        return client
+
+    async def touch() -> None:
+        get_async_redis_client(url="redis://localhost:6379/0")
+
+    try:
+        with patch(
+            "prefect_redis.client.redis_from_url",
+            side_effect=lambda *a, **kw: make_fake_client(),
+        ):
+            for _ in range(5):
+                asyncio.run(touch())
+
+        # Only the most recent loop's entry remains until evicted or closed
+        assert len(_client_cache) == 1
+        # The first 4 closed-loop clients were evicted and their sockets closed
+        for t, s in zip(transports[:-1], socks[:-1]):
+            t.close.assert_called_once()
+            s.close.assert_called_once()
+
+        close_all_cached_connections()
+        assert len(_client_cache) == 0
+        transports[-1].close.assert_called_once()
+        socks[-1].close.assert_called_once()
+    finally:
+        _client_cache.clear()
