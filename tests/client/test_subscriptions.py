@@ -5,10 +5,12 @@ from unittest.mock import patch
 import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.headers import build_authorization_basic
 
 from prefect.client.schemas import TaskRun
 from prefect.client.subscriptions import Subscription
-from prefect.events.clients import PrefectEventSubscriber
+from prefect.events.clients import PrefectEventsClient, PrefectEventSubscriber
 from prefect.logging.clients import PrefectLogsSubscriber
 from prefect.settings import (
     PREFECT_API_AUTH_STRING,
@@ -167,6 +169,47 @@ def test_subscription_custom_authorization_header_overrides_basic_auth_header():
         )
 
     assert subscription._connect.additional_headers == {"authorization": "Bearer token"}
+
+
+async def test_tracing_header_on_self_hosted_websocket_upgrades():
+    upgrades: dict[str, Headers] = {}
+
+    async def record_upgrade(socket: ServerConnection) -> None:
+        assert socket.request is not None
+        upgrades[socket.request.path] = socket.request.headers
+        await socket.wait_closed()
+
+    async with serve(
+        record_upgrade, "127.0.0.1", 0, subprotocols=["prefect"]
+    ) as server:
+        api_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/api"
+        with temporary_settings(
+            {
+                PREFECT_API_AUTH_STRING: "example:example",
+                PREFECT_CLIENT_CUSTOM_HEADERS: {"X-Trace": "trace"},
+            }
+        ):
+            clients = (
+                PrefectEventsClient(api_url),
+                PrefectEventSubscriber(api_url),
+                PrefectLogsSubscriber(api_url),
+                Subscription(
+                    TaskRun, "/task_runs/subscriptions/scheduled", [], base_url=api_url
+                ),
+            )
+            for client in clients:
+                async with client._connect:
+                    pass
+
+    assert {
+        path: headers.get_all("Authorization") for path, headers in upgrades.items()
+    } == {
+        "/api/events/in": [build_authorization_basic("example", "example")],
+        "/api/events/out": [],
+        "/api/logs/out": [],
+        "/api/task_runs/subscriptions/scheduled": [],
+    }
+    assert all(headers.get_all("X-Trace") == ["trace"] for headers in upgrades.values())
 
 
 def test_subscription_empty_custom_headers_doesnt_break():
