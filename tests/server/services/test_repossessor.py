@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -297,6 +298,63 @@ class TestRevokeExpiredLease:
 
         # Verify lease was not processed due to missing metadata
         assert len(lease_storage.leases) == 1  # Lease should still exist
+
+    async def test_revoke_expired_lease_commit_failure_preserves_lease_for_retry(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        concurrency_limit: orm_models.ConcurrencyLimitV2,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A failed commit must leave the lease and repossessed marker untouched so retry reclaims the slot."""
+        limit_name = concurrency_limit.name
+        await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+        await session.commit()
+
+        lease = await lease_storage.create_lease(
+            resource_ids=[concurrency_limit.id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+
+        db = provide_database_interface()
+        original_session_context = db.session_context
+
+        @asynccontextmanager
+        async def failing_commit_session_context(*args, **kwargs):
+            async with original_session_context(*args, **kwargs) as tx_session:
+                yield tx_session
+                await tx_session.rollback()
+                raise RuntimeError("simulated commit failure")
+
+        monkeypatch.setattr(db, "session_context", failing_commit_session_context)
+
+        with pytest.raises(RuntimeError, match="simulated commit failure"):
+            await revoke_expired_lease(
+                lease.id,
+                db=db,
+                lease_storage=lease_storage,
+            )
+
+        assert await lease_storage.read_lease(lease.id) is not None
+        assert not await lease_storage.is_lease_repossessed(lease.id)
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        assert limits[0].active_slots == 1
+
+        # Once the database recovers, retrying reclaims the slot and marks the lease.
+        monkeypatch.setattr(db, "session_context", original_session_context)
+        await revoke_expired_lease(
+            lease.id,
+            db=db,
+            lease_storage=lease_storage,
+        )
+
+        assert await lease_storage.read_lease(lease.id) is None
+        assert await lease_storage.is_lease_repossessed(lease.id)
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        assert limits[0].active_slots == 0
 
 
 class TestMonitorExpiredLeases:
