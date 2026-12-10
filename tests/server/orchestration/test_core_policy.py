@@ -49,7 +49,6 @@ from prefect.server.orchestration.core_policy import (
     PreventPendingTransitions,
     PreventResultDataLoss,
     PreventRunningTasksFromStoppedFlows,
-    PreventStartingFlowRunsCancelledBeforeStart,
     ReleaseFlowConcurrencySlots,
     ReleaseTaskConcurrencySlots,
     RemoveDeploymentConcurrencyLeaseForOldClientVersions,
@@ -3922,7 +3921,7 @@ class TestBypassCancellingFlowRunsWithNoInfra:
         assert ctx.validated_state_type == states.StateType.CANCELLING
 
 
-class TestPreventStartingFlowRunsCancelledBeforeStart:
+class TestCancelledToRunningGuard:
     async def flow_run_with_history(
         self,
         session: AsyncSession,
@@ -3966,7 +3965,7 @@ class TestPreventStartingFlowRunsCancelledBeforeStart:
             initial_state=initial_state,
             proposed_state=states.Running(),
         )
-        async with PreventStartingFlowRunsCancelledBeforeStart(
+        async with HandleFlowTerminalStateTransitions(
             ctx, initial_state.type, StateType.RUNNING
         ) as ctx:
             await ctx.validate_proposed_state()
