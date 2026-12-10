@@ -1805,6 +1805,18 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
     clears that ID. A cancelled run in that state can slip past this guard and
     start.
 
+    Limitation: the attempt history is ordered by state timestamps, which are
+    minted from the API process wall clock (`State.timestamp` defaults to
+    `now("UTC")` in the process that accepts the transition), so they need not
+    follow transition order across API replicas. A force-reset retry can leave
+    history like Pending@10, Running@30 (previous attempt), Pending@20,
+    Cancelled@40, and the lookup then counts the previous attempt's Running
+    state as this attempt's, so the next Cancelled → Running is wrongly
+    allowed. No serialized attempt marker exists on the state rows to order by
+    instead (no sequence column; `run_count` only counts entries into Running
+    and carries over between attempts), so closing this hole needs a schema
+    change, not a query change.
+
     Flow runs with none of the three were not launched by a worker or runner
     (for example, subflows running in their parent's process) and are left alone.
     """
