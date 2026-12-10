@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 from docket import Docket
 from fastapi import HTTPException
-from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models
@@ -543,8 +543,8 @@ class TestRevokeExpiredLease:
         assert await _active_slots(session, name) == 1
 
         # Lowering an occupied limit to 0 raises IntegrityError on SQLite (NULL
-        # occupancy average) and DataError on Postgres (division by zero); both
-        # keep the lease for retry after the limit is restored.
+        # occupancy average) and DBAPIError on Postgres/asyncpg (division by
+        # zero); both keep the lease for retry after the limit is restored.
         await update_concurrency_limit(
             session=session,
             concurrency_limit=ConcurrencyLimitV2Update(limit=0),
@@ -552,7 +552,8 @@ class TestRevokeExpiredLease:
         )
         await session.commit()
 
-        with pytest.raises((IntegrityError, DataError)):
+        expected_error = IntegrityError if db.dialect.name == "sqlite" else DBAPIError
+        with pytest.raises(expected_error):
             await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
         assert await lease_storage.read_lease(lease.id) is not None
         assert await _active_slots(session, name) == 1
