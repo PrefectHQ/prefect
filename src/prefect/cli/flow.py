@@ -7,12 +7,12 @@ View and serve flows.
 from typing import Annotated, Optional
 
 import cyclopts
-import orjson
 from rich.table import Table
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
+    format_json,
     print_verbatim,
     with_cli_exception_handling,
 )
@@ -74,7 +74,7 @@ async def ls(
 
     if output and output.lower() == "json":
         flows_json = [f.model_dump(mode="json") for f in flows]
-        json_output = orjson.dumps(flows_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(flows_json)
         print_verbatim(json_output)
     else:
         table = Table(title="Flows")

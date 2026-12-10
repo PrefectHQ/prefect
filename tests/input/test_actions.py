@@ -1,4 +1,6 @@
+import sys
 import uuid
+from datetime import UTC, datetime
 
 import pydantic
 import pytest
@@ -34,15 +36,40 @@ def flow_run_context(flow_run, prefect_client):
 
 
 class TestCreateFlowRunInputFromModel:
-    async def test_creates_flow_run_input(self, flow_run_context):
-        demo = DemoModel(name="Bob", age=100)
+    async def test_creates_flow_run_input(self, flow_run_context, prefect_client):
+        demo = DemoModel(name="José", age=2**64 + 1)
         await create_flow_run_input_from_model(key="key", model_instance=demo)
 
-        value = await read_flow_run_input(
+        stored = await prefect_client.read_flow_run_input(
             key="key", flow_run_id=flow_run_context.flow_run.id
         )
+        assert stored == '{"name":"José","age":18446744073709551617}'
 
-        assert DemoModel(**value) == demo
+    @pytest.mark.skipif(
+        sys.version_info >= (3, 14), reason="Pydantic v1 requires Python <3.14"
+    )
+    async def test_creates_v1_flow_run_input(self, flow_run, prefect_client):
+        import pydantic.v1 as v1
+
+        class V1Input(v1.BaseModel):
+            name: str
+            count: int
+            score: float
+
+        model = V1Input(name="José", count=2**64 + 1, score=0.5)
+        await acreate_flow_run_input_from_model(
+            key="key", model_instance=model, flow_run_id=flow_run.id
+        )
+        stored = await prefect_client.read_flow_run_input(
+            key="key", flow_run_id=flow_run.id
+        )
+        assert stored == '{"name":"José","count":18446744073709551617,"score":0.5}'
+
+        model.score = float("nan")
+        with pytest.raises(ValueError):
+            await acreate_flow_run_input_from_model(
+                key="invalid", model_instance=model, flow_run_id=flow_run.id
+            )
 
     async def test_sets_sender_to_flow_run_in_context(self, flow_run_context):
         demo = DemoModel(name="Bob", age=100)
@@ -86,6 +113,18 @@ class TestCreateFlowRunInputFromModel:
 
 
 class TestCreateFlowRunInput:
+    async def test_preserves_stored_json(self, flow_run, prefect_client):
+        await create_flow_run_input(
+            key="key",
+            value=["café", datetime(2025, 1, 1, tzinfo=UTC), float("inf")],
+            flow_run_id=flow_run.id,
+        )
+
+        stored = await prefect_client.read_flow_run_input(
+            flow_run_id=flow_run.id, key="key"
+        )
+        assert stored == '["café","2025-01-01T00:00:00+00:00",null]'
+
     async def test_implicit_flow_run(self, flow_run_context):
         await create_flow_run_input(key="key", value="value")
         assert (
@@ -277,7 +316,7 @@ class TestAsyncDispatch:
 
     def test_model_creation_in_sync_context(self, flow_run):
         """Test model creation works in sync context."""
-        demo = DemoModel(name="Bob", age=30)
+        demo = DemoModel(name="Bob", age=2**64 + 1)
         create_flow_run_input_from_model(
             key="sync-model", model_instance=demo, flow_run_id=flow_run.id
         )

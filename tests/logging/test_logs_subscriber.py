@@ -5,7 +5,6 @@ from typing import Optional, Type
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-import orjson
 import pytest
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
@@ -594,9 +593,9 @@ async def test_subscriber_reconnects_on_clean_disconnect_when_configured(
                 None, None, None
             )
         else:
-            subscriber._websocket.recv.return_value = orjson.dumps(
+            subscriber._websocket.recv.return_value = json.dumps(
                 {"type": "log", "log": example_log_1.model_dump(mode="json")}
-            )
+            ).encode()
 
     subscriber._reconnect = reconnect
 
@@ -663,9 +662,9 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
         if reconnect_count < 4:
             subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
         else:
-            subscriber._websocket.recv.return_value = orjson.dumps(
+            subscriber._websocket.recv.return_value = json.dumps(
                 {"type": "log", "log": example_log_1.model_dump(mode="json")}
-            )
+            ).encode()
 
     subscriber._reconnect = reconnect
 
@@ -707,9 +706,7 @@ async def test_subscriber_auth_with_none_token():
         mock_websocket.ping.return_value = MockPong()
 
         # Mock auth success response
-        mock_websocket.recv.return_value = orjson.dumps(
-            {"type": "auth_success"}
-        ).decode()
+        mock_websocket.recv.return_value = json.dumps({"type": "auth_success"})
 
         mock_connect.__aenter__.return_value = mock_websocket
         mock_connect.__aexit__ = AsyncMock()
@@ -722,7 +719,7 @@ async def test_subscriber_auth_with_none_token():
         # _reconnect sends two messages: auth first, then filter
         assert mock_websocket.send.call_count == 2
         auth_call = mock_websocket.send.call_args_list[0]
-        auth_message = orjson.loads(auth_call[0][0])
+        auth_message = json.loads(auth_call[0][0])
         assert auth_message["type"] == "auth"
         assert auth_message["token"] is None
 
@@ -748,9 +745,7 @@ async def test_subscriber_auth_with_empty_token():
         mock_websocket.ping.return_value = MockPong()
 
         # Mock auth success response
-        mock_websocket.recv.return_value = orjson.dumps(
-            {"type": "auth_success"}
-        ).decode()
+        mock_websocket.recv.return_value = json.dumps({"type": "auth_success"})
 
         mock_connect.__aenter__.return_value = mock_websocket
         mock_connect.__aexit__ = AsyncMock()
@@ -762,7 +757,7 @@ async def test_subscriber_auth_with_empty_token():
         # Verify auth message was sent with empty token
         assert mock_websocket.send.call_count == 2
         auth_call = mock_websocket.send.call_args_list[0]
-        auth_message = orjson.loads(auth_call[0][0])
+        auth_message = json.loads(auth_call[0][0])
         assert auth_message["type"] == "auth"
         assert auth_message["token"] == ""
 
@@ -791,9 +786,7 @@ async def test_subscriber_auth_with_falsy_tokens():
             mock_websocket.ping.return_value = MockPong()
 
             # Mock auth success response
-            mock_websocket.recv.return_value = orjson.dumps(
-                {"type": "auth_success"}
-            ).decode()
+            mock_websocket.recv.return_value = json.dumps({"type": "auth_success"})
 
             mock_connect.__aenter__.return_value = mock_websocket
             mock_connect.__aexit__ = AsyncMock()
@@ -805,7 +798,7 @@ async def test_subscriber_auth_with_falsy_tokens():
             # Verify auth message was sent with the falsy token
             assert mock_websocket.send.call_count == 2
             auth_call = mock_websocket.send.call_args_list[0]
-            auth_message = orjson.loads(auth_call[0][0])
+            auth_message = json.loads(auth_call[0][0])
             assert auth_message["type"] == "auth"
             assert auth_message["token"] == falsy_token
 

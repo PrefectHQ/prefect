@@ -13,6 +13,7 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
     print_verbatim,
     with_cli_exception_handling,
 )
@@ -40,7 +41,6 @@ async def ls(
     ] = None,
 ):
     """List all global concurrency limits."""
-    import orjson
     from rich.table import Table
 
     from prefect.client.orchestration import get_client
@@ -58,7 +58,7 @@ async def ls(
         gcl_limits_json = [
             gcl_limit.model_dump(mode="json") for gcl_limit in gcl_limits
         ]
-        json_output = orjson.dumps(gcl_limits_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(gcl_limits_json)
         print_verbatim(json_output)
     else:
         table = Table(
@@ -118,7 +118,6 @@ async def inspect(
     ] = None,
 ):
     """Inspect a global concurrency limit."""
-    import orjson
     from rich.pretty import Pretty
 
     from prefect.client.orchestration import get_client
@@ -138,7 +137,7 @@ async def inspect(
 
     if output and output.lower() == "json":
         gcl_limit_json = gcl_limit.model_dump(mode="json")
-        json_output = orjson.dumps(gcl_limit_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(gcl_limit_json)
         if not file_path:
             print_verbatim(json_output)
         else:
