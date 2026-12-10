@@ -156,9 +156,7 @@ async def task_run_history(
     """
     Query for task run history data across a given range and interval.
     """
-    history_interval = _history_interval_from_request(
-        history_end, history_interval_seconds
-    )
+    history_interval = _history_interval_from_request(history_interval_seconds)
 
     async with db.session_context() as session:
         return await run_history(

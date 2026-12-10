@@ -78,18 +78,13 @@ class TimeUnit(AutoEnum):
                 f"time range to produce {MAX_ALLOWED_BUCKETS} buckets or fewer."
             )
 
-        # Spans are laid out from PIVOT_DATETIME in `delta`-sized steps, up to the
-        # one containing the end (or the end of the current period), so their
-        # first and last boundaries must be valid datetimes. Checking here, before
-        # any query runs, keeps the database from overflowing on them first.
-        spans_end = (
-            end_of_period(now("UTC"), self.value)
-            if end_in_utc > now("UTC")
-            else end_in_utc
-        )
+        # Lay out the spans, which the bucket limit above keeps to a small
+        # number, to check that all of their boundaries are valid datetimes.
+        # Checking here, before any query runs, keeps the database from
+        # overflowing on them first.
         try:
-            PIVOT_DATETIME + delta * math.floor((start_in_utc - PIVOT_DATETIME) / delta)
-            spans_end + delta
+            for _ in self._interval_spans(start_datetime, end_datetime, interval):
+                pass
         except OverflowError:
             raise InvalidEventCountParameters(
                 "The given interval is too large: the time spans would end after"
@@ -104,7 +99,14 @@ class TimeUnit(AutoEnum):
     ) -> Generator[int | tuple[datetime.datetime, datetime.datetime], None, None]:
         """Divide the given range of dates into evenly-sized spans of interval units"""
         self.validate_buckets(start_datetime, end_datetime, interval)
+        yield from self._interval_spans(start_datetime, end_datetime, interval)
 
+    def _interval_spans(
+        self,
+        start_datetime: datetime.datetime,
+        end_datetime: datetime.datetime,
+        interval: float,
+    ) -> Generator[int | tuple[datetime.datetime, datetime.datetime], None, None]:
         # Our universe began on PIVOT_DATETIME and all time after that is
         # divided into `delta`-sized buckets. We want to find the bucket that
         # contains `start_datetime` and then find the all of the buckets

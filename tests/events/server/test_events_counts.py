@@ -996,3 +996,37 @@ async def test_counting_by_time_with_large_interval_within_supported_dates(
         PIVOT_DATETIME + timedelta(weeks=time_interval) - timedelta(microseconds=1)
     )
     assert counts[0].count == sum(count.count for count in counts_by_event)
+
+
+async def test_counting_by_time_with_last_span_ending_on_latest_date(
+    events_query_session: AsyncSession,
+    known_times: Tuple[DateTime, DateTime],
+):
+    # The span starting at the pivot date ends on 9999-12-31, even though the
+    # end of the range plus the interval would be after the year 9999
+    latest_date = datetime.datetime(9999, 12, 31, tzinfo=ZoneInfo("UTC"))
+    time_interval = (latest_date - PIVOT_DATETIME).days
+    filter = EventFilter(
+        occurred=EventOccurredFilter(since=known_times[0], until=known_times[1])
+    )
+
+    counts = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.time,
+        time_unit=TimeUnit.day,
+        time_interval=time_interval,
+    )
+    counts_by_event = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.event,
+        time_unit=TimeUnit.day,
+        time_interval=time_interval,
+    )
+
+    assert len(counts) == 1
+    assert counts[0].start_time == PIVOT_DATETIME
+    assert counts[0].end_time == latest_date - timedelta(microseconds=1)
+    assert counts[0].count == sum(count.count for count in counts_by_event)
+    assert counts[0].count > 0

@@ -1268,6 +1268,32 @@ async def test_history_rejects_intervals_ending_after_latest_date(
 
 
 @pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize(
+    "history_start,history_end",
+    [
+        # the start is in the year 0 in UTC
+        ("0001-01-01T00:00:00+05:00", "0001-01-02T00:00:00Z"),
+        # the end is in the year 10000 in UTC
+        ("9999-12-31T18:00:00-05:00", "9999-12-31T19:00:00-05:00"),
+    ],
+)
+async def test_history_rejects_range_outside_supported_dates_in_utc(
+    client: AsyncClient, route: str, history_start: str, history_end: str
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=history_start,
+            history_end=history_end,
+            history_interval_seconds=timedelta(hours=1).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "supported dates in UTC" in response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
 async def test_history_accepts_large_interval_within_supported_dates(
     client: AsyncClient, route: str
 ):
@@ -1289,3 +1315,68 @@ async def test_history_accepts_large_interval_within_supported_dates(
     assert len(parsed) == 1
     assert parsed[0].interval_start == dt
     assert parsed[0].interval_end == dt + history_interval
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_last_interval_ending_on_latest_date(
+    client: AsyncClient, route: str
+):
+    # `history_end + history_interval` is after the year 9999, but the only
+    # interval ends on 9999-12-31
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-29T00:00:00Z",
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 1
+    assert parsed[0].interval_end == datetime(9999, 12, 31, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_range_ending_on_latest_date_with_capped_intervals(
+    client: AsyncClient, route: str
+):
+    # The range has more than 500 one-day intervals, so the history stops after
+    # 500 of them, long before the range's end
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=1).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 500
+    assert parsed[-1].interval_end == dt + timedelta(days=500)
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_rejects_intervals_ending_after_latest_date_in_utc(
+    client: AsyncClient, route: str
+):
+    # The range ends at 23:30 UTC on 9999-12-31, but the only interval ends at
+    # 9999-12-31T19:30:00-05:00, which is in the year 10000 in UTC
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-31T17:30:00-05:00",
+            history_end="9999-12-31T18:30:00-05:00",
+            history_interval_seconds=timedelta(hours=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "latest supported date" in response.text

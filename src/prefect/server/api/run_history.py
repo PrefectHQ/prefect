@@ -25,11 +25,11 @@ logger: "logging.Logger" = get_logger("server.api")
 
 
 def _history_interval_from_request(
-    history_end: DateTime, history_interval_seconds: float
+    history_interval_seconds: float,
 ) -> datetime.timedelta:
     """
     Convert a history endpoint's `history_interval_seconds` to a timedelta,
-    raising a 422 if it's too small or too large to build the history with.
+    raising a 422 if it's too small or too large for a timedelta.
     """
     try:
         history_interval = datetime.timedelta(seconds=history_interval_seconds)
@@ -43,18 +43,6 @@ def _history_interval_from_request(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="History interval must not be less than 1 second.",
-        )
-
-    try:
-        # Every interval ends before `history_end + history_interval`
-        history_end + history_interval
-    except OverflowError:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=(
-                "History interval is too large: the last interval would end after"
-                " the latest supported date."
-            ),
         )
 
     return history_interval
@@ -101,6 +89,16 @@ async def run_history(
             f"Unknown run type {run_type!r}. Expected 'flow_run' or 'task_run'."
         )
 
+    # The history is computed and returned in UTC
+    try:
+        history_start.astimezone(datetime.timezone.utc)
+        history_end.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="History start and end must be within the supported dates in UTC.",
+        )
+
     elapsed = datetime.timedelta(seconds=(history_end - history_start).total_seconds())
     interval_count = (
         min(-((-elapsed) // history_interval), 500)
@@ -110,7 +108,19 @@ async def run_history(
     if interval_count == 0:
         return []
 
-    history_query_end = history_start + interval_count * history_interval
+    try:
+        # The last interval ends here; every other boundary is between it and
+        # `history_start`
+        history_query_end = history_start + interval_count * history_interval
+        history_query_end.astimezone(datetime.timezone.utc)
+    except OverflowError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "History interval is too large: the last interval would end after"
+                " the latest supported date."
+            ),
+        )
 
     # apply filters to the flow runs (and related states)
     runs = await run_filter_function(
