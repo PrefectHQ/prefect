@@ -74,7 +74,6 @@ Example:
 from __future__ import annotations
 
 import asyncio
-import threading
 from contextlib import ExitStack
 from typing import (
     Any,
@@ -284,6 +283,7 @@ class DaskTaskRunner(TaskRunner):
         self._client: PrefectDaskClient | None = None
         self._cluster: distributed.deploy.cluster.Cluster | None = cluster
         self._cluster_created = False
+        self._cancel_all_called = False
 
         self._exit_stack = ExitStack()
 
@@ -487,25 +487,16 @@ class DaskTaskRunner(TaskRunner):
 
     def cancel_all(self) -> None:
         """Cancel Prefect tasks and close a cluster created by this runner."""
-        if self._client is None:
+        if self._client is None or self._cancel_all_called:
             return
+        self._cancel_all_called = True
 
-        self._client.loop.add_callback(self._client.cancel_all)
-        self._client.loop.add_callback(self._client.close_client_only)
-        self._exit_stack.pop_all()
+        self._client.cancel_all()
+        self._client.close()
         if self._cluster_created and self._cluster is not None:
-            cluster = self._cluster
-
-            def close_cluster() -> None:
-                try:
-                    cluster.close(timeout=0.001)
-                except TimeoutError:
-                    pass
-
-            threading.Thread(target=close_cluster, daemon=True).start()
-            loop_runner = getattr(cluster, "_loop_runner", None)
-            if loop_runner is not None:
-                loop_runner.stop()
+            maybe_coro = self._cluster.close()
+            if asyncio.iscoroutine(maybe_coro):
+                run_coro_as_sync(maybe_coro)
 
     def __enter__(self):
         """

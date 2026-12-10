@@ -1463,6 +1463,9 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                             f"Executing flow {self.flow.name!r} for flow run {self.flow_run.name!r}..."
                         )
                         yield self
+            except TerminationSignal:
+                self.cancel_all_tasks()
+                raise
             except TimeoutError as exc:
                 self.handle_timeout(exc)
             except Exception as exc:
@@ -2301,6 +2304,9 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                             f"Executing flow {self.flow.name!r} for flow run {self.flow_run.name!r}..."
                         )
                         yield self
+            except TerminationSignal:
+                self.cancel_all_tasks()
+                raise
             except TimeoutError as exc:
                 await self.handle_timeout(exc)
             except Exception as exc:

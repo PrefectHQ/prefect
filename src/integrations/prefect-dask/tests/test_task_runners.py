@@ -99,22 +99,20 @@ class TestDaskTaskRunner:
     def test_cancel_all_closes_client_and_cluster(self):
         task_runner = DaskTaskRunner()
         task_runner._client = MagicMock()
-        task_runner._exit_stack = MagicMock()
+        task_runner._cluster = MagicMock()
+        task_runner._cluster_created = True
 
         task_runner.cancel_all()
 
-        assert task_runner._client.loop.add_callback.call_args_list == [
-            ((task_runner._client.cancel_all,), {}),
-            ((task_runner._client.close_client_only,), {}),
-        ]
-        task_runner._exit_stack.pop_all.assert_called_once_with()
+        task_runner._client.cancel_all.assert_called_once_with()
+        task_runner._client.close.assert_called_once_with()
+        task_runner._cluster.close.assert_called_once_with()
 
     def test_cancel_all_preserves_external_cluster(self):
         task_runner = DaskTaskRunner()
         task_runner._client = MagicMock()
         task_runner._cluster = MagicMock()
         task_runner._cluster_created = False
-        task_runner._exit_stack = MagicMock()
 
         task_runner.cancel_all()
 

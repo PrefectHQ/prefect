@@ -21,15 +21,6 @@ class PrefectDaskClient(Client):
         if self._prefect_futures:
             self.cancel(list(self._prefect_futures), force=True)
 
-    def close_client_only(self) -> None:
-        """Close this client without closing a cluster it owns."""
-        start_arg = self._start_arg
-        self._start_arg = object()
-        try:
-            self.sync(self._close, fast=True, callback_timeout=0.001)
-        finally:
-            self._start_arg = start_arg
-
     def submit(
         self,
         func,
