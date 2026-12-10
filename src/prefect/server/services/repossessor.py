@@ -10,6 +10,7 @@ from typing import Annotated
 from uuid import UUID
 
 from docket import CurrentDocket, Depends, Docket, Logged, Perpetual
+from sqlalchemy.exc import IntegrityError
 
 from prefect.logging import get_logger
 from prefect.server.concurrency.lease_storage import (
@@ -19,6 +20,9 @@ from prefect.server.concurrency.lease_storage import (
 from prefect.server.database import PrefectDBInterface, provide_database_interface
 from prefect.server.models.concurrency_limits_v2 import (
     _bulk_decrement_active_slots_count,
+    delete_expired_repossessed_lease_markers,
+    is_lease_repossessed,
+    mark_lease_repossessed,
 )
 from prefect.server.services.perpetual_services import perpetual_service
 from prefect.settings.context import get_current_settings
@@ -33,14 +37,6 @@ async def revoke_expired_lease(
     lease_storage: ConcurrencyLeaseStorage = Depends(get_concurrency_lease_storage),
 ) -> None:
     """Revoke a single expired lease (docket task)."""
-    is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
-    if is_repossessed is not None and await is_repossessed(lease_id):
-        logger.info(
-            f"Lease {lease_id} was already repossessed; retrying revocation without decrementing slots"
-        )
-        await lease_storage.revoke_lease(lease_id)
-        return
-
     expired_lease = await lease_storage.read_lease(lease_id)
     if expired_lease is None:
         # The lease itself is gone, but storage may still hold an expiration
@@ -72,27 +68,32 @@ async def revoke_expired_lease(
         f"concurrency limits with {expired_lease.metadata.slots} slots"
     )
 
-    if not expired_lease.resource_ids:
-        await lease_storage.revoke_lease(lease_id)
-        return
+    try:
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as session:
+            # A marker means an earlier attempt committed the decrement but
+            # failed to revoke the lease; only the revocation is left to retry.
+            if not await is_lease_repossessed(session, lease_id):
+                decremented = await _bulk_decrement_active_slots_count(
+                    session=session,
+                    concurrency_limit_ids=expired_lease.resource_ids,
+                    slots=expired_lease.metadata.slots,
+                    occupancy_seconds=occupancy_seconds,
+                )
+                # Unreclaimed slots (inactive limits) stay recoverable through
+                # the missing-lease fallback, so only mark reclaimed ones.
+                if decremented:
+                    await mark_lease_repossessed(
+                        session, lease_id, expired_lease.resource_ids
+                    )
+            await delete_expired_repossessed_lease_markers(session)
+    except IntegrityError:
+        # A concurrent repossession committed the marker first, so this
+        # attempt's decrement rolled back.
+        logger.info(f"Lease {lease_id} was already repossessed")
 
-    mark_repossessed = getattr(lease_storage, "mark_lease_repossessed", None)
-    async with db.session_context(begin_transaction=True) as session:
-        decremented_count = await _bulk_decrement_active_slots_count(
-            session=session,
-            concurrency_limit_ids=expired_lease.resource_ids,
-            slots=expired_lease.metadata.slots,
-            occupancy_seconds=occupancy_seconds,
-        )
-        if mark_repossessed is None:
-            await lease_storage.revoke_lease(lease_id)
-
-    if mark_repossessed is not None:
-        # Publish the marker and revoke only after the SQL decrement commits so
-        # rollbacks, cancellations, and concurrent readers never see uncommitted state.
-        if decremented_count > 0:
-            await mark_repossessed(lease_id)
-        await lease_storage.revoke_lease(lease_id)
+    await lease_storage.revoke_lease(lease_id)
 
 
 @perpetual_service(

@@ -131,7 +131,6 @@ async def clear_db(db, request):
     storage = ConcurrencyLeaseStorage()
     storage.leases.clear()
     storage.expirations.clear()
-    storage.repossessed_leases.clear()
 
     yield
 

@@ -96,6 +96,18 @@ def _is_leased_blocking_pause(state: states.State[Any] | None) -> bool:
     )
 
 
+async def _skip_repossessed_lease(session: AsyncSession, lease_id: UUID) -> bool:
+    """
+    Return whether the repossessor already reclaimed the lease's slots, so the
+    caller must not release them again. A stale lease left by a failed
+    revocation is cleaned up by the repossessor's retry.
+    """
+    if not await concurrency_limits_v2.is_lease_repossessed(session, lease_id):
+        return False
+    logger.info(f"Lease {lease_id} was already repossessed; skipping slot release")
+    return True
+
+
 async def _release_concurrency_lease(
     session: AsyncSession,
     lease_id: UUID,
@@ -103,14 +115,11 @@ async def _release_concurrency_lease(
     fallback_slots: int = 1,
 ) -> None:
     lease_storage = get_concurrency_lease_storage()
+    if await _skip_repossessed_lease(session, lease_id):
+        return
+
     lease = await lease_storage.read_lease(lease_id=lease_id)
     if not lease:
-        is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
-        if is_repossessed is not None and await is_repossessed(lease_id):
-            logger.info(
-                f"Lease {lease_id} was already revoked on expiry; skipping fallback slot release"
-            )
-            return
         logger.warning(f"Lease {lease_id} not found during release")
         if fallback_concurrency_limit_ids:
             slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
@@ -154,15 +163,11 @@ async def _release_concurrency_lease_on_commit(
     if pending is not None and lease_id in pending:
         return
 
-    lease_storage = get_concurrency_lease_storage()
-    lease = await lease_storage.read_lease(lease_id=lease_id)
+    if await _skip_repossessed_lease(session, lease_id):
+        return
+
+    lease = await get_concurrency_lease_storage().read_lease(lease_id=lease_id)
     if not lease:
-        is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
-        if is_repossessed is not None and await is_repossessed(lease_id):
-            logger.info(
-                f"Lease {lease_id} was already revoked on expiry; skipping slot release"
-            )
-            return
         logger.warning(f"Lease {lease_id} not found during release")
         return
 
@@ -895,9 +900,12 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
             grace_period = settings.server.concurrency.initial_deployment_lease_duration
 
         # Attempt atomic renewal to prevent race conditions where the lease
-        # exists but hasn't expired yet
+        # exists but hasn't expired yet. A repossessed lease whose revocation
+        # failed must not be renewed: its slot may already belong to another run.
         lease_storage = get_concurrency_lease_storage()
-        renewed = await lease_storage.renew_lease(
+        renewed = not await concurrency_limits_v2.is_lease_repossessed(
+            context.session, lease_id
+        ) and await lease_storage.renew_lease(
             lease_id=lease_id,
             ttl=datetime.timedelta(seconds=grace_period),
         )

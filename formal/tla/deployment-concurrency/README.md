@@ -168,11 +168,16 @@ expiration before releasing capacity, and memory storage updates that expiration
 on renewal. This covers renewal completed before the reaper reads the lease;
 renewal during its subsequent database work still races with revocation.
 
-The missing-lease fallback regression also passes when the repossessor revoked
-the lease: memory and filesystem lease storages record repossessed lease IDs so
-`_release_concurrency_lease` skips the deployment-limit fallback after expiry
-revocation while preserving fallback recovery for un-repossessed missing leases.
-This is bounded by retention and does not cover concurrent read-present races.
+The missing-lease fallback and duplicate-reaper regressions also pass:
+`revoke_expired_lease` inserts a uniquely keyed repossession marker into the
+`configuration` table in the same `with_for_update` transaction as its
+decrement, so the marker and the accounting commit or roll back together, and
+a second reaper finds the marker and skips its decrement. Lease release,
+renewal, and flow-run deletion skip a marked lease, and a reaper retry after a
+failed revocation only revokes. Markers are append-only: deployment-lease
+markers are pruned after 90 days so a long-orphaned run still finds its
+marker, and other markers after seven days. This is not the target claim
+protocol and does not cover concurrent read-present races.
 
 The remaining regressions are strict `xfail` tests while claim authority is
 absent. Implementing the target requires removing those marks and passing the

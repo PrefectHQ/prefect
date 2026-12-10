@@ -32,11 +32,6 @@ class _LeaseFile(TypedDict):
     created_at: str
 
 
-# shortcut: bounded file-backed retention (7d / 10k IDs); replace with durable SQL claims when claim authority lands
-_REPOSSESSED_LEASE_MAXSIZE = 10_000
-_REPOSSESSED_LEASE_TTL = timedelta(days=7)
-
-
 class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
     """
     A file-based concurrency lease storage implementation that stores leases on disk.
@@ -47,9 +42,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         self.storage_path: Path = Path(
             storage_path or prefect_home / "concurrency_leases"
         )
-        self._repossessed_cache: (
-            tuple[tuple[int, int, int, int, int], dict[str, str]] | None
-        ) = None
 
     def _ensure_storage_path(self) -> None:
         """Ensure the storage path exists, creating it if necessary."""
@@ -60,9 +52,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
 
     def _expiration_index_path(self) -> anyio.Path:
         return anyio.Path(self.storage_path / "expirations.json")
-
-    def _repossessed_index_path(self) -> anyio.Path:
-        return anyio.Path(self.storage_path / "repossessed.json")
 
     def _atomic_write_json(self, file_path: Path, data: Any) -> None:
         """
@@ -229,9 +218,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         if not lease_file.exists():
             return None
 
-        if await self.is_lease_repossessed(lease_id):
-            return None
-
         try:
             with open(lease_file, "r") as f:
                 lease_data = json.load(f)
@@ -239,8 +225,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
             lease = self._deserialize_lease(lease_data)
 
             return lease
-        except FileNotFoundError:
-            return None
         except (json.JSONDecodeError, KeyError, ValueError):
             # Clean up corrupted lease file. With atomic writes in place,
             # corruption indicates a real issue (not a race condition),
@@ -265,9 +249,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         Returns:
             True if the lease was renewed, False if it didn't exist
         """
-        if await self.is_lease_repossessed(lease_id):
-            return False
-
         lease_file = self._lease_file_path(lease_id)
 
         if not lease_file.exists():
@@ -286,27 +267,15 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
             # Use atomic write to prevent race conditions with concurrent readers
             self._atomic_write_json(lease_file, lease_data)
 
-            # Verify under the expiration lock that the lease was not revoked or
-            # repossessed during the write before publishing the new expiration.
-            async with self._lock_expiration_index():
-                if await self.is_lease_repossessed(lease_id, use_cache=False):
-                    lease_file.unlink(missing_ok=True)
-                    index = await self._load_expiration_index()
-                    if index.pop(str(lease_id), None) is not None:
-                        self._save_expiration_index(index)
-                    return False
-                if not lease_file.exists():
-                    index = await self._load_expiration_index()
-                    if index.pop(str(lease_id), None) is not None:
-                        self._save_expiration_index(index)
-                    return False
-                index = await self._load_expiration_index()
-                index[str(lease_id)] = new_expiration.isoformat()
-                self._save_expiration_index(index)
+            # Verify file still exists after write (could have been deleted)
+            if not lease_file.exists():
+                # Lease was deleted during update - clean up index
+                await self._remove_from_expiration_index(lease_id)
+                return False
+
+            # Update expiration index
+            await self._update_expiration_index(lease_id, new_expiration)
             return True
-        except FileNotFoundError:
-            await self._remove_from_expiration_index(lease_id)
-            return False
         except (json.JSONDecodeError, KeyError, ValueError):
             # Clean up corrupted lease file
             lease_file.unlink(missing_ok=True)
@@ -319,99 +288,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
 
         # Remove from expiration index
         await self._remove_from_expiration_index(lease_id)
-
-    async def _load_repossessed_index(
-        self, *, use_cache: bool = True
-    ) -> dict[str, str]:
-        repossessed_path = Path(self._repossessed_index_path())
-        if use_cache:
-            try:
-                st = os.stat(repossessed_path)
-            except FileNotFoundError:
-                self._repossessed_cache = None
-                return {}
-
-            stat_key = (
-                st.st_dev,
-                st.st_ino,
-                st.st_mtime_ns,
-                st.st_ctime_ns,
-                st.st_size,
-            )
-            if (
-                st.st_ino != 0
-                and self._repossessed_cache is not None
-                and self._repossessed_cache[0] == stat_key
-            ):
-                return self._repossessed_cache[1]
-
-        try:
-            with open(repossessed_path, "r") as f:
-                st = os.fstat(f.fileno())
-                raw_text = f.read()
-        except FileNotFoundError:
-            self._repossessed_cache = None
-            return {}
-
-        try:
-            data = json.loads(raw_text)
-            index = data if isinstance(data, dict) else {}
-        except (json.JSONDecodeError, ValueError):
-            index = {}
-
-        if st.st_ino != 0:
-            self._repossessed_cache = (
-                (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size),
-                index,
-            )
-        else:
-            self._repossessed_cache = None
-        return index
-
-    @asynccontextmanager
-    async def _lock_repossessed_index(self) -> AsyncGenerator[None, None]:
-        lock = FileLock(self.storage_path / "repossessed.lock")
-        await lock.aacquire()
-        try:
-            yield
-        finally:
-            lock.release()
-
-    async def mark_lease_repossessed(self, lease_id: UUID) -> None:
-        """Record that a lease's slots were reclaimed on expiry."""
-        now = datetime.now(timezone.utc)
-        expires_at = now + _REPOSSESSED_LEASE_TTL
-        async with self._lock_repossessed_index():
-            raw = await self._load_repossessed_index(use_cache=False)
-            parsed: dict[str, datetime] = {}
-            for key, value in raw.items():
-                try:
-                    dt = datetime.fromisoformat(value)
-                    if dt > now:
-                        parsed[key] = dt
-                except (TypeError, ValueError):
-                    continue
-            parsed[str(lease_id)] = expires_at
-            if len(parsed) > _REPOSSESSED_LEASE_MAXSIZE:
-                # Keep the most recently expiring entries within the cap.
-                sorted_items = sorted(parsed.items(), key=lambda item: item[1])
-                parsed = dict(sorted_items[-_REPOSSESSED_LEASE_MAXSIZE:])
-            index = {key: dt.isoformat() for key, dt in parsed.items()}
-            self._atomic_write_json(Path(self._repossessed_index_path()), index)
-            self._repossessed_cache = None
-
-    async def is_lease_repossessed(
-        self, lease_id: UUID, *, use_cache: bool = True
-    ) -> bool:
-        """Return whether a lease was already revoked on expiry."""
-        index = await self._load_repossessed_index(use_cache=use_cache)
-        expires_at = index.get(str(lease_id))
-        if not expires_at:
-            return False
-        try:
-            return datetime.fromisoformat(expires_at) > datetime.now(timezone.utc)
-        except (TypeError, ValueError):
-            return False
 
     async def read_active_lease_ids(
         self, limit: int = 100, offset: int = 0

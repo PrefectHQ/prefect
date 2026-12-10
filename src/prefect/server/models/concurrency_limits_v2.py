@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import List, Optional, Sequence, Union
 from uuid import UUID
 
@@ -355,6 +356,82 @@ async def bulk_decrement_active_slots(
         occupancy_seconds=occupancy_seconds,
     )
     return updated_rows == len(concurrency_limit_ids)
+
+
+# A deployment lease's marker must outlive its orphaned run, which can stay
+# non-terminal for weeks, while other markers only guard reaper retries and
+# duplicate reapers.
+# shortcut: markers reuse the `configuration` table (no migration) and a run
+# orphaned for longer than 90 days falls back to the missing-lease release;
+# replace with the durable SQL claim from formal/tla/deployment-concurrency
+# once claim authority is implemented.
+_DEPLOYMENT_LEASE_MARKER_PREFIX = "repossessed-deployment-lease:"
+_LEASE_MARKER_PREFIX = "repossessed-concurrency-lease:"
+_LEASE_MARKER_RETENTION = {
+    _DEPLOYMENT_LEASE_MARKER_PREFIX: timedelta(days=90),
+    _LEASE_MARKER_PREFIX: timedelta(days=7),
+}
+
+
+def _lease_marker_keys(lease_id: UUID) -> list[str]:
+    return [
+        f"{_DEPLOYMENT_LEASE_MARKER_PREFIX}{lease_id}",
+        f"{_LEASE_MARKER_PREFIX}{lease_id}",
+    ]
+
+
+@db_injector
+async def mark_lease_repossessed(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    lease_id: UUID,
+    resource_ids: List[UUID],
+) -> None:
+    """
+    Record, in the caller's transaction, that the repossessor reclaimed a
+    lease's slots, so the record commits or rolls back with the decrement.
+    The unique `key` makes a concurrent duplicate repossession fail.
+    """
+    # Deployment leases hold exactly one slot of the deployment's limit.
+    is_deployment_lease = len(resource_ids) == 1 and bool(
+        await session.scalar(
+            sa.select(
+                sa.exists().where(db.Deployment.concurrency_limit_id == resource_ids[0])
+            )
+        )
+    )
+    prefix = (
+        _DEPLOYMENT_LEASE_MARKER_PREFIX if is_deployment_lease else _LEASE_MARKER_PREFIX
+    )
+    session.add(db.Configuration(key=f"{prefix}{lease_id}", value={}))
+    await session.flush()
+
+
+@db_injector
+async def is_lease_repossessed(
+    db: PrefectDBInterface, session: AsyncSession, lease_id: UUID
+) -> bool:
+    """Return whether the repossessor already reclaimed a lease's slots."""
+    result = await session.execute(
+        sa.select(db.Configuration.id).where(
+            db.Configuration.key.in_(_lease_marker_keys(lease_id))
+        )
+    )
+    return result.first() is not None
+
+
+@db_injector
+async def delete_expired_repossessed_lease_markers(
+    db: PrefectDBInterface, session: AsyncSession
+) -> None:
+    """Delete repossession markers older than their retention window."""
+    for prefix, retention in _LEASE_MARKER_RETENTION.items():
+        await session.execute(
+            sa.delete(db.Configuration).where(
+                db.Configuration.key.startswith(prefix),
+                db.Configuration.created < now("UTC") - retention,
+            )
+        )
 
 
 @db_injector
