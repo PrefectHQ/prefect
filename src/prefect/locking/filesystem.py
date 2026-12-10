@@ -1,8 +1,10 @@
+import contextlib
 import datetime
 import os
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from datetime import timedelta
 from logging import Logger
 from pathlib import Path
@@ -31,6 +33,11 @@ def _serialize_lock_info(holder: str, expiration: Optional[datetime.datetime]) -
 
 
 _LockIdentity = tuple[tuple[int, int], bytes]
+_UNLINK_GUARD_STALE_SECONDS = 5.0
+_UNLINK_GUARD_WAIT_ATTEMPTS = 20
+_UNLINK_GUARD_RETRY_SLEEP = 0.01
+_LOCK_INFO_READ_ATTEMPTS = 5
+_LOCK_INFO_READ_RETRY_SLEEP = 0.01
 
 
 def _read_lock_identity(lock_path: Path) -> _LockIdentity:
@@ -46,6 +53,43 @@ def _same_lock_identity(current: _LockIdentity, expected: _LockIdentity) -> bool
     if exp_ino != 0 and cur_ino != 0 and (cur_dev, cur_ino) != (exp_dev, exp_ino):
         return False
     return cur_data == exp_data
+
+
+@contextlib.contextmanager
+def _unlink_guard(lock_path: Path) -> Iterator[bool]:
+    """Serialize identity-checked unlinks of `lock_path` with a per-key guard file."""
+    guard_path = lock_path.with_name(f".{lock_path.name}.unlink")
+    acquired = False
+    for attempt in range(_UNLINK_GUARD_WAIT_ATTEMPTS):
+        try:
+            with open(guard_path, "xb"):
+                pass
+            acquired = True
+            break
+        except FileExistsError:
+            try:
+                if (
+                    time.time() - guard_path.stat().st_mtime
+                    >= _UNLINK_GUARD_STALE_SECONDS
+                ):
+                    guard_path.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            except OSError:
+                pass
+            if attempt < _UNLINK_GUARD_WAIT_ATTEMPTS - 1:
+                time.sleep(_UNLINK_GUARD_RETRY_SLEEP)
+        except OSError:
+            break
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                guard_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Failed to remove unlink guard %s: %s", guard_path, exc)
 
 
 def _create_lock_file(lock_path: Path, data: bytes) -> None:
@@ -69,6 +113,7 @@ def _create_lock_file(lock_path: Path, data: bytes) -> None:
             with open(lock_path, "xb") as lock_file:
                 try:
                     lock_file.write(data)
+                    lock_file.flush()
                 except BaseException:
                     lock_file.close()
                     try:
@@ -87,16 +132,14 @@ def _create_lock_file(lock_path: Path, data: bytes) -> None:
             # Never let best-effort cleanup of the auxiliary temp file mask an
             # already-acquired lock (which would leak it indefinitely) or hide a
             # FileExistsError/OSError raised during lock creation.
-            logger.debug(
-                "Failed to remove temporary lock file %s: %s", tmp_path, exc
-            )
+            logger.debug("Failed to remove temporary lock file %s: %s", tmp_path, exc)
 
 
 def _unlink_lock_file(
     lock_path: Path,
     expected_identity: Optional[_LockIdentity] = None,
 ) -> bool:
-    """Remove `lock_path`, rechecking lock identity before unlinking and across retries.
+    """Remove `lock_path`, rechecking lock identity under a per-key unlink guard.
 
     Returns `True` if the expected lock was removed (or was already absent), or
     `False` if `lock_path` was replaced by a different lock file.
@@ -108,25 +151,32 @@ def _unlink_lock_file(
             return True
 
     for attempt in range(5):
-        try:
-            current_identity = _read_lock_identity(lock_path)
-        except FileNotFoundError:
-            return True
-        except PermissionError:
-            if sys.platform != "win32" or attempt == 4:
-                raise
-            time.sleep(0.01)
-            continue
+        retry = False
+        with _unlink_guard(lock_path) as guard_acquired:
+            if not guard_acquired:
+                return not lock_path.exists()
 
-        if not _same_lock_identity(current_identity, expected_identity):
-            return False
+            try:
+                current_identity = _read_lock_identity(lock_path)
+            except FileNotFoundError:
+                return True
+            except PermissionError:
+                if sys.platform != "win32" or attempt == 4:
+                    raise
+                retry = True
+            else:
+                if not _same_lock_identity(current_identity, expected_identity):
+                    return False
 
-        try:
-            lock_path.unlink(missing_ok=True)
-            return True
-        except PermissionError:
-            if sys.platform != "win32" or attempt == 4:
-                raise
+                try:
+                    lock_path.unlink(missing_ok=True)
+                    return True
+                except PermissionError:
+                    if sys.platform != "win32" or attempt == 4:
+                        raise
+                    retry = True
+
+        if retry:
             time.sleep(0.01)
 
     return False
@@ -175,22 +225,33 @@ class FileSystemLockManager(LockManager):
 
         lock_path = self._lock_path_for_key(key)
 
-        try:
-            with open(lock_path, "rb") as lock_file:
-                st = os.fstat(lock_file.fileno())
-                raw_bytes = lock_file.read()
+        for attempt in range(_LOCK_INFO_READ_ATTEMPTS):
+            try:
+                with open(lock_path, "rb") as lock_file:
+                    st = os.fstat(lock_file.fileno())
+                    raw_bytes = lock_file.read()
+            except FileNotFoundError:
+                self._lock_identities.pop(key, None)
+                return None
+
+            try:
                 lock_info = pydantic_core.from_json(raw_bytes)
-                lock_info["path"] = lock_path
-                expiration = lock_info.get("expiration")
-                lock_info["expiration"] = (
-                    parse_datetime(expiration) if expiration is not None else None
-                )
+            except ValueError:
+                if attempt == _LOCK_INFO_READ_ATTEMPTS - 1:
+                    raise
+                time.sleep(_LOCK_INFO_READ_RETRY_SLEEP)
+                continue
+
+            lock_info["path"] = lock_path
+            expiration = lock_info.get("expiration")
+            lock_info["expiration"] = (
+                parse_datetime(expiration) if expiration is not None else None
+            )
             self._locks[key] = lock_info
             self._lock_identities[key] = ((st.st_dev, st.st_ino), raw_bytes)
             return lock_info
-        except FileNotFoundError:
-            self._lock_identities.pop(key, None)
-            return None
+
+        return None
 
     async def _aget_lock_info(
         self, key: str, use_cache: bool = True
@@ -201,9 +262,20 @@ class FileSystemLockManager(LockManager):
 
         lock_path = self._lock_path_for_key(key)
 
-        try:
-            lock_info_bytes = await anyio.Path(lock_path).read_bytes()
-            lock_info = pydantic_core.from_json(lock_info_bytes)
+        for attempt in range(_LOCK_INFO_READ_ATTEMPTS):
+            try:
+                lock_info_bytes = await anyio.Path(lock_path).read_bytes()
+            except FileNotFoundError:
+                return None
+
+            try:
+                lock_info = pydantic_core.from_json(lock_info_bytes)
+            except ValueError:
+                if attempt == _LOCK_INFO_READ_ATTEMPTS - 1:
+                    raise
+                await anyio.sleep(_LOCK_INFO_READ_RETRY_SLEEP)
+                continue
+
             lock_info["path"] = lock_path
             expiration = lock_info.get("expiration")
             lock_info["expiration"] = (
@@ -211,8 +283,8 @@ class FileSystemLockManager(LockManager):
             )
             self._locks[key] = lock_info
             return lock_info
-        except FileNotFoundError:
-            return None
+
+        return None
 
     def acquire_lock(
         self,

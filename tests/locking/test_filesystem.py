@@ -343,7 +343,9 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         leftover_temps: list[str] = []
         original_os_unlink = filesystem.os.unlink
 
-        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+        def failing_temp_unlink(
+            path: str | bytes | filesystem.os.PathLike[str],
+        ) -> None:
             path_str = filesystem.os.fspath(path)
             if isinstance(path_str, bytes):
                 path_str = path_str.decode()
@@ -372,7 +374,9 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         leftover_temps: list[str] = []
         original_os_unlink = filesystem.os.unlink
 
-        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+        def failing_temp_unlink(
+            path: str | bytes | filesystem.os.PathLike[str],
+        ) -> None:
             path_str = filesystem.os.fspath(path)
             if isinstance(path_str, bytes):
                 path_str = path_str.decode()
@@ -404,7 +408,9 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         leftover_temps: list[str] = []
         original_os_unlink = filesystem.os.unlink
 
-        def failing_temp_unlink(path: str | bytes | filesystem.os.PathLike[str]) -> None:
+        def failing_temp_unlink(
+            path: str | bytes | filesystem.os.PathLike[str],
+        ) -> None:
             path_str = filesystem.os.fspath(path)
             if isinstance(path_str, bytes):
                 path_str = path_str.decode()
@@ -424,3 +430,116 @@ class TestFileSystemLockManagerAsyncAndTimeout:
             for tmp_path in leftover_temps:
                 Path(tmp_path).unlink(missing_ok=True)
             manager.release_lock(key, holder="holder1")
+
+    def test_unlink_guard_serializes_concurrent_expiry_cleanup(
+        self,
+        manager: FileSystemLockManager,
+        clock: _Clock,
+    ):
+        """Two contenders observing the same expired lock must not both unlink
+        after one removes it and a third actor acquires a replacement lock."""
+        key = str(uuid4())
+        assert manager.acquire_lock(key, holder="holder1", hold_timeout=10)
+        lock_path = manager._lock_path_for_key(key)
+        expired_identity = filesystem._read_lock_identity(lock_path)
+        clock.advance(11)
+
+        contender2_result: list[bool] = []
+        guard_entered = threading.Event()
+        release_guard = threading.Event()
+
+        def contender1() -> None:
+            with filesystem._unlink_guard(lock_path) as acquired:
+                assert acquired is True
+                guard_entered.set()
+                release_guard.wait(timeout=2.0)
+                lock_path.unlink(missing_ok=True)
+                other_manager = FileSystemLockManager(
+                    lock_files_directory=manager.lock_files_directory
+                )
+                assert other_manager.acquire_lock(
+                    key, holder="holder2", hold_timeout=60
+                )
+
+        def contender2() -> None:
+            guard_entered.wait(timeout=2.0)
+            contender2_result.append(
+                filesystem._unlink_lock_file(
+                    lock_path, expected_identity=expired_identity
+                )
+            )
+
+        t1 = threading.Thread(target=contender1)
+        t2 = threading.Thread(target=contender2)
+        t1.start()
+        t2.start()
+        assert guard_entered.wait(timeout=2.0)
+        # Let contender2 begin waiting on the unlink guard before contender1
+        # replaces the expired lock and releases the guard.
+        filesystem.time.sleep(0.03)
+        release_guard.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        assert contender2_result == [False]
+        assert lock_path.exists()
+        assert manager.is_lock_holder(key, holder="holder2") is True
+        assert not lock_path.with_name(f".{lock_path.name}.unlink").exists()
+        manager.release_lock(key, holder="holder2")
+
+    def test_get_lock_info_retries_partial_fallback_write(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """When a filesystem lacks os.link and falls back to open(..., 'xb'),
+        readers encountering a momentarily empty/partial file must retry instead
+        of crashing with ValueError."""
+        key = str(uuid4())
+        lock_path = manager._lock_path_for_key(key)
+        lock_path.write_bytes(b"")
+        valid_payload = filesystem._serialize_lock_info("holder1", None)
+
+        original_sleep = filesystem.time.sleep
+        reads = 0
+
+        def finish_write_on_retry(_seconds: float) -> None:
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                lock_path.write_bytes(valid_payload)
+            else:
+                original_sleep(_seconds)
+
+        monkeypatch.setattr(filesystem.time, "sleep", finish_write_on_retry)
+        info = manager._get_lock_info(key, use_cache=False)
+        assert info is not None
+        assert info["holder"] == "holder1"
+        assert reads == 1
+
+    async def test_aget_lock_info_retries_partial_fallback_write(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        key = str(uuid4())
+        lock_path = manager._lock_path_for_key(key)
+        lock_path.write_bytes(b"{")
+        valid_payload = filesystem._serialize_lock_info("holder1", None)
+
+        original_sleep = filesystem.anyio.sleep
+        reads = 0
+
+        async def finish_write_on_retry(_seconds: float) -> None:
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                lock_path.write_bytes(valid_payload)
+            else:
+                await original_sleep(_seconds)
+
+        monkeypatch.setattr(filesystem.anyio, "sleep", finish_write_on_retry)
+        info = await manager._aget_lock_info(key, use_cache=False)
+        assert info is not None
+        assert info["holder"] == "holder1"
+        assert reads == 1
