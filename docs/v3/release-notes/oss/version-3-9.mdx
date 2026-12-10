@@ -1,6 +1,90 @@
 ---
 title: 3.9
-description: Release notes for Prefect 3.9.0 through 3.9.6, including Python 3.15 support, custom state discovery and filters, and the end of Python 3.10 support.
+description: Release notes for Prefect 3.9.0 through 3.9.7, including Python 3.15 support, custom state discovery and filters, and the end of Python 3.10 support.
+---
+
+## 3.9.7 - Hold That Slot
+
+*Released on December 10, 2026*
+
+**Enhancements ➕➕**
+
+* Parse JSON values in `prefect deploy --job-variable key=value`; valid JSON values are now decoded, so pass quotes within quotes (e.g. `key=\"value\"`) for literal strings — by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24152](https://github.com/PrefectHQ/prefect/pull/24152)
+* Mask the Docket Redis URL in settings output; `server.docket.url` is now a `SecretStr`, so Python callers reading `settings.server.docket.url` should call `.get_secret_value()` and CLI users can pass `--show-secrets` to `prefect config view` — by [@snikch](https://github.com/snikch) in [#24164](https://github.com/PrefectHQ/prefect/pull/24164)
+* Add opt-in Rich tracebacks to `PrefectConsoleHandler` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24177](https://github.com/PrefectHQ/prefect/pull/24177)
+* Let clients list deployments and flows without deep offsets by [@bunchesofdonald](https://github.com/bunchesofdonald) in [#24161](https://github.com/PrefectHQ/prefect/pull/24161)
+* Improve flow decorator positional argument error by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24247](https://github.com/PrefectHQ/prefect/pull/24247)
+* Include branch name in git clone failure message by [@vyagubov](https://github.com/vyagubov) in [#24292](https://github.com/PrefectHQ/prefect/pull/24292)
+* Add collapsible tracebacks to ui-v2 run logs by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24265](https://github.com/PrefectHQ/prefect/pull/24265)
+
+**Bug Fixes 🐞**
+
+* Keep deployment concurrency slot during a blocking pause; pausing a deployment now preserves its concurrency slots — by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23841](https://github.com/PrefectHQ/prefect/pull/23841)
+* Skip lease renewal for inactive concurrency limits and stop logging non-strict renewal failures at ERROR by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23675](https://github.com/PrefectHQ/prefect/pull/23675)
+* Preserve deployment `paused` state when redeploying without `paused`; redeploying no longer unpauses a paused deployment — by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24192](https://github.com/PrefectHQ/prefect/pull/24192)
+* Send a close frame when an events or logs subscription filter is invalid by [@bunchesofdonald](https://github.com/bunchesofdonald) in [#24149](https://github.com/PrefectHQ/prefect/pull/24149)
+* Reconnect a shared events client only once after its connection drops by [@chuqCTC](https://github.com/chuqCTC) in [#24202](https://github.com/PrefectHQ/prefect/pull/24202)
+* Avoid sleeping after the final failed client retry by [@Sudharsan-T](https://github.com/Sudharsan-T) in [#24259](https://github.com/PrefectHQ/prefect/pull/24259)
+* Keep image digests in `DockerImage` references by [@VISHNU0906](https://github.com/VISHNU0906) in [#24262](https://github.com/PrefectHQ/prefect/pull/24262)
+* Return 422 instead of 500 for wrongly-typed request values by [@Ajitsharmas](https://github.com/Ajitsharmas) in [#24233](https://github.com/PrefectHQ/prefect/pull/24233)
+* Handle non-dict `$ref` values in `_resolve_default_reference` by [@Sudharsan-T](https://github.com/Sudharsan-T) in [#24222](https://github.com/PrefectHQ/prefect/pull/24222)
+* Treat a null `RRuleSchedule` timezone as UTC on the server by [@Krish231204](https://github.com/Krish231204) in [#24279](https://github.com/PrefectHQ/prefect/pull/24279)
+* Do not log ERROR in `run_flow` on post-completion `TerminationSignal` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24289](https://github.com/PrefectHQ/prefect/pull/24289)
+* Validate work queue names on rename by [@Krish231204](https://github.com/Krish231204) in [#24291](https://github.com/PrefectHQ/prefect/pull/24291)
+* Show an invalid parameter error from `prefect deploy` for `--param` values without `=` by [@LuisFigueroaG](https://github.com/LuisFigueroaG) in [#24118](https://github.com/PrefectHQ/prefect/pull/24118)
+* Clean up background server when `server.pid` write fails and stop piping its output by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24274](https://github.com/PrefectHQ/prefect/pull/24274)
+* Return 422 for deployment names with invalid characters by [@Krish231204](https://github.com/Krish231204) in [#24295](https://github.com/PrefectHQ/prefect/pull/24295)
+* Fix PATCH /deployments/{id} returning 500 for non-existent work pool by [@nv08-8](https://github.com/nv08-8) in [#24301](https://github.com/PrefectHQ/prefect/pull/24301)
+* Make flow run creation idempotent across client retries by [@ningsiyuan1024](https://github.com/ningsiyuan1024) in [#24210](https://github.com/PrefectHQ/prefect/pull/24210)
+* Keep open automation buckets when a lagging triggers service restarts by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23943](https://github.com/PrefectHQ/prefect/pull/23943)
+* Raise `httpcore.ConnectTimeout` instead of `AssertionError` when SSRF-protected connect_tcp timeout expires by [@xgbtxy](https://github.com/xgbtxy) in [#24103](https://github.com/PrefectHQ/prefect/pull/24103)
+* Fix object serialization in artifact raw data view by [@uinstinct](https://github.com/uinstinct) in [#24117](https://github.com/PrefectHQ/prefect/pull/24117)
+* Fix event feed filters for today and around a time in ui-v2 by [@vyagubov](https://github.com/vyagubov) in [#24235](https://github.com/PrefectHQ/prefect/pull/24235)
+* Advance relative Event Feed date ranges while polling in ui-v2 by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24264](https://github.com/PrefectHQ/prefect/pull/24264)
+* Show an error when the runs page fails to load flow runs in ui-v2 by [@chuqCTC](https://github.com/chuqCTC) in [#24206](https://github.com/PrefectHQ/prefect/pull/24206)
+* Fold nested task runs into encapsulating task run graphs in ui-v2 by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24275](https://github.com/PrefectHQ/prefect/pull/24275)
+* Render infinite values in table artifacts in the UI by [@anishmehta24](https://github.com/anishmehta24) in [#24129](https://github.com/PrefectHQ/prefect/pull/24129)
+
+**Integrations & Dependencies 🤝**
+
+* Bump `filelock` from 4.2.4 to 4.3.0 by [@dependabot](https://github.com/apps/dependabot) in [#24236](https://github.com/PrefectHQ/prefect/pull/24236)
+
+**Development & Tidiness 🧹**
+
+* Fix order-dependent flakiness in run history tests by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24162](https://github.com/PrefectHQ/prefect/pull/24162)
+* Fix flaky control channel E2E tests when negotiation exceeds 1s under CI load by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24150](https://github.com/PrefectHQ/prefect/pull/24150)
+* Fix flaky `test_increment_active_slots_denied_slots_decay_over_time` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#23926](https://github.com/PrefectHQ/prefect/pull/23926)
+* Clear `RouteErrorState` retry reset timeout on unmount by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24253](https://github.com/PrefectHQ/prefect/pull/24253)
+* Fix flaky circular schema ref tests by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24270](https://github.com/PrefectHQ/prefect/pull/24270)
+* Fix flaky `test_running_before_scheduled_start_time_is_delayed` timing assertion by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24297](https://github.com/PrefectHQ/prefect/pull/24297)
+* Upgrade `ty` to 1.0.0 in the lockfile by [@zzstoatzz](https://github.com/zzstoatzz) in [#24168](https://github.com/PrefectHQ/prefect/pull/24168)
+* Add a CI check for docs links that only work through a redirect by [@madureira-gabriel](https://github.com/madureira-gabriel) in [#24280](https://github.com/PrefectHQ/prefect/pull/24280)
+* Bump cross-spawn from 7.0.6 to 7.1.2 in /ui by [@dependabot](https://github.com/apps/dependabot) in [#24170](https://github.com/PrefectHQ/prefect/pull/24170)
+* Bump cross-spawn from 7.0.6 to 7.1.2 in /ui-v2 by [@dependabot](https://github.com/apps/dependabot) in [#24207](https://github.com/PrefectHQ/prefect/pull/24207)
+* Bump dompurify from 3.4.17 to 3.5.1 in /ui-v2 by [@dependabot](https://github.com/apps/dependabot) in [#24208](https://github.com/PrefectHQ/prefect/pull/24208)
+
+**Documentation 📓**
+
+* Give pages that share a title or description their own by [@madureira-gabriel](https://github.com/madureira-gabriel) in [#24196](https://github.com/PrefectHQ/prefect/pull/24196)
+* Fix broken bot and external links by [@madureira-gabriel](https://github.com/madureira-gabriel) in [#24195](https://github.com/PrefectHQ/prefect/pull/24195)
+* Correct the IP allowlist entry limit to 250 by [@bunchesofdonald](https://github.com/bunchesofdonald) in [#24204](https://github.com/PrefectHQ/prefect/pull/24204)
+* Clarify password requirements for basic authentication by [@ColinMaudry](https://github.com/ColinMaudry) in [#24158](https://github.com/PrefectHQ/prefect/pull/24158)
+* Honor server limits in deployment pagination by [@aahanaahir22](https://github.com/aahanaahir22) in [#24185](https://github.com/PrefectHQ/prefect/pull/24185)
+* Note the Docket URL is masked in `prefect config view` output by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24197](https://github.com/PrefectHQ/prefect/pull/24197)
+* Explain which transaction data task hooks can read by [@Himanshuagrawal4](https://github.com/Himanshuagrawal4) in [#24097](https://github.com/PrefectHQ/prefect/pull/24097)
+* Clarify flow and deployment versions by [@JackyHsu-X](https://github.com/JackyHsu-X) in [#24121](https://github.com/PrefectHQ/prefect/pull/24121)
+* Document ID cursor pagination for flows and deployments by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24163](https://github.com/PrefectHQ/prefect/pull/24163)
+* Update API key creation steps for the current Cloud UI by [@bunchesofdonald](https://github.com/bunchesofdonald) in [#24271](https://github.com/PrefectHQ/prefect/pull/24271)
+* Document community integration catalog criteria by [@devin-ai-integration](https://github.com/apps/devin-ai-integration) in [#24277](https://github.com/PrefectHQ/prefect/pull/24277)
+* Preserve intentionally paused schedules during maintenance by [@aahanaahir22](https://github.com/aahanaahir22) in [#24286](https://github.com/PrefectHQ/prefect/pull/24286)
+* Point docs links at current pages and keep 3.9 release-note summary current by [@madureira-gabriel](https://github.com/madureira-gabriel) in [#24175](https://github.com/PrefectHQ/prefect/pull/24175)
+* Use full module titles and descriptions in the API reference by [@zzstoatzz](https://github.com/zzstoatzz) in [#24216](https://github.com/PrefectHQ/prefect/pull/24216)
+* Clarify the account roles needed to transfer a workspace by [@masonmenges](https://github.com/masonmenges) in [#24257](https://github.com/PrefectHQ/prefect/pull/24257)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.6...3.9.7
+
+
+
 ---
 
 ## 3.9.6 - No, please, `Retry-After` you
