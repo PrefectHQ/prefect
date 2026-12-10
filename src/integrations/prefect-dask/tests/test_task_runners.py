@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 from typing import Generator, List
 from unittest.mock import MagicMock
@@ -90,6 +91,7 @@ class TestDaskTaskRunner:
         client = object.__new__(distributed.Client)
         future = MagicMock()
         client._prefect_futures = {future}
+        client._prefect_futures_lock = threading.Lock()
         client.cancel = MagicMock()
 
         PrefectDaskClient.cancel_all(client)

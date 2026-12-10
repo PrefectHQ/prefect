@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from functools import wraps
 from uuid import uuid4
 
@@ -15,11 +16,18 @@ class PrefectDaskClient(Client):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._prefect_futures: set[Future] = set()
+        self._prefect_futures_lock = threading.Lock()
 
     def cancel_all(self) -> None:
         """Cancel all Prefect futures submitted through this client."""
-        if self._prefect_futures:
-            self.cancel(list(self._prefect_futures), force=True)
+        with self._prefect_futures_lock:
+            futures = list(self._prefect_futures)
+        if futures:
+            self.cancel(futures, force=True)
+
+    def _discard_prefect_future(self, future: Future) -> None:
+        with self._prefect_futures_lock:
+            self._prefect_futures.discard(future)
 
     def submit(
         self,
@@ -96,8 +104,9 @@ class PrefectDaskClient(Client):
             )
 
             future.task_run_id = run_task_kwargs["task_run_id"]
-            self._prefect_futures.add(future)
-            future.add_done_callback(self._prefect_futures.discard)
+            with self._prefect_futures_lock:
+                self._prefect_futures.add(future)
+            future.add_done_callback(self._discard_prefect_future)
             return future
         else:
             return super().submit(
