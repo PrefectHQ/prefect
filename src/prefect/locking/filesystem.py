@@ -8,7 +8,7 @@ from collections.abc import Generator
 from datetime import timedelta
 from logging import Logger
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import anyio
 import anyio.to_thread
@@ -19,6 +19,22 @@ from prefect.logging.loggers import get_logger
 from prefect.types._datetime import now, parse_datetime
 
 from .protocol import LockManager
+
+fcntl: Optional[Any]
+try:
+    import fcntl as _fcntl
+
+    fcntl = _fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+
+msvcrt: Optional[Any]
+try:
+    import msvcrt as _msvcrt
+
+    msvcrt = _msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 
 logger: Logger = get_logger(__name__)
 
@@ -33,7 +49,6 @@ def _serialize_lock_info(holder: str, expiration: Optional[datetime.datetime]) -
 
 
 _LockIdentity = tuple[tuple[int, int], bytes]
-_UNLINK_GUARD_STALE_SECONDS = 5.0
 _UNLINK_GUARD_WAIT_ATTEMPTS = 20
 _UNLINK_GUARD_RETRY_SLEEP = 0.01
 _LOCK_INFO_READ_ATTEMPTS = 5
@@ -57,39 +72,136 @@ def _same_lock_identity(current: _LockIdentity, expected: _LockIdentity) -> bool
 
 @contextlib.contextmanager
 def _unlink_guard(lock_path: Path) -> Generator[bool, None, None]:
-    """Serialize identity-checked unlinks of `lock_path` with a per-key guard file."""
+    """Serialize identity-checked unlinks of `lock_path` with a per-key guard file.
+
+    Uses OS-managed file locks so a crashed process never leaves a guard
+    requiring racy pathname-based stale-file takeover:
+    - On POSIX, acquires an exclusive `flock` on the guard fd and verifies that
+      `guard_path` still resolves to the locked inode before entering the
+      critical section and before unlinking while still holding the lock.
+    - On Windows, opens `guard_path` without `FILE_SHARE_DELETE` and acquires a
+      non-blocking byte-range lock via `msvcrt.locking`, so active guards
+      cannot be unlinked by contenders and locks are released automatically by
+      the OS on close or process exit.
+    """
     guard_path = lock_path.with_name(f".{lock_path.name}.unlink")
+    fd: Optional[int] = None
+    fd_identity: Optional[tuple[int, int]] = None
     acquired = False
-    for attempt in range(_UNLINK_GUARD_WAIT_ATTEMPTS):
+
+    if fcntl is not None:
         try:
-            with open(guard_path, "xb"):
-                pass
-            acquired = True
-            break
-        except FileExistsError:
-            try:
-                if (
-                    time.time() - guard_path.stat().st_mtime
-                    >= _UNLINK_GUARD_STALE_SECONDS
-                ):
-                    guard_path.unlink(missing_ok=True)
+            for attempt in range(_UNLINK_GUARD_WAIT_ATTEMPTS):
+                try:
+                    candidate_fd = os.open(guard_path, os.O_CREAT | os.O_RDWR, 0o600)
+                except OSError:
+                    break
+                retry_sleep = False
+                try:
+                    try:
+                        fcntl.flock(candidate_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        os.close(candidate_fd)
+                        candidate_fd = -1
+                        retry_sleep = attempt < _UNLINK_GUARD_WAIT_ATTEMPTS - 1
+                    else:
+                        try:
+                            fd_stat = os.fstat(candidate_fd)
+                            path_stat = os.stat(guard_path)
+                        except FileNotFoundError:
+                            os.close(candidate_fd)
+                            candidate_fd = -1
+                            continue
+                        if (fd_stat.st_dev, fd_stat.st_ino) != (
+                            path_stat.st_dev,
+                            path_stat.st_ino,
+                        ):
+                            os.close(candidate_fd)
+                            candidate_fd = -1
+                            continue
+                        fd = candidate_fd
+                        candidate_fd = -1
+                        fd_identity = (fd_stat.st_dev, fd_stat.st_ino)
+                        acquired = True
+                        break
+                except BaseException:
+                    if candidate_fd >= 0:
+                        os.close(candidate_fd)
+                    raise
+                if retry_sleep:
+                    time.sleep(_UNLINK_GUARD_RETRY_SLEEP)
+            yield acquired
+        finally:
+            if fd is not None:
+                try:
+                    if fd_identity is not None:
+                        try:
+                            cur_stat = os.stat(guard_path)
+                        except FileNotFoundError:
+                            cur_stat = None
+                        if (
+                            cur_stat is not None
+                            and (cur_stat.st_dev, cur_stat.st_ino) == fd_identity
+                        ):
+                            guard_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.debug(
+                        "Failed to remove unlink guard %s: %s", guard_path, exc
+                    )
+                finally:
+                    os.close(fd)
+        return
+
+    if msvcrt is not None:
+        try:
+            for attempt in range(_UNLINK_GUARD_WAIT_ATTEMPTS):
+                try:
+                    candidate_fd = os.open(guard_path, os.O_CREAT | os.O_RDWR, 0o600)
+                except PermissionError:
+                    if attempt < _UNLINK_GUARD_WAIT_ATTEMPTS - 1:
+                        time.sleep(_UNLINK_GUARD_RETRY_SLEEP)
                     continue
-            except FileNotFoundError:
-                continue
-            except OSError:
-                pass
-            if attempt < _UNLINK_GUARD_WAIT_ATTEMPTS - 1:
-                time.sleep(_UNLINK_GUARD_RETRY_SLEEP)
-        except OSError:
-            break
-    try:
-        yield acquired
-    finally:
-        if acquired:
-            try:
-                guard_path.unlink(missing_ok=True)
-            except OSError as exc:
-                logger.debug("Failed to remove unlink guard %s: %s", guard_path, exc)
+                except OSError:
+                    break
+                retry_sleep = False
+                try:
+                    try:
+                        os.lseek(candidate_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(candidate_fd, msvcrt.LK_NBLCK, 1)
+                    except OSError:
+                        os.close(candidate_fd)
+                        candidate_fd = -1
+                        retry_sleep = attempt < _UNLINK_GUARD_WAIT_ATTEMPTS - 1
+                    else:
+                        fd = candidate_fd
+                        candidate_fd = -1
+                        acquired = True
+                        break
+                except BaseException:
+                    if candidate_fd >= 0:
+                        os.close(candidate_fd)
+                    raise
+                if retry_sleep:
+                    time.sleep(_UNLINK_GUARD_RETRY_SLEEP)
+            yield acquired
+        finally:
+            if fd is not None:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                try:
+                    os.close(fd)
+                except OSError as exc:
+                    logger.debug("Failed to close unlink guard %s: %s", guard_path, exc)
+                try:
+                    guard_path.unlink(missing_ok=True)
+                except OSError:
+                    # Another contender currently holds `guard_path` open
+                    # without FILE_SHARE_DELETE and will unlink it upon close.
+                    pass
+        return
 
 
 def _create_lock_file(lock_path: Path, data: bytes) -> None:

@@ -44,7 +44,9 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         which would block the event loop and deadlock same-loop holders."""
         key = str(uuid4())
         raced = False
+        holder2_waiting = asyncio.Event()
         original_is_locked = manager.is_locked
+        original_await_for_lock = manager.await_for_lock
 
         def is_locked_with_race(check_key: str, use_cache: bool = False) -> bool:
             nonlocal raced
@@ -57,16 +59,31 @@ class TestFileSystemLockManagerAsyncAndTimeout:
                 return False
             return original_is_locked(check_key, use_cache=use_cache)
 
+        async def tracked_await_for_lock(
+            wait_key: str, timeout: float | None = None
+        ) -> bool:
+            if wait_key == key:
+                holder2_waiting.set()
+            return await original_await_for_lock(wait_key, timeout)
+
+        def fail_on_sync_wait(_wait_key: str, _timeout: float | None = None) -> bool:
+            raise AssertionError(
+                "aacquire_lock must not call synchronous wait_for_lock"
+            )
+
         monkeypatch.setattr(manager, "is_locked", is_locked_with_race)
+        monkeypatch.setattr(manager, "await_for_lock", tracked_await_for_lock)
+        monkeypatch.setattr(manager, "wait_for_lock", fail_on_sync_wait)
 
         async def release_holder1() -> None:
-            await anyio.sleep(0.05)
+            await asyncio.wait_for(holder2_waiting.wait(), timeout=2.0)
             manager.release_lock(key, holder="holder1")
 
         releaser = asyncio.create_task(release_holder1())
         try:
-            acquired = await manager.aacquire_lock(
-                key, holder="holder2", acquire_timeout=1.0
+            acquired = await asyncio.wait_for(
+                manager.aacquire_lock(key, holder="holder2"),
+                timeout=5.0,
             )
         finally:
             await releaser
@@ -101,83 +118,93 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         assert not manager.is_locked(key)
 
     def test_wait_for_lock_zero_timeout_returns_false_immediately(
-        self, manager: FileSystemLockManager
+        self, manager: FileSystemLockManager, monkeypatch: pytest.MonkeyPatch
     ):
         key = str(uuid4())
         assert manager.acquire_lock(key, holder="holder1")
-        timer = threading.Timer(0.25, manager.release_lock, args=(key, "holder1"))
-        timer.start()
-        try:
-            assert manager.wait_for_lock(key, timeout=0) is False
-            assert manager.is_lock_holder(key, holder="holder1")
-        finally:
-            timer.cancel()
+        slept = False
+
+        def fail_if_slept(_seconds: float) -> None:
+            nonlocal slept
+            slept = True
             manager.release_lock(key, holder="holder1")
 
+        monkeypatch.setattr(filesystem.time, "sleep", fail_if_slept)
+        try:
+            assert manager.wait_for_lock(key, timeout=0) is False
+            assert slept is False
+            assert manager.is_lock_holder(key, holder="holder1")
+        finally:
+            if manager.is_lock_holder(key, holder="holder1"):
+                manager.release_lock(key, holder="holder1")
+
     async def test_await_for_lock_zero_timeout_returns_false_immediately(
-        self, manager: FileSystemLockManager
+        self, manager: FileSystemLockManager, monkeypatch: pytest.MonkeyPatch
     ):
         key = str(uuid4())
         assert await manager.aacquire_lock(key, holder="holder1")
+        slept = False
 
-        async def release_later() -> None:
-            await anyio.sleep(0.25)
+        async def fail_if_slept(_seconds: float) -> None:
+            nonlocal slept
+            slept = True
             manager.release_lock(key, holder="holder1")
 
-        releaser = asyncio.create_task(release_later())
+        monkeypatch.setattr(filesystem.anyio, "sleep", fail_if_slept)
         try:
             assert await manager.await_for_lock(key, timeout=0) is False
+            assert slept is False
             assert manager.is_lock_holder(key, holder="holder1")
         finally:
-            releaser.cancel()
-            try:
-                await releaser
-            except asyncio.CancelledError:
-                pass
-            manager.release_lock(key, holder="holder1")
+            if manager.is_lock_holder(key, holder="holder1"):
+                manager.release_lock(key, holder="holder1")
 
     def test_acquire_lock_zero_timeout_returns_false_immediately(
-        self, manager: FileSystemLockManager
+        self, manager: FileSystemLockManager, monkeypatch: pytest.MonkeyPatch
     ):
         key = str(uuid4())
         assert manager.acquire_lock(key, holder="holder1")
-        timer = threading.Timer(0.25, manager.release_lock, args=(key, "holder1"))
-        timer.start()
+        slept = False
+
+        def fail_if_slept(_seconds: float) -> None:
+            nonlocal slept
+            slept = True
+            manager.release_lock(key, holder="holder1")
+
+        monkeypatch.setattr(filesystem.time, "sleep", fail_if_slept)
         try:
             assert (
                 manager.acquire_lock(key, holder="holder2", acquire_timeout=0) is False
             )
+            assert slept is False
             assert manager.is_lock_holder(key, holder="holder1")
         finally:
-            timer.cancel()
             if manager.is_lock_holder(key, holder="holder1"):
                 manager.release_lock(key, holder="holder1")
             elif manager.is_lock_holder(key, holder="holder2"):
                 manager.release_lock(key, holder="holder2")
 
     async def test_aacquire_lock_zero_timeout_returns_false_immediately(
-        self, manager: FileSystemLockManager
+        self, manager: FileSystemLockManager, monkeypatch: pytest.MonkeyPatch
     ):
         key = str(uuid4())
         assert await manager.aacquire_lock(key, holder="holder1")
+        slept = False
 
-        async def release_later() -> None:
-            await anyio.sleep(0.25)
+        async def fail_if_slept(_seconds: float) -> None:
+            nonlocal slept
+            slept = True
             manager.release_lock(key, holder="holder1")
 
-        releaser = asyncio.create_task(release_later())
+        monkeypatch.setattr(filesystem.anyio, "sleep", fail_if_slept)
         try:
             assert (
                 await manager.aacquire_lock(key, holder="holder2", acquire_timeout=0)
                 is False
             )
+            assert slept is False
             assert manager.is_lock_holder(key, holder="holder1")
         finally:
-            releaser.cancel()
-            try:
-                await releaser
-            except asyncio.CancelledError:
-                pass
             if manager.is_lock_holder(key, holder="holder1"):
                 manager.release_lock(key, holder="holder1")
             elif manager.is_lock_holder(key, holder="holder2"):
@@ -188,6 +215,7 @@ class TestFileSystemLockManagerAsyncAndTimeout:
     ):
         key = str(uuid4())
         raced = False
+        slept = False
         original_is_locked = manager.is_locked
 
         def is_locked_with_race(check_key: str, use_cache: bool = False) -> bool:
@@ -198,16 +226,21 @@ class TestFileSystemLockManagerAsyncAndTimeout:
                 return False
             return original_is_locked(check_key, use_cache=use_cache)
 
+        def fail_if_slept(_seconds: float) -> None:
+            nonlocal slept
+            slept = True
+            if manager.is_lock_holder(key, holder="holder1"):
+                manager.release_lock(key, holder="holder1")
+
         monkeypatch.setattr(manager, "is_locked", is_locked_with_race)
-        timer = threading.Timer(0.25, manager.release_lock, args=(key, "holder1"))
-        timer.start()
+        monkeypatch.setattr(filesystem.time, "sleep", fail_if_slept)
         try:
             assert (
                 manager.acquire_lock(key, holder="holder2", acquire_timeout=0) is False
             )
+            assert slept is False
             assert manager.is_lock_holder(key, holder="holder1")
         finally:
-            timer.cancel()
             if manager.is_lock_holder(key, holder="holder1"):
                 manager.release_lock(key, holder="holder1")
             elif manager.is_lock_holder(key, holder="holder2"):
@@ -435,6 +468,7 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         self,
         manager: FileSystemLockManager,
         clock: _Clock,
+        monkeypatch: pytest.MonkeyPatch,
     ):
         """Two contenders observing the same expired lock must not both unlink
         after one removes it and a third actor acquires a replacement lock."""
@@ -446,13 +480,25 @@ class TestFileSystemLockManagerAsyncAndTimeout:
 
         contender2_result: list[bool] = []
         guard_entered = threading.Event()
+        contender2_blocked = threading.Event()
         release_guard = threading.Event()
+        guard_released = threading.Event()
+        original_sleep = filesystem.time.sleep
+
+        def signal_on_guard_wait(seconds: float) -> None:
+            if not contender2_blocked.is_set():
+                contender2_blocked.set()
+                assert guard_released.wait(timeout=5.0)
+                return
+            original_sleep(seconds)
+
+        monkeypatch.setattr(filesystem.time, "sleep", signal_on_guard_wait)
 
         def contender1() -> None:
             with filesystem._unlink_guard(lock_path) as acquired:
                 assert acquired is True
                 guard_entered.set()
-                release_guard.wait(timeout=2.0)
+                assert release_guard.wait(timeout=5.0)
                 lock_path.unlink(missing_ok=True)
                 other_manager = FileSystemLockManager(
                     lock_files_directory=manager.lock_files_directory
@@ -460,9 +506,10 @@ class TestFileSystemLockManagerAsyncAndTimeout:
                 assert other_manager.acquire_lock(
                     key, holder="holder2", hold_timeout=60
                 )
+            guard_released.set()
 
         def contender2() -> None:
-            guard_entered.wait(timeout=2.0)
+            assert guard_entered.wait(timeout=2.0)
             contender2_result.append(
                 filesystem._unlink_lock_file(
                     lock_path, expected_identity=expired_identity
@@ -474,9 +521,7 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         t1.start()
         t2.start()
         assert guard_entered.wait(timeout=2.0)
-        # Let contender2 begin waiting on the unlink guard before contender1
-        # replaces the expired lock and releases the guard.
-        filesystem.time.sleep(0.03)
+        assert contender2_blocked.wait(timeout=2.0)
         release_guard.set()
         t1.join(timeout=5.0)
         t2.join(timeout=5.0)
@@ -486,6 +531,48 @@ class TestFileSystemLockManagerAsyncAndTimeout:
         assert manager.is_lock_holder(key, holder="holder2") is True
         assert not lock_path.with_name(f".{lock_path.name}.unlink").exists()
         manager.release_lock(key, holder="holder2")
+
+    def test_unlink_guard_does_not_steal_active_guard(
+        self,
+        manager: FileSystemLockManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A waiter must never delete or take over an active holder's guard
+        file while the holder is inside the critical section."""
+        key = str(uuid4())
+        lock_path = manager._lock_path_for_key(key)
+        guard_path = lock_path.with_name(f".{lock_path.name}.unlink")
+
+        monkeypatch.setattr(filesystem, "_UNLINK_GUARD_WAIT_ATTEMPTS", 2)
+        monkeypatch.setattr(filesystem.time, "sleep", lambda _s: None)
+
+        with filesystem._unlink_guard(lock_path) as holder_acquired:
+            assert holder_acquired is True
+            assert guard_path.exists()
+            with filesystem._unlink_guard(lock_path) as contender_acquired:
+                assert contender_acquired is False
+            assert guard_path.exists()
+
+        assert not guard_path.exists()
+
+    def test_unlink_guard_recovers_unheld_leftover_guard_file(
+        self,
+        manager: FileSystemLockManager,
+    ):
+        """An unheld guard file left behind on disk (for example from an older
+        non-delete-on-close process crash) must be reclaimed cleanly rather
+        than blocking future lock cleanup."""
+        key = str(uuid4())
+        lock_path = manager._lock_path_for_key(key)
+        guard_path = lock_path.with_name(f".{lock_path.name}.unlink")
+        guard_path.write_bytes(b"")
+        assert guard_path.exists()
+
+        with filesystem._unlink_guard(lock_path) as acquired:
+            assert acquired is True
+            assert guard_path.exists()
+
+        assert not guard_path.exists()
 
     def test_get_lock_info_retries_partial_fallback_write(
         self,
