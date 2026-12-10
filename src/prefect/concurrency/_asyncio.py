@@ -197,6 +197,7 @@ async def aacquire_concurrency_slots_with_lease(
         # removes it again; anything left over is released idempotently when the
         # ConcurrencyContext exits.
         ctx.cleanup_lease_ids.append(retval.lease_id)
+        ctx.cleanup_lease_names[retval.lease_id] = list(names)
 
     return retval
 
@@ -227,8 +228,10 @@ def _discard_cleanup_lease(lease_id: UUID) -> None:
     re-release it on exit.
     """
     ctx = ConcurrencyContext.get()
-    if ctx is not None and lease_id in ctx.cleanup_lease_ids:
-        ctx.cleanup_lease_ids.remove(lease_id)
+    if ctx is not None:
+        if lease_id in ctx.cleanup_lease_ids:
+            ctx.cleanup_lease_ids.remove(lease_id)
+        ctx.cleanup_lease_names.pop(lease_id, None)
 
 
 async def _release_inactive_concurrency_lease(lease_id: UUID) -> None:
