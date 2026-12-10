@@ -481,17 +481,24 @@ class BaseTaskRunEngine(Generic[P, R]):
         return last_state, new_state
 
     def _finalize_rolled_back_commit(self, pending_state: State[R]) -> None:
+        assert self.task_run is not None
         rolled_back_state = Completed(
             name="RolledBack",
             message="Task rolled back as part of transaction",
             data=pending_state.data,
         )
-        _, new_state = self._record_local_state(rolled_back_state)
+        last_state, new_state = self._record_local_state(rolled_back_state)
+        self._last_event = emit_task_run_state_change_event(
+            task_run=self.task_run,
+            initial_state=last_state,
+            validated_state=new_state,
+            follows=self._last_event,
+        )
         self._telemetry.update_state(new_state)
         self._telemetry.end_span_on_success()
 
     def handle_rollback(self, txn: Transaction) -> None:
-        if txn._commit_error is not None and self._pending_terminal_state is not None:
+        if self._pending_terminal_state is not None:
             return
         assert self.task_run is not None
 
@@ -755,9 +762,13 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
 
     @contextmanager
     def _transaction_commit_context(self) -> Generator[Transaction, None, None]:
-        with self.transaction_context() as txn:
-            yield txn
-        self.handle_commit(txn)
+        txn: Optional[Transaction] = None
+        try:
+            with self.transaction_context() as txn:
+                yield txn
+        finally:
+            if txn is not None:
+                self.handle_commit(txn)
 
     def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
         """Handle any task run retries.
@@ -1410,9 +1421,13 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     async def _transaction_commit_context(
         self,
     ) -> AsyncGenerator[AsyncTransaction, None]:
-        async with self.transaction_context() as txn:
-            yield txn
-        await self.handle_commit(txn)
+        txn: Optional[AsyncTransaction] = None
+        try:
+            async with self.transaction_context() as txn:
+                yield txn
+        finally:
+            if txn is not None:
+                await self.handle_commit(txn)
 
     async def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
         """Handle any task run retries.

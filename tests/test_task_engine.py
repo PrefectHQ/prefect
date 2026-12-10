@@ -2534,6 +2534,69 @@ class TestPersistence:
             "Running",
             "RolledBack",
         ]
+        task_run = await prefect_client.read_task_run(state.state_details.task_run_id)
+        assert task_run.end_time is not None
+        assert task_run.total_run_time > timedelta(0)
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_generator_task_with_persist_result_finalizes_on_close(
+        self, is_async: bool, events_pipeline, prefect_client
+    ):
+        running_hook_calls = 0
+        completion_states: list[tuple[str, bool]] = []
+        captured_task_run_id = None
+
+        def on_running(task, task_run, state):
+            nonlocal running_hook_calls, captured_task_run_id
+            running_hook_calls += 1
+            captured_task_run_id = task_run.id
+
+        def on_completion(task, task_run, state):
+            completion_states.append((state.name, state.is_completed()))
+
+        @task(
+            persist_result=True,
+            on_running=[on_running],
+            on_completion=[on_completion],
+        )
+        def sync_gen():
+            yield "first"
+            yield "second"
+
+        @task(
+            persist_result=True,
+            on_running=[on_running],
+            on_completion=[on_completion],
+        )
+        async def async_gen():
+            yield "first"
+            yield "second"
+
+        if is_async:
+            gen = async_gen()
+            assert await gen.__anext__() == "first"
+            await gen.aclose()
+        else:
+            gen = sync_gen()
+            assert next(gen) == "first"
+            gen.close()
+
+        assert running_hook_calls == 1
+        assert completion_states == [("RolledBack", True)]
+        assert captured_task_run_id is not None
+
+        await events_pipeline.process_events()
+        task_run_states = await prefect_client.read_task_run_states(
+            captured_task_run_id
+        )
+        assert [s.name for s in task_run_states] == [
+            "Pending",
+            "Running",
+            "RolledBack",
+        ]
+        task_run = await prefect_client.read_task_run(captured_task_run_id)
+        assert task_run.end_time is not None
+        assert task_run.total_run_time > timedelta(0)
 
     async def test_task_can_return_result_record(self):
         @task
