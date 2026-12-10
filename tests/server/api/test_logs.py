@@ -12,9 +12,12 @@ from unittest.mock import patch
 from uuid import UUID, uuid1
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import FlushError
 
 from prefect.server import models
+from prefect.server.database import PrefectDBInterface
 from prefect.server.schemas.actions import LogCreate
 from prefect.server.schemas.core import Log
 from prefect.server.schemas.filters import LogFilter
@@ -184,7 +187,13 @@ class TestReadLogs:
         [("TIMESTAMP_ASC", [3, 1, 2]), ("TIMESTAMP_DESC", [2, 1, 3])],
     )
     async def test_timestamp_ties_across_pages(
-        self, client, session, db, flow_run_id, sort, expected_ids
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        flow_run_id: UUID,
+        sort: str,
+        expected_ids: list[int],
     ):
         for log_id, created_delay in [(2, 1), (3, 0), (1, 1)]:
             session.add(
