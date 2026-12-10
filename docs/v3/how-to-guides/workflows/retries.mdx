@@ -5,6 +5,10 @@ sidebarTitle: Automatically rerun a workflow when it fails
 keywords: ["retry", "failure", "error handling", "resilience", "automatic rerun"]
 ---
 
+Retry an individual task when a temporary failure affects one step, such as an API call that returns `503 Service Unavailable`.
+Retry the flow when recovery requires running the workflow again from the beginning.
+Use a retry condition to skip errors that need a fix before another attempt, such as an expired credential.
+
 ### Set the number of retries
 
 To rerun your workflow when it fails, set the `retries` parameter to an integer.
@@ -100,41 +104,66 @@ def melancholic_task():
 
 ### Retry with a custom condition
 
-Whether or not a task should be retried can be determined dynamically by passing a callable to the `retry_condition_fn` parameter.
+Use `retry_condition_fn` to decide whether a task should retry after a failure. The function receives the task, the task run, and the failed state. Return `True` to retry the task if it has retries left.
+
+#### Handle intermittent failures
+
+This example retries an HTTP `503 Service Unavailable` once after a short delay. An HTTP `401 Unauthorized` fails on the first attempt so you can fix the credentials.
+The HTTP responses are mocked so you can run both cases without a live API.
 
 ```python
+from http import HTTPStatus
+from unittest.mock import patch
+
 import httpx
 from prefect import flow, task
 
 
-def retry_handler(task, task_run, state) -> bool:
-    """
-    Retry handler that skips retries if the HTTP status code is 401 or 404.
-    """
+def retry_on_service_unavailable(task, task_run, state) -> bool:
     try:
         state.result()
     except httpx.HTTPStatusError as exc:
-        do_not_retry_on_these_codes = [401, 404]
-        return exc.response.status_code not in do_not_retry_on_these_codes
-    except httpx.ConnectError:
+        return exc.response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    except Exception:
         return False
-    except:
-        return True
+    return False
 
 
-@task(retries=1, retry_condition_fn=retry_handler)
-def api_call_task(url):
+@task(
+    retries=1,
+    retry_delay_seconds=1,
+    retry_condition_fn=retry_on_service_unavailable,
+    persist_result=False,
+)
+def fetch_report(url: str) -> dict:
     response = httpx.get(url)
     response.raise_for_status()
     return response.json()
 
 
 @flow
-def my_workflow(url):
-    api_call_task(url=url)
+def load_report(url: str) -> dict:
+    return fetch_report(url)
+
+
+url = "https://api.example.com/report"
+request = httpx.Request("GET", url)
+responses = [
+    httpx.Response(503, request=request),
+    httpx.Response(200, request=request, json={"rows": 10}),
+]
+with patch.object(httpx, "get", side_effect=responses) as mock_get:
+    assert load_report(url) == {"rows": 10}
+    assert mock_get.call_count == 2
+
+unauthorized = httpx.Response(401, request=request)
+with patch.object(httpx, "get", return_value=unauthorized) as mock_get:
+    failed = load_report(url, return_state=True)
+    assert failed.is_failed()
+    assert mock_get.call_count == 1
 ```
 
-If a callable passed to `retry_condition_fn` returns `True`, the task will be retried. Otherwise, the task will exit with an exception.
+Set a retry limit to bound the number of attempts. Use [exponential backoff](#retry-with-configurable-delay) to increase the wait between attempts and [jitter](#add-jitter-to-retry-delays) to spread retries out when multiple runs call the same service.
 
 ### Add jitter to retry delays
 
