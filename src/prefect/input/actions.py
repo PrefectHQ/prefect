@@ -2,10 +2,11 @@ import json
 from typing import TYPE_CHECKING, Any, Optional, Set
 from uuid import UUID
 
-import orjson
 import pydantic
+from pydantic_core import to_json
 
 from prefect._internal.compatibility.async_dispatch import async_dispatch
+from prefect._internal.schemas.serializers import from_json, to_json_bytes
 from prefect.client.orchestration import get_client
 from prefect.client.utilities import client_injector
 from prefect.context import FlowRunContext
@@ -29,7 +30,27 @@ def ensure_flow_run_id(flow_run_id: Optional[UUID] = None) -> UUID:
     return context.flow_run.id
 
 
+def _model_input_json(model: pydantic.BaseModel) -> str:
+    if is_v2_model(model):
+        value = model.model_dump_json()
+        from_json(value)  # Custom model serializers can emit invalid JSON.
+        return value
+    # V1 produces spaced, ASCII-escaped JSON by default. Keep its custom encoders
+    # while storing the same compact UTF-8 representation as v2.
+    return to_json(from_json(model.json())).decode()
+
+
+def _model_input_sender(sender: str | None) -> str | None:
+    if sender is None:
+        context = FlowRunContext.get()
+        if context is not None and context.flow_run is not None:
+            return f"prefect.flow-run.{context.flow_run.id}"
+    return sender
+
+
+@client_injector
 async def acreate_flow_run_input_from_model(
+    client: "PrefectClient",
     key: str,
     model_instance: pydantic.BaseModel,
     flow_run_id: Optional[UUID] = None,
@@ -44,18 +65,11 @@ async def acreate_flow_run_input_from_model(
         flow_run_id: the flow run ID (defaults to current context)
         sender: optional sender identifier
     """
-    if sender is None:
-        context = FlowRunContext.get()
-        if context is not None and context.flow_run is not None:
-            sender = f"prefect.flow-run.{context.flow_run.id}"
-
-    if is_v2_model(model_instance):
-        json_safe = orjson.loads(model_instance.model_dump_json())
-    else:
-        json_safe = orjson.loads(model_instance.json())
-
-    await acreate_flow_run_input(
-        key=key, value=json_safe, flow_run_id=flow_run_id, sender=sender
+    await client.create_flow_run_input(
+        key=key,
+        value=_model_input_json(model_instance),
+        flow_run_id=ensure_flow_run_id(flow_run_id),
+        sender=_model_input_sender(sender),
     )
 
 
@@ -75,19 +89,13 @@ def create_flow_run_input_from_model(
         flow_run_id: the flow run ID (defaults to current context)
         sender: optional sender identifier
     """
-    if sender is None:
-        context = FlowRunContext.get()
-        if context is not None and context.flow_run is not None:
-            sender = f"prefect.flow-run.{context.flow_run.id}"
-
-    if is_v2_model(model_instance):
-        json_safe = orjson.loads(model_instance.model_dump_json())
-    else:
-        json_safe = orjson.loads(model_instance.json())
-
-    create_flow_run_input(
-        key=key, value=json_safe, flow_run_id=flow_run_id, sender=sender
-    )
+    with get_client(sync_client=True) as client:
+        client.create_flow_run_input(
+            key=key,
+            value=_model_input_json(model_instance),
+            flow_run_id=ensure_flow_run_id(flow_run_id),
+            sender=_model_input_sender(sender),
+        )
 
 
 @client_injector
@@ -115,7 +123,7 @@ async def acreate_flow_run_input(
         flow_run_id=flow_run_id,
         key=key,
         sender=sender,
-        value=orjson.dumps(value).decode(),
+        value=to_json_bytes(value).decode(),
     )
 
 
@@ -144,7 +152,7 @@ def create_flow_run_input(
             flow_run_id=flow_run_id,
             key=key,
             sender=sender,
-            value=orjson.dumps(value).decode(),
+            value=to_json_bytes(value).decode(),
         )
 
 

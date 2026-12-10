@@ -1,9 +1,9 @@
 import asyncio
+import json
 from datetime import timedelta
 from typing import Optional, Type
 from unittest.mock import AsyncMock
 
-import orjson
 import pytest
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import (
@@ -363,9 +363,9 @@ async def test_subscriber_reconnects_on_clean_disconnect_when_configured(
     subscriber._websocket.recv.side_effect = ConnectionClosedOK(None, None, None)
 
     reconnected_websocket = AsyncMock()
-    reconnected_websocket.recv.return_value = orjson.dumps(
+    reconnected_websocket.recv.return_value = json.dumps(
         {"type": "event", "event": example_event_1.model_dump(mode="json")}
-    )
+    ).encode()
 
     async def reconnect() -> None:
         subscriber._websocket = reconnected_websocket
@@ -641,9 +641,9 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
         reconnection_attempts=2,
     ) as subscriber:
         reconnect_count = 0
-        event_json = orjson.dumps(
+        event_json = json.dumps(
             {"type": "event", "event": example_event_1.model_dump(mode="json")}
-        )
+        ).encode()
 
         async def mock_reconnect():
             nonlocal reconnect_count

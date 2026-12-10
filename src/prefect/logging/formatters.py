@@ -5,9 +5,8 @@ import traceback
 from types import TracebackType
 from typing import Any, Literal, Optional, Tuple, Type, Union
 
-import orjson
-
-from prefect.serializers import JSONSerializer
+from prefect._internal.schemas.serializers import to_json_bytes
+from prefect.serializers import prefect_json_object_encoder
 
 ExceptionInfoType = Union[
     Tuple[Type[BaseException], BaseException, Optional[TracebackType]],
@@ -27,7 +26,7 @@ def _make_record_serializable(record_dict: dict[str, Any]) -> dict[str, Any]:
     result = {}
     for key, value in record_dict.items():
         try:
-            orjson.dumps(value)
+            to_json_bytes(value)
             result[key] = value
         except (TypeError, ValueError):
             result[key] = f"<non-serializable: {type(value).__name__}>"
@@ -68,10 +67,7 @@ class JsonFormatter(logging.Formatter):
         if fmt not in ["pretty", "default"]:
             raise ValueError("Format must be either 'pretty' or 'default'.")
 
-        self.serializer: JSONSerializer = JSONSerializer(
-            jsonlib="orjson",
-            dumps_kwargs={"option": orjson.OPT_INDENT_2} if fmt == "pretty" else {},
-        )
+        self._indent = 2 if fmt == "pretty" else None
 
     def format(self, record: logging.LogRecord) -> str:
         record_dict = record.__dict__.copy()
@@ -85,13 +81,13 @@ class JsonFormatter(logging.Formatter):
             record_dict["exc_info"] = format_exception_info(record.exc_info)
 
         try:
-            log_json_bytes = self.serializer.dumps(record_dict)
+            log_json_bytes = to_json_bytes(
+                record_dict, default=prefect_json_object_encoder, indent=self._indent
+            )
         except Exception:
             record_dict = _make_record_serializable(record_dict)
-            log_json_bytes = self.serializer.dumps(record_dict)
+            log_json_bytes = to_json_bytes(record_dict, indent=self._indent)
 
-        # JSONSerializer returns bytes; decode to string to conform to
-        # the `logging.Formatter.format` interface
         return log_json_bytes.decode()
 
 

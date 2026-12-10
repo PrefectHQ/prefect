@@ -376,6 +376,11 @@ Current built-in options include `"pickle"`, `"json"`, `"compressed/pickle"` and
 The `result_serializer` accepts both a string identifier or an instance of a `ResultSerializer` class, allowing
 you to customize serialization behavior.
 
+If your flow explicitly sets `JSONSerializer(jsonlib="orjson", ...)`, switch new writes
+to the standard `json` backend and remove any `orjson`-specific options. Prefect can
+still read previously saved JSON results that used the `orjson` backend with
+`object_decoder=None`.
+
 ## Caching results in memory
 
 When running workflows, Prefect keeps the results of all tasks and flows in memory

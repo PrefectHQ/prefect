@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from datetime import timedelta
 from typing import Any
@@ -7,8 +8,8 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import anyio
-import orjson
 import pytest
+from pydantic_core import to_json
 
 from prefect._internal.uuid7 import uuid7
 from prefect.client.base import ServerType
@@ -130,13 +131,13 @@ class QueueWorkerChannelWebSocket:
             self._send_stream.send_nowait(message)
 
     async def send(self, message: str) -> None:
-        self.sent.append(orjson.loads(message))
+        self.sent.append(json.loads(message))
 
     async def recv(self) -> str:
         message = await self._receive_stream.receive()
         if isinstance(message, BaseException):
             raise message
-        return orjson.dumps(message).decode()
+        return to_json(message).decode()
 
     async def put(self, message: dict[str, Any] | BaseException) -> None:
         await self._send_stream.send(message)

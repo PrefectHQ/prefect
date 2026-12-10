@@ -4,8 +4,9 @@ from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Dict, Optional, TypeVar, Union
 from typing_extensions import Literal
-import orjson
 import pydantic
+
+from prefect._internal.schemas.serializers import from_json, to_json_bytes
 
 from ._datetime import DateTime, Date, Interval, PositiveInterval
 from .names import (
@@ -135,11 +136,11 @@ VariableValue = Union[
 
 def check_variable_value(value: object) -> object:
     try:
-        json_string = orjson.dumps(value)
-    except orjson.JSONEncodeError:
-        raise ValueError("Variable value must be serializable to JSON")
+        encoded = to_json_bytes(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Variable value must be serializable to JSON") from exc
 
-    if value is not None and len(json_string) > MAX_VARIABLE_VALUE_LENGTH:
+    if value is not None and len(encoded) > MAX_VARIABLE_VALUE_LENGTH:
         raise ValueError(
             f"Variable value must be less than {MAX_VARIABLE_VALUE_LENGTH} characters"
         )
@@ -285,7 +286,7 @@ def _deserialize_dict_if_string(value: Any) -> dict[str, str]:
     ```
     """
     if isinstance(value, str):
-        return orjson.loads(value)
+        return from_json(value)
     return value
 
 

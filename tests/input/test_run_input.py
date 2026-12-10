@@ -1,7 +1,7 @@
+import json
 from typing import Tuple, Union
 from uuid import uuid4
 
-import orjson
 import pydantic
 import pytest
 
@@ -190,9 +190,7 @@ async def test_load_from_flow_run_input(flow_run_context):
     flow_run_input = FlowRunInput(
         flow_run_id=flow_run_context.flow_run.id,
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{uuid4()}",
     )
 
@@ -278,9 +276,7 @@ async def test_respond(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{flow_run.id}",
     )
 
@@ -297,9 +293,7 @@ async def test_respond_functions_sync(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{flow_run.id}",
     )
 
@@ -321,9 +315,7 @@ async def test_respond_can_set_sender(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{flow_run.id}",
     )
 
@@ -338,9 +330,7 @@ async def test_respond_can_set_key_prefix(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{flow_run.id}",
     )
 
@@ -359,9 +349,7 @@ async def test_respond_raises_exception_no_sender_in_input():
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=None,
     )
 
@@ -375,9 +363,7 @@ async def test_respond_uses_automatic_input_if_needed(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
         sender=f"prefect.flow-run.{flow_run.id}",
     )
 
@@ -441,9 +427,7 @@ async def test_send_to(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
     )
 
     person = Person.load_from_flow_run_input(flow_run_input)
@@ -460,9 +444,7 @@ async def test_send_to_works_sync(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
     )
 
     person = Person.load_from_flow_run_input(flow_run_input)
@@ -484,9 +466,7 @@ async def test_send_to_can_set_sender(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
     )
 
     person = Person.load_from_flow_run_input(flow_run_input)
@@ -500,9 +480,7 @@ async def test_send_to_can_set_key_prefix(flow_run):
     flow_run_input = FlowRunInput(
         flow_run_id=uuid4(),
         key="person-response",
-        value=orjson.dumps(
-            {"name": "Bob", "email": "bob@example.com", "human": True}
-        ).decode(),
+        value=json.dumps({"name": "Bob", "email": "bob@example.com", "human": True}),
     )
 
     person = Person.load_from_flow_run_input(flow_run_input)
@@ -830,9 +808,9 @@ class TestAsyncDispatchMigration:
         flow_run_input = FlowRunInput(
             flow_run_id=uuid4(),
             key="person-response",
-            value=orjson.dumps(
+            value=json.dumps(
                 {"name": "Bob", "email": "bob@example.com", "human": True}
-            ).decode(),
+            ),
             sender=f"prefect.flow-run.{flow_run.id}",
         )
 
@@ -849,9 +827,9 @@ class TestAsyncDispatchMigration:
         flow_run_input = FlowRunInput(
             flow_run_id=uuid4(),
             key="person-response",
-            value=orjson.dumps(
+            value=json.dumps(
                 {"name": "Bob", "email": "bob@example.com", "human": True}
-            ).decode(),
+            ),
         )
 
         person = Person.load_from_flow_run_input(flow_run_input)

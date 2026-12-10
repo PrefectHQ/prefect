@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Optional, TypedDict
 from uuid import UUID
 
 import cyclopts
-import orjson
 import yaml
 from rich.pretty import Pretty
 from rich.table import Table
@@ -25,6 +24,7 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
     load_json_key_values,
     print_verbatim,
     with_cli_exception_handling,
@@ -230,7 +230,7 @@ async def inspect(
         ]
 
     if output and output.lower() == "json":
-        json_output = orjson.dumps(deployment_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(deployment_json)
         print_verbatim(json_output)
     else:
         _cli.console.print(Pretty(deployment_json))
@@ -293,9 +293,7 @@ async def ls(
         deployments_json = [
             deployment.model_dump(mode="json") for deployment in deployments
         ]
-        json_output = orjson.dumps(
-            deployments_json, option=orjson.OPT_INDENT_2
-        ).decode()
+        json_output = format_json(deployments_json)
         print_verbatim(json_output)
     else:
         table = Table(
@@ -1173,7 +1171,7 @@ async def list_schedules(
             }
             for schedule in deployment.schedules
         ]
-        json_output = orjson.dumps(schedules_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(schedules_json)
         print_verbatim(json_output)
     else:
         table = Table(
