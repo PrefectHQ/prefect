@@ -124,7 +124,7 @@ my_stateful_task(x=1) # sleeps again
 
 ### Ignore the cache
 
-To ignore the cache regardless of the cache policy, set the `refresh_cache` parameter on the task decorator.
+Set `refresh_cache=True` to run the task again and replace the result stored for its cache key. A later call with the same key can reuse the refreshed result.
 
 ```python
 import random
@@ -134,15 +134,14 @@ from prefect.cache_policies import TASK_SOURCE
 
 
 @task(cache_policy=TASK_SOURCE, refresh_cache=True)
-def never_caching_task():
+def refresh_cached_value():
     return random.random()
 ```
 
-To refresh the cache for all tasks, use the `PREFECT_TASKS_REFRESH_CACHE` setting. 
-Setting `PREFECT_TASKS_REFRESH_CACHE=true` changes the default behavior of all tasks to refresh. 
+To make refresh the default, set `PREFECT_TASKS_REFRESH_CACHE=true`.
+Use `refresh_cache=False` on a task to override that setting. The task reuses a valid cached result when one exists and can still cache a result when it runs after a cache miss.
 
-If you have tasks that should not refresh when this setting is enabled, set `refresh_cache` to `False`. These tasks will never write to the cache. If a cache key exists it will be read, not updated. 
-If a cache key does _not_ exist yet, these tasks can still write to the cache.
+To turn off caching for a task entirely, set `cache_policy=None`.
 
 ```python
 import random
