@@ -89,6 +89,7 @@ class TestCreateVariable:
             {"key": "value"},
             ["value1", "value2"],
             {"key": ["value1", "value2"]},
+            {"counts": [-(2**63), 2**64 - 1]},
         ],
     )
     async def test_create_variable_json_types(
@@ -186,15 +187,17 @@ class TestCreateVariable:
         assert res.status_code == 422
         assert "Value should have at most" in res.json()["exception_detail"][0]["msg"]
 
+    @pytest.mark.parametrize("character", ["v", "é"])
     async def test_value_max_length(
         self,
         client: AsyncClient,
+        character: str,
     ):
-        max_length = MAX_VARIABLE_VALUE_LENGTH - 2  # 2 characters for quotes
+        max_length = (MAX_VARIABLE_VALUE_LENGTH - 2) // len(character.encode())
 
         res = await client.post(
             "/variables/",
-            json={"name": "name", "value": "v" * max_length},
+            json={"name": "name", "value": character * max_length},
         )
         assert res
         assert res.status_code == 201
@@ -203,13 +206,26 @@ class TestCreateVariable:
 
         res = await client.post(
             "/variables/",
-            json={"name": "name", "value": "v" * max_length_plus1},
+            json={"name": "name", "value": character * max_length_plus1},
         )
         assert res
         assert res.status_code == 422
         assert (
             "Variable value must be less than"
             in res.json()["exception_detail"][0]["msg"]
+        )
+
+    @pytest.mark.parametrize("number", [2**64, -(2**63) - 1])
+    async def test_rejects_out_of_range_nested_integer(
+        self, client: AsyncClient, number: int
+    ):
+        response = await client.post(
+            "/variables/", json={"name": "name", "value": {"counts": [number]}}
+        )
+        assert response.status_code == 422
+        assert (
+            "Variable value must be serializable to JSON"
+            in response.json()["exception_detail"][0]["msg"]
         )
 
 

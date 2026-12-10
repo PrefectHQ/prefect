@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import os
 import signal
@@ -26,6 +27,9 @@ from prefect.logging import get_run_logger
 from prefect.utilities.processutils import open_process
 
 _SHELL_TERMINATE_GRACE_SECONDS = 5.0
+_STDERR_DRAIN_SECONDS = 1.0
+# Only the end of stderr goes into the error message of a failed command.
+_STDERR_MAX_BYTES = 1_000_000
 _DEFAULT_LOG_PREFIX = "PID {pid} {label}:\n"
 
 
@@ -179,22 +183,67 @@ async def shell_run_command(
         shell_command = [shell, tmp.name]
 
         lines: list[str] = []
+        stderr_tail = bytearray()
+        stderr_truncated = False
+        stderr_complete = False
         async with await anyio.open_process(
             shell_command, env=current_env, cwd=cwd
         ) as process:
-            async for text in TextReceiveStream(process.stdout):
-                logger.log(level=stream_level, msg=text)
-                lines.extend(text.rstrip().split("\n"))
 
-            await process.wait()
+            async def read_stderr() -> None:
+                nonlocal stderr_truncated, stderr_complete
+                async for chunk in process.stderr:
+                    stderr_tail.extend(chunk)
+                    # Trim only past twice the limit so each byte is moved at
+                    # most once.
+                    if len(stderr_tail) > 2 * _STDERR_MAX_BYTES:
+                        del stderr_tail[:-_STDERR_MAX_BYTES]
+                        stderr_truncated = True
+                stderr_complete = True
+
+            # Read stderr while the command runs: a command blocked writing to a
+            # full stderr pipe never closes stdout or exits.
+            stderr_reader = asyncio.create_task(read_stderr())
+            try:
+                async for text in TextReceiveStream(process.stdout):
+                    logger.log(level=stream_level, msg=text)
+                    lines.extend(text.rstrip().split("\n"))
+
+                await process.wait()
+                if process.returncode:
+                    # A background process started by the command can keep
+                    # stderr open, so don't wait for its end indefinitely.
+                    await asyncio.wait([stderr_reader], timeout=_STDERR_DRAIN_SECONDS)
+            finally:
+                stderr_reader.cancel()
+                # Unlike suppressing CancelledError around `await stderr_reader`,
+                # this can't swallow a cancellation of the caller.
+                await asyncio.wait([stderr_reader])
+            reader_error = (
+                None if stderr_reader.cancelled() else stderr_reader.exception()
+            )
+
             if process.returncode:
-                stderr = "\n".join(
-                    [text async for text in TextReceiveStream(process.stderr)]
+                data = bytes(stderr_tail)
+                if len(data) > _STDERR_MAX_BYTES:
+                    data = data[-_STDERR_MAX_BYTES:]
+                    stderr_truncated = True
+                if stderr_truncated:
+                    # Don't start inside a multi-byte UTF-8 character.
+                    data = data.lstrip(bytes(range(0x80, 0xC0)))
+                # Reading can stop at the drain deadline inside a multi-byte
+                # UTF-8 character; leave that partial character out. Invalid
+                # bytes, including a command's output ending inside a
+                # character, become U+FFFD.
+                stderr = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(
+                    data, final=stderr_complete
                 )
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"
-                raise RuntimeError(msg)
+                raise RuntimeError(msg) from reader_error
+            if reader_error is not None:
+                raise reader_error
     finally:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)

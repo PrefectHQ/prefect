@@ -16,9 +16,9 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
 from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
@@ -29,6 +29,7 @@ from websockets.exceptions import (
 )
 
 import prefect.types._datetime
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
 from prefect._internal.websockets import (
     basic_auth_token,
@@ -276,6 +277,7 @@ class PrefectEventsClient(EventsClient):
     _websocket: Optional[ClientConnection]
     _unconfirmed_events: List[Event]
     _auth_token: Optional[str]
+    _lock: asyncio.Lock
 
     def __init__(
         self,
@@ -325,6 +327,9 @@ class PrefectEventsClient(EventsClient):
 
     async def __aenter__(self) -> Self:
         await super().__aenter__()
+        # Lets one task at a time send, checkpoint or reconnect, so tasks that
+        # share this client don't each replace the connection after it drops.
+        self._lock = asyncio.Lock()
         await check_server_version(self._api_url, logger, raise_on_error=False)
         # Ensure at least one connection attempt even if reconnection_attempts is negative
         max_attempts = max(1, self._reconnection_attempts + 1)
@@ -358,15 +363,17 @@ class PrefectEventsClient(EventsClient):
         exc_val: Optional[BaseException],
         exc_tb: Optional[TracebackType],
     ) -> None:
-        self._stop_checkpoint_task()
-        self._websocket = None
-        # Only call __aexit__ on the connection if it was successfully established.
-        # The websockets library sets the "connection" attribute on the connect
-        # object only after __aenter__() completes successfully. Without this guard,
-        # we would get an AttributeError when cleaning up a connection that failed
-        # during establishment.
-        if hasattr(self._connect, "connection"):
-            await self._connect.__aexit__(exc_type, exc_val, exc_tb)
+        # Wait for an in-flight emit, which could otherwise reconnect after this.
+        async with self._lock:
+            self._stop_checkpoint_task()
+            self._websocket = None
+            # Only call __aexit__ on the connection if it was successfully established.
+            # The websockets library sets the "connection" attribute on the connect
+            # object only after __aenter__() completes successfully. Without this guard,
+            # we would get an AttributeError when cleaning up a connection that failed
+            # during establishment.
+            if hasattr(self._connect, "connection"):
+                await self._connect.__aexit__(exc_type, exc_val, exc_tb)
         return await super().__aexit__(exc_type, exc_val, exc_tb)
 
     def _log_debug(self, message: str, *args: Any, **kwargs: Any) -> None:
@@ -397,11 +404,11 @@ class PrefectEventsClient(EventsClient):
 
         logger.debug("Authenticating...")
         await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": self._auth_token}).decode()
+            to_json({"type": "auth", "token": self._auth_token}).decode()
         )
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("Auth result: %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -446,22 +453,19 @@ class PrefectEventsClient(EventsClient):
 
         await self._auth_handshake()
 
-        events_to_resend = self._unconfirmed_events
-        logger.debug("Resending %s unconfirmed events.", len(events_to_resend))
-        # Clear the unconfirmed events here, because they are going back through emit
-        # and will be added again through the normal checkpointing process
-        self._unconfirmed_events = []
+        # Checkpoint while resending, so a connection that drops again partway
+        # through a long backlog keeps the events it confirmed.
+        events, self._unconfirmed_events = self._unconfirmed_events, []
+        logger.debug("Resending %s unconfirmed events.", len(events))
+        sent = 0
         try:
-            while events_to_resend:
-                event = events_to_resend.pop(0)
-                await self.emit(event)
-        except Exception:
-            # If a resend fails partway through (emit() has its own retry
-            # budget), restore the events that were never attempted so a later
-            # reconnect can retry them. The event whose emit() failed was
-            # already added back to the buffer by emit() itself.
-            self._unconfirmed_events.extend(events_to_resend)
-            raise
+            for event in events:
+                self._unconfirmed_events.append(event)
+                sent += 1
+                await self._websocket.send(event.model_dump_json())
+                await self._checkpoint()
+        finally:
+            self._unconfirmed_events.extend(events[sent:])
         logger.debug("Finished resending unconfirmed events.")
         self._start_checkpoint_task()
 
@@ -485,17 +489,21 @@ class PrefectEventsClient(EventsClient):
             await asyncio.sleep(self._checkpoint_interval)
             if not self._unconfirmed_events:
                 continue
-            try:
-                if self._websocket:
-                    await self._force_checkpoint()
+            async with self._lock:
+                try:
+                    if self._websocket:
+                        await self._force_checkpoint()
+                        continue
+                except ConnectionClosed:
+                    pass
+                except Exception:
+                    logger.debug(
+                        "Time-based checkpoint failed, will retry next interval.",
+                        exc_info=True,
+                    )
                     continue
-                # The connection was lost while events were still unconfirmed;
-                # reconnect to resend them rather than waiting for the next emit.
-                await self._reconnect()
-            except ConnectionClosed:
-                # The connection died since the last checkpoint; reconnect and
-                # resend the unconfirmed events. _reconnect() tears down the
-                # dead connection before connecting again.
+                # The connection is gone; reconnect to resend the unconfirmed
+                # events rather than waiting for the next emit.
                 try:
                     await self._reconnect()
                 except Exception:
@@ -505,12 +513,6 @@ class PrefectEventsClient(EventsClient):
                         exc_info=True,
                     )
                     continue
-            except Exception:
-                logger.debug(
-                    "Time-based checkpoint failed, will retry next interval.",
-                    exc_info=True,
-                )
-                continue
             # A successful _reconnect() resent the unconfirmed events and
             # started a replacement checkpoint task, so this task is done.
             return
@@ -523,7 +525,7 @@ class PrefectEventsClient(EventsClient):
         if unconfirmed_count == 0:
             return
 
-        logger.debug("Time-based checkpoint: confirming %s events.", unconfirmed_count)
+        logger.debug("Checkpointing %s unconfirmed events.", unconfirmed_count)
         pong = await self._websocket.ping()
         await pong
         self._log_debug("Pong received. Events checkpointed.")
@@ -533,72 +535,53 @@ class PrefectEventsClient(EventsClient):
         EVENT_WEBSOCKET_CHECKPOINTS.labels(self.client_name).inc()
 
     async def _checkpoint(self) -> None:
-        assert self._websocket
-
-        unconfirmed_count = len(self._unconfirmed_events)
-
-        if unconfirmed_count < self._checkpoint_every:
-            return
-
-        logger.debug("Pinging to checkpoint unconfirmed events.")
-        pong = await self._websocket.ping()
-        await pong
-        self._log_debug("Pong received. Events checkpointed.")
-
-        # once the pong returns, we know for sure that we've sent all the messages
-        # we had enqueued prior to that.  There could be more that came in after, so
-        # don't clear the list, just the ones that we are sure of.
-        self._unconfirmed_events = self._unconfirmed_events[unconfirmed_count:]
-
-        EVENT_WEBSOCKET_CHECKPOINTS.labels(self.client_name).inc()
+        if len(self._unconfirmed_events) >= self._checkpoint_every:
+            await self._force_checkpoint()
 
     async def _emit(self, event: Event) -> None:
-        self._log_debug("Emitting event id=%s.", event.id)
+        async with self._lock:
+            self._log_debug("Emitting event id=%s.", event.id)
 
-        self._unconfirmed_events.append(event)
+            self._unconfirmed_events.append(event)
 
-        logger.debug(
-            "Added event id=%s to unconfirmed events list. "
-            "There are now %s unconfirmed events.",
-            event.id,
-            len(self._unconfirmed_events),
-        )
+            logger.debug(
+                "Added event id=%s to unconfirmed events list. "
+                "There are now %s unconfirmed events.",
+                event.id,
+                len(self._unconfirmed_events),
+            )
 
-        for i in range(self._reconnection_attempts + 1):
-            self._log_debug("Emit reconnection attempt %s.", i)
-            try:
-                # If we're here and the websocket is None, then we've had a failure in a
-                # previous reconnection attempt.
-                #
-                # Otherwise, after the first time through this loop, we're recovering
-                # from a ConnectionClosed, so reconnect now, resending any unconfirmed
-                # events before we send this one.
-                if not self._websocket or i > 0:
-                    self._log_debug("Attempting websocket reconnection.")
-                    await self._reconnect()
-                    assert self._websocket
+            for i in range(self._reconnection_attempts + 1):
+                self._log_debug("Emit reconnection attempt %s.", i)
+                try:
+                    # Reconnect if a previous reconnection failed or the
+                    # connection closed. Reconnecting resends every unconfirmed
+                    # event, this one included.
+                    if not self._websocket or i > 0:
+                        self._log_debug("Attempting websocket reconnection.")
+                        await self._reconnect()
+                    else:
+                        self._log_debug("Sending event id=%s.", event.id)
+                        await self._websocket.send(event.model_dump_json())
+                    self._log_debug("Checkpointing event id=%s.", event.id)
+                    await self._checkpoint()
 
-                self._log_debug("Sending event id=%s.", event.id)
-                await self._websocket.send(event.model_dump_json())
-                self._log_debug("Checkpointing event id=%s.", event.id)
-                await self._checkpoint()
+                    return
+                except RETRYABLE_EXCEPTIONS as e:
+                    self._log_debug("Got retryable error: %s", type(e).__name__)
+                    if i == self._reconnection_attempts:
+                        # this was our final chance, log warning and raise
+                        self._log_connection_error(e)
+                        raise
 
-                return
-            except RETRYABLE_EXCEPTIONS as e:
-                self._log_debug("Got retryable error: %s", type(e).__name__)
-                if i == self._reconnection_attempts:
-                    # this was our final chance, log warning and raise
-                    self._log_connection_error(e)
-                    raise
-
-                if i > 2:
-                    # let the first two attempts happen quickly in case this is just
-                    # a standard load balancer timeout, but after that, just take a
-                    # beat to let things come back around.
-                    logger.debug(
-                        "Sleeping for 1 second before next reconnection attempt."
-                    )
-                    await asyncio.sleep(1)
+                    if i > 2:
+                        # let the first two attempts happen quickly in case this is just
+                        # a standard load balancer timeout, but after that, just take a
+                        # beat to let things come back around.
+                        logger.debug(
+                            "Sleeping for 1 second before next reconnection attempt."
+                        )
+                        await asyncio.sleep(1)
 
 
 class AssertingPassthroughEventsClient(PrefectEventsClient):
@@ -815,12 +798,10 @@ class PrefectEventSubscriber:
         logger.debug("  authenticating...")
         # Use the API key (for Cloud) OR the auth token (for self-hosted with auth string)
         token = self._api_key or self._auth_token
-        await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": token}).decode()
-        )
+        await self._websocket.send(to_json({"type": "auth", "token": token}).decode())
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -852,7 +833,7 @@ class PrefectEventSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -894,7 +875,7 @@ class PrefectEventSubscriber:
                     consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     event: Event = Event.model_validate(message["event"])
 
                     if event.id in self._seen_events:

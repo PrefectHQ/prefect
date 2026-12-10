@@ -23,6 +23,12 @@ from prefect.server.events.schemas.events import Event, ReceivedEvent
 from prefect.server.models import work_queues
 from prefect.server.schemas.actions import WorkQueueCreate
 from prefect.server.schemas.core import WorkQueue
+from prefect.settings import (
+    PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER,
+    PREFECT_SERVER_EVENTS_CAUSAL_ORDERING,
+    temporary_settings,
+)
+from prefect.settings.context import get_current_settings
 from prefect.types._datetime import DateTime
 
 pytestmark = pytest.mark.clear_db
@@ -764,6 +770,67 @@ async def proactive_flow_run_automation(
     return automation
 
 
+@pytest.mark.parametrize("evaluator", ["on_time", "delayed", "stopped"])
+async def test_idle_restart_protects_recent_buckets_until_proactive_evaluation(
+    proactive_flow_run_automation: Automation,
+    automations_session: AsyncSession,
+    advance_time: Callable[[timedelta], DateTime],
+    act: mock.AsyncMock,
+    evaluator: str,
+):
+    """Cleanup can run before the first proactive evaluation after a restart."""
+    trigger = proactive_flow_run_automation.trigger
+    assert isinstance(trigger, EventTrigger)
+    now = advance_time(timedelta())
+    buffer = PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    cutoff = now - buffer
+    recent = f"prefect.flow-run.{uuid4()}"
+    stale = f"prefect.flow-run.{uuid4()}"
+    for resource_id, end in [
+        (stale, cutoff - timedelta(seconds=1)),
+        (recent, cutoff + triggers.EVENTS_CLOCK_IDLE_THRESHOLD / 2),
+    ]:
+        await triggers.reactive_evaluation(
+            Event(
+                occurred=end - trigger.within,
+                event="prefect.flow-run.Running",
+                resource={"prefect.resource.id": resource_id},
+                id=uuid4(),
+            ).receive()
+        )
+        assert await triggers.read_bucket(automations_session, trigger, (resource_id,))
+        await automations_session.commit()
+
+    await triggers.reset_events_clock()
+    await triggers.evaluate_proactive_triggers()
+    act.assert_not_awaited()
+    await triggers.periodic_evaluation(
+        advance_time(triggers.EVENTS_CLOCK_IDLE_THRESHOLD)
+    )
+    assert await triggers.read_bucket(automations_session, trigger, (stale,)) is None
+    assert await triggers.read_bucket(automations_session, trigger, (recent,))
+    await automations_session.commit()
+
+    if evaluator == "delayed":
+        # The next cleanup can beat a slightly late proactive tick.
+        interval = get_current_settings().server.events.proactive_granularity
+        await triggers.periodic_evaluation(
+            advance_time(interval + timedelta(milliseconds=100))
+        )
+
+    if evaluator != "stopped":
+        await triggers.evaluate_proactive_triggers()
+        act.assert_awaited_once()
+        assert act.await_args.args[0].triggering_labels == {
+            "prefect.resource.id": recent
+        }
+    else:
+        # A stopped evaluator must not prevent eventual cleanup.
+        await triggers.periodic_evaluation(advance_time(buffer + timedelta(seconds=1)))
+
+    assert await triggers.read_bucket(automations_session, trigger, (recent,)) is None
+
+
 async def test_proactive_flow_run_automation_includes_triggering_event(
     act: mock.AsyncMock,
     assert_acted_with: Callable[[Union[Firing, List[Firing]]], None],
@@ -1141,3 +1208,176 @@ async def test_increment_bucket_returns_fresh_bucket_from_identity_map(
 
     assert incremented is bucket
     assert incremented.count == 3
+
+
+def _heartbeat_automation(name: str = "no heartbeat for 10 minutes") -> Automation:
+    return Automation(
+        name=name,
+        trigger=EventTrigger(
+            match={"prefect.resource.id": "some.*"},
+            after={"heartbeat"},
+            expect={"heartbeat"},
+            for_each={"prefect.resource.id"},
+            posture=Posture.Proactive,
+            threshold=1,
+            within=timedelta(minutes=10),
+        ),
+        actions=[actions.DoNothing()],
+    )
+
+
+@pytest.fixture
+async def heartbeat_automation(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+) -> Automation:
+    automation = await automations.create_automation(
+        automations_session, _heartbeat_automation()
+    )
+    triggers.load_automation(automation)
+    await automations_session.commit()
+    return automation
+
+
+def _delayed_heartbeat(now: DateTime) -> ReceivedEvent:
+    return Event(
+        occurred=now - timedelta(hours=2),
+        event="heartbeat",
+        resource={"prefect.resource.id": "some.resource"},
+        id=uuid4(),
+    ).receive()
+
+
+async def test_restarting_while_behind_keeps_buckets_open_in_event_time(
+    heartbeat_automation: Automation,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+):
+    """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where a
+    restarted triggers process assumed it was caught up and swept buckets that were
+    still open in event time"""
+    await triggers.reactive_evaluation(_delayed_heartbeat(frozen_time))
+
+    # The process restarts and runs its first periodic pass.
+    await triggers.reset_events_clock()
+    await triggers.periodic_evaluation(frozen_time)
+
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
+    assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
+
+
+async def test_periodic_evaluation_uses_the_offset_it_checked(
+    heartbeat_automation: Automation,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where a
+    reset between checking the clock and reading its offset swept with wall time"""
+    await triggers.reactive_evaluation(_delayed_heartbeat(frozen_time))
+
+    original_get_offset = triggers.get_known_events_clock_offset
+
+    async def reset_after_checking(now: DateTime) -> float | None:
+        offset = await original_get_offset(now)
+        # Consumer shutdown can reset the clock right after the check.
+        await triggers.reset_events_clock()
+        return offset
+
+    monkeypatch.setattr(triggers, "get_known_events_clock_offset", reset_after_checking)
+    await triggers.periodic_evaluation(frozen_time)
+
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
+    assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
+
+
+@pytest.mark.parametrize("delay", [timedelta(), triggers.EVENTS_CLOCK_IDLE_THRESHOLD])
+async def test_lost_followers_on_restart_do_not_sweep_buckets_open_in_event_time(
+    heartbeat_automation: Automation,
+    automations_session: AsyncSession,
+    advance_time: Callable[[timedelta], DateTime],
+    delay: timedelta,
+):
+    """Regression test for https://github.com/PrefectHQ/prefect/issues/23942, where
+    handling a lost follower during the first periodic pass made the clock known,
+    but the sweep still used the wall-time cutoff computed before it"""
+    heartbeat = _delayed_heartbeat(advance_time(timedelta()))
+    await triggers.reactive_evaluation(heartbeat)
+
+    # The follower becomes eligible for replay just before this sweep, either
+    # on restart or once the idle fallback starts using wall time.
+    lost_follower = Event(
+        occurred=heartbeat.occurred,
+        event="heartbeat",
+        resource={"prefect.resource.id": "some.other-resource"},
+        id=uuid4(),
+        follows=uuid4(),
+    ).receive()
+    with temporary_settings(
+        updates={
+            PREFECT_SERVER_EVENTS_CAUSAL_ORDERING: "prefect.server.events.ordering.db"
+        }
+    ):
+        with pytest.raises(triggers.EventArrivedEarly):
+            await triggers.reactive_evaluation(lost_follower)
+
+        advance_time(triggers.PRECEDING_EVENT_LOOKBACK - delay + timedelta(seconds=1))
+        await triggers.reset_events_clock()
+        await triggers.periodic_evaluation(advance_time(delay))
+
+    trigger = triggers.triggers[heartbeat_automation.trigger.id]
+    assert await triggers.read_bucket(automations_session, trigger, ("some.resource",))
+    assert await triggers.read_bucket(
+        automations_session, trigger, ("some.other-resource",)
+    )
+
+
+async def test_proactive_batch_waits_when_the_events_clock_is_reset(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    monkeypatch: pytest.MonkeyPatch,
+    act: mock.AsyncMock,
+):
+    loaded: list[Automation] = []
+    for index in range(2):
+        automation = await automations.create_automation(
+            automations_session,
+            _heartbeat_automation(f"no heartbeat for 10 minutes {index}"),
+        )
+        triggers.load_automation(automation)
+        loaded.append(automation)
+    await automations_session.commit()
+
+    event = _delayed_heartbeat(frozen_time)
+    await triggers.reactive_evaluation(event)
+    original_evaluation = triggers.proactive_evaluation
+
+    async def reset_after_first(
+        trigger: EventTrigger, as_of: DateTime, offset: float | None = None
+    ) -> DateTime:
+        run_again_at = await original_evaluation(trigger, as_of, offset)
+        if trigger.id == loaded[0].trigger.id:
+            # Consumer shutdown can reset the clock during a proactive batch.
+            await triggers.reset_events_clock()
+        return run_again_at
+
+    monkeypatch.setattr(triggers, "proactive_evaluation", reset_after_first)
+    await triggers.evaluate_proactive_triggers()
+
+    act.assert_not_awaited()
+    deferred_trigger = triggers.triggers[loaded[1].trigger.id]
+    assert deferred_trigger.id not in triggers.next_proactive_runs
+    assert await triggers.read_bucket(
+        automations_session, deferred_trigger, ("some.resource",)
+    )
+
+    # The skipped trigger remains eligible once the consumer handles another event.
+    monkeypatch.setattr(triggers, "proactive_evaluation", original_evaluation)
+    await triggers.update_events_clock(event)
+    await triggers.evaluate_proactive_triggers()
+
+    act.assert_not_awaited()
+    assert deferred_trigger.id in triggers.next_proactive_runs

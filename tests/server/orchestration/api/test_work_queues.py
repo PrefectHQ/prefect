@@ -4,6 +4,7 @@ from typing import List
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect._internal.compatibility.starlette import status
@@ -175,6 +176,30 @@ class TestCreateWorkQueue:
 
 
 class TestUpdateWorkQueue:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "work/queue",
+            r"work%queue",
+        ],
+    )
+    async def test_update_work_queue_with_invalid_characters_fails(
+        self, client: AsyncClient, name: str
+    ):
+        response = await client.post("/work_queues/", json=dict(name="wq-rename"))
+        work_queue_id = response.json()["id"]
+
+        response = await client.patch(
+            f"/work_queues/{work_queue_id}", json=dict(name=name)
+        )
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert b"String should match pattern" in response.content
+
+        # the queue keeps its name and can still be read
+        response = await client.get(f"/work_queues/{work_queue_id}")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["name"] == "wq-rename"
+
     async def test_update_work_queue(
         self,
         session,

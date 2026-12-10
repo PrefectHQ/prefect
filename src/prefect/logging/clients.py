@@ -11,9 +11,9 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import (
@@ -22,6 +22,7 @@ from websockets.exceptions import (
     ConnectionClosedOK,
 )
 
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
 from prefect._internal.websockets import subscriber_connect
 from prefect.client.schemas.objects import Log
@@ -242,11 +243,11 @@ class PrefectLogsSubscriber:
         auth_token = self._api_key or self._auth_token
         auth_message = {"type": "auth", "token": auth_token}
         logger.debug("  authenticating...")
-        await self._websocket.send(orjson.dumps(auth_message).decode())
+        await self._websocket.send(to_json(auth_message).decode())
 
         # Wait for auth response
         try:
-            message = orjson.loads(await self._websocket.recv())
+            message = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -275,7 +276,7 @@ class PrefectLogsSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -311,7 +312,7 @@ class PrefectLogsSubscriber:
                     consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     log: Log = Log.model_validate(message["log"])
 
                     if log.id in self._seen_logs:

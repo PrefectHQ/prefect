@@ -1,6 +1,33 @@
 ---
-title: prefect-gitlab
-description: Release notes for prefect-gitlab 0.3.2 through 0.3.4, including credential templating for repository URLs and updated prefect lower bounds.
+title: prefect-gitlab release notes
+sidebarTitle: prefect-gitlab
+description: Release notes for prefect-gitlab 0.3.2 through 0.4.0, including credential templating for repository URLs, updated prefect lower bounds, and the end of Python 3.10 support.
+---
+
+## 0.4.0
+
+_Released on December 10, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support; `requires-python` is now `>=3.11` [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Validate `GitLabRepository.git_depth` as greater than or equal to 1 [#24116](https://github.com/PrefectHQ/prefect/pull/24116) by [@vyagubov](https://github.com/vyagubov)
+
+  Pass `None` to fetch the full repository history.
+
+**Documentation**
+
+- Add full module titles and descriptions to the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+- Regenerate API references with `mdxify>=0.2.45` to drop empty stubs [#22344](https://github.com/PrefectHQ/prefect/pull/22344) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Update Python classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+
 ---
 
 ## 0.3.4

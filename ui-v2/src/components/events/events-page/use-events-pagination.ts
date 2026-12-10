@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
 	buildEventsNextPageQuery,
@@ -11,6 +11,7 @@ const PAGE_SIZE = 50;
 
 type UseEventsPaginationOptions = {
 	filter: EventsFilter;
+	refetchInterval?: number | false;
 };
 
 type UseEventsPaginationReturn = {
@@ -39,6 +40,7 @@ type UseEventsPaginationReturn = {
  *
  * @param options - Configuration options
  * @param options.filter - The events filter to apply
+ * @param options.refetchInterval - Interval for refetching the first page
  * @returns Pagination state and navigation functions
  *
  * @example
@@ -56,6 +58,7 @@ type UseEventsPaginationReturn = {
  */
 export function useEventsPagination({
 	filter,
+	refetchInterval,
 }: UseEventsPaginationOptions): UseEventsPaginationReturn {
 	const [currentPage, setCurrentPage] = useState(1);
 	const tokenVault = useRef<Map<number, string>>(new Map());
@@ -72,7 +75,10 @@ export function useEventsPagination({
 	}, [filter]);
 
 	// First page query - always fetches the first page
-	const firstPageQuery = useQuery(buildFilterEventsQuery(filter));
+	const firstPageQuery = useQuery({
+		...buildFilterEventsQuery(filter, refetchInterval),
+		placeholderData: keepPreviousData,
+	});
 
 	// Store the next_page token from first page response
 	useEffect(() => {

@@ -1335,6 +1335,29 @@ class TestCreateDeployment:
         response = await client.post("/deployments/", json=data)
         assert response.status_code == 201
 
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_create_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, body: Any
+    ):
+        response = await client.post("/deployments/", json=body)
+        assert response.status_code == 422, response.text
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "my/deployment",
+            r"my%deployment",
+        ],
+    )
+    async def test_create_deployment_with_invalid_characters_fails(
+        self, client: AsyncClient, flow: Flow, name: str
+    ):
+        response = await client.post(
+            "/deployments/", json=dict(name=name, flow_id=str(flow.id))
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
 
 class TestReadDeployment:
     async def test_read_deployment(
@@ -1885,6 +1908,23 @@ class TestUpdateDeployment:
         response = await client.get("/openapi.json")
         responses = response.json()["paths"]["/deployments/{id}"]["patch"]["responses"]
         assert set(responses) == {"204", "400", "404", "409", "422"}
+
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_update_deployment_with_non_object_body_returns_422(
+        self, client: AsyncClient, deployment: Any, body: Any
+    ):
+        response = await client.patch(f"/deployments/{deployment.id}", json=body)
+        assert response.status_code == 422, response.text
+
+    async def test_update_deployment_returns_404_for_non_existent_work_pool(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.patch(
+            f"/deployments/{deployment.id}",
+            json={"work_pool_name": "imaginary-work-pool"},
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()["detail"] == 'Work pool "imaginary-work-pool" not found.'
 
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool
@@ -4054,6 +4094,30 @@ class TestScheduleDeployment:
         )
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
+
+    async def test_schedule_deployment_with_null_rrule_timezone(
+        self, client, session, flow
+    ):
+        # a REST client can send an explicit null timezone for an RRule schedule
+        response = await client.post(
+            "/deployments/",
+            json={
+                "name": "null-rrule-timezone",
+                "flow_id": str(flow.id),
+                "schedules": [
+                    {"schedule": {"cron": "0 9 * * *"}},
+                    {"schedule": {"rrule": "FREQ=DAILY", "timezone": None}},
+                ],
+            },
+        )
+        assert response.status_code == 201
+        deployment_id = response.json()["id"]
+
+        response = await client.post(f"/deployments/{deployment_id}/schedule")
+        assert response.status_code == 200
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
 
     async def test_schedule_deployment_provide_runs(
         self, client, session, deployment, deployment_schedule

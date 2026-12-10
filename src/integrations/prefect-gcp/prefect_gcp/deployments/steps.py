@@ -104,6 +104,11 @@ def push_to_gcs(
         ```
 
     """
+    if not isinstance(delete_stale_files, bool):
+        raise TypeError(
+            f"delete_stale_files must be a boolean, got {type(delete_stale_files).__name__}"
+        )
+
     folder_path = Path(folder)
     if delete_stale_files and folder_path == Path("."):
         raise ValueError("delete_stale_files requires a non-empty folder")

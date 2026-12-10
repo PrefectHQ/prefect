@@ -8,7 +8,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 import pytest
-from websockets.asyncio.client import connect
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosedError
 
 from prefect.events import Event, get_events_client
@@ -913,7 +913,7 @@ async def test_background_checkpoint_retries_reconnect_until_server_available(
     assert recorder.events[-1] == example_event_1
 
 
-async def test_failed_resend_does_not_drop_unattempted_events(
+async def test_failed_resend_keeps_unconfirmed_events(
     Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
@@ -923,25 +923,22 @@ async def test_failed_resend_does_not_drop_unattempted_events(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """If the connection dies again partway through resending unconfirmed
-    events, the events whose resend was never attempted must be restored to
-    the buffer (not silently dropped) so a later reconnect can retry them."""
+    events, the events not yet confirmed stay in the buffer so a later
+    reconnect can retry them."""
     client = Client(
-        checkpoint_every=1000,
+        checkpoint_every=1,
         checkpoint_interval=60,  # keep the background loop out of the way
     )
     async with client:
         # Fail the second resend, as if the connection died mid-batch
-        emit_calls = 0
-        real_emit = client.emit
+        real_send = ClientConnection.send
 
-        async def flaky_emit(event: Event) -> None:
-            nonlocal emit_calls
-            emit_calls += 1
-            if emit_calls == 2:
+        async def flaky_send(self: ClientConnection, message: str) -> None:
+            if str(example_event_2.id) in message:
                 raise ConnectionClosedError(None, None)
-            await real_emit(event)
+            await real_send(self, message)
 
-        monkeypatch.setattr(client, "emit", flaky_emit)
+        monkeypatch.setattr(ClientConnection, "send", flaky_send)
         client._unconfirmed_events = [
             example_event_1,
             example_event_2,
@@ -951,7 +948,63 @@ async def test_failed_resend_does_not_drop_unattempted_events(
         with pytest.raises(ConnectionClosedError):
             await client._reconnect()
 
-        # event 1 was resent (and is buffered again until confirmed); event 3
-        # was never attempted and must have been restored, not dropped
-        assert example_event_1 in client._unconfirmed_events
-        assert example_event_3 in client._unconfirmed_events
+        assert client._unconfirmed_events == [example_event_2, example_event_3]
+
+
+async def test_concurrent_emits_reconnect_once_after_disconnect(
+    Client: Type[PrefectEventsClient],
+    example_event_1: Event,
+    recorder: Recorder,
+    puppeteer: Puppeteer,
+):
+    """When tasks sharing a client all find the connection closed, one of
+    them reconnects and the rest send on its connection."""
+    client = Client(checkpoint_every=1000)
+    async with client:
+        puppeteer.hard_disconnect_after = example_event_1.id
+        await client.emit(example_event_1)
+        assert client._websocket
+        await client._websocket.wait_closed()
+
+        events = [
+            Event(
+                event="concurrent.event",
+                resource={"prefect.resource.id": f"concurrent.{i}"},
+            )
+            for i in range(50)
+        ]
+        async with asyncio.TaskGroup() as tg:
+            for event in events:
+                tg.create_task(client.emit(event))
+
+    assert recorder.connections == 2
+    assert_recorded_events_in_order(recorder, [example_event_1, *events])
+
+
+async def test_exit_waits_for_emit_in_flight(
+    Client: Type[PrefectEventsClient],
+    example_event_1: Event,
+    recorder: Recorder,
+    puppeteer: Puppeteer,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Closing the client while an emit is in flight leaves no connection or
+    checkpoint task behind."""
+    pinging = asyncio.Event()
+    real_ping = ClientConnection.ping
+
+    async def slow_ping(self: ClientConnection, data: None = None):
+        pinging.set()
+        await asyncio.sleep(0.1)
+        return await real_ping(self, data)
+
+    client = Client(checkpoint_every=1)
+    async with client:
+        monkeypatch.setattr(ClientConnection, "ping", slow_ping)
+        emit = asyncio.create_task(client.emit(example_event_1))
+        await pinging.wait()
+    await emit
+
+    assert client._websocket is None
+    assert client._checkpoint_task is None
+    assert recorder.connections == 1

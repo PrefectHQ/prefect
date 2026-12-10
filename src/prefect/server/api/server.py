@@ -1081,7 +1081,7 @@ def create_app(
             docket = await stack.enter_async_context(
                 Docket(
                     name=settings.server.docket.name,
-                    url=settings.server.docket.url,
+                    url=settings.server.docket.url.get_secret_value(),
                     execution_ttl=timedelta(0),
                 )
             )

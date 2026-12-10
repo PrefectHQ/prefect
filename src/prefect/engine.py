@@ -100,13 +100,12 @@ def handle_engine_signals(flow_run_id: UUID | None = None):
             msg = "Execution is paused."
         engine_logger.info(msg)
         exit(0)
-    except TerminationSignal:
+    except TerminationSignal as exc:
         # An intent means the runner or the `prefect flow-run execute` supervisor
         # drove this termination and owns the flow run's next state, so exit cleanly.
-        # An engine outcome means orchestration already handled the termination.
-        # A raw external termination with neither form of evidence must propagate.
+        # A top-level run can finish before the engine reports its outcome.
         intent = get_intent()
-        if intent is not None or engine_outcome_is_handled():
+        if intent is not None or exc._after_final_state or engine_outcome_is_handled():
             if flow_run_id:
                 msg = f"Execution of flow run '{flow_run_id}' was terminated."
             else:

@@ -1,10 +1,10 @@
+import json
 import re
 from datetime import timedelta
 from unittest import mock
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-import orjson
 import pytest
 from httpx import Response
 from pydantic import TypeAdapter
@@ -296,12 +296,9 @@ async def test_sending_webhook_with_payload(
 
     assert call_webhook_with_templated_payload.triggering_event
     call.assert_called_once_with(
-        payload=orjson.dumps(
-            {
-                "automation": tell_me_about_the_culprit.name,
-            },
-            option=orjson.OPT_INDENT_2,
-        ).decode()
+        payload=json.dumps(
+            {"automation": tell_me_about_the_culprit.name}, indent=2, ensure_ascii=False
+        )
     )
     assert action._result_details["status_code"] == 200
     response_headers = action._result_details["response_headers"]

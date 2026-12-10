@@ -4,7 +4,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import Any, List
 from unittest.mock import AsyncMock
 
 import pytest
@@ -382,6 +382,15 @@ class TestCreateWorkPool:
 
     @pytest.mark.parametrize("name", ["", "hi/there", "hi%there"])
     async def test_create_work_pool_with_invalid_name(self, client, name):
+        response = await client.post("/work_pools/", json=dict(name=name))
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
+            response.text
+        )
+
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    async def test_create_work_pool_with_non_string_name_returns_422(
+        self, client: AsyncClient, name: Any
+    ):
         response = await client.post("/work_pools/", json=dict(name=name))
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
             response.text
@@ -1581,6 +1590,24 @@ class TestUpdateWorkQueue:
         assert result.name == "updated-test-queue"
         assert result.description == "updated test queue"
         assert result.is_paused
+
+    async def test_update_work_queue_with_invalid_characters_fails(
+        self, client: AsyncClient, work_pool: WorkPool
+    ):
+        await client.post(
+            f"/work_pools/{work_pool.name}/queues", json=dict(name="test-queue")
+        )
+
+        update_response = await client.patch(
+            f"/work_pools/{work_pool.name}/queues/test-queue",
+            json=dict(name="test/queue"),
+        )
+        assert update_response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+        # the pool's queues can still be listed
+        read_response = await client.post(f"/work_pools/{work_pool.name}/queues/filter")
+        assert read_response.status_code == status.HTTP_200_OK
+        assert "test-queue" in [queue["name"] for queue in read_response.json()]
 
     async def test_update_work_queue_to_paused(
         self,

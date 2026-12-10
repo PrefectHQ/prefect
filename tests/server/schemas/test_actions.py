@@ -1,10 +1,16 @@
+from collections import UserDict
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from prefect.server.schemas.actions import (
+    BlockDocumentCreate,
+    BlockDocumentReferenceCreate,
     BlockTypeUpdate,
     DeploymentCreate,
     DeploymentScheduleCreate,
@@ -48,6 +54,11 @@ class TestFlowRunCreate:
 
 
 class TestDeploymentCreate:
+    @pytest.mark.parametrize("name", ["my/deployment", r"my%deployment"])
+    def test_name_with_invalid_characters_fails(self, name: str):
+        with pytest.raises(ValidationError, match="String should match pattern"):
+            DeploymentCreate(name=name, flow_id=uuid4())
+
     def test_create_with_worker_pool_queue_id_warns(self):
         with pytest.warns(
             UserWarning,
@@ -700,3 +711,112 @@ class TestRRuleNormalizationOnWrite:
         legacy = list(original.to_rrule().xafter(now, count=10))
         new = list(normalized.to_rrule().xafter(now, count=10))
         assert legacy == new
+
+
+class TestWrongTypedInput:
+    """Wrongly-typed input must raise a `ValidationError` (a 422 from the API),
+    not an error from a `mode="before"` validator that assumes its input type."""
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            DeploymentCreate,
+            DeploymentUpdate,
+            BlockDocumentCreate,
+            BlockDocumentReferenceCreate,
+        ],
+    )
+    @pytest.mark.parametrize("value", [[None, None], "not-an-object", 1])
+    def test_non_dict_input_raises_validation_error(
+        self, model: type[BaseModel], value: Any
+    ):
+        with pytest.raises(ValidationError):
+            model.model_validate(value)
+
+    @pytest.mark.parametrize("name", [None, {}, ["a"], 1])
+    def test_non_string_work_pool_name_raises_validation_error(self, name: Any):
+        with pytest.raises(ValidationError):
+            WorkPoolCreate(name=name)
+
+
+MAPPING_TYPES = [UserDict, MappingProxyType]
+
+
+def _required_deployment_fields(model: type[BaseModel]) -> dict[str, Any]:
+    if model is DeploymentCreate:
+        return {"name": "my-deployment", "flow_id": uuid4()}
+    return {}
+
+
+class TestNonDictMappingInput:
+    """Validators must still run for `Mapping` inputs that aren't `dict`s, so
+    guarding against wrongly-typed input doesn't skip them."""
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    def test_deployment_create_accepts_mapping(
+        self, mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]]
+    ):
+        deployment = DeploymentCreate.model_validate(
+            mapping_type({"name": "my-deployment", "flow_id": uuid4()})
+        )
+        assert deployment.name == "my-deployment"
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    @pytest.mark.parametrize("model", [DeploymentCreate, DeploymentUpdate])
+    def test_deployment_rejects_both_concurrency_limits(
+        self,
+        model: type[BaseModel],
+        mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]],
+    ):
+        with pytest.raises(ValidationError, match="cannot have both"):
+            model.model_validate(
+                mapping_type(
+                    {
+                        **_required_deployment_fields(model),
+                        "concurrency_limit": 1,
+                        "global_concurrency_limit_id": uuid4(),
+                    }
+                )
+            )
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    @pytest.mark.parametrize("model", [DeploymentCreate, DeploymentUpdate])
+    def test_deployment_removes_old_fields(
+        self,
+        model: type[BaseModel],
+        mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]],
+    ):
+        with pytest.warns(UserWarning, match="worker_pool_queue_id"):
+            model.model_validate(
+                mapping_type(
+                    {
+                        **_required_deployment_fields(model),
+                        "worker_pool_queue_id": uuid4(),
+                    }
+                )
+            )
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    def test_block_document_requires_name(
+        self, mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]]
+    ):
+        with pytest.raises(ValidationError, match="Names must be provided"):
+            BlockDocumentCreate.model_validate(
+                mapping_type({"block_schema_id": uuid4(), "block_type_id": uuid4()})
+            )
+
+    @pytest.mark.parametrize("mapping_type", MAPPING_TYPES)
+    def test_block_document_reference_different_parent_and_ref(
+        self, mapping_type: Callable[[dict[str, Any]], Mapping[str, Any]]
+    ):
+        same_id = uuid4()
+        with pytest.raises(ValidationError, match="cannot be the same"):
+            BlockDocumentReferenceCreate.model_validate(
+                mapping_type(
+                    {
+                        "parent_block_document_id": same_id,
+                        "reference_block_document_id": same_id,
+                        "name": "name",
+                    }
+                )
+            )

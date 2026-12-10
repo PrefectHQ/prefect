@@ -24,7 +24,7 @@ The ideal choice depends on your team's needs and tools.
 In the examples below, we show how to create a deployment configured to run on [dynamic infrastructure](/v3/concepts/work-pools) for each of these storage options. 
 
 ## Deployment creation options
-As detailed in the [Deployment overview](/v3/deploy), you can create a deployment in one of two main ways:
+As detailed in the [Deployment overview](/v3/concepts/deployments), you can create a deployment in one of two main ways:
 
 - [Python code with the `flow.deploy` method](/v3/how-to-guides/deployments/deploy-via-python)
 
@@ -119,7 +119,7 @@ For a public repository, you can use the repository URL directly.
 
 If you are using a private repository and are authenticated in your environment at deployment creation and deployment execution, you can use the repository URL directly.
 
-Alternatively, for a private repository, you can create a `Secret` block or `git`-platform-specific credentials [block](/v3/develop/blocks/) to store your credentials:
+Alternatively, for a private repository, you can create a `Secret` block or `git`-platform-specific credentials [block](/v3/advanced/custom-blocks) to store your credentials:
 
 - [`GitHubCredentials`](https://www.prefect.io/docs/integrations/prefect-github/)
 - [`BitBucketCredentials`](https://www.prefect.io/docs/integrations/prefect-bitbucket/)
@@ -998,3 +998,28 @@ We also include Python code that shows how to use an existing storage block and 
 </Tabs>
 
 Another authentication option is to give the worker access to the storage location at runtime through SSH keys.
+
+### Remove stale files from the bucket folder
+
+By default, the `push_to_s3` and `push_to_gcs` steps only upload files and never delete anything from the bucket.
+Files that you delete or rename locally stay in the bucket folder, and the `pull` step downloads them on every run.
+
+To keep the bucket folder in sync with your project directory, set `delete_stale_files: true` on the push step.
+After uploading, the step deletes every object under `folder` that it didn't upload in that push, including files excluded by your `.prefectignore` file:
+
+```yaml prefect.yaml
+push:
+- prefect_aws.deployments.steps.push_to_s3:
+    id: push_code
+    requires: prefect-aws
+    bucket: my-bucket
+    folder: my-folder
+    delete_stale_files: true
+```
+
+The `prefect_gcp.deployments.steps.push_to_gcs` step accepts the same `delete_stale_files` option.
+
+<Warning>
+Only enable `delete_stale_files` for a folder dedicated to a single project. Any other objects under the folder prefix are deleted.
+The `folder` value must not be empty, and the credentials you use need permission to list and delete objects in the bucket.
+</Warning>

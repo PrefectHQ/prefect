@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-redis \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect_redis \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-redis/api-ref \
         --anchor-name "prefect-redis-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \
