@@ -490,7 +490,9 @@ class BaseFlowRunEngine(Generic[P, R]):
         return value
 
     def cancel_all_tasks(self) -> None:
-        task_runner = getattr(FlowRunContext.get(), "task_runner", self.flow.task_runner)
+        task_runner = getattr(
+            FlowRunContext.get(), "task_runner", self.flow.task_runner
+        )
         if hasattr(task_runner, "cancel_all"):
             task_runner.cancel_all()  # type: ignore
 
