@@ -167,7 +167,12 @@ def configure_strict_body_field(route_like: Any) -> frozenset[str] | None:
         (field_info.alias or name)
         for name, field_info in body_model.model_fields.items()
     }
-    return frozenset(allowed)
+    frozenset_allowed = frozenset(allowed)
+    try:
+        route_like._allowed_top_level_body_keys = frozenset_allowed
+    except (AttributeError, TypeError):
+        pass
+    return frozenset_allowed
 
 
 def enforce_strict_body_fields_on_routes(routes: Sequence[BaseRoute]) -> None:
@@ -234,16 +239,43 @@ class PrefectAPIRoute(APIRoute):
 
     _allowed_top_level_body_keys: frozenset[str] | None = None
 
+    def _resolve_allowed_top_level_body_keys(
+        self, request: Request
+    ) -> frozenset[str] | None:
+        fastapi_scope = request.scope.get("fastapi")
+        effective_ctx = (
+            fastapi_scope.get("effective_route_context")
+            if isinstance(fastapi_scope, dict)
+            else None
+        )
+        if effective_ctx is not None:
+            ctx_allowed = getattr(effective_ctx, "_allowed_top_level_body_keys", None)
+            if ctx_allowed is None:
+                ctx_allowed = configure_strict_body_field(effective_ctx)
+            if ctx_allowed is not None:
+                return ctx_allowed
+        return self._allowed_top_level_body_keys
+
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         if self._allowed_top_level_body_keys is None:
             self._allowed_top_level_body_keys = configure_strict_body_field(self)
         default_handler = super().get_route_handler()
-        allowed_keys = self._allowed_top_level_body_keys
 
         async def handle_response_scoped_depends(request: Request) -> Response:
             # Create a new stack scoped to exit before the response is returned
-            if self.body_field is not None:
+            effective_body_field = self.body_field
+            fastapi_scope = request.scope.get("fastapi")
+            if (
+                isinstance(fastapi_scope, dict)
+                and (effective_ctx := fastapi_scope.get("effective_route_context"))
+                is not None
+            ):
+                effective_body_field = (
+                    getattr(effective_ctx, "body_field", None) or effective_body_field
+                )
+            if effective_body_field is not None:
                 await _reject_unpaired_surrogates(request)
+                allowed_keys = self._resolve_allowed_top_level_body_keys(request)
                 if allowed_keys is not None:
                     await _reject_unknown_top_level_body_keys(request, allowed_keys)
 

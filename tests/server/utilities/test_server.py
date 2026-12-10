@@ -4,6 +4,7 @@ from typing import Annotated
 import pytest
 from fastapi import (
     Body,
+    Depends,
     FastAPI,
 )
 from fastapi.testclient import TestClient
@@ -78,3 +79,44 @@ def test_configure_strict_body_field_is_idempotent_for_direct_api_routes() -> No
     ]
     assert schema.get("additionalProperties") is False
     assert {"items", "limit", "offset", "sort"} <= set(schema["properties"].keys())
+
+
+def test_included_router_dependency_body_fields_are_accepted_on_strict_routes() -> None:
+    captured_tags: list[str | None] = []
+
+    async def require_audit_tag(
+        audit_tag: Annotated[str | None, Body(embed=True)] = None,
+    ) -> str | None:
+        captured_tags.append(audit_tag)
+        return audit_tag
+
+    app = FastAPI()
+    router = PrefectRouter(prefix="/flows")
+
+    @router.post("/filter")
+    async def read_flows(
+        flows: Annotated[dict[str, str] | None, Body(embed=True)] = None,
+    ) -> list[str]:
+        return [] if flows is None else list(flows.keys())
+
+    app.include_router(router, dependencies=[Depends(require_audit_tag)])
+
+    with TestClient(app) as client:
+        valid_resp = client.post(
+            "/flows/filter",
+            json={"flows": {"name": "demo"}, "audit_tag": "ci-audit"},
+        )
+        assert valid_resp.status_code == 200, valid_resp.text
+        assert valid_resp.json() == ["name"]
+        assert captured_tags == ["ci-audit"]
+
+        invalid_resp = client.post(
+            "/flows/filter",
+            json={"audit_tag": "ci-audit", "unknown_extra": 1},
+        )
+        assert invalid_resp.status_code == 422
+        assert any(
+            d.get("type") == "extra_forbidden"
+            and d.get("loc") == ["body", "unknown_extra"]
+            for d in invalid_resp.json().get("detail", [])
+        )
