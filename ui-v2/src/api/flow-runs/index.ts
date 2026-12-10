@@ -17,17 +17,15 @@ export type FlowRunWithDeploymentAndFlow = FlowRun & {
 	deployment: Deployment;
 	flow: Flow;
 };
-export type FlowRunsFilter =
-	components["schemas"]["Body_read_flow_runs_flow_runs_filter_post"];
+export type FlowRunsFilter = components["schemas"]["Body_read_flow_runs"];
 
 export type FlowRunsPaginateFilter =
-	components["schemas"]["Body_paginate_flow_runs_flow_runs_paginate_post"];
+	components["schemas"]["Body_paginate_flow_runs"];
 
-export type FlowRunsCountFilter =
-	components["schemas"]["Body_count_flow_runs_flow_runs_count_post"];
+export type FlowRunsCountFilter = components["schemas"]["Body_count_flow_runs"];
 
 export type FlowRunHistoryFilter =
-	components["schemas"]["Body_read_flow_run_history_ui_flow_runs_history_post"];
+	components["schemas"]["Body_read_flow_run_history"];
 
 export type SimpleFlowRun = components["schemas"]["SimpleFlowRun"];
 
@@ -58,8 +56,7 @@ export function toFlowRunsCountFilter(
 /**
  * The request body for setting a flow run state
  */
-type SetFlowRunStateBody =
-	components["schemas"]["Body_set_flow_run_state_flow_runs__id__set_state_post"];
+type SetFlowRunStateBody = components["schemas"]["Body_set_flow_run_state"];
 
 /**
  * Parameters for setting a flow run state, combining the path param with the request body
@@ -87,6 +84,7 @@ type SetFlowRunStateParams = {
  * lists  	=>  ['flowRuns', 'list']
  * filter	=>	['flowRuns', 'list', 'filter', {...filters}]
  * paginate	=>	['flowRuns', 'list', 'paginate', {...filters}]
+ * paginateRelative	=>	['flowRuns', 'list', 'paginate', {...filters}, range]
  * counts	=>	['flowRuns', 'count']
  * count	=>	['flowRuns', 'count', {...filters}]
  * lateness	=>	['flowRuns', 'lateness']
@@ -102,6 +100,8 @@ export const queryKeyFactory = {
 		[...queryKeyFactory.lists(), "filter", filter] as const,
 	paginate: (filter: FlowRunsPaginateFilter) =>
 		[...queryKeyFactory.lists(), "paginate", filter] as const,
+	paginateRelative: (filter: FlowRunsPaginateFilter, range?: string) =>
+		[...queryKeyFactory.lists(), "paginate", filter, range] as const,
 	counts: () => [...queryKeyFactory.all(), "count"] as const,
 	count: (filter: FlowRunsCountFilter) =>
 		[...queryKeyFactory.counts(), filter] as const,
@@ -174,19 +174,40 @@ export const buildPaginateFlowRunsQuery = (
 ) => {
 	return queryOptions({
 		queryKey: queryKeyFactory.paginate(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST("/flow_runs/paginate", {
-				body: filter,
-			});
-			if (!res.data) {
-				throw new Error("'data' expected");
-			}
-			return res.data;
-		},
+		queryFn: () => paginateFlowRuns(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+};
+
+/**
+ * Like `buildPaginateFlowRunsQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildPaginateFlowRunsRelativeQuery = (
+	filter: FlowRunsPaginateFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunsPaginateFilter,
+) => {
+	return queryOptions({
+		queryKey: queryKeyFactory.paginateRelative(filter, range),
+		queryFn: () => paginateFlowRuns(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval: 30_000,
+	});
+};
+
+const paginateFlowRuns = async (filter: FlowRunsPaginateFilter) => {
+	const res = await (await getQueryService()).POST("/flow_runs/paginate", {
+		body: filter,
+	});
+	if (!res.data) {
+		throw new Error("'data' expected");
+	}
+	return res.data;
 };
 
 /**

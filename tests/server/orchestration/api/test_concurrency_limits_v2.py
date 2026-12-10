@@ -741,12 +741,127 @@ async def test_increment_concurrency_limit_inactive(
     assert response.status_code == 200
     limits = response.json() if endpoint == "increment" else response.json()["limits"]
     assert [limit["id"] for limit in limits] == [str(inactive.id)]
+    assert [limit["active"] for limit in limits] == [False]
 
     refreshed_limit = await read_concurrency_limit(
         session=session, concurrency_limit_id=inactive.id
     )
     assert refreshed_limit
     assert refreshed_limit.active_slots == 0  # Inactive limits are not incremented
+
+
+async def test_increment_with_lease_only_leases_active_limits(
+    client: AsyncClient,
+    session: AsyncSession,
+    concurrency_limit: ConcurrencyLimitV2,
+):
+    inactive = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="inactive_limit",
+            limit=10,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={
+            "names": [concurrency_limit.name, inactive.name],
+            "slots": 1,
+            "mode": "concurrency",
+        },
+    )
+    assert response.status_code == 200
+    assert {limit["id"]: limit["active"] for limit in response.json()["limits"]} == {
+        str(concurrency_limit.id): True,
+        str(inactive.id): False,
+    }
+
+    lease_storage = get_concurrency_lease_storage()
+    lease = await lease_storage.read_lease(uuid.UUID(response.json()["lease_id"]))
+    assert lease
+    assert lease.resource_ids == [concurrency_limit.id]
+
+
+async def test_increment_with_lease_inactive_limits_hold_no_resources(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    inactive = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="inactive_limit",
+            limit=10,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [inactive.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+
+    lease_storage = get_concurrency_lease_storage()
+    lease = await lease_storage.read_lease(uuid.UUID(response.json()["lease_id"]))
+    assert lease
+    assert lease.resource_ids == []
+
+
+@pytest.mark.usefixtures("use_filesystem_lease_storage")
+async def test_releasing_lease_from_inactive_period_does_not_free_slots_after_enabling(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="enabled_later",
+            limit=1,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+    disabled_period_lease_id = response.json()["lease_id"]
+
+    lease = await get_concurrency_lease_storage().read_lease(disabled_period_lease_id)
+    assert lease
+    assert lease.resource_ids == []
+
+    response = await client.patch(
+        f"/v2/concurrency_limits/{limit.id}", json={"active": True}
+    )
+    assert response.status_code == 204, response.text
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+
+    response = await client.post(
+        "/v2/concurrency_limits/decrement-with-lease",
+        json={"lease_id": disabled_period_lease_id},
+    )
+    assert response.status_code == 204, response.text
+
+    response = await client.get(f"/v2/concurrency_limits/{limit.id}")
+    assert response.json()["active_slots"] == 1
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 423
 
 
 @pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])

@@ -1,9 +1,8 @@
 ---
-title: steps
+title: prefect_aws.deployments.steps
 sidebarTitle: steps
+description: "Prefect deployment steps for code storage and retrieval in S3 and S3 compatible services."
 ---
-
-# `prefect_aws.deployments.steps`
 
 
 
@@ -16,7 +15,7 @@ compatible services.
 ### `push_to_s3` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-aws/prefect_aws/deployments/steps.py#L36" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-push_to_s3(bucket: str, folder: str, credentials: Optional[dict[str, Any]] = None, client_parameters: Optional[dict[str, Any]] = None, ignore_file: Optional[str] = '.prefectignore') -> PushToS3Output
+push_to_s3(bucket: str, folder: str, credentials: Optional[dict[str, Any]] = None, client_parameters: Optional[dict[str, Any]] = None, ignore_file: Optional[str] = '.prefectignore', delete_stale_files: bool = False) -> PushToS3Output
 ```
 
 
@@ -32,6 +31,10 @@ aws_secret_access_key, aws_session_token) or MinIO credentials
 - `client_parameters`: A dictionary of additional parameters to pass to the boto3
 client.
 - `ignore_file`: The name of the file containing ignore patterns.
+- `delete_stale_files`: After uploading, delete files under `folder` that were
+not uploaded, including files excluded by `ignore_file`. Defaults to
+`False`. Enable only for a non-empty folder dedicated to this deployment.
+Requires permission to list and delete objects.
 
 **Returns:**
 - A dictionary containing the bucket and folder where files were uploaded.
@@ -57,8 +60,18 @@ push:
         credentials: "{{ prefect.blocks.aws-credentials.dev-credentials }}"
 ```
 
+Sync a dedicated folder in `prefect.yaml`:
+```yaml
+push:
+    - prefect_aws.deployments.steps.push_to_s3:
+        requires: prefect-aws
+        bucket: my-bucket
+        folder: my-project
+        delete_stale_files: true
+```
 
-### `pull_from_s3` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-aws/prefect_aws/deployments/steps.py#L110" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+### `pull_from_s3` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-aws/prefect_aws/deployments/steps.py#L146" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 pull_from_s3(bucket: str, folder: str, credentials: Optional[dict[str, Any]] = None, client_parameters: Optional[dict[str, Any]] = None) -> PullFromS3Output

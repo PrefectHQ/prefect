@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import re
 import shutil
@@ -535,6 +536,35 @@ class TestGitRepository:
             repr(repo) == "GitRepository(name='repo'"
             " repository='https://github.com/org/repo.git', branch=None)"
         )
+
+    def test_repr_strips_credentials_from_url(self):
+        repo = GitRepository(
+            url="https://x-access-token:super-secret@github.com/org/repo.git"
+        )
+        assert (
+            repr(repo) == "GitRepository(name='repo'"
+            " repository='https://github.com/org/repo.git', branch=None)"
+        )
+
+    async def test_clone_repo_debug_log_strips_credentials_from_url(
+        self,
+        mock_run_process: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        monkeypatch.setattr("pathlib.Path.exists", lambda x: False)
+
+        repo = GitRepository(
+            url="https://x-access-token:super-secret@github.com/org/repo.git"
+        )
+        with caplog.at_level(
+            logging.DEBUG, logger="prefect.runner.storage.git-repository.repo"
+        ):
+            await repo.pull_code()
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert "Cloning repository https://github.com/org/repo.git" in messages
+        assert not any("super-secret" in message for message in messages)
 
     async def test_include_submodules_property(
         self, mock_run_process: AsyncMock, monkeypatch
@@ -1514,6 +1544,32 @@ class TestGitCloneErrorHints:
         assert "git stderr:" in message
         # The actionable final line should be visible to the user.
         assert "early EOF" in message
+
+    @pytest.mark.parametrize(
+        "branch, expected",
+        [
+            (
+                "feature/x",
+                "'https://github.com/org/repo.git' (branch 'feature/x') with",
+            ),
+            (None, "'https://github.com/org/repo.git' with"),
+        ],
+    )
+    async def test_clone_repo_error_includes_branch_when_set(
+        self, monkeypatch: pytest.MonkeyPatch, branch: str | None, expected: str
+    ):
+        monkeypatch.setattr("pathlib.Path.exists", lambda x: False)
+
+        async def mock_run_process(*args, **kwargs):
+            raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=b"")
+
+        monkeypatch.setattr("prefect.runner.storage.run_process", mock_run_process)
+
+        repo = GitRepository(url="https://github.com/org/repo.git", branch=branch)
+        with pytest.raises(RuntimeError) as exc_info:
+            await repo.pull_code()
+
+        assert expected in str(exc_info.value)
 
     async def test_clone_repo_logs_sanitized_stderr_at_debug(self, monkeypatch, caplog):
         """Sanitized stderr should be emitted on the GitRepository debug logger

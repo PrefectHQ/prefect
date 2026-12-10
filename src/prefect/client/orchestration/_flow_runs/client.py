@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 import httpx
 from typing_extensions import TypeVar
@@ -93,6 +94,7 @@ class FlowRunClient(BaseClient):
 
         flow_run_create = FlowRunCreate(
             flow_id=flow_id,
+            idempotency_key=uuid4().hex,
             flow_version=flow.version,
             name=name,
             parameters=parameters,
@@ -620,6 +622,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
 
         flow_run_create = FlowRunCreate(
             flow_id=flow_id,
+            idempotency_key=uuid4().hex,
             flow_version=flow.version,
             name=name,
             parameters=parameters,

@@ -129,6 +129,39 @@ def confirmation(transaction):
 ```
 </Tip>
 
+## Share task data with transaction hooks
+
+Each task already runs in a transaction. To pass data from a task to its
+`on_commit` and `on_rollback` hooks, store it on the task's current
+transaction with `get_transaction()`:
+
+```python
+from prefect import flow, task
+from prefect.transactions import get_transaction
+
+
+@task
+def stage_data():
+    get_transaction().set("record_id", "example-123")
+
+
+@stage_data.on_commit
+def confirm_record(txn):
+    print(txn.get("record_id"))
+
+
+@flow
+def example():
+    stage_data()
+
+
+example()
+```
+
+A `with transaction()` block **inside** the task creates a child
+transaction. A child can read values from its parent, but values stored
+only in the child are not visible to the task's hooks.
+
 ## Configure commit timing
 
 The `commit_mode` parameter controls when a transaction commits its staged result and runs its
@@ -199,6 +232,11 @@ For example, changing the earlier `pipeline` to use `transaction(commit_mode=Com
 would commit `write_file` before `quality_test` runs. If `quality_test` fails, `del_file` would not
 run and the file would remain. With the default `LAZY` mode, `write_file` remains staged and
 its rollback hook deletes the file when `quality_test` fails.
+
+A parent transaction commits its staged children before it runs its own `on_commit` hooks and writes
+its own record. If a child fails to commit, for example because one of its `on_commit` hooks raises
+an exception or its result can't be persisted, the parent rolls back instead of committing.
+Children that committed before the failure remain committed.
 
 Use `LAZY` when completed tasks should remain eligible for rollback until the group succeeds.
 Use `EAGER` when tasks should commit independently and make their results available sooner.

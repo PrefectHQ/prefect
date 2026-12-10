@@ -34,6 +34,10 @@ filters: Dict["Queue[ReceivedEvent]", EventFilter] = {}
 SUBSCRIPTION_BACKLOG = 256
 
 
+class StreamGap(Exception):
+    """The distributor lost events while this subscription was active."""
+
+
 @asynccontextmanager
 async def subscribed(
     filter: EventFilter,
@@ -46,7 +50,7 @@ async def subscribed(
     try:
         yield queue
     finally:
-        subscribers.remove(queue)
+        subscribers.discard(queue)
         del filters[queue]
 
 
@@ -69,9 +73,10 @@ async def events(
                     # order to give it control over what happens next.  This helps with
                     # the outbound websocket, where we want to check if the client is
                     # still connected periodically.
-                    yield None
-                    continue
+                    event = None
 
+                if queue not in subscribers:
+                    raise StreamGap
                 yield event
 
         yield consume()
@@ -174,6 +179,9 @@ async def run_distributor(started: asyncio.Event) -> NoReturn:
         started.set()
         async with distributor() as handler:
             consumer = messaging.create_consumer(**create_consumer_kwargs)
+            if hasattr(consumer, "on_gap"):
+                # Invalidate existing sockets even if their queues are full.
+                consumer.on_gap = subscribers.clear
             await consumer.run(
                 handler=handler,
             )

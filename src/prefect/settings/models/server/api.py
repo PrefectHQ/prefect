@@ -51,7 +51,7 @@ class ServerAPISettings(PrefectBaseSettings):
         default=5,
         description="""
         The API's keep alive timeout (defaults to `5`).
-        Refer to https://www.uvicorn.org/settings/#timeouts for details.
+        Refer to https://uvicorn.dev/settings/#timeouts for details.
 
         When the API is hosted behind a load balancer, you may want to set this to a value
         greater than the load balancer's idle timeout.

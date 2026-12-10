@@ -408,6 +408,15 @@
                     ],
                     "title": "Warn",
                     "type": "boolean"
+                },
+                "aggregate_nested_states": {
+                    "default": false,
+                    "description": "Whether to aggregate nested collections of states when determining a flow or task run's final state. When enabled, returning nested collections of states (for example, the results of several `.map()` calls) aggregates the states at any depth, so a run fails if any nested state failed. When disabled (default), only a single state or a flat collection of states is aggregated and nested collections are treated as plain data, preserving the historical behavior.",
+                    "supported_environment_variables": [
+                        "PREFECT_EXPERIMENTS_AGGREGATE_NESTED_STATES"
+                    ],
+                    "title": "Aggregate Nested States",
+                    "type": "boolean"
                 }
             },
             "title": "ExperimentsSettings",
@@ -1161,7 +1170,7 @@
                 },
                 "keepalive_timeout": {
                     "default": 5,
-                    "description": "\n        The API's keep alive timeout (defaults to `5`).\n        Refer to https://www.uvicorn.org/settings/#timeouts for details.\n\n        When the API is hosted behind a load balancer, you may want to set this to a value\n        greater than the load balancer's idle timeout.\n\n        Note this setting only applies when calling `prefect server start`; if hosting the\n        API with another tool you will need to configure this there instead.\n        ",
+                    "description": "\n        The API's keep alive timeout (defaults to `5`).\n        Refer to https://uvicorn.dev/settings/#timeouts for details.\n\n        When the API is hosted behind a load balancer, you may want to set this to a value\n        greater than the load balancer's idle timeout.\n\n        Note this setting only applies when calling `prefect server start`; if hosting the\n        API with another tool you will need to configure this there instead.\n        ",
                     "supported_environment_variables": [
                         "PREFECT_SERVER_API_KEEPALIVE_TIMEOUT"
                     ],
@@ -1528,12 +1537,14 @@
                 },
                 "url": {
                     "default": "memory://",
-                    "description": "The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1).",
+                    "description": "The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1). Prefect masks this URL in settings output by default.",
+                    "format": "password",
                     "supported_environment_variables": [
                         "PREFECT_SERVER_DOCKET_URL"
                     ],
                     "title": "Url",
-                    "type": "string"
+                    "type": "string",
+                    "writeOnly": true
                 }
             },
             "title": "ServerDocketSettings",
@@ -2658,7 +2669,7 @@
                 },
                 "v2_enabled": {
                     "default": true,
-                    "description": "Whether neutral UI entry points should default to the V2 UI instead of V1 when the browser has no saved UI preference. Set to false to restore V1 as the default for browsers without a saved preference.",
+                    "description": "Whether neutral UI entry points should default to the V2 UI instead of V1 when the browser has no saved UI preference. Set to false to restore V1 as the default for browsers without a saved preference. Deprecated: the V1 UI will be removed in Prefect 3.10, after which this setting will have no effect.",
                     "supported_environment_variables": [
                         "PREFECT_SERVER_UI_V2_ENABLED"
                     ],

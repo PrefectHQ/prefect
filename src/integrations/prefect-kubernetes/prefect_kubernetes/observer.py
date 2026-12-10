@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any, cast
 
-import aiohttp
 import anyio
 import kopf
 from cachetools import TTLCache
@@ -26,11 +25,12 @@ from tenacity import (
     retry_if_exception,
     wait_exponential_jitter,
 )
+from websockets.exceptions import InvalidStatus
 
 from prefect import __version__, get_client
 from prefect.client.orchestration import PrefectClient
 from prefect.events import Event, RelatedResource
-from prefect.events.clients import EventsClient, get_events_client
+from prefect.events.clients import EventsClient, NullEventsClient, get_events_client
 from prefect.events.filters import (
     EventFilter,
     EventNameFilter,
@@ -47,6 +47,7 @@ from prefect.utilities.engine import propose_state
 from prefect.utilities.slugify import slugify
 from prefect_kubernetes.diagnostics import diagnose_k8s_pod
 from prefect_kubernetes.settings import KubernetesSettings
+from prefect_kubernetes.utilities import _is_transient_kubernetes_error
 
 # Cache used to keep track of the last event for a pod. This is used populate the `follows` field
 # on events to get correct event ordering. We only hold each pod's last event for 5 minutes to avoid
@@ -354,7 +355,18 @@ async def initialize_clients(logger: kopf.Logger, **kwargs: Any):
         settings.observer.startup_event_concurrency
     )
     orchestration_client = await get_client().__aenter__()
-    events_client = await get_events_client().__aenter__()
+    try:
+        events_client = await get_events_client().__aenter__()
+    except InvalidStatus as exc:
+        if exc.response.status_code != 403:
+            raise
+        logger.warning(
+            "Unable to connect to the events WebSocket (%s). The observer will "
+            "keep running but will not emit pod events. Check that your network "
+            "allows WebSocket connections to the Prefect API.",
+            exc,
+        )
+        events_client = await NullEventsClient().__aenter__()
     if settings.observer.replicate_pod_events:
         _pod_lifecycle_reconciliation_task = asyncio.create_task(
             _periodically_reconcile_pod_lifecycle_states(logger),
@@ -948,13 +960,6 @@ _JOB_LOOKUP_REQUEST_TIMEOUT = 30
 _JOB_LOOKUP_RETRY_WAIT = wait_exponential_jitter(initial=1, max=60)
 
 
-def _is_transient_job_lookup_error(exc: BaseException) -> bool:
-    if isinstance(exc, ApiException):
-        status = exc.status or 0
-        return status in (408, 429) or (500 <= status < 600 and status != 501)
-    return isinstance(exc, (aiohttp.ClientError, TimeoutError, ConnectionError))
-
-
 async def _read_job_uid(name: str, namespace: str) -> str | None:
     """Return the UID of the named job, or `None` if it doesn't exist."""
     client = await _get_kubernetes_client()
@@ -997,7 +1002,7 @@ async def _job_still_exists(
 
     try:
         async for attempt in AsyncRetrying(
-            retry=retry_if_exception(_is_transient_job_lookup_error),
+            retry=retry_if_exception(_is_transient_kubernetes_error),
             wait=_JOB_LOOKUP_RETRY_WAIT,
             before_sleep=log_retry,
             reraise=True,

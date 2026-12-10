@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -581,6 +582,66 @@ async def test_ephemeral_subscription_does_not_skip_messages_received_during_han
     assert [message.data for message in captured_messages] == ["first", "second"]
 
 
+@pytest.fixture
+def immediate_trim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_MIN_AGE", "0")
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_trim_keeps_recent_messages_for_live_readers(
+    redis: Redis, broker: str, durable: bool, existing: bool
+):
+    topic = "recent"
+    if existing:
+        await redis.xadd(topic, {"n": "expired"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        first = await redis.xadd(topic, {"n": "first"})
+        second = await redis.xadd(topic, {"n": "second"})
+        if durable:
+            await redis.xgroup_create(topic, "fast", id="0")
+            await redis.xreadgroup("fast", "c", {topic: ">"}, noack=True)
+        await _trim_stream_to_lowest_delivered_id(topic, None if durable else second)
+
+        entries = await redis.xread({topic: subscription["starting_message_id"]})
+        assert [i for _, messages in entries for i, _ in messages] == [first, second]
+        assert await redis.xlen(topic) == 2
+
+
+@pytest.mark.parametrize("missed", [0, 1, 3])
+async def test_only_signal_a_gap_when_unread_messages_were_trimmed(
+    redis: Redis, broker: str, missed: int
+):
+    topic = "lag"
+    await redis.xadd(topic, {"data": "before subscription"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        seen = await redis.xadd(
+            topic, {"data": "seen", "attributes": "{}"}, id="1000-1"
+        )
+        observed: list[str] = []
+        consumer = create_consumer(**subscription)
+        consumer.on_gap = lambda: observed.append("gap")
+
+        async def handle(message: Message) -> None:
+            observed.append(str(message.data))
+            if message.data == "seen":
+                # Simulate a reader falling behind while processing a message.
+                clock.monotonic.return_value += 301
+                for i in range(missed):
+                    await redis.xadd(topic, {"data": "expired"}, id=f"1001-{i}")
+                for value in ["first", "second"]:
+                    await redis.xadd(topic, {"data": value, "attributes": "{}"})
+                await _trim_stream_to_lowest_delivered_id(topic, seen)
+            if message.data == "second":
+                raise StopConsumer(ack=True)
+
+        with anyio.fail_after(2), patch("prefect_redis.messaging.time") as clock:
+            clock.monotonic.return_value = time.monotonic()
+            await consumer.run(handle)
+        assert observed == ["seen"] + (["gap"] if missed else []) + ["first", "second"]
+
+
+@pytest.mark.usefixtures("immediate_trim")
 async def test_ephemeral_subscription_trims_stream_without_consumer_groups(
     redis: Redis, broker: str, publisher: Publisher
 ):
@@ -647,6 +708,7 @@ async def test_publisher_respects_batch_size(
         assert message.attributes == {"id": str(i)}
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_streams(
     redis: Redis, publisher: Publisher, consumer_a: Consumer, consumer_b: Consumer
 ) -> None:
@@ -751,6 +813,7 @@ class TestRedisMessagingSettings:
         assert settings.min_idle_time == timedelta(seconds=5)
         assert settings.max_retries == 3
         assert settings.trim_every == timedelta(seconds=60)
+        assert settings.trim_min_age == timedelta(minutes=5)
         assert settings.should_process_pending_messages is True
         assert settings.starting_message_id == "0"
         assert settings.automatically_acknowledge is True
@@ -762,6 +825,20 @@ class TestRedisMessagingSettings:
         monkeypatch.setenv("PREFECT_REDIS_MESSAGING_PUBLISHER_BATCH_SIZE", "10")
         settings = RedisMessagingPublisherSettings()
         assert settings.batch_size == 10
+
+    async def test_publisher_settings_are_cached_until_clients_are_cleared(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Test that a changed setting applies once `clear_cached_clients` runs."""
+        cache = Cache()
+        monkeypatch.setenv("PREFECT_REDIS_MESSAGING_PUBLISHER_BATCH_SIZE", "7")
+        assert Publisher("message-tests", cache=cache).batch_size == 7
+
+        monkeypatch.setenv("PREFECT_REDIS_MESSAGING_PUBLISHER_BATCH_SIZE", "11")
+        assert Publisher("message-tests", cache=cache).batch_size == 7
+
+        await clear_cached_clients()
+        assert Publisher("message-tests", cache=cache).batch_size == 11
 
     def test_consumer_settings_can_be_overridden(self, monkeypatch: pytest.MonkeyPatch):
         """Test that Redis consumer settings can be overridden."""
@@ -828,6 +905,7 @@ async def test_ephemeral_subscription_on_empty_topic_does_not_error(broker: str)
     mock_warning.assert_not_called()
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_skips_idle_consumer_groups(
     redis: Redis, monkeypatch: pytest.MonkeyPatch
 ):
@@ -886,7 +964,12 @@ async def test_trimming_skips_idle_consumer_groups(
     )
 
     # Trim the stream - should skip the stuck group but use the active group
-    await _trim_stream_to_lowest_delivered_id(stream_name)
+    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
+        await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    # ...and warn that the stuck group's unread entries may be trimmed
+    mock_warning.assert_called_once()
+    assert "stuck-group" in mock_warning.call_args.args
 
     # Check results
     stream_info = await redis.xinfo_stream(stream_name)
@@ -902,6 +985,132 @@ async def test_trimming_skips_idle_consumer_groups(
     assert (
         stream_info["length"] <= 2
     )  # Redis might keep 1-2 messages due to trimming behavior
+
+
+async def test_trimming_preserves_pending_entries(redis: Redis):
+    """Entries that a group has read but not acknowledged must survive a trim so
+    they can be retried, even after the group has read past them."""
+    stream_name = "test-trim-pending-stream"
+    for i in range(1, 5):
+        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
+
+    await redis.xgroup_create(stream_name, "lagging", id="0")
+    await redis.xgroup_create(stream_name, "ahead", id="0")
+
+    # The lagging group fails to handle the first entry, then reads on
+    await redis.xreadgroup("lagging", "c1", {stream_name: ">"}, count=1)
+    messages = await redis.xreadgroup("lagging", "c1", {stream_name: ">"})
+    await redis.xack(stream_name, "lagging", *[i for _, m in messages for i, _ in m])
+
+    messages = await redis.xreadgroup("ahead", "c2", {stream_name: ">"})
+    await redis.xack(stream_name, "ahead", *[i for _, m in messages for i, _ in m])
+
+    await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    remaining = [message_id for message_id, _ in await redis.xrange(stream_name)]
+    assert remaining == ["1000-1", "1000-2", "1000-3", "1000-4"]
+
+    _, claimed, deleted = await redis.xautoclaim(
+        stream_name, "lagging", "c1", min_idle_time=0, start_id="0-0"
+    )
+    assert [message_id for message_id, _ in claimed] == ["1000-1"]
+    assert deleted == []
+
+
+async def test_trimming_compares_ids_numerically(redis: Redis):
+    """Stream IDs must be compared as numbers, not strings ("1000-10" > "1000-2")."""
+    stream_name = "test-trim-numeric-stream"
+    for i in range(1, 11):
+        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
+
+    await redis.xgroup_create(stream_name, "lagging", id="0")
+    await redis.xgroup_create(stream_name, "ahead", id="0")
+
+    messages = await redis.xreadgroup("lagging", "c1", {stream_name: ">"}, count=2)
+    await redis.xack(stream_name, "lagging", *[i for _, m in messages for i, _ in m])
+    messages = await redis.xreadgroup("ahead", "c2", {stream_name: ">"})
+    await redis.xack(stream_name, "ahead", *[i for _, m in messages for i, _ in m])
+
+    await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    remaining = [message_id for message_id, _ in await redis.xrange(stream_name)]
+    assert remaining == [f"1000-{i}" for i in range(2, 11)]
+
+
+async def test_trimming_warns_when_skipping_group_with_unread_entries(redis: Redis):
+    """A group that has not read anything yet is excluded from the trim floor; the
+    trim should warn that its unread entries may be trimmed."""
+    stream_name = "test-trim-unread-stream"
+    for i in range(1, 4):
+        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
+
+    await redis.xgroup_create(stream_name, "unread", id="0")
+    await redis.xgroup_create(stream_name, "ahead", id="0")
+    messages = await redis.xreadgroup("ahead", "c2", {stream_name: ">"})
+    await redis.xack(stream_name, "ahead", *[i for _, m in messages for i, _ in m])
+
+    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
+        await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    mock_warning.assert_called_once()
+    assert "unread" in mock_warning.call_args.args
+
+
+async def test_trimming_does_not_warn_for_idle_group_that_has_caught_up(
+    redis: Redis, monkeypatch: pytest.MonkeyPatch
+):
+    stream_name = "test-trim-caught-up-stream"
+    for i in range(1, 4):
+        await redis.xadd(stream_name, {"data": f"test{i}"}, id=f"1000-{i}")
+
+    await redis.xgroup_create(stream_name, "idle", id="0")
+    await redis.xgroup_create(stream_name, "active", id="0")
+    messages = await redis.xreadgroup("idle", "c1", {stream_name: ">"})
+    await redis.xack(stream_name, "idle", *[i for _, m in messages for i, _ in m])
+
+    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_IDLE_THRESHOLD", "1")
+    await asyncio.sleep(1.5)
+
+    messages = await redis.xreadgroup("active", "c2", {stream_name: ">"}, count=2)
+    await redis.xack(stream_name, "active", *[i for _, m in messages for i, _ in m])
+
+    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
+        await _trim_stream_to_lowest_delivered_id(stream_name)
+
+    mock_warning.assert_not_called()
+    remaining = [message_id for message_id, _ in await redis.xrange(stream_name)]
+    assert remaining == ["1000-2", "1000-3"]
+
+
+async def test_process_pending_messages_warns_about_deleted_pending_entries(
+    redis: Redis,
+):
+    """When XAUTOCLAIM reports pending entries whose stream entry no longer
+    exists, the consumer should log them instead of dropping them silently."""
+    consumer = Consumer("deleted-pending-tests", min_idle_time=timedelta(seconds=0))
+    for i in range(1, 3):
+        await redis.xadd(
+            consumer.stream,
+            {"data": f"test{i}", "attributes": "{}"},
+            id=f"1000-{i}",
+        )
+    await redis.xgroup_create(consumer.stream, consumer.group, id="0")
+    await redis.xreadgroup(consumer.group, consumer.name, {consumer.stream: ">"})
+    await redis.xtrim(consumer.stream, minid="1000-2", approximate=False)
+
+    handled: list[Message] = []
+
+    async def handler(message: Message):
+        handled.append(message)
+
+    with patch("prefect_redis.messaging.logger.warning") as mock_warning:
+        await consumer.process_pending_messages(handler, redis, 10)
+
+    assert [message.data for message in handled] == ["test2"]
+    mock_warning.assert_called_once()
+    assert "1000-1" in mock_warning.call_args.args
+    assert consumer.stream in mock_warning.call_args.args
+    assert consumer.group in mock_warning.call_args.args
 
 
 async def test_cleanup_empty_consumer_groups(redis: Redis):

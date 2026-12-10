@@ -599,7 +599,7 @@ class GitRepository:
         """
         Clones the repository into the local destination.
         """
-        self._logger.debug("Cloning repository %s", self._url)
+        self._logger.debug("Cloning repository %s", strip_auth_from_url(self._url))
 
         repository_url = self._repository_url_with_credentials
         cmd = ["git"]
@@ -654,8 +654,9 @@ class GitRepository:
                     safe_url,
                     sanitized_stderr.strip(),
                 )
+            branch_info = f" (branch {self._branch!r})" if self._branch else ""
             error_message = (
-                f"Failed to clone repository {safe_url!r} with exit code"
+                f"Failed to clone repository {safe_url!r}{branch_info} with exit code"
                 f" {exc.returncode}."
             )
             hint = _get_git_clone_error_hint(exc)
@@ -700,7 +701,8 @@ class GitRepository:
 
     def __repr__(self) -> str:
         return (
-            f"GitRepository(name={self._name!r} repository={self._url!r},"
+            f"GitRepository(name={self._name!r}"
+            f" repository={strip_auth_from_url(self._url)!r},"
             f" branch={self._branch!r})"
         )
 

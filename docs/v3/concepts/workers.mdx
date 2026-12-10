@@ -104,6 +104,10 @@ Workers have two statuses: `ONLINE` and `OFFLINE`. A worker is online if it send
 If a worker misses three heartbeats, it is considered offline. By default, a worker is considered offline a maximum of 90 seconds 
 after it stopped sending heartbeats, but you can configure the threshold with the `PREFECT_WORKER_HEARTBEAT_SECONDS` setting.
 
+### Identify the worker that wrote a flow run log
+
+On a self-hosted Prefect server, the flow run log CSV includes the `worker_id` and, when available, the `worker_name` for entries written by a worker. The REST API also returns the ID in the `worker_id` field.
+
 ### Worker logs
 
 <span class="badge cloud"></span>
@@ -188,7 +192,7 @@ reaches `Running` within the deployment's `grace_period_seconds`.
 
 ### Polling for work
 
-Workers poll for work every 15 seconds by default. You can configure this interval in your [profile settings](/v3/develop/settings-and-profiles/) 
+Workers poll for work every 15 seconds by default. You can configure this interval in your [profile settings](/v3/how-to-guides/configuration/manage-settings) 
 with the
 `PREFECT_WORKER_QUERY_SECONDS` setting.
 
@@ -219,7 +223,7 @@ for a more stable and reproducible experience.
 
 - See how to [daemonize a Prefect worker](/v3/advanced/daemonize-processes/).
 
-- See more information on [overriding a work pool's job variables](/v3/deploy/infrastructure-concepts/customize).
+- See more information on [overriding a work pool's job variables](/v3/how-to-guides/deployments/customize-job-variables).
 
 
 ---------

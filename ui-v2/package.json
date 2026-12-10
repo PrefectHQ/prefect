@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "engines": {
-    "node": ">=22.13.0 <25"
+    "node": ">=22.13.0 <27"
   },
   "scripts": {
     "analyze": "vite build && npx vite-bundle-visualizer",
@@ -84,8 +84,8 @@
     "mermaid": "^12.2.0",
     "next-themes": "^0.4.6",
     "openapi-fetch": "^0.17.0",
-    "pixi-viewport": "7.0.0",
-    "pixi.js": "8.22.0",
+    "pixi-viewport": "7.0.3",
+    "pixi.js": "8.23.0",
     "react": "19.3.1",
     "react-day-picker": "^10.0.1",
     "react-dom": "19.3.1",
@@ -119,7 +119,7 @@
     "@tanstack/router-devtools": "^1.167.0",
     "@tanstack/router-plugin": "^1.168.23",
     "@testing-library/dom": "^10.4.1",
-    "@testing-library/jest-dom": "^7.0.0",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
     "@types/d3": "^7.4.3",
@@ -129,7 +129,7 @@
     "@types/lodash.merge": "^4.6.9",
     "@types/lodash.throttle": "^4.1.9",
     "@types/node": "^26.1.2",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "^6.0.5",
     "@vitest/coverage-v8": "^5.0.0",
@@ -141,7 +141,7 @@
     "eslint-plugin-testing-library": "^7.16.2",
     "eslint-plugin-unused-imports": "^4.4.1",
     "globals": "^17.8.0",
-    "jsdom": "^30.0.1",
+    "jsdom": "^31.0.0",
     "msw": "^3.0.0",
     "msw-storybook-addon": "^3.0.0",
     "openapi-typescript": "^7.13.0",
@@ -150,7 +150,7 @@
     "tailwindcss": "^4.0.8",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.65.0",
-    "vite": "^8.3.4",
+    "vite": "^8.3.8",
     "vitest": "^5.0.0"
   },
   "overrides": {
@@ -158,7 +158,9 @@
       "uuid": "$uuid"
     },
     "eslint": "$eslint",
-    "postcss-selector-parser": "^7.0.0"
+    "postcss-selector-parser": "^7.0.0",
+    "seroval": "^1.8.2",
+    "seroval-plugins": "^1.8.0"
   },
   "lint-staged": {
     "*.{js,jsx,ts,tsx}": [

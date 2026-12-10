@@ -1,5 +1,7 @@
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
+from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
@@ -68,25 +70,51 @@ def validate_response(response: Response, include=None) -> List[Dict[str, Any]]:
     return dumped
 
 
-async def create_history_flow(db, expected_start_times: list[datetime]) -> Any:
-    session = await db.session()
-    async with session:
-        flow = await models.flows.create_flow(
-            session=session,
-            flow=core.Flow(name=f"history-test-{expected_start_times[0].timestamp()}"),
-        )
-        for i, expected_start_time in enumerate(expected_start_times):
-            await models.flow_runs.create_flow_run(
+@pytest.fixture
+async def created_flow_ids(db) -> AsyncIterator[list[UUID]]:
+    """
+    Flows (and their runs, via cascade) appended here are deleted after the test.
+
+    The module-scoped `data` fixture is shared by tests that query history without
+    a flow filter, so runs created by individual tests must not outlive them;
+    otherwise they leak into those tests when xdist's worksteal scheduler runs
+    tests out of file order.
+    """
+    flow_ids: list[UUID] = []
+    yield flow_ids
+    if flow_ids:
+        async with db.session_context(begin_transaction=True) as session:
+            await session.execute(sa.delete(db.Flow).where(db.Flow.id.in_(flow_ids)))
+
+
+@pytest.fixture
+def create_history_flow(
+    db, created_flow_ids: list[UUID]
+) -> Callable[[list[datetime]], Awaitable[Any]]:
+    async def _create_history_flow(expected_start_times: list[datetime]) -> Any:
+        session = await db.session()
+        async with session:
+            flow = await models.flows.create_flow(
                 session=session,
-                flow_run=core.FlowRun(
-                    name=f"history-run-{i}",
-                    flow_id=flow.id,
-                    expected_start_time=expected_start_time,
-                    state=states.Completed(timestamp=expected_start_time),
+                flow=core.Flow(
+                    name=f"history-test-{expected_start_times[0].timestamp()}"
                 ),
             )
-        await session.commit()
-    return flow
+            for i, expected_start_time in enumerate(expected_start_times):
+                await models.flow_runs.create_flow_run(
+                    session=session,
+                    flow_run=core.FlowRun(
+                        name=f"history-run-{i}",
+                        flow_id=flow.id,
+                        expected_start_time=expected_start_time,
+                        state=states.Completed(timestamp=expected_start_time),
+                    ),
+                )
+            await session.commit()
+        created_flow_ids.append(flow.id)
+        return flow
+
+    return _create_history_flow
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -876,10 +904,9 @@ async def test_last_bin_contains_end_date(client, route):
     assert parsed[1].interval_end == dt + timedelta(days=2)
 
 
-async def test_flow_run_lateness(client, session):
-    await session.execute(sa.text("delete from flow where true;"))
-
+async def test_flow_run_lateness(client, session, created_flow_ids):
     f = await models.flows.create_flow(session=session, flow=core.Flow(name="lateness"))
+    created_flow_ids.append(f.id)
 
     # started 3 seconds late
     fr = await models.flow_runs.create_flow_run(
@@ -1003,10 +1030,10 @@ async def test_flow_run_lateness(client, session):
     )
 
 
-async def test_history_boundary_runs_land_in_later_bucket(client, db):
+async def test_history_boundary_runs_land_in_later_bucket(client, create_history_flow):
     start = dt + timedelta(hours=1)
     interval = timedelta(hours=1)
-    flow = await create_history_flow(db, [start, start + interval])
+    flow = await create_history_flow([start, start + interval])
 
     response = await client.post(
         "/flow_runs/history",
@@ -1032,12 +1059,12 @@ async def test_history_boundary_runs_land_in_later_bucket(client, db):
     ]
 
 
-async def test_history_boundaries_are_anchored_on_history_start(client, db):
+async def test_history_boundaries_are_anchored_on_history_start(
+    client, create_history_flow
+):
     start = dt + timedelta(seconds=37, milliseconds=500)
     interval = timedelta(seconds=90)
-    flow = await create_history_flow(
-        db, [start, start + interval, start + 2 * interval]
-    )
+    flow = await create_history_flow([start, start + interval, start + 2 * interval])
 
     response = await client.post(
         "/flow_runs/history",
@@ -1068,10 +1095,10 @@ async def test_history_boundaries_are_anchored_on_history_start(client, db):
     ]
 
 
-async def test_history_includes_empty_buckets(client, db):
+async def test_history_includes_empty_buckets(client, create_history_flow):
     start = dt + timedelta(hours=2)
     interval = timedelta(minutes=5)
-    flow = await create_history_flow(db, [start, start + 2 * interval])
+    flow = await create_history_flow([start, start + 2 * interval])
 
     response = await client.post(
         "/flow_runs/history",
@@ -1107,11 +1134,10 @@ async def test_history_includes_empty_buckets(client, db):
     ]
 
 
-async def test_last_bin_contains_runs_past_history_end(client, db):
+async def test_last_bin_contains_runs_past_history_end(client, create_history_flow):
     start = dt + timedelta(hours=3)
     interval = timedelta(minutes=10)
     flow = await create_history_flow(
-        db,
         [start + 2 * interval, start + 2 * interval + timedelta(minutes=5)],
     )
 
@@ -1133,10 +1159,10 @@ async def test_last_bin_contains_runs_past_history_end(client, db):
     }
 
 
-async def test_history_accepts_stdlib_datetimes(session, db):
+async def test_history_accepts_stdlib_datetimes(session, create_history_flow):
     start = datetime(2021, 7, 1, 0, 0, tzinfo=timezone.utc)
     interval = timedelta(minutes=5)
-    flow = await create_history_flow(db, [start, start + interval])
+    flow = await create_history_flow([start, start + interval])
     flow_id = flow.id
     assert flow_id is not None
 
@@ -1156,11 +1182,13 @@ async def test_history_accepts_stdlib_datetimes(session, db):
     assert [history.states[0].count_runs for history in histories] == [1, 1]
 
 
-async def test_history_normalizes_interval_boundaries_to_utc(client, db):
+async def test_history_normalizes_interval_boundaries_to_utc(
+    client, create_history_flow
+):
     offset = timezone(timedelta(hours=2))
     start = datetime(2021, 7, 1, 2, 0, tzinfo=offset)
     interval = timedelta(minutes=5)
-    flow = await create_history_flow(db, [start])
+    flow = await create_history_flow([start])
 
     response = await client.post(
         "/flow_runs/history",

@@ -48,6 +48,7 @@ class LogSort(AutoEnum):
 class FlowSort(AutoEnum):
     """Defines flow sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -57,6 +58,7 @@ class FlowSort(AutoEnum):
 class DeploymentSort(AutoEnum):
     """Defines deployment sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()

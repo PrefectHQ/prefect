@@ -1,9 +1,8 @@
 ---
-title: settings
+title: prefect_dbt.core.settings
 sidebarTitle: settings
+description: "A class for configuring or automatically discovering settings to be used with PrefectDbtRunner."
 ---
-
-# `prefect_dbt.core.settings`
 
 
 
@@ -46,9 +45,6 @@ resolve_profiles_yml(self) -> Generator[str, None, None]
 ```
 
 Context manager that creates a temporary directory with a resolved profiles.yml file.
-
-**Args:**
-- `include_profiles`: Whether to include the resolved profiles.yml in the yield.
 
 Example:
 ```python

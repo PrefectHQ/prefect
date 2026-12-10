@@ -276,6 +276,7 @@ SUPPORTED_SETTINGS = {
     "PREFECT_EVENTS_WORKER_MAX_QUEUE_SIZE": {"test_value": 5000},
     "PREFECT_EXPERIMENTAL_WARN": {"test_value": True, "legacy": True},
     "PREFECT_EXPERIMENTS_WARN": {"test_value": True},
+    "PREFECT_EXPERIMENTS_AGGREGATE_NESTED_STATES": {"test_value": True},
     "PREFECT_EXPERIMENTS_PLUGINS_ALLOW": {
         "test_value": "plugin1,plugin2",
         "expected_value": {"plugin1", "plugin2"},
@@ -3385,7 +3386,7 @@ class TestServerDocketUrl:
         # schemes that pydocket>=0.22.0 resolves through Sentinel (see
         # docs/v3/advanced/self-hosted.mdx).
         settings = Settings(server={"docket": {"url": url}})
-        assert settings.server.docket.url == url
+        assert settings.server.docket.url.get_secret_value() == url
 
 
 def test_clear_schedules_on_empty_defaults_to_false():

@@ -5,7 +5,7 @@ description: Results represent the data returned by a flow or a task and enable 
 keywords: ["result", "persistence", "serialization", "result store", "storage", "load result", "read result"]
 ---
 
-Results are the bedrock of many Prefect features - most notably [transactions](/v3/develop/transactions)
+Results are the bedrock of many Prefect features - most notably [transactions](/v3/advanced/transactions)
 and [caching](/v3/concepts/caching) - and are foundational to the resilient execution paradigm that Prefect enables.
 Any return value from a task or a flow is a result.
 By default these results are not persisted and no reference to them is maintained in the API.
@@ -30,7 +30,7 @@ The simplest way to turn on result persistence globally for your current environ
 prefect config set PREFECT_RESULTS_PERSIST_BY_DEFAULT=true
 ```
 
-See [settings](/v3/develop/settings-and-profiles) for more information on how settings are managed.
+See [settings](/v3/how-to-guides/configuration/manage-settings) for more information on how settings are managed.
 </Tip>
 
 ## Configuring result persistence
@@ -102,7 +102,7 @@ Additionally, the `PREFECT_TASKS_DEFAULT_PERSIST_RESULT` environment variable ca
 ### Result storage
 
 You can configure the system of record for your results through the `result_storage` keyword argument.
-This keyword accepts an instantiated [filesystem block](/v3/develop/blocks/), or a block slug. Find your blocks' slugs with `prefect block ls`.
+This keyword accepts an instantiated [filesystem block](/v3/advanced/custom-blocks), or a block slug. Find your blocks' slugs with `prefect block ls`.
 Note that if you want your tasks to share a common cache, your result storage should be accessible by
 the infrastructure in which those tasks run. [Integrations](/integrations/integrations) have cloud-specific storage blocks.
 For example, a common distributed filesystem for result storage is AWS S3.

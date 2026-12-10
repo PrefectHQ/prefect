@@ -14,7 +14,6 @@ from typing import (
     Dict,
     List,
     Optional,
-    Set,
     Tuple,
 )
 from uuid import UUID
@@ -84,6 +83,10 @@ AutomationStateSnapshot: TypeAlias = Tuple[
 
 
 AUTOMATION_BUCKET_BATCH_SIZE = 500
+
+# How long a process that has not handled any events waits before assuming that it is
+# caught up with the event stream
+EVENTS_CLOCK_IDLE_THRESHOLD = timedelta(seconds=30)
 
 
 async def evaluate(
@@ -521,6 +524,8 @@ async def act(firing: Firing) -> None:
 __events_clock_lock: Optional[asyncio.Lock] = None
 _events_clock: Optional[float] = None
 _events_clock_updated: Optional[float] = None
+_events_clock_reset: Optional[float] = None
+_events_clock_paused: bool = False
 
 
 def _events_clock_lock() -> asyncio.Lock:
@@ -533,6 +538,10 @@ def _events_clock_lock() -> asyncio.Lock:
 async def update_events_clock(event: ReceivedEvent) -> None:
     global _events_clock, _events_clock_updated
     async with _events_clock_lock():
+        # An in-flight handler can finish after the consumer has stopped polling.
+        if _events_clock_paused:
+            return
+
         # we want the offset to be negative to represent that we are always
         # processing events behind realtime...
         now = prefect.types._datetime.now("UTC").timestamp()
@@ -565,17 +574,51 @@ async def get_events_clock_offset() -> float:
         if _events_clock is None or _events_clock_updated is None:
             return 0.0
 
-        now: float = prefect.types._datetime.now("UTC").timestamp()
-        offset = (_events_clock - now) + (now - _events_clock_updated)
-
-    return offset
+        return _events_clock - _events_clock_updated
 
 
-async def reset_events_clock() -> None:
-    global _events_clock, _events_clock_updated
+async def get_known_events_clock_offset(
+    now: prefect.types._datetime.DateTime,
+) -> Optional[float]:
+    """The current clock offset, or `None` if the events clock can't be trusted as of
+    `now`.  Until this process has handled an event, it can't tell how far behind the
+    event stream it is, so the clock is only trusted once the process has been idle
+    long enough to assume that it is caught up.  The offset is read under the same
+    lock as the check, so a concurrent reset can't swap in an unknown clock's offset."""
+    global _events_clock_reset
+
+    async with _events_clock_lock():
+        if _events_clock is not None and _events_clock_updated is not None:
+            return _events_clock - _events_clock_updated
+
+        # A consumer that isn't polling yet can't tell whether the stream is idle
+        if _events_clock_paused:
+            return None
+
+        # A new process starts idling when it first needs the clock rather than at
+        # import, since server startup can take a while before any events are consumed
+        if _events_clock_reset is None:
+            _events_clock_reset = now.timestamp()
+
+        idle = now.timestamp() - _events_clock_reset
+        if idle >= EVENTS_CLOCK_IDLE_THRESHOLD.total_seconds():
+            return 0.0
+
+        return None
+
+
+async def reset_events_clock(paused: bool = False) -> None:
+    """Forget the events clock.  If `paused`, the clock stays unknown until it is reset
+    again, otherwise the idle timer starts now."""
+    global _events_clock, _events_clock_updated, _events_clock_reset
+    global _events_clock_paused
     async with _events_clock_lock():
         _events_clock = None
         _events_clock_updated = None
+        _events_clock_paused = paused
+        _events_clock_reset = (
+            None if paused else prefect.types._datetime.now("UTC").timestamp()
+        )
 
 
 async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
@@ -717,10 +760,10 @@ async def get_lost_followers() -> List[ReceivedEvent]:
 
 async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     """Periodic tasks that should be run regularly, but not as often as every event"""
-    offset = await get_events_clock_offset()
-    as_of = now + timedelta(seconds=offset)
+    # Keep the clock at entry as an upper bound on how far this pass can sweep.
+    offset = await get_known_events_clock_offset(now)
 
-    logger.debug("Running periodic evaluation as of %s (offset %ss)", as_of, offset)
+    logger.debug("Running periodic evaluation at %s (offset %ss)", now, offset)
 
     # Held events are bounded only by this sweep, so a failure in the steps below
     # must not skip it.
@@ -739,11 +782,31 @@ async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     for event in await get_lost_followers():
         await reactive_evaluation(event)
 
+    # A lost follower can reveal a backlog even after the idle timeout. Never
+    # use the wall-time fallback to sweep buckets it just opened.
+    current_offset = await get_known_events_clock_offset(now)
+    if offset is None or current_offset is None:
+        logger.debug("Skipping sweep of closed buckets until the events clock is known")
+        return
+
+    as_of = now + timedelta(seconds=min(offset, current_offset))
+    buffer = PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    if _events_clock_reset is not None:
+        elapsed = timedelta(seconds=now.timestamp() - _events_clock_reset)
+        interval = get_current_settings().server.events.proactive_granularity
+        # A trigger gets its next run only after evaluation succeeds. Protect
+        # recent buckets while the first evaluation is pending, allowing for a
+        # missed tick. Bound the wait because Docket may run on another worker.
+        grace = max(buffer, 2 * interval)
+        if elapsed <= EVENTS_CLOCK_IDLE_THRESHOLD + grace and any(
+            trigger.posture == Posture.Proactive
+            and trigger.id not in next_proactive_runs
+            for trigger in triggers.values()
+        ):
+            as_of = min(as_of, now - elapsed)
+
     async with automations_session() as session:
-        await sweep_closed_buckets(
-            session,
-            as_of - PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value(),
-        )
+        await sweep_closed_buckets(session, as_of - buffer)
         await session.commit()
 
 
@@ -766,9 +829,9 @@ async def evaluate_periodically(periodic_granularity: timedelta) -> None:
 # account and workspace
 automations_by_id: Dict[UUID, Automation] = {}
 triggers: Dict[TriggerID, EventTrigger] = {}
-# Index from expect/after pattern → trigger IDs, so find_interested_triggers
-# checks a handful of patterns instead of scanning all triggers.
-_triggers_by_expect: Dict[str, Set[TriggerID]] = {}
+# Event pattern -> exact related name -> trigger IDs; None is the fallback.
+# covers() checks all conditions after candidate selection.
+_triggers_by_expect: dict[str, dict[str | None, set[TriggerID]]] = {}
 next_proactive_runs: Dict[TriggerID, prefect.types._datetime.DateTime] = {}
 automation_state_snapshot: Optional[AutomationStateSnapshot] = None
 
@@ -786,10 +849,15 @@ def _automations_lock() -> asyncio.Lock:
 
 
 def find_interested_triggers(event: ReceivedEvent) -> Collection[EventTrigger]:
+    related_names: set[str | None] = {None}
+    related_names.update(
+        resource.get("prefect.resource.name") for resource in event.related
+    )
     candidate_ids: set[TriggerID] = set()
-    for expect_pattern, trigger_ids in _triggers_by_expect.items():
+    for expect_pattern, name_buckets in _triggers_by_expect.items():
         if fnmatch.fnmatchcase(event.event, expect_pattern):
-            candidate_ids.update(trigger_ids)
+            for name in related_names:
+                candidate_ids.update(name_buckets.get(name, ()))
     candidates = [triggers[tid] for tid in candidate_ids if tid in triggers]
     return [trigger for trigger in candidates if trigger.covers(event)]
 
@@ -809,17 +877,45 @@ def _index_keys_for(trigger: EventTrigger) -> set[str]:
     return trigger.expect | trigger.after
 
 
+def _index_related_names_for(trigger: EventTrigger) -> set[str | None]:
+    """Use one required literal-name selector, or None for fallback matching."""
+    specifications = trigger.match_related
+    if not isinstance(specifications, list):
+        specifications = [specifications]
+    # All specifications are required; one all-literal selector is enough.
+    for specification in specifications:
+        names = specification.get("prefect.resource.name")
+        if names and all(
+            not name.startswith("!")
+            and not any(character in name for character in "*?[")
+            for name in names
+        ):
+            return set(names)
+    return {None}
+
+
 def _index_trigger(trigger: EventTrigger) -> None:
+    related_names = _index_related_names_for(trigger)
     for key in _index_keys_for(trigger):
-        _triggers_by_expect.setdefault(key, set()).add(trigger.id)
+        name_buckets = _triggers_by_expect.setdefault(key, {})
+        for name in related_names:
+            name_buckets.setdefault(name, set()).add(trigger.id)
 
 
 def _unindex_trigger(trigger: EventTrigger) -> None:
+    related_names = _index_related_names_for(trigger)
     for key in _index_keys_for(trigger):
-        if key in _triggers_by_expect:
-            _triggers_by_expect[key].discard(trigger.id)
-            if not _triggers_by_expect[key]:
-                del _triggers_by_expect[key]
+        name_buckets = _triggers_by_expect.get(key)
+        if name_buckets is None:
+            continue
+        for name in related_names:
+            trigger_ids = name_buckets.get(name)
+            if trigger_ids is not None:
+                trigger_ids.discard(trigger.id)
+                if not trigger_ids:
+                    del name_buckets[name]
+        if not name_buckets:
+            del _triggers_by_expect[key]
 
 
 def load_automation(automation: Optional[Automation]) -> None:
@@ -892,7 +988,8 @@ async def load_automations(db: PrefectDBInterface, session: AsyncSession):
     # partially loaded set
     previous_automations = automations_by_id.copy()
     previous_triggers = triggers.copy()
-    previous_triggers_by_expect = {k: v.copy() for k, v in _triggers_by_expect.items()}
+    # Reload clears the outer index, leaving saved buckets intact.
+    previous_triggers_by_expect = _triggers_by_expect.copy()
     previous_next_proactive_runs = next_proactive_runs.copy()
 
     clear_loaded_automations()
@@ -1352,12 +1449,14 @@ async def consumer(
     """The `triggers.consumer` processes all Events arriving on the event bus to
     determine if they meet the automation criteria, queuing up a corresponding
     `TriggeredAction` for the `actions` service if the automation criteria is met."""
+    # The clock only describes the stream while this consumer is handling it, and the
+    # consumer may be starting behind the stream, so the clock is unknown until it
+    # handles an event or has been polling an idle stream for a while
+    await reset_events_clock(paused=True)
+
     # Start the automation change listener task
     sync_task = asyncio.create_task(listen_for_automation_changes())
-
-    await reconcile_automations(force=True)
-
-    proactive_task = asyncio.create_task(evaluate_periodically(periodic_granularity))
+    proactive_task: asyncio.Task[None] | None = None
 
     ordering = get_triggers_causal_ordering()
 
@@ -1395,23 +1494,39 @@ async def consumer(
             pass  # it's fine to ACK this message, since it is safe in the DB
 
     try:
+        await reconcile_automations(force=True)
+
+        # Reconciling can be slow, so only start the idle timer once this consumer is
+        # about to start handling events
+        await reset_events_clock()
+
+        proactive_task = asyncio.create_task(
+            evaluate_periodically(periodic_granularity)
+        )
+
         logger.debug("Starting reactive evaluation task")
         yield message_handler
     finally:
-        sync_task.cancel()
-        proactive_task.cancel()
+        # Docket can still evaluate proactive triggers while these tasks drain.
+        await reset_events_clock(paused=True)
+        background_tasks = [t for t in (sync_task, proactive_task) if t is not None]
+        for task in background_tasks:
+            task.cancel()
         # Wait for tasks to finish
-        await asyncio.gather(sync_task, proactive_task, return_exceptions=True)
+        await asyncio.gather(*background_tasks, return_exceptions=True)
 
 
 async def proactive_evaluation(
-    trigger: EventTrigger, as_of: prefect.types._datetime.DateTime
+    trigger: EventTrigger,
+    as_of: prefect.types._datetime.DateTime,
+    offset: Optional[float] = None,
 ) -> prefect.types._datetime.DateTime:
     """The core proactive evaluation operation for a single Automation"""
     assert isinstance(trigger, EventTrigger), repr(trigger)
     automation = trigger.automation
 
-    offset = await get_events_clock_offset()
+    if offset is None:
+        offset = await get_events_clock_offset()
     as_of += timedelta(seconds=offset)
 
     logger.debug(
@@ -1465,16 +1580,20 @@ async def evaluate_proactive_triggers() -> None:
         if trigger.posture != Posture.Proactive:
             continue
 
-        next_run = next_proactive_runs.get(
-            trigger.id, prefect.types._datetime.now("UTC")
-        )
-        if next_run > prefect.types._datetime.now("UTC"):
+        now = prefect.types._datetime.now("UTC")
+        if next_proactive_runs.get(trigger.id, now) > now:
             continue
 
-        try:
-            run_again_at = await proactive_evaluation(
-                trigger, prefect.types._datetime.now("UTC")
+        # The consumer can reset the clock while a previous trigger is evaluated.
+        offset = await get_known_events_clock_offset(now)
+        if offset is None:
+            logger.debug(
+                "Skipping proactive evaluation until the events clock is known"
             )
+            return
+
+        try:
+            run_again_at = await proactive_evaluation(trigger, now, offset=offset)
             logger.debug(
                 "Automation %s trigger %s will run again at %s",
                 trigger.automation.id,

@@ -1,3 +1,4 @@
+import prefect_shell  # noqa: F401  # registers the module's blocks before collection
 import pytest
 
 from prefect.blocks.core import Block
@@ -12,8 +13,8 @@ def find_module_blocks():
         block
         for block in blocks.values()
         if to_qualified_name(block).startswith("prefect_shell")
-        # `ShellOperation(JobBlock[list[str]])` registers the parametrized
-        # `JobBlock[list[str]]` too, which is not a block of this package
+        # `ShellOperation(JobBlock[list[str]])` also registers the parametrized
+        # `JobBlock[list[str]]`, which isn't a block users save or load
         and not block.__pydantic_generic_metadata__["origin"]
     ]
     return module_blocks
