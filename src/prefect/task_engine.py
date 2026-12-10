@@ -732,7 +732,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             terminal_state.name = "Cached"
 
         self._return_value = result
-        if not terminal_state.is_failed() and self._commits_on_exit(transaction):
+        if terminal_state.is_completed() and self._commits_on_exit(transaction):
             self._pending_terminal_state = terminal_state
             return None
 
@@ -1388,7 +1388,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             terminal_state.name = "Cached"
 
         self._return_value = result
-        if not terminal_state.is_failed() and self._commits_on_exit(transaction):
+        if terminal_state.is_completed() and self._commits_on_exit(transaction):
             self._pending_terminal_state = terminal_state
             return result
 

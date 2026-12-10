@@ -43,6 +43,7 @@ from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.settings import PREFECT_TASK_DEFAULT_RETRIES, temporary_settings
 from prefect.states import (
     AwaitingRetry,
+    Cancelled,
     Completed,
     Failed,
     Pending,
@@ -2537,6 +2538,29 @@ class TestPersistence:
         task_run = await prefect_client.read_task_run(state.state_details.task_run_id)
         assert task_run.end_time is not None
         assert task_run.total_run_time > timedelta(0)
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_standalone_task_returning_cancelled_unserializable_stays_cancelled(
+        self, is_async: bool
+    ):
+        unserializable = threading.Lock()
+
+        @task(persist_result=True)
+        def sync_cancelled():
+            return Cancelled(data=unserializable)
+
+        @task(persist_result=True)
+        async def async_cancelled():
+            return Cancelled(data=unserializable)
+
+        if is_async:
+            state = await async_cancelled(return_state=True)
+        else:
+            state = sync_cancelled(return_state=True)
+
+        assert state.is_cancelled()
+        assert not state.is_completed()
+        assert await state.result(raise_on_failure=False) is unserializable
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_generator_task_with_persist_result_finalizes_on_close(
