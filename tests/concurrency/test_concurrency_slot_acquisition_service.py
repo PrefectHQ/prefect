@@ -74,17 +74,15 @@ async def test_retries_failed_call_respects_retry_after_header(mocked_client):
     limit_names = sorted(["api", "database"])
     service = ConcurrencySlotAcquisitionService.instance(frozenset(limit_names))
 
-    # Patch `asyncio.sleep` only as seen by the service module. Patching it
-    # globally also records sleeps from unrelated background tasks.
-    sleep = mock.AsyncMock()
-    with mock.patch("prefect.concurrency.services.asyncio", wraps=asyncio, sleep=sleep):
+    wait_for_retry = mock.AsyncMock()
+    with mock.patch.object(service, "_wait_for_retry", wait_for_retry):
         future = service.send((1, "concurrency", None, None))
         await service.drain()
         returned_response = await asyncio.wrap_future(future)
 
         assert returned_response == responses[1]
 
-        sleep.assert_called_once_with(
+        wait_for_retry.assert_called_once_with(
             float(responses[0].response.headers["Retry-After"])
         )
         assert mocked_client.client.increment_concurrency_slots.call_count == 2
@@ -117,14 +115,14 @@ async def test_retries_failed_call_with_unusable_retry_after_header(
     limit_names = sorted(["api", "database"])
     service = ConcurrencySlotAcquisitionService.instance(frozenset(limit_names))
 
-    sleep = mock.AsyncMock()
-    with mock.patch("prefect.concurrency.services.asyncio", wraps=asyncio, sleep=sleep):
+    wait_for_retry = mock.AsyncMock()
+    with mock.patch.object(service, "_wait_for_retry", wait_for_retry):
         future = service.send((1, "concurrency", None, None))
         await service.drain()
         returned_response = await asyncio.wrap_future(future)
 
         assert returned_response == responses[1]
-        sleep.assert_called_once_with(expected_sleep)
+        wait_for_retry.assert_called_once_with(expected_sleep)
         assert mocked_client.client.increment_concurrency_slots.call_count == 2
 
 
