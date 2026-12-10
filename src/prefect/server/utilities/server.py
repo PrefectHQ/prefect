@@ -152,12 +152,12 @@ def configure_strict_body_field(route_like: Any) -> frozenset[str] | None:
         for field_name, field_type, field_default in shared_count_fields:
             if field_name not in body_model.model_fields:
                 body_model.__annotations__[field_name] = field_type
-                body_model.model_fields[field_name] = body_model.__pydantic_fields__[
-                    field_name
-                ] = FieldInfo.from_annotated_attribute(field_type, field_default)
+                body_model.model_fields[field_name] = (
+                    FieldInfo.from_annotated_attribute(field_type, field_default)
+                )
 
     body_model.model_config = ConfigDict(
-        **dict(body_model.model_config), extra="forbid"
+        **{**dict(body_model.model_config), "extra": "forbid"}
     )
     body_model.model_rebuild(force=True)
     if hasattr(body_field, "__post_init__"):

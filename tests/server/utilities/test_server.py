@@ -1,12 +1,20 @@
 import urllib.parse
+from typing import Annotated
 
 import pytest
 from fastapi import (
+    Body,
     FastAPI,
 )
 from fastapi.testclient import TestClient
 
-from prefect.server.utilities.server import PrefectRouter, method_paths_from_routes
+from prefect.server.api.server import create_api_app
+from prefect.server.utilities.server import (
+    PrefectAPIRoute,
+    PrefectRouter,
+    configure_strict_body_field,
+    method_paths_from_routes,
+)
 
 pytestmark = pytest.mark.clear_db
 
@@ -45,3 +53,28 @@ def test_method_paths_from_routes_includes_effective_included_router_paths() -> 
     app.include_router(router, prefix="/api")
 
     assert "GET /api/items/{name}" in method_paths_from_routes(app.router.routes)
+
+
+def test_configure_strict_body_field_is_idempotent_for_direct_api_routes() -> None:
+    async def custom_count(
+        items: Annotated[dict[str, str] | None, Body(embed=True)] = None,
+    ) -> int:
+        return 0 if items is None else len(items)
+
+    direct_route = PrefectAPIRoute(
+        "/custom_items/count", custom_count, methods=["POST"]
+    )
+    first_allowed = configure_strict_body_field(direct_route)
+    second_allowed = configure_strict_body_field(direct_route)
+    assert first_allowed == second_allowed
+    assert first_allowed is not None
+    assert {"items", "limit", "offset", "sort"} <= first_allowed
+
+    api_app = create_api_app(
+        fast_api_app_kwargs={"routes": [direct_route]},
+    )
+    schema = api_app.openapi()["components"]["schemas"][
+        "Body_custom_count_custom_items_count_post"
+    ]
+    assert schema.get("additionalProperties") is False
+    assert {"items", "limit", "offset", "sort"} <= set(schema["properties"].keys())
