@@ -1,6 +1,19 @@
 ---
 title: 3.9
-description: Release notes for Prefect 3.9.0 through 3.9.7, including Python 3.15 support, custom state discovery and filters, and the end of Python 3.10 support.
+description: Release notes for Prefect 3.9.0 through 3.9.8, including Python 3.15 support, custom state discovery and filters, and removal of the orjson dependency.
+---
+
+## 3.9.8 - Just JSON
+
+*Released on December 10, 2026*
+
+**Integrations & Dependencies 🤝**
+
+* Replace `orjson` in `prefect` and `prefect-client` with standard-library and pydantic-core JSON following the Trail of Bits disclosure; flows explicitly configuring `JSONSerializer(jsonlib="orjson")` should switch to the standard `json` backend for new writes (previously persisted hook-free `orjson` JSON results remain readable), code importing `orjson` directly should add it as an explicit dependency if still needed, and `prefect[redis]` now requires `prefect-redis>=0.5.0` (already live on PyPI) — by [@desertaxle](https://github.com/desertaxle) in [#24318](https://github.com/PrefectHQ/prefect/pull/24318)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.7...3.9.8
+
+
 ---
 
 ## 3.9.7 - Now with improved digestion
