@@ -623,3 +623,46 @@ def test_cached_evicts_closed_loop_entries_across_transient_loops():
         socks[-1].close.assert_called_once()
     finally:
         _client_cache.clear()
+
+
+def test_close_all_cached_connections_closes_real_transport_socket_after_loop_close():
+    """Closing a real StreamWriter after its loop closes must unwrap TransportSocket and close the OS fd."""
+    import os
+    import socket
+
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+
+    async def make_writer() -> asyncio.StreamWriter:
+        _, writer = await asyncio.open_connection(sock=s1)
+        return writer
+
+    loop = asyncio.new_event_loop()
+    try:
+        writer = loop.run_until_complete(make_writer())
+    finally:
+        loop.close()
+
+    fd = s1.fileno()
+    assert fd != -1
+
+    conn = MagicMock()
+    conn._writer = writer
+    client = MagicMock(spec=Redis)
+    client.connection_pool = MagicMock(
+        _available_connections=[conn],
+        _in_use_connections=[],
+        sentinel_manager=None,
+    )
+    _client_cache[(get_async_redis_client, (), (), loop)] = client
+
+    try:
+        close_all_cached_connections()
+        assert len(_client_cache) == 0
+        assert s1.fileno() == -1
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    finally:
+        _client_cache.clear()
+        s1.close()
+        s2.close()

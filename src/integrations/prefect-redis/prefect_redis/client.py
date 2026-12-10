@@ -158,6 +158,16 @@ def _running_loop() -> Union[asyncio.AbstractEventLoop, None]:
         raise
 
 
+def _extract_raw_socket(transport: Any) -> Any:
+    """Return the underlying socket object for a transport, unwrapping TransportSocket."""
+    sock = transport.get_extra_info("socket")
+    if sock is None:
+        return getattr(transport, "_sock", None)
+    if callable(getattr(sock, "close", None)):
+        return sock
+    return getattr(sock, "_sock", None) or getattr(transport, "_sock", None)
+
+
 def _close_connection_pool_sync(pool: Any) -> None:
     """Close sockets/transports on a connection pool whose event loop is closed."""
     for attr in ("_available_connections", "_in_use_connections"):
@@ -169,12 +179,14 @@ def _close_connection_pool_sync(pool: Any) -> None:
             if writer is not None:
                 transport = getattr(writer, "transport", None)
                 if transport is not None:
-                    sock = transport.get_extra_info("socket")
+                    raw_sock = _extract_raw_socket(transport)
                     with contextlib.suppress(OSError, RuntimeError):
                         transport.close()
-                    if sock is not None:
+                    if raw_sock is not None and callable(
+                        getattr(raw_sock, "close", None)
+                    ):
                         with contextlib.suppress(OSError, RuntimeError):
-                            sock.close()
+                            raw_sock.close()
                 conn._writer = None
             conn._reader = None
         connections.clear()
