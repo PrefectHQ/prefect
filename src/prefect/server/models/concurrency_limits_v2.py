@@ -358,26 +358,37 @@ async def bulk_decrement_active_slots(
     return updated_rows == len(concurrency_limit_ids)
 
 
-# A deployment lease's marker must outlive its orphaned run, which can stay
-# non-terminal for weeks, while other markers only guard reaper retries and
-# duplicate reapers.
+# A marker must outlive its orphaned run, which can stay non-terminal for weeks,
+# and guard reaper retries and duplicate reapers.
 # shortcut: markers reuse the `configuration` table (no migration) and a run
 # orphaned for longer than 90 days falls back to the missing-lease release;
 # replace with the durable SQL claim from formal/tla/deployment-concurrency
 # once claim authority is implemented.
-_DEPLOYMENT_LEASE_MARKER_PREFIX = "repossessed-deployment-lease:"
 _LEASE_MARKER_PREFIX = "repossessed-concurrency-lease:"
-_LEASE_MARKER_RETENTION = {
-    _DEPLOYMENT_LEASE_MARKER_PREFIX: timedelta(days=90),
-    _LEASE_MARKER_PREFIX: timedelta(days=7),
-}
+_LEASE_MARKER_RETENTION = timedelta(days=90)
 
 
-def _lease_marker_keys(lease_id: UUID) -> list[str]:
-    return [
-        f"{_DEPLOYMENT_LEASE_MARKER_PREFIX}{lease_id}",
-        f"{_LEASE_MARKER_PREFIX}{lease_id}",
-    ]
+@db_injector
+async def _has_inactive_concurrency_limits(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    concurrency_limit_ids: List[UUID],
+) -> bool:
+    if not concurrency_limit_ids:
+        return False
+    batch_size = max(1, get_max_query_parameters() - 8)
+    for id_batch in batched_iterable(concurrency_limit_ids, batch_size):
+        has_inactive = await session.scalar(
+            sa.select(
+                sa.exists().where(
+                    db.ConcurrencyLimitV2.id.in_(id_batch),
+                    db.ConcurrencyLimitV2.active.is_(False),
+                )
+            )
+        )
+        if has_inactive:
+            return True
+    return False
 
 
 @db_injector
@@ -385,25 +396,13 @@ async def mark_lease_repossessed(
     db: PrefectDBInterface,
     session: AsyncSession,
     lease_id: UUID,
-    resource_ids: List[UUID],
 ) -> None:
     """
     Record, in the caller's transaction, that the repossessor reclaimed a
     lease's slots, so the record commits or rolls back with the decrement.
     The unique `key` makes a concurrent duplicate repossession fail.
     """
-    # Deployment leases hold exactly one slot of the deployment's limit.
-    is_deployment_lease = len(resource_ids) == 1 and bool(
-        await session.scalar(
-            sa.select(
-                sa.exists().where(db.Deployment.concurrency_limit_id == resource_ids[0])
-            )
-        )
-    )
-    prefix = (
-        _DEPLOYMENT_LEASE_MARKER_PREFIX if is_deployment_lease else _LEASE_MARKER_PREFIX
-    )
-    session.add(db.Configuration(key=f"{prefix}{lease_id}", value={}))
+    session.add(db.Configuration(key=f"{_LEASE_MARKER_PREFIX}{lease_id}", value={}))
     await session.flush()
 
 
@@ -414,7 +413,7 @@ async def is_lease_repossessed(
     """Return whether the repossessor already reclaimed a lease's slots."""
     result = await session.execute(
         sa.select(db.Configuration.id).where(
-            db.Configuration.key.in_(_lease_marker_keys(lease_id))
+            db.Configuration.key == f"{_LEASE_MARKER_PREFIX}{lease_id}"
         )
     )
     return result.first() is not None
@@ -422,16 +421,43 @@ async def is_lease_repossessed(
 
 @db_injector
 async def delete_expired_repossessed_lease_markers(
-    db: PrefectDBInterface, session: AsyncSession
-) -> None:
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    limit: Optional[int] = None,
+) -> int:
     """Delete repossession markers older than their retention window."""
-    for prefix, retention in _LEASE_MARKER_RETENTION.items():
-        await session.execute(
-            sa.delete(db.Configuration).where(
-                db.Configuration.key.startswith(prefix),
-                db.Configuration.created < now("UTC") - retention,
+    # Markers are never updated, so `updated` equals `created` and uses ix_configuration__updated.
+    cutoff = now("UTC") - _LEASE_MARKER_RETENTION
+    max_batch = max(1, get_max_query_parameters() - 8)
+    batch_size = (
+        max(1, min(limit, max_batch)) if limit is not None else min(500, max_batch)
+    )
+    deleted = 0
+    while limit is None or deleted < limit:
+        step = batch_size if limit is None else min(batch_size, limit - deleted)
+        ids = list(
+            (
+                await session.execute(
+                    sa.select(db.Configuration.id)
+                    .where(
+                        db.Configuration.key.startswith(_LEASE_MARKER_PREFIX),
+                        db.Configuration.updated < cutoff,
+                    )
+                    .limit(step)
+                )
             )
+            .scalars()
+            .all()
         )
+        if not ids:
+            break
+        await session.execute(
+            sa.delete(db.Configuration).where(db.Configuration.id.in_(ids))
+        )
+        deleted += len(ids)
+        if len(ids) < step:
+            break
+    return deleted
 
 
 @db_injector

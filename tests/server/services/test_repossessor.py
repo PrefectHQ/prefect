@@ -7,6 +7,7 @@ import pytest
 import sqlalchemy as sa
 from docket import Docket
 from fastapi import HTTPException
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models
@@ -381,17 +382,18 @@ class TestRevokeExpiredLease:
         async def failing_mark(*args: object, **kwargs: object) -> None:
             raise OSError("simulated marker write failure")
 
-        monkeypatch.setattr(
-            "prefect.server.services.repossessor.mark_lease_repossessed", failing_mark
-        )
         db = provide_database_interface()
-        with pytest.raises(OSError, match="simulated marker write failure"):
-            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "prefect.server.services.repossessor.mark_lease_repossessed",
+                failing_mark,
+            )
+            with pytest.raises(OSError, match="simulated marker write failure"):
+                await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
 
         assert await lease_storage.read_lease(lease.id) is not None
         assert await _active_slots(session, name) == 1
 
-        monkeypatch.undo()
         await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
 
         assert await _is_repossessed(lease.id)
@@ -451,10 +453,9 @@ class TestRevokeExpiredLease:
         # Markers are append-only, so a later retry or release still skips.
         assert await _is_repossessed(lease.id)
 
-    async def test_deployment_lease_marker_outlives_other_markers(
+    async def test_repossessed_marker_persists_until_ninety_day_retention(
         self,
         lease_storage: ConcurrencyLeaseStorage,
-        concurrency_limit: orm_models.ConcurrencyLimitV2,
         session: AsyncSession,
         flow: orm_models.Flow,
     ):
@@ -471,22 +472,19 @@ class TestRevokeExpiredLease:
         )
         limit_id, name = limit.id, limit.name
         deployment_lease = await self._expired_lease(lease_storage, session, [limit_id])
-        other_lease = await self._expired_lease(
-            lease_storage, session, [concurrency_limit.id]
-        )
         db = provide_database_interface()
-        for lease in (deployment_lease, other_lease):
-            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        await revoke_expired_lease(
+            deployment_lease.id, db=db, lease_storage=lease_storage
+        )
 
         async with db.session_context(begin_transaction=True) as tx_session:
             await tx_session.execute(
                 sa.update(orm_models.Configuration).values(
-                    created=now("UTC") - timedelta(days=30)
+                    updated=now("UTC") - timedelta(days=30)
                 )
             )
             await delete_expired_repossessed_lease_markers(tx_session)
         assert await _is_repossessed(deployment_lease.id)
-        assert not await _is_repossessed(other_lease.id)
 
         # A replacement takes the slot, then the run orphaned 30 days ago ends.
         await bulk_increment_active_slots(session, [limit_id], 1)
@@ -503,11 +501,146 @@ class TestRevokeExpiredLease:
         async with db.session_context(begin_transaction=True) as tx_session:
             await tx_session.execute(
                 sa.update(orm_models.Configuration).values(
-                    created=now("UTC") - timedelta(days=91)
+                    updated=now("UTC") - timedelta(days=91)
                 )
             )
             await delete_expired_repossessed_lease_markers(tx_session)
         assert not await _is_repossessed(deployment_lease.id)
+
+    async def test_other_integrity_errors_keep_lease_for_retry(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Only a duplicate marker means another reaper won; anything else must retry."""
+        limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(name="lowered", limit=1),
+        )
+        limit_id, name = limit.id, limit.name
+        lease = await self._expired_lease(lease_storage, session, [limit_id])
+        db = provide_database_interface()
+
+        # First verify a dialect-agnostic IntegrityError (unrelated unique key)
+        # rolls back the decrement and keeps the lease on both SQLite and Postgres.
+        async with db.session_context(begin_transaction=True) as tx_session:
+            tx_session.add(orm_models.Configuration(key="existing-key", value={}))
+
+        async def colliding_mark(tx_session: AsyncSession, _lease_id: UUID) -> None:
+            tx_session.add(orm_models.Configuration(key="existing-key", value={}))
+            await tx_session.flush()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "prefect.server.services.repossessor.mark_lease_repossessed",
+                colliding_mark,
+            )
+            with pytest.raises(IntegrityError):
+                await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        assert await lease_storage.read_lease(lease.id) is not None
+        assert not await _is_repossessed(lease.id)
+        assert await _active_slots(session, name) == 1
+
+        # Lowering an occupied limit to 0 raises IntegrityError on SQLite (NULL
+        # occupancy average) and DataError on Postgres (division by zero); both
+        # keep the lease for retry after the limit is restored.
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(limit=0),
+            concurrency_limit_id=limit_id,
+        )
+        await session.commit()
+
+        with pytest.raises((IntegrityError, DataError)):
+            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        assert await lease_storage.read_lease(lease.id) is not None
+        assert await _active_slots(session, name) == 1
+
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(limit=1),
+            concurrency_limit_id=limit_id,
+        )
+        await session.commit()
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        assert await lease_storage.read_lease(lease.id) is None
+        assert await _active_slots(session, name) == 0
+
+    async def test_duplicate_marker_integrity_error_rolls_back_decrement(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        concurrency_limit: orm_models.ConcurrencyLimitV2,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A losing concurrent reaper hits unique-key IntegrityError and rolls back."""
+        name = concurrency_limit.name
+        lease = await self._expired_lease(
+            lease_storage, session, [concurrency_limit.id]
+        )
+        db = provide_database_interface()
+
+        # First reaper commits decrement + marker, then a replacement takes the slot.
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+        await session.commit()
+        lease_storage.leases[lease.id] = lease
+
+        # Simulate a second reaper under READ COMMITTED whose pre-check ran
+        # before the first reaper committed, so it hits uq_configuration__key.
+        calls = 0
+
+        async def stale_first_check(tx_session: AsyncSession, lease_id: UUID) -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return False
+            return await is_lease_repossessed(tx_session, lease_id)
+
+        monkeypatch.setattr(
+            "prefect.server.services.repossessor.is_lease_repossessed",
+            stale_first_check,
+        )
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+
+        assert calls == 2
+        assert await lease_storage.read_lease(lease.id) is None
+        assert await _active_slots(session, name) == 1
+
+    async def test_deleted_limit_is_marked_to_protect_replacement_limit(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        session: AsyncSession,
+    ):
+        """Replacing/deleting an orphaned lease's limit must not let fallback hit the new limit."""
+        old_limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(name="old-dep-limit", limit=1),
+        )
+        new_limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(name="new-dep-limit", limit=1),
+        )
+        old_id, new_id, new_name = old_limit.id, new_limit.id, new_limit.name
+        lease = await self._expired_lease(lease_storage, session, [old_id])
+        await models.concurrency_limits_v2.delete_concurrency_limit(
+            session=session, concurrency_limit_id=old_id
+        )
+        await bulk_increment_active_slots(session, [new_id], 1)
+        await session.commit()
+
+        db = provide_database_interface()
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        assert await _is_repossessed(lease.id)
+
+        async with db.session_context(begin_transaction=True) as tx_session:
+            await _release_concurrency_lease(
+                session=tx_session,
+                lease_id=lease.id,
+                fallback_concurrency_limit_ids=[new_id],
+            )
+        assert await _active_slots(session, new_name) == 1
 
     async def test_unreclaimed_slots_are_not_marked(
         self,
@@ -673,6 +806,115 @@ class TestMonitorExpiredLeases:
             snapshot = await docket.snapshot()
             assert snapshot.total_tasks == 1
 
+    async def test_monitor_prunes_markers_at_most_hourly(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        concurrency_limit: orm_models.ConcurrencyLimitV2,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        await bulk_increment_active_slots(session, [concurrency_limit.id], 2)
+        await session.commit()
+        old = await lease_storage.create_lease(
+            resource_ids=[concurrency_limit.id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        new = await lease_storage.create_lease(
+            resource_ids=[concurrency_limit.id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        db = provide_database_interface()
+        await revoke_expired_lease(old.id, db=db, lease_storage=lease_storage)
+        async with db.session_context(begin_transaction=True) as tx_session:
+            await tx_session.execute(
+                sa.update(orm_models.Configuration).values(
+                    updated=now("UTC") - timedelta(days=91)
+                )
+            )
+        await revoke_expired_lease(new.id, db=db, lease_storage=lease_storage)
+
+        monkeypatch.setattr(
+            "prefect.server.services.repossessor._next_marker_prune", 0.0
+        )
+        async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+            docket.register(revoke_expired_lease)
+
+            # A transient pruning error must neither block lease scheduling nor
+            # suppress pruning for the next hour.
+            async def failing_prune(
+                _session: AsyncSession, limit: int | None = None
+            ) -> int:
+                raise RuntimeError("transient prune error")
+
+            monkeypatch.setattr(
+                "prefect.server.services.repossessor.delete_expired_repossessed_lease_markers",
+                failing_prune,
+            )
+            await monitor_expired_leases(docket=docket, lease_storage=lease_storage)
+            assert await _is_repossessed(old.id)
+            monkeypatch.setattr(
+                "prefect.server.services.repossessor.delete_expired_repossessed_lease_markers",
+                delete_expired_repossessed_lease_markers,
+            )
+
+            await monitor_expired_leases(docket=docket, lease_storage=lease_storage)
+            assert not await _is_repossessed(old.id)
+            assert await _is_repossessed(new.id)
+
+            # Within the hour, the next loop does not scan again.
+            async with db.session_context(begin_transaction=True) as tx_session:
+                await tx_session.execute(
+                    sa.update(orm_models.Configuration).values(
+                        updated=now("UTC") - timedelta(days=91)
+                    )
+                )
+            await monitor_expired_leases(docket=docket, lease_storage=lease_storage)
+            assert await _is_repossessed(new.id)
+
+    async def test_marker_pruning_uses_updated_index(self):
+        db = provide_database_interface()
+        if db.dialect.name != "sqlite":
+            pytest.skip("SQLite query-plan regression")
+
+        selects: list[tuple[str, object]] = []
+        engine = await db.engine()
+
+        def record_selects(
+            _conn: object,
+            _cursor: object,
+            statement: str,
+            parameters: object,
+            _context: object,
+            _executemany: object,
+        ) -> None:
+            upper = statement.lstrip().upper()
+            if upper.startswith("SELECT ") and "FROM CONFIGURATION" in upper:
+                selects.append((statement, parameters))
+
+        sa.event.listen(engine.sync_engine, "before_cursor_execute", record_selects)
+        try:
+            async with db.session_context(begin_transaction=True) as tx_session:
+                await delete_expired_repossessed_lease_markers(tx_session)
+                conn = await tx_session.connection()
+                plans = [
+                    (
+                        await conn.exec_driver_sql(
+                            f"EXPLAIN QUERY PLAN {sql}",
+                            params,  # type: ignore[arg-type]
+                        )
+                    ).fetchall()
+                    for sql, params in selects
+                ]
+        finally:
+            sa.event.remove(engine.sync_engine, "before_cursor_execute", record_selects)
+
+        assert len(plans) == 1
+        assert any(
+            "USING INDEX ix_configuration__updated" in str(row) for row in plans[0]
+        )
+
     async def test_monitor_ignores_non_expired_leases(
         self, lease_storage, concurrency_limit
     ):
@@ -761,8 +1003,14 @@ class TestMonitorExpiredLeases:
         async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
             docket.register(revoke_expired_lease)
 
-            await monitor_expired_leases(docket=docket, lease_storage=lease_storage)
-            await monitor_expired_leases(docket=docket, lease_storage=lease_storage)
+            await monitor_expired_leases(
+                docket=docket,
+                lease_storage=lease_storage,
+            )
+            await monitor_expired_leases(
+                docket=docket,
+                lease_storage=lease_storage,
+            )
 
             snapshot = await docket.snapshot()
             assert snapshot.total_tasks == 1
