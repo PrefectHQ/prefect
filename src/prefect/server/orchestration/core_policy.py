@@ -103,14 +103,15 @@ async def _release_concurrency_lease(
     fallback_slots: int = 1,
 ) -> None:
     lease_storage = get_concurrency_lease_storage()
+    is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
+    if is_repossessed is not None and await is_repossessed(lease_id):
+        logger.info(
+            f"Lease {lease_id} was already revoked on expiry; skipping slot release"
+        )
+        return
+
     lease = await lease_storage.read_lease(lease_id=lease_id)
     if not lease:
-        is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
-        if is_repossessed is not None and await is_repossessed(lease_id):
-            logger.info(
-                f"Lease {lease_id} was already revoked on expiry; skipping fallback slot release"
-            )
-            return
         logger.warning(f"Lease {lease_id} not found during release")
         if fallback_concurrency_limit_ids:
             slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
@@ -154,7 +155,15 @@ async def _release_concurrency_lease_on_commit(
     if pending is not None and lease_id in pending:
         return
 
-    lease = await get_concurrency_lease_storage().read_lease(lease_id=lease_id)
+    lease_storage = get_concurrency_lease_storage()
+    is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
+    if is_repossessed is not None and await is_repossessed(lease_id):
+        logger.info(
+            f"Lease {lease_id} was already revoked on expiry; skipping slot release"
+        )
+        return
+
+    lease = await lease_storage.read_lease(lease_id=lease_id)
     if not lease:
         logger.warning(f"Lease {lease_id} not found during release")
         return

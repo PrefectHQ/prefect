@@ -257,6 +257,9 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         Returns:
             True if the lease was renewed, False if it didn't exist
         """
+        if await self.is_lease_repossessed(lease_id):
+            return False
+
         lease_file = self._lease_file_path(lease_id)
 
         if not lease_file.exists():
@@ -304,7 +307,9 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         try:
             data = json.loads(await repossessed_file.read_text())
             return data if isinstance(data, dict) else {}
-        except (json.JSONDecodeError, OSError, ValueError):
+        except FileNotFoundError:
+            return {}
+        except (json.JSONDecodeError, ValueError):
             return {}
 
     @asynccontextmanager
@@ -322,23 +327,35 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
         expires_at = now + _REPOSSESSED_LEASE_TTL
         async with self._lock_repossessed_index():
             raw = await self._load_repossessed_index()
-            index: dict[str, str] = {}
+            parsed: dict[str, datetime] = {}
             for key, value in raw.items():
                 try:
-                    if datetime.fromisoformat(value) > now:
-                        index[key] = value
+                    dt = datetime.fromisoformat(value)
+                    if dt > now:
+                        parsed[key] = dt
                 except (TypeError, ValueError):
                     continue
-            index[str(lease_id)] = expires_at.isoformat()
-            if len(index) > _REPOSSESSED_LEASE_MAXSIZE:
+            parsed[str(lease_id)] = expires_at
+            if len(parsed) > _REPOSSESSED_LEASE_MAXSIZE:
                 # Keep the most recently expiring entries within the cap.
-                sorted_items = sorted(index.items(), key=lambda item: item[1])
-                index = dict(sorted_items[-_REPOSSESSED_LEASE_MAXSIZE:])
+                sorted_items = sorted(parsed.items(), key=lambda item: item[1])
+                parsed = dict(sorted_items[-_REPOSSESSED_LEASE_MAXSIZE:])
+            index = {key: dt.isoformat() for key, dt in parsed.items()}
             self._atomic_write_json(Path(self._repossessed_index_path()), index)
+
+    async def unmark_lease_repossessed(self, lease_id: UUID) -> None:
+        """Remove a repossession marker after a rolled-back decrement."""
+        async with self._lock_repossessed_index():
+            index = await self._load_repossessed_index()
+            if index.pop(str(lease_id), None) is not None:
+                self._atomic_write_json(Path(self._repossessed_index_path()), index)
 
     async def is_lease_repossessed(self, lease_id: UUID) -> bool:
         """Return whether a lease was already revoked on expiry."""
-        index = await self._load_repossessed_index()
+        try:
+            index = await self._load_repossessed_index()
+        except OSError:
+            return False
         expires_at = index.get(str(lease_id))
         if not expires_at:
             return False

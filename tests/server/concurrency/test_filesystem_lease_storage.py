@@ -972,3 +972,6 @@ class TestFilesystemConcurrencyLeaseStorage:
         assert not await other_instance.is_lease_repossessed(stale_id)
         assert not await other_instance.is_lease_repossessed(uuid4())
         assert set(await other_instance._load_repossessed_index()) == {str(lease_id)}
+
+        await other_instance.unmark_lease_repossessed(lease_id)
+        assert not await storage.is_lease_repossessed(lease_id)

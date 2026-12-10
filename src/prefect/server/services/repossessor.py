@@ -31,6 +31,14 @@ async def revoke_expired_lease(
     lease_storage: ConcurrencyLeaseStorage = Depends(get_concurrency_lease_storage),
 ) -> None:
     """Revoke a single expired lease (docket task)."""
+    is_repossessed = getattr(lease_storage, "is_lease_repossessed", None)
+    if is_repossessed is not None and await is_repossessed(lease_id):
+        logger.info(
+            f"Lease {lease_id} was already repossessed; retrying revocation without decrementing slots"
+        )
+        await lease_storage.revoke_lease(lease_id)
+        return
+
     expired_lease = await lease_storage.read_lease(lease_id)
     if expired_lease is None:
         # The lease itself is gone, but storage may still hold an expiration
@@ -62,19 +70,38 @@ async def revoke_expired_lease(
         f"concurrency limits with {expired_lease.metadata.slots} slots"
     )
 
-    async with db.session_context(begin_transaction=True) as session:
-        await bulk_decrement_active_slots(
-            session=session,
-            concurrency_limit_ids=expired_lease.resource_ids,
-            slots=expired_lease.metadata.slots,
-            occupancy_seconds=occupancy_seconds,
-        )
+    mark_repossessed = getattr(lease_storage, "mark_lease_repossessed", None)
+    unmark_repossessed = getattr(lease_storage, "unmark_lease_repossessed", None)
+    marked_repossessed = False
+    try:
+        async with db.session_context(begin_transaction=True) as session:
+            await bulk_decrement_active_slots(
+                session=session,
+                concurrency_limit_ids=expired_lease.resource_ids,
+                slots=expired_lease.metadata.slots,
+                occupancy_seconds=occupancy_seconds,
+            )
+            if mark_repossessed is not None:
+                # Mark inside the transaction so a marker failure rolls back
+                # the decrement, and defer revoke_lease until after commit so
+                # a commit failure can unmark while the lease stays intact.
+                await mark_repossessed(lease_id)
+                marked_repossessed = True
+            else:
+                await lease_storage.revoke_lease(lease_id)
+    except BaseException:
+        if marked_repossessed and unmark_repossessed is not None:
+            try:
+                await unmark_repossessed(lease_id)
+            except Exception:
+                logger.warning(
+                    f"Failed to unmark repossessed lease {lease_id} after rollback",
+                    exc_info=True,
+                )
+        raise
 
-    # Mark before revoking, and only after the slot decrement commits so a
-    # rolled-back transaction leaves both the lease and fallback intact.
-    if mark_repossessed := getattr(lease_storage, "mark_lease_repossessed", None):
-        await mark_repossessed(lease_id)
-    await lease_storage.revoke_lease(lease_id)
+    if mark_repossessed is not None:
+        await lease_storage.revoke_lease(lease_id)
 
 
 @perpetual_service(
