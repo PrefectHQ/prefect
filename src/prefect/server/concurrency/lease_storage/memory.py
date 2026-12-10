@@ -38,7 +38,7 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
 
         self.leases: dict[UUID, ResourceLease[ConcurrencyLimitLeaseMetadata]] = {}
         self.expirations: dict[UUID, datetime] = {}
-        self.repossessed_leases: TTLCache[UUID, None] = TTLCache(
+        self.repossessed_leases: TTLCache[UUID, None] = TTLCache[UUID, None](
             maxsize=_REPOSSESSED_LEASE_MAXSIZE,
             ttl=_REPOSSESSED_LEASE_TTL_SECONDS,
         )
