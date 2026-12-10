@@ -23,8 +23,8 @@ from typing import (
     cast,
 )
 
-import orjson
 from pydantic import BeforeValidator, Field
+from pydantic_core import from_json, to_json
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, ResponseError
 from typing_extensions import Self
@@ -351,7 +351,9 @@ class Publisher(_Publisher):
                         self.stream,
                         {
                             "data": message.data,
-                            "attributes": orjson.dumps(message.attributes),
+                            "attributes": to_json(
+                                message.attributes, inf_nan_mode="null"
+                            ),
                         },
                     )
             except Exception:
@@ -697,7 +699,7 @@ class Consumer(_Consumer):
         acknowledged, False if it failed and should stay pending for retry."""
         redis_stream_message = RedisStreamsMessage(
             data=message["data"],
-            attributes=orjson.loads(message["attributes"]),
+            attributes=from_json(message["attributes"], allow_inf_nan=False),
             acker=cast(Callable[[], Awaitable[None]], partial(acker, message_id)),
         )
         msg_id_str = (
