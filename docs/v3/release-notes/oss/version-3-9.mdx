@@ -9,7 +9,7 @@ description: Release notes for Prefect 3.9.0 through 3.9.8, including Python 3.1
 
 **Integrations & Dependencies 🤝**
 
-* Remove `orjson` from `prefect` and `prefect-client`; upgrade notes: use the standard `json` serializer backend for new writes instead of `jsonlib="orjson"` (existing hook-free `orjson` results remain readable), add `orjson` explicitly if your code imports it, and note that `prefect[redis]` requires `prefect-redis>=0.5.0` (already on PyPI) — by [@desertaxle](https://github.com/desertaxle) in [#24318](https://github.com/PrefectHQ/prefect/pull/24318)
+* Remove `orjson` from `prefect` and `prefect-client`; upgrade notes: use the standard `json` serializer backend for new writes instead of `jsonlib="orjson"` (existing hook-free `orjson` results remain readable), add `orjson` explicitly if your code imports it, and note that `prefect[redis]` requires `prefect-redis>=0.5.0` — by [@desertaxle](https://github.com/desertaxle) in [#24318](https://github.com/PrefectHQ/prefect/pull/24318)
 
 **Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.7...3.9.8
 
