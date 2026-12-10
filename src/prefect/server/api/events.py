@@ -1,4 +1,5 @@
 import base64
+from contextlib import suppress
 from typing import TYPE_CHECKING, List, Optional
 
 from fastapi import Response, WebSocket
@@ -7,12 +8,12 @@ from fastapi.param_functions import Depends, Path
 from fastapi.params import Body, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette.status import WS_1002_PROTOCOL_ERROR
+from starlette.status import WS_1002_PROTOCOL_ERROR, WS_1013_TRY_AGAIN_LATER
 
 from prefect._internal.compatibility.starlette import status
 from prefect.logging import get_logger
-from prefect.server.api.dependencies import is_ephemeral_request
-from prefect.server.database import PrefectDBInterface, provide_database_interface
+from prefect.server.api.dependencies import ais_ephemeral_request
+from prefect.server.database import PrefectDBInterface, aprovide_database_interface
 from prefect.server.events import messaging, stream
 from prefect.server.events.counting import (
     Countable,
@@ -47,7 +48,7 @@ router: PrefectRouter = PrefectRouter(prefix="/events", tags=["Events"])
 @router.post("", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
 async def create_events(
     events: List[Event],
-    ephemeral_request: bool = Depends(is_ephemeral_request),
+    ephemeral_request: bool = Depends(ais_ephemeral_request),
 ) -> None:
     """
     Record a batch of Events.
@@ -105,8 +106,10 @@ async def stream_workspace_events_out(
         try:
             filter = EventFilter.model_validate(message["filter"])
         except Exception as e:
+            logger.warning("Events subscription closed: invalid filter: %s", e)
             return await websocket.close(
-                WS_1002_PROTOCOL_ERROR, reason=f"Invalid filter: {e}"
+                WS_1002_PROTOCOL_ERROR,
+                reason=subscriptions._close_reason_within_limit(f"Invalid filter: {e}"),
             )
 
         filter.occurred.clamp(PREFECT_EVENTS_MAXIMUM_WEBSOCKET_BACKFILL.value())
@@ -158,6 +161,12 @@ async def stream_workspace_events_out(
                     {"type": "event", "event": event.model_dump(mode="json")}
                 )
 
+    except stream.StreamGap:
+        with suppress(*subscriptions.NORMAL_DISCONNECT_EXCEPTIONS):
+            await websocket.close(
+                code=WS_1013_TRY_AGAIN_LATER,
+                reason="Event stream gap. Reconnect to replay.",
+            )
     except subscriptions.NORMAL_DISCONNECT_EXCEPTIONS:  # pragma: no cover
         pass  # it's fine if a client disconnects either normally or abnormally
 
@@ -178,6 +187,13 @@ def verified_page_token(
     return page_token
 
 
+async def averified_page_token(
+    page_token: str = Query(..., alias="page-token"),
+) -> str:
+    """Async variant of `verified_page_token` for API routes."""
+    return verified_page_token(page_token)
+
+
 @router.post(
     "/filter",
 )
@@ -196,7 +212,7 @@ async def read_events(
         embed=True,
         description="The number of events to return with each page",
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> EventPage:
     """
     Queries for Events matching the given filter criteria in the given Account.  Returns
@@ -223,8 +239,8 @@ async def read_events(
 )
 async def read_account_events_page(
     request: Request,
-    page_token: str = Depends(verified_page_token),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    page_token: str = Depends(averified_page_token),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> EventPage:
     """
     Returns the next page of Events for a previous query against the given Account, and
@@ -267,7 +283,7 @@ async def count_account_events(
     countable: Countable = Path(...),
     time_unit: TimeUnit = Body(default=TimeUnit.day),
     time_interval: float = Body(default=1.0, ge=0.01),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[EventCount]:
     """
     Returns distinct objects and the count of events associated with them.  Objects

@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-dbt \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect_dbt \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-dbt/api-ref \
         --anchor-name "prefect-dbt-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \

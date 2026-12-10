@@ -127,6 +127,19 @@ def test_deploy_init_field_value_can_contain_equals(
     assert captured_inputs == {"api_key": "aGVsbG8gd29ybGQ="}
 
 
+def test_deploy_init_field_without_equals_exits_with_error(tmp_path: Path):
+    invoke_and_assert(
+        ["deploy", "init", "--recipe", "local", "--field", "image_name"],
+        temp_dir=str(tmp_path),
+        expected_code=1,
+        expected_output_contains=(
+            "Invalid field 'image_name'. Expected format 'key=value'."
+        ),
+        expected_output_does_not_contain="Traceback",
+    )
+    assert not (tmp_path / "prefect.yaml").exists()
+
+
 @pytest.fixture
 def project_dir(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
@@ -1984,6 +1997,32 @@ class TestProjectDeploy:
         )
         assert deployment.parameters == {"number": 2, "message": "hello"}
 
+    @pytest.mark.parametrize("param", ["number", "=2"])
+    @pytest.mark.usefixtures("project_dir")
+    async def test_project_deploy_rejects_param_without_key_value(
+        self, prefect_client: PrefectClient, work_pool: WorkPool, param: str
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "deploy",
+                "./flows/hello.py:my_flow",
+                "-n",
+                "test-name",
+                "-p",
+                work_pool.name,
+                "--param",
+                param,
+            ],
+            expected_code=1,
+            expected_output_contains=(
+                f"Invalid parameter option {param!r}. Expected format 'key=value'."
+            ),
+        )
+
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name("An important name/test-name")
+
     @pytest.mark.usefixtures("project_dir")
     async def test_project_deploy_templates_pull_step_safely(
         self, prefect_client: PrefectClient, work_pool: WorkPool
@@ -3511,6 +3550,60 @@ class TestSchedules:
             assert deployment.schedules[0].id == existing_schedule.id
             assert deployment.schedules[0].schedule == existing_schedule.schedule
             assert deployment.schedules[0].active is True
+
+    @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        "paused_config, expected_paused",
+        [
+            pytest.param({}, True, id="omitted"),
+            pytest.param({"paused": None}, True, id="null"),
+            pytest.param({"paused": True}, True, id="true"),
+            pytest.param({"paused": False}, False, id="false"),
+        ],
+    )
+    async def test_redeploy_existing_paused_deployment(
+        self,
+        prefect_client: PrefectClient,
+        work_pool: WorkPool,
+        paused_config: dict[str, Any],
+        expected_paused: bool,
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24189"""
+        config = {
+            "build": [],
+            "push": [],
+            "pull": [],
+            "deployments": [
+                {
+                    "name": "test-name",
+                    "entrypoint": "flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                }
+            ],
+        }
+        prefect_file = Path("prefect.yaml")
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.paused is False
+        await prefect_client.pause_deployment(deployment.id)
+
+        config["deployments"][0].update(paused_config)
+        prefect_file.write_text(yaml.safe_dump(config))
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+
+        redeployed = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert redeployed.id == deployment.id
+        assert redeployed.paused is expected_paused
 
     @pytest.mark.usefixtures("project_dir")
     async def test_yaml_null_schedules(
@@ -6815,6 +6908,40 @@ class TestDeployInfraOverrides:
         assert deployment.job_variables == {
             "env": "prod",
             "resources": {"limits": {"cpu": 1}},
+        }
+
+    async def test_uses_json_job_variable_values(
+        self,
+        project_dir: Path,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                "deploy ./flows/hello.py:my_flow -n test-name -p test-pool"
+                """ -jv 'subnet_ids=["a","b"]' -jv enabled=true -jv count=2"""
+                """ -jv 'label="123"' -jv 'image=foo:latest' -jv 'legacy=[a,b]'"""
+                """ -jv placeholder=NaN -jv ratio=1.5 -jv limit=1e309"""
+                """ -jv 'nested={"values":[-1e309]}'"""
+            ),
+            expected_code=0,
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.job_variables == {
+            "subnet_ids": ["a", "b"],
+            "enabled": True,
+            "count": 2,
+            "label": "123",
+            "image": "foo:latest",
+            "legacy": "[a,b]",
+            "placeholder": "NaN",
+            "ratio": 1.5,
+            "limit": "1e309",
+            "nested": '{"values":[-1e309]}',
         }
 
     @pytest.mark.usefixtures("project_dir", "work_pool")

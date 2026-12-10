@@ -302,6 +302,68 @@ class TestUtilityFunctions:
         assert len(callback_errors) == 1
         assert isinstance(callback_errors[0], KeyboardInterrupt)
 
+    @pytest.mark.timeout(method="thread")
+    def test_wait_with_timeout_records_final_state_of_done_futures(self):
+        completed_future = Future()
+        failed_future = Future()
+        futures = [
+            PrefectConcurrentFuture(uuid.uuid4(), completed_future),
+            PrefectConcurrentFuture(uuid.uuid4(), failed_future),
+        ]
+
+        def resolve_futures():
+            completed_future.set_result(Completed(data=1))
+            failed_future.set_result(Failed(data=ValueError("oops")))
+
+        thread = threading.Thread(target=resolve_futures)
+        thread.start()
+        done, not_done = wait(futures, timeout=5)
+        thread.join()
+
+        assert not not_done
+        assert sorted(f.state.type.value for f in done) == ["COMPLETED", "FAILED"]
+
+    @pytest.mark.timeout(method="thread")
+    def test_as_completed_records_final_state_of_yielded_futures(self):
+        completed_future = Future()
+        failed_future = Future()
+        futures = [
+            PrefectConcurrentFuture(uuid.uuid4(), completed_future),
+            PrefectConcurrentFuture(uuid.uuid4(), failed_future),
+        ]
+
+        def resolve_futures():
+            completed_future.set_result(Completed(data=1))
+            failed_future.set_result(Failed(data=ValueError("oops")))
+
+        thread = threading.Thread(target=resolve_futures)
+        thread.start()
+        states = [f.state.type.value for f in as_completed(futures, timeout=5)]
+        thread.join()
+
+        assert sorted(states) == ["COMPLETED", "FAILED"]
+
+    def test_wait_with_timeout_removes_callbacks_from_unfinished_futures(self):
+        hanging_future = Future()
+        future = PrefectConcurrentFuture(uuid.uuid4(), hanging_future)
+
+        _, not_done = wait([future], timeout=0.01)
+
+        assert not_done == {future}
+        assert future._prefect_done_callbacks == []
+
+    @pytest.mark.timeout(method="thread")
+    def test_as_completed_with_timeout_removes_callbacks_from_unfinished_futures(
+        self,
+    ):
+        hanging_future = Future()
+        future = PrefectConcurrentFuture(uuid.uuid4(), hanging_future)
+
+        with pytest.raises(TimeoutError):
+            list(as_completed([future], timeout=0.01))
+
+        assert future._prefect_done_callbacks == []
+
     async def test_as_completed_yields_correct_order_dist(self, events_pipeline):
         @task
         async def my_task(seconds):
@@ -686,28 +748,6 @@ class TestPrefectDistributedFuture:
         with pytest.raises(ValueError, match="oops"):
             future.result(raise_on_failure=True)
 
-    async def test_final_state_missing_result(self, events_pipeline):
-        @task(persist_result=False)
-        def my_task():
-            return 42
-
-        task_run = await my_task.create_run()
-        future = PrefectDistributedFuture(task_run_id=task_run.id)
-
-        state = run_task_sync(
-            task=my_task,
-            task_run_id=future.task_run_id,
-            task_run=task_run,
-            parameters={},
-            return_type="state",
-        )
-        assert state.is_completed()
-
-        await events_pipeline.process_events()
-
-        with pytest.raises(MissingResult):
-            future.result()
-
     async def test_result_async_without_explicit_wait(self, events_pipeline):
         """Test that result_async() works without calling wait_async() first.
 
@@ -904,32 +944,6 @@ class TestPrefectFlowRunFuture:
 
         with pytest.raises(ValueError, match="oops"):
             future.result(raise_on_failure=True)
-
-    async def test_final_state_missing_result(
-        self, events_pipeline: EventsPipeline, prefect_client: PrefectClient
-    ):
-        @flow(persist_result=False)
-        def my_flow():
-            return 42
-
-        flow_run = await prefect_client.create_flow_run(
-            flow=my_flow,
-            parameters={},
-        )
-        future = PrefectFlowRunFuture(flow_run_id=flow_run.id)
-
-        state = run_flow_sync(
-            flow=my_flow,
-            flow_run=flow_run,
-            parameters={},
-            return_type="state",
-        )
-        assert state.is_completed()
-
-        await events_pipeline.process_events()
-
-        with pytest.raises(MissingResult):
-            future.result()
 
 
 class TestPrefectFutureList:

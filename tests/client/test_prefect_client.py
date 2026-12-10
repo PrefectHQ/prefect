@@ -52,6 +52,7 @@ from prefect.client.schemas.filters import (
     DeploymentFilterId,
     DeploymentFilterTags,
     FlowFilter,
+    FlowFilterId,
     FlowRunFilter,
     FlowRunFilterTags,
     LogFilter,
@@ -76,9 +77,11 @@ from prefect.client.schemas.responses import (
     SetStateStatus,
 )
 from prefect.client.schemas.schedules import CronSchedule, IntervalSchedule
+from prefect.client.schemas.sorting import DeploymentSort, FlowSort
 from prefect.client.utilities import inject_client
 from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
+from prefect.flows import Flow as FlowObject
 from prefect.server.api.server import create_app
 from prefect.server.database.orm_models import WorkPool
 from prefect.settings import (
@@ -718,7 +721,9 @@ async def test_create_then_read_deployment(prefect_client, storage_document_id):
 
     flow_id = await prefect_client.create_flow(foo)
     schedule = DeploymentScheduleCreate(
-        schedule=IntervalSchedule(interval=timedelta(days=1))
+        schedule=IntervalSchedule(
+            interval=timedelta(days=1), anchor_date=DateTime(2020, 1, 1)
+        )
     )
 
     deployment_id = await prefect_client.create_deployment(
@@ -976,6 +981,36 @@ async def test_read_deployments_with_id_not_any_filter(prefect_client):
     assert all(dep_id in found_ids for dep_id in deployment_ids)
 
 
+async def test_read_deployments_pages_by_id_cursor(prefect_client: PrefectClient):
+    @flow
+    def test_flow():
+        pass
+
+    flow_id = await prefect_client.create_flow(test_flow)
+    deployment_ids = [
+        await prefect_client.create_deployment(
+            flow_id=flow_id, name=f"cursor-deployment-{i}"
+        )
+        for i in range(5)
+    ]
+
+    pages: list[list[UUID]] = []
+    cursor: UUID | None = None
+    for _ in range(len(deployment_ids) + 1):
+        page = await prefect_client.read_deployments(
+            deployment_filter=DeploymentFilter(id=DeploymentFilterId(lt_=cursor)),
+            sort=DeploymentSort.ID_DESC,
+            limit=2,
+        )
+        if not page:
+            break
+        pages.append([deployment.id for deployment in page])
+        cursor = page[-1].id
+
+    expected = sorted(deployment_ids, reverse=True)
+    assert pages == [expected[0:2], expected[2:4], expected[4:5]]
+
+
 async def test_create_then_delete_deployment(prefect_client):
     @flow
     def foo():
@@ -1060,6 +1095,44 @@ async def test_create_then_read_flow_run(prefect_client):
     lookup.estimated_start_time_delta = flow_run.estimated_start_time_delta
     lookup.estimated_run_time = flow_run.estimated_run_time
     assert lookup == flow_run
+
+
+def test_create_flow_run_reuses_run_after_response_loss(
+    flow_function: FlowObject[[int], int],
+):
+    created_ids = []
+
+    def lose_first_response(response: httpx.Response) -> None:
+        if response.request.method == "POST" and response.url.path.endswith(
+            "/flow_runs/"
+        ):
+            response.read()
+            created_ids.append(response.json()["id"])
+            if len(created_ids) == 1:
+                raise httpx.ReadTimeout(
+                    "Lost response after the server committed the run"
+                )
+
+    with get_client(
+        sync_client=True,
+        httpx_settings={"event_hooks": {"response": [lose_first_response]}},
+    ) as client:
+        value = uuid4()
+        run = client.create_flow_run(flow_function, parameters={"param": value})
+
+    assert created_ids == [str(run.id), str(run.id)]
+    assert run.parameters["param"] is value
+
+
+async def test_create_flow_run_creates_distinct_runs_for_separate_calls(
+    flow_function: FlowObject[[int], int], prefect_client: PrefectClient
+):
+    first = await prefect_client.create_flow_run(flow_function)
+    second = await prefect_client.create_flow_run(flow_function)
+    assert first.id != second.id
+    assert first.idempotency_key
+    assert second.idempotency_key
+    assert first.idempotency_key != second.idempotency_key
 
 
 async def test_create_flow_run_retains_parameters(prefect_client):
@@ -1268,6 +1341,33 @@ async def test_read_flows_with_filter(prefect_client):
     assert len(flows) == 2
     assert all(isinstance(flow, Flow) for flow in flows)
     assert {flow.id for flow in flows} == {flow_id_1, flow_id_2}
+
+
+async def test_read_flows_pages_by_id_cursor(prefect_client: PrefectClient):
+    flow_ids: list[UUID] = []
+    for i in range(5):
+
+        @flow(name=f"cursor-flow-{i}")
+        def cursor_flow():
+            pass
+
+        flow_ids.append(await prefect_client.create_flow(cursor_flow))
+
+    pages: list[list[UUID]] = []
+    cursor: UUID | None = None
+    for _ in range(len(flow_ids) + 1):
+        page = await prefect_client.read_flows(
+            flow_filter=FlowFilter(id=FlowFilterId(lt_=cursor)),
+            sort=FlowSort.ID_DESC,
+            limit=2,
+        )
+        if not page:
+            break
+        pages.append([flow.id for flow in page])
+        cursor = page[-1].id
+
+    expected = sorted(flow_ids, reverse=True)
+    assert pages == [expected[0:2], expected[2:4], expected[4:5]]
 
 
 async def test_read_flow_by_name(prefect_client):
@@ -3108,6 +3208,28 @@ class TestPrefectClientDeploymentSchedules:
         )
         assert result[0].active is True
 
+    async def test_create_deployment_keeps_paused_schedule_paused(
+        self, prefect_client: PrefectClient, deployment: DeploymentResponse
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/19302"""
+        await prefect_client.update_deployment_schedule(
+            deployment.id, deployment.schedules[0].id, active=False
+        )
+
+        # upsert the same schedule without setting `active` or `anchor_date`
+        await prefect_client.create_deployment(
+            flow_id=deployment.flow_id,
+            name=deployment.name,
+            schedules=[
+                DeploymentScheduleCreate(
+                    schedule=IntervalSchedule(interval=timedelta(days=1))
+                )
+            ],
+        )
+
+        (schedule,) = await prefect_client.read_deployment_schedules(deployment.id)
+        assert schedule.active is False
+
     async def test_update_deployment_schedule_only_active(
         self, deployment, prefect_client
     ):
@@ -3519,6 +3641,35 @@ class TestSyncClient:
         assert state.is_completed()
         assert state.message == "Test!"
         assert state.state_details.flow_run_id == flow_run_id
+
+    def test_create_deployment_keeps_paused_schedule_paused(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/19302"""
+        flow_id = sync_prefect_client.create_flow(flow(lambda: None, name="foo"))
+
+        def upsert() -> UUID:
+            # leave out `active` and `anchor_date`
+            return sync_prefect_client.create_deployment(
+                flow_id=flow_id,
+                name="test-deployment",
+                schedules=[
+                    DeploymentScheduleCreate(
+                        schedule=IntervalSchedule(interval=timedelta(days=1))
+                    )
+                ],
+            )
+
+        deployment_id = upsert()
+        (schedule,) = sync_prefect_client.read_deployment(deployment_id).schedules
+        sync_prefect_client.update_deployment_schedule(
+            deployment_id, schedule.id, active=False
+        )
+
+        upsert()
+
+        (schedule,) = sync_prefect_client.read_deployment(deployment_id).schedules
+        assert schedule.active is False
 
     def test_read_server_default_result_storage(self, sync_prefect_client):
         configuration = sync_prefect_client.read_server_default_result_storage()

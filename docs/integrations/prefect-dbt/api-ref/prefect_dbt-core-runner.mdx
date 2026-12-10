@@ -1,9 +1,8 @@
 ---
-title: runner
+title: prefect_dbt.core.runner
 sidebarTitle: runner
+description: "Runner for dbt commands."
 ---
-
-# `prefect_dbt.core.runner`
 
 
 
@@ -53,7 +52,7 @@ representation when `.invoke()` is called outside of a flow or task run
 
 **Methods:**
 
-#### `get_dbt_event_msg` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/core/runner.py#L601" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `get_dbt_event_msg` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/core/runner.py#L609" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 get_dbt_event_msg(event: EventMsg) -> str
@@ -65,7 +64,7 @@ get_dbt_event_msg(event: EventMsg) -> str
 graph(self) -> Graph
 ```
 
-#### `invoke` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/core/runner.py#L1239" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `invoke` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/core/runner.py#L1247" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 invoke(self, args: list[str], **kwargs: Any)

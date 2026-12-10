@@ -303,15 +303,27 @@ def _run_in_background(
     if no_services:
         env["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
 
-    process = subprocess.Popen(
-        command,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-    process_id = process.pid
-    pid_file.write_text(str(process_id))
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pid_file.write_text(str(process.pid))
+    except BaseException:
+        # Without a valid PID file, `prefect server stop` cannot find the server,
+        # so don't leave a running process or an empty PID file behind
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        pid_file.unlink(missing_ok=True)
+        raise
 
     console.print(
         "The Prefect server is running in the background. Run `prefect"
@@ -413,7 +425,7 @@ async def _run_all_services() -> None:
     from prefect.server.services.base import Service
     from prefect.settings.context import get_current_settings
 
-    docket_url = get_current_settings().server.docket.url
+    docket_url = get_current_settings().server.docket.url.get_secret_value()
 
     async with Docket(
         name="prefect", url=docket_url, execution_ttl=timedelta(0)

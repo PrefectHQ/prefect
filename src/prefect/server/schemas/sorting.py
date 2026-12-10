@@ -121,6 +121,7 @@ class LogSort(AutoEnum):
 class FlowSort(AutoEnum):
     """Defines flow sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -132,6 +133,7 @@ class FlowSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
+            "ID_DESC": [db.Flow.id.desc()],
             "CREATED_DESC": [db.Flow.created.desc()],
             "UPDATED_DESC": [db.Flow.updated.desc()],
             "NAME_ASC": [db.Flow.name.asc()],
@@ -143,6 +145,7 @@ class FlowSort(AutoEnum):
 class DeploymentSort(AutoEnum):
     """Defines deployment sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -154,6 +157,7 @@ class DeploymentSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
+            "ID_DESC": [db.Deployment.id.desc()],
             "CREATED_DESC": [db.Deployment.created.desc()],
             "UPDATED_DESC": [db.Deployment.updated.desc()],
             "NAME_ASC": [db.Deployment.name.asc()],

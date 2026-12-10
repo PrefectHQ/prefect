@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Suspense, useEffect, useState } from "react";
 import { buildEventsHistoryQuery } from "@/api/events";
 import {
@@ -6,6 +6,7 @@ import {
 	buildEventsFilterFromSearch,
 	type EventsSearchParams,
 	getDateRangeFromSearch,
+	getDateRangeKind,
 } from "@/api/events/filters";
 import {
 	Breadcrumb,
@@ -15,6 +16,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import {
 	type DateRangeSelectValue,
+	mapValueToRange,
 	RichDateRangeSelector,
 } from "@/components/ui/date-range-select";
 import {
@@ -38,24 +40,95 @@ import { EventsResourceFilter } from "../events-resource-filter";
 import { EventsTimeline } from "../events-timeline";
 import { EventsTypeFilter } from "../events-type-filter";
 import { useEventsPagination } from "./use-events-pagination";
+import { useRelativeDateRangeRefresh } from "./use-relative-date-range-refresh";
 
 export type EventsPageProps = {
 	search: EventsSearchParams;
 	onSearchChange: (search: Partial<EventsSearchParams>) => void;
 };
 
+const CLEARED_DATE_PARAMS = {
+	seconds: undefined,
+	start: undefined,
+	end: undefined,
+	period: undefined,
+} satisfies Partial<EventsSearchParams>;
+
+/**
+ * Converts a RichDateRangeSelector value into events search params.
+ * Spans and periods are stored as chosen, so a period like "Today" is
+ * re-resolved each time the URL is loaded. Anything else (e.g. "around a time")
+ * becomes a concrete range. Params of other kinds are cleared.
+ */
+export function dateRangeValueToSearchParams(
+	value: DateRangeSelectValue,
+): Partial<EventsSearchParams> | null {
+	switch (value?.type) {
+		case "span":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "span",
+				seconds: value.seconds,
+			};
+		case "range":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "range",
+				start: value.startDate.toISOString(),
+				end: value.endDate.toISOString(),
+			};
+		case "period":
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "period",
+				period: value.period,
+			};
+		default: {
+			const range = mapValueToRange(value);
+			if (!range) return null;
+			return {
+				...CLEARED_DATE_PARAMS,
+				rangeType: "range",
+				start: range.startDate.toISOString(),
+				end: range.endDate.toISOString(),
+			};
+		}
+	}
+}
+
+/**
+ * Converts events search params back into the value shown by the
+ * RichDateRangeSelector. Inverse of `dateRangeValueToSearchParams`.
+ */
+export function searchToDateRangeValue(
+	search: EventsSearchParams,
+): DateRangeSelectValue {
+	if (search.rangeType === "range" && search.start && search.end) {
+		return {
+			type: "range",
+			startDate: new Date(search.start),
+			endDate: new Date(search.end),
+		};
+	}
+	if (search.rangeType === "period" && search.period) {
+		return { type: "period", period: search.period };
+	}
+	return { type: "span", seconds: search.seconds ?? -86400 };
+}
+
 export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 	// Get the date range using the same logic as the route loader
 	// This ensures query keys match and prevents infinite Suspense retries
 	const dateRange = getDateRangeFromSearch(search);
 
-	const eventsFilter = buildEventsFilterFromSearch(search);
-	const countFilter = buildEventsCountFilterFromSearch({
+	const resolvedSearch: EventsSearchParams = {
 		...search,
 		rangeType: "range",
 		start: dateRange.from,
 		end: dateRange.to,
-	});
+	};
+	const eventsFilter = buildEventsFilterFromSearch(resolvedSearch);
+	const countFilter = buildEventsCountFilterFromSearch(resolvedSearch);
 
 	// Create separate filter for type dropdown (without event filter)
 	// This ensures all event types are shown regardless of current selection
@@ -66,6 +139,10 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 		end: dateRange.to,
 	});
 
+	// Spans are polled by `useRelativeDateRangeRefresh` moving their bounds
+	const refetchInterval =
+		getDateRangeKind(search) === "span" ? false : undefined;
+
 	// Pagination
 	const {
 		events,
@@ -74,10 +151,20 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 		isLoadingNextPage,
 		goToNextPage,
 		goToPreviousPage,
-	} = useEventsPagination({ filter: eventsFilter });
+	} = useEventsPagination({ filter: eventsFilter, refetchInterval });
+
+	// Keep later pages in place instead of resetting them as the range moves
+	useRelativeDateRangeRefresh({
+		search,
+		dateRange,
+		enabled: currentPage === 1,
+	});
 
 	// Chart histogram data
-	const { data: historyData } = useQuery(buildEventsHistoryQuery(countFilter));
+	const { data: historyData } = useQuery({
+		...buildEventsHistoryQuery(countFilter, refetchInterval),
+		placeholderData: keepPreviousData,
+	});
 
 	// Handlers - using correct property names that match EventsSearchParams
 	const handleResourceIdsChange = (resourceIds: string[]) => {
@@ -89,15 +176,8 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 	};
 
 	const handleDateRangeChange = (value: DateRangeSelectValue) => {
-		if (value?.type === "span") {
-			onSearchChange({ rangeType: "span", seconds: value.seconds });
-		} else if (value?.type === "range") {
-			onSearchChange({
-				rangeType: "range",
-				start: value.startDate.toISOString(),
-				end: value.endDate.toISOString(),
-			});
-		}
+		const params = dateRangeValueToSearchParams(value);
+		if (params) onSearchChange(params);
 	};
 
 	const handleChartSelectionChange = (start: Date, end: Date) => {
@@ -153,6 +233,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 							filter={countFilterForTypeDropdown}
 							selectedEventTypes={search.events ?? []}
 							onEventTypesChange={handleEventTypesChange}
+							refetchInterval={refetchInterval}
 						/>
 					</Suspense>
 				</div>
@@ -175,15 +256,7 @@ export function EventsPage({ search, onSearchChange }: EventsPageProps) {
 					/>
 					<div className="flex justify-center pt-3">
 						<RichDateRangeSelector
-							value={
-								search.rangeType === "range" && search.start && search.end
-									? {
-											type: "range",
-											startDate: new Date(search.start),
-											endDate: new Date(search.end),
-										}
-									: { type: "span", seconds: search.seconds ?? -86400 }
-							}
+							value={searchToDateRangeValue(search)}
 							onValueChange={handleDateRangeChange}
 						/>
 					</div>

@@ -1545,6 +1545,32 @@ class TestGitCloneErrorHints:
         # The actionable final line should be visible to the user.
         assert "early EOF" in message
 
+    @pytest.mark.parametrize(
+        "branch, expected",
+        [
+            (
+                "feature/x",
+                "'https://github.com/org/repo.git' (branch 'feature/x') with",
+            ),
+            (None, "'https://github.com/org/repo.git' with"),
+        ],
+    )
+    async def test_clone_repo_error_includes_branch_when_set(
+        self, monkeypatch: pytest.MonkeyPatch, branch: str | None, expected: str
+    ):
+        monkeypatch.setattr("pathlib.Path.exists", lambda x: False)
+
+        async def mock_run_process(*args, **kwargs):
+            raise subprocess.CalledProcessError(128, ["git", "clone"], stderr=b"")
+
+        monkeypatch.setattr("prefect.runner.storage.run_process", mock_run_process)
+
+        repo = GitRepository(url="https://github.com/org/repo.git", branch=branch)
+        with pytest.raises(RuntimeError) as exc_info:
+            await repo.pull_code()
+
+        assert expected in str(exc_info.value)
+
     async def test_clone_repo_logs_sanitized_stderr_at_debug(self, monkeypatch, caplog):
         """Sanitized stderr should be emitted on the GitRepository debug logger
         even when credentials are present (so the exception chain is suppressed)."""

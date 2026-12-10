@@ -12,7 +12,7 @@ def main() -> None:
         "uvx",
         "--with-editable",
         ".",
-        "mdxify>=0.2.45",
+        "mdxify>=0.2.47",
         "--all",
         "--root-module",
         "prefect",
@@ -25,6 +25,8 @@ def main() -> None:
         "--exclude",
         "prefect.analytics",
         "--include-inheritance",
+        "--full-titles",
+        "--descriptions",
         "--repo-url",
         "https://github.com/PrefectHQ/prefect",
     ]

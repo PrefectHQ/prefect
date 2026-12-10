@@ -14,6 +14,7 @@ from prefect.server.models.block_registration import (
     register_block_schema,
     register_block_type,
 )
+from prefect.settings import temporary_settings
 
 pytestmark = pytest.mark.clear_db
 
@@ -72,6 +73,15 @@ class TestSettings:
         assert parsed_settings.model_dump(mode="json") == prefect_settings.model_dump(
             mode="json"
         )
+
+    async def test_read_settings_masks_docket_url(self, client: httpx.AsyncClient):
+        with temporary_settings(
+            {"server.docket.url": "redis://user:password@redis.example.invalid:6379/0"}
+        ):
+            response = await client.get("/admin/settings")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["server"]["docket"]["url"] == "**********"
 
 
 class TestServerDefaultResultStorage:
