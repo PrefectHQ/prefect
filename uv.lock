@@ -4705,16 +4705,16 @@ wheels = [
 
 [[package]]
 name = "prefect-gitlab"
-version = "0.3.5"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "prefect" },
     { name = "python-gitlab" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/30/89/42719423c73848ca1032c4a73053db301a3c0c9a2144ffd39158233a5ca1/prefect_gitlab-0.3.5.tar.gz", hash = "sha256:99af215ec8a9cef88a512c71a83629de754b9471e8c92403a21e2d9d0a7e9261", size = 13496, upload-time = "2026-06-12T20:18:28.01Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/82/5d/7a4b8cc68c5f23b1c2d1aa7764cd1fe1934b647b36db9b938e2942055c30/prefect_gitlab-0.4.0.tar.gz", hash = "sha256:5036e18ad0995b9af2a7143aef67b7a9b59bd0e8e4f7e0366cba0715a179dee8", size = 14060, upload-time = "2026-12-10T19:43:35.149Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5d/b0/b00835e3e971364cabfaae06966cb78c23203ad6a9f15d4fa4f0892ae062/prefect_gitlab-0.3.5-py3-none-any.whl", hash = "sha256:e00c8307a6a1f8bacf1a2df4da2987e49cdd594f08ea12565d3499e0a2d31ecd", size = 10896, upload-time = "2026-06-12T20:18:26.572Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/7a/40b6ba0377a75aa7a7ee1ffe800b1ad43d87f4e7f9a902c5afd60261c315/prefect_gitlab-0.4.0-py3-none-any.whl", hash = "sha256:2c8a7cffc97e0bb914489b28ffebf1d36319c4c149b110be30e62f9bc82ccecf", size = 10851, upload-time = "2026-12-10T19:43:34.205Z" },
 ]
 
 [[package]]
@@ -4750,15 +4750,15 @@ wheels = [
 
 [[package]]
 name = "prefect-redis"
-version = "0.4.0"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "prefect" },
     { name = "redis" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/70/ca046903295ec309d56980e5e2a3a60809c561fd3b5fb6d9d6d14be61c68/prefect_redis-0.4.0.tar.gz", hash = "sha256:c88a7d29529edb10a6109ca423d1767dabe812b25ecfa415af009d4097ee0a17", size = 78312, upload-time = "2026-12-02T19:11:38.22Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/a2/af2649b03b4a58ae9579450f1fbf1353de311240d91eeabc8605049699fd/prefect_redis-0.5.0.tar.gz", hash = "sha256:79bca6d914d852c286739c920cecc2cdcb7c9a82c525fe7e0599be9f9967651c", size = 79839, upload-time = "2026-12-10T19:44:56.845Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c2/63/5b25fc78a004096005fab82f7bc870d13d5ebdc10aa50be1f2fd76270f8c/prefect_redis-0.4.0-py3-none-any.whl", hash = "sha256:4655ccad9eede69af788d2bfa402abe352e7a8cb75c45b89d927f958ed076589", size = 46154, upload-time = "2026-12-02T19:11:36.91Z" },
+    { url = "https://files.pythonhosted.org/packages/78/79/17c043b6fbb9207d8b4b3771b254b4bb6580b6f96684930f956a6745f893/prefect_redis-0.5.0-py3-none-any.whl", hash = "sha256:fd512daf56c5596ea7cf825ce237f23e9ab311339580cc2c707527def88b3b3a", size = 47110, upload-time = "2026-12-10T19:44:55.654Z" },
 ]
 
 [[package]]
