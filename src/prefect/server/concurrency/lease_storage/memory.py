@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
+from cachetools import TTLCache
+
 from prefect.server.concurrency.lease_storage import (
     ConcurrencyLeaseHolder,
     ConcurrencyLimitLeaseMetadata,
@@ -11,6 +13,10 @@ from prefect.server.concurrency.lease_storage import (
     ConcurrencyLeaseStorage as _ConcurrencyLeaseStorage,
 )
 from prefect.server.utilities.leasing import ResourceLease
+
+# shortcut: bounded in-memory retention (7d / 10k IDs); replace with durable SQL claims when claim authority lands
+_REPOSSESSED_LEASE_MAXSIZE = 10_000
+_REPOSSESSED_LEASE_TTL_SECONDS = timedelta(days=7).total_seconds()
 
 
 class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
@@ -32,6 +38,10 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
 
         self.leases: dict[UUID, ResourceLease[ConcurrencyLimitLeaseMetadata]] = {}
         self.expirations: dict[UUID, datetime] = {}
+        self.repossessed_leases: TTLCache[UUID, None] = TTLCache(
+            maxsize=_REPOSSESSED_LEASE_MAXSIZE,
+            ttl=_REPOSSESSED_LEASE_TTL_SECONDS,
+        )
         self.__class__._initialized = True
 
     async def create_lease(
@@ -81,6 +91,14 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
     async def revoke_lease(self, lease_id: UUID) -> None:
         self.leases.pop(lease_id, None)
         self.expirations.pop(lease_id, None)
+
+    async def mark_lease_repossessed(self, lease_id: UUID) -> None:
+        """Record that a lease's slots were reclaimed on expiry."""
+        self.repossessed_leases[lease_id] = None
+
+    async def is_lease_repossessed(self, lease_id: UUID) -> bool:
+        """Return whether a lease was already revoked on expiry."""
+        return lease_id in self.repossessed_leases
 
     async def read_active_lease_ids(
         self, limit: int = 100, offset: int = 0

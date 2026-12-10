@@ -38,6 +38,7 @@ class TestRevokeExpiredLease:
         storage = ConcurrencyLeaseStorage()
         storage.leases.clear()
         storage.expirations.clear()
+        storage.repossessed_leases.clear()
         return storage
 
     @pytest.fixture
@@ -305,6 +306,7 @@ class TestMonitorExpiredLeases:
         storage = ConcurrencyLeaseStorage()
         storage.leases.clear()
         storage.expirations.clear()
+        storage.repossessed_leases.clear()
         return storage
 
     @pytest.fixture

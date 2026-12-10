@@ -951,3 +951,24 @@ class TestFilesystemConcurrencyLeaseStorage:
         storage._save_expiration_index({str(orphan_id): expired.isoformat()})
 
         assert await storage.read_expired_lease_ids() == [orphan_id]
+
+    async def test_mark_lease_repossessed_persists_and_prunes_expired(
+        self, storage: ConcurrencyLeaseStorage
+    ):
+        """Repossessed lease markers persist across storage instances and drop expired entries."""
+        lease_id = uuid4()
+        stale_id = uuid4()
+        expired = datetime.now(timezone.utc) - timedelta(seconds=1)
+        storage._atomic_write_json(
+            storage.storage_path / "repossessed.json",
+            {str(stale_id): expired.isoformat(), "corrupt": "not-a-date"},
+        )
+
+        assert not await storage.is_lease_repossessed(stale_id)
+        await storage.mark_lease_repossessed(lease_id)
+
+        other_instance = ConcurrencyLeaseStorage(storage_path=storage.storage_path)
+        assert await other_instance.is_lease_repossessed(lease_id)
+        assert not await other_instance.is_lease_repossessed(stale_id)
+        assert not await other_instance.is_lease_repossessed(uuid4())
+        assert set(await other_instance._load_repossessed_index()) == {str(lease_id)}

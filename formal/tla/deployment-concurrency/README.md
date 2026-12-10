@@ -168,6 +168,12 @@ expiration before releasing capacity, and memory storage updates that expiration
 on renewal. This covers renewal completed before the reaper reads the lease;
 renewal during its subsequent database work still races with revocation.
 
+The missing-lease fallback regression also passes when the repossessor revoked
+the lease: memory and filesystem lease storages record repossessed lease IDs so
+`_release_concurrency_lease` skips the deployment-limit fallback after expiry
+revocation while preserving fallback recovery for un-repossessed missing leases.
+This is bounded by retention and does not cover concurrent read-present races.
+
 The remaining regressions are strict `xfail` tests while claim authority is
 absent. Implementing the target requires removing those marks and passing the
 same boundary assertions; lower-level replacements are insufficient. The model

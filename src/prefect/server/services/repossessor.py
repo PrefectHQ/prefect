@@ -69,6 +69,10 @@ async def revoke_expired_lease(
             slots=expired_lease.metadata.slots,
             occupancy_seconds=occupancy_seconds,
         )
+        # Mark before revoking so a concurrent terminal transition cannot read
+        # a missing lease without seeing that its slot was already reclaimed.
+        if mark_repossessed := getattr(lease_storage, "mark_lease_repossessed", None):
+            await mark_repossessed(lease_id)
         await lease_storage.revoke_lease(lease_id)
 
 
