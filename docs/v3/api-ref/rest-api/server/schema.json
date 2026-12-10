@@ -14864,6 +14864,28 @@
                             }
                         ],
                         "title": "Sort"
+                    },
+                    "include_secrets": {
+                        "anyOf": [
+                            {
+                                "type": "boolean"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Include Secrets"
+                    },
+                    "block_schema_type": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Block Schema Type"
                     }
                 },
                 "additionalProperties": false,

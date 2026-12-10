@@ -134,12 +134,22 @@ def configure_strict_body_field(route_like: Any) -> frozenset[str] | None:
         # Add them via `FieldInfo.from_annotated_attribute` so Pydantic v2
         # populates `field_info.annotation` and emits accurate OpenAPI types
         # under `additionalProperties: false`.
-        shared_pagination_fields: tuple[tuple[str, Any, Any], ...] = (
+        shared_count_fields: list[tuple[str, Any, Any]] = [
             ("limit", int | None, Field(default=None, ge=0)),
             ("offset", int | None, Field(default=None, ge=0)),
             ("sort", str | None, Field(default=None)),
-        )
-        for field_name, field_type, field_default in shared_pagination_fields:
+        ]
+        if path.rstrip("/").endswith("/block_documents/count"):
+            # `Body_read_block_documents` includes `include_secrets` (used by the
+            # v2 Blocks page and block-reference picker via
+            # `buildCountFilterBlockDocumentsQuery`) and legacy `block_schema_type`.
+            shared_count_fields.extend(
+                [
+                    ("include_secrets", bool | None, Field(default=None)),
+                    ("block_schema_type", str | None, Field(default=None)),
+                ]
+            )
+        for field_name, field_type, field_default in shared_count_fields:
             if field_name not in body_model.model_fields:
                 body_model.__annotations__[field_name] = field_type
                 body_model.model_fields[field_name] = body_model.__pydantic_fields__[

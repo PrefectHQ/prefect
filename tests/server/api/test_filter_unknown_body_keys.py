@@ -194,6 +194,23 @@ async def test_filter_and_count_openapi_body_schemas_forbid_additional_propertie
             "Body_count_variables",
             {"offset": 0, "limit": 10, "sort": "NAME_ASC"},
         ),
+        (
+            "/block_documents/count",
+            "Body_count_block_documents",
+            {
+                "block_documents": {
+                    "operator": "and_",
+                    "is_anonymous": {"eq_": False},
+                    "name": {"like_": "my-block"},
+                },
+                "block_types": {
+                    "slug": {"any_": ["secret"]},
+                },
+                "include_secrets": False,
+                "sort": "BLOCK_TYPE_AND_NAME_ASC",
+                "offset": 0,
+            },
+        ),
     ],
 )
 async def test_count_endpoints_and_openapi_schemas_accept_ui_filter_payloads(

@@ -4462,6 +4462,10 @@ export interface components {
             offset?: number | null;
             /** Sort */
             sort?: string | null;
+            /** Include Secrets */
+            include_secrets?: boolean | null;
+            /** Block Schema Type */
+            block_schema_type?: string | null;
         };
         /** Body_count_deployments */
         Body_count_deployments: {
