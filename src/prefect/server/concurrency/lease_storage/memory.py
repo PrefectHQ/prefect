@@ -61,6 +61,8 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
     async def read_lease(
         self, lease_id: UUID
     ) -> ResourceLease[ConcurrencyLimitLeaseMetadata] | None:
+        if lease_id in self.repossessed_leases:
+            return None
         return self.leases.get(lease_id)
 
     async def renew_lease(self, lease_id: UUID, ttl: timedelta) -> bool:
@@ -98,10 +100,6 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
     async def mark_lease_repossessed(self, lease_id: UUID) -> None:
         """Record that a lease's slots were reclaimed on expiry."""
         self.repossessed_leases[lease_id] = None
-
-    async def unmark_lease_repossessed(self, lease_id: UUID) -> None:
-        """Remove a repossession marker after a rolled-back decrement."""
-        self.repossessed_leases.pop(lease_id, None)
 
     async def is_lease_repossessed(self, lease_id: UUID) -> bool:
         """Return whether a lease was already revoked on expiry."""

@@ -8,6 +8,9 @@ import pytest
 from docket import Docket
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect.server.api.concurrency_limits_v2 import (
+    bulk_decrement_active_slots_with_lease,
+)
 from prefect.server.concurrency.lease_storage import ConcurrencyLimitLeaseMetadata
 from prefect.server.concurrency.lease_storage.filesystem import (
     ConcurrencyLeaseStorage as FileSystemConcurrencyLeaseStorage,
@@ -17,17 +20,27 @@ from prefect.server.concurrency.lease_storage.memory import (
 )
 from prefect.server.database import orm_models
 from prefect.server.database.dependencies import provide_database_interface
+from prefect.server.models import deployments, flow_runs
 from prefect.server.models.concurrency_limits_v2 import (
     bulk_increment_active_slots,
     bulk_read_concurrency_limits,
     create_concurrency_limit,
+    update_concurrency_limit,
 )
-from prefect.server.schemas.core import ConcurrencyLimitV2
+from prefect.server.orchestration.core_policy import _release_concurrency_lease
+from prefect.server.schemas import states
+from prefect.server.schemas.actions import ConcurrencyLimitV2Update
+from prefect.server.schemas.core import ConcurrencyLimitV2, Deployment, FlowRun
 from prefect.server.services.repossessor import (
     monitor_expired_leases,
     revoke_expired_lease,
 )
 from prefect.server.utilities.leasing import ResourceLease
+from prefect.settings import (
+    PREFECT_HOME,
+    PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE,
+    temporary_settings,
+)
 
 pytestmark = pytest.mark.clear_db
 
@@ -367,14 +380,167 @@ class TestRevokeExpiredLease:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ):
-        """If revoke_lease fails after commit, retry must clean up without decrementing a replacement slot."""
-        fs_storage = FileSystemConcurrencyLeaseStorage(storage_path=tmp_path)
-        limit_name = concurrency_limit.name
-        await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+        """If revoke_lease fails after commit, retry and public release must not decrement a replacement slot."""
+        with temporary_settings(
+            updates={
+                PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE: "prefect.server.concurrency.lease_storage.filesystem",
+                PREFECT_HOME: tmp_path,
+            }
+        ):
+            fs_storage = FileSystemConcurrencyLeaseStorage()
+            limit_name = concurrency_limit.name
+            await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+            await session.commit()
+
+            lease_a = await fs_storage.create_lease(
+                resource_ids=[concurrency_limit.id],
+                ttl=timedelta(seconds=-1),
+                metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+            )
+
+            original_revoke = fs_storage.revoke_lease
+
+            async def failing_revoke(lease_id: UUID) -> None:
+                raise OSError("simulated unlink failure")
+
+            monkeypatch.setattr(fs_storage, "revoke_lease", failing_revoke)
+            db = provide_database_interface()
+
+            with pytest.raises(OSError, match="simulated unlink failure"):
+                await revoke_expired_lease(lease_a.id, db=db, lease_storage=fs_storage)
+
+            # Decrement committed and marker was written; physical lease file still
+            # exists on disk, but read_lease and renew_lease treat it as revoked.
+            assert fs_storage._lease_file_path(lease_a.id).exists()
+            assert await fs_storage.read_lease(lease_a.id) is None
+            assert await fs_storage.is_lease_repossessed(lease_a.id)
+            assert not await fs_storage.renew_lease(lease_a.id, timedelta(minutes=5))
+            session.expire_all()
+            limits = await bulk_read_concurrency_limits(session, [limit_name])
+            assert limits[0].active_slots == 0
+
+            # A replacement run legitimately acquires the freed slot before retry runs.
+            await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+            await session.commit()
+            lease_b = await fs_storage.create_lease(
+                resource_ids=[concurrency_limit.id],
+                ttl=timedelta(minutes=5),
+                metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+            )
+
+            # Public lease-release endpoint must not decrement lease_b's slot even
+            # while lease_a's un-unlinked file still exists on disk.
+            await bulk_decrement_active_slots_with_lease(lease_id=lease_a.id, db=db)
+            session.expire_all()
+            limits = await bulk_read_concurrency_limits(session, [limit_name])
+            assert limits[0].active_slots == 1
+            assert await fs_storage.read_lease(lease_b.id) is not None
+
+            # Retrying revokes the stale lease file without decrementing lease_b's slot.
+            monkeypatch.setattr(fs_storage, "revoke_lease", original_revoke)
+            await revoke_expired_lease(lease_a.id, db=db, lease_storage=fs_storage)
+
+            assert not fs_storage._lease_file_path(lease_a.id).exists()
+            assert await fs_storage.read_lease(lease_b.id) is not None
+            session.expire_all()
+            limits = await bulk_read_concurrency_limits(session, [limit_name])
+            assert limits[0].active_slots == 1
+
+    async def test_revoke_expired_lease_inactive_limit_does_not_mark_repossessed(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        session: AsyncSession,
+    ):
+        """If a limit is inactive during expiry, bulk_decrement_active_slots returns False
+        and must not mark the lease repossessed so fallback recovery works after re-enabling."""
+        limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(
+                name="inactive_limit_repro",
+                limit=1,
+                slot_decay_per_second=0.0,
+            ),
+        )
+        await bulk_increment_active_slots(session, [limit.id], 1)
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=False),
+            concurrency_limit_id=limit.id,
+        )
+        await session.commit()
+        limit_id, limit_name = limit.id, limit.name
+
+        lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+
+        db = provide_database_interface()
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+
+        assert await lease_storage.read_lease(lease.id) is None
+        assert not await lease_storage.is_lease_repossessed(lease.id)
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        assert limits[0].active_slots == 1
+
+        # Re-enabling the limit and releasing via fallback recovers the slot.
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=True),
+            concurrency_limit_id=limit_id,
+        )
+        await _release_concurrency_lease(
+            session=session,
+            lease_id=lease.id,
+            fallback_concurrency_limit_ids=[limit_id],
+        )
         await session.commit()
 
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        assert limits[0].active_slots == 0
+
+    async def test_revoke_expired_lease_partial_multi_resource_decrement_is_retry_safe(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ):
+        """A multi-resource lease with one active and one inactive limit still marks
+        repossessed after commit so a revoke retry does not decrement the active limit twice."""
+        active_limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(
+                name="multi_active_limit",
+                limit=1,
+                slot_decay_per_second=0.0,
+            ),
+        )
+        inactive_limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(
+                name="multi_inactive_limit",
+                limit=1,
+                slot_decay_per_second=0.0,
+            ),
+        )
+        await bulk_increment_active_slots(
+            session, [active_limit.id, inactive_limit.id], 1
+        )
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=False),
+            concurrency_limit_id=inactive_limit.id,
+        )
+        await session.commit()
+        active_id, active_name = active_limit.id, active_limit.name
+        inactive_id = inactive_limit.id
+
+        fs_storage = FileSystemConcurrencyLeaseStorage(storage_path=tmp_path)
         lease_a = await fs_storage.create_lease(
-            resource_ids=[concurrency_limit.id],
+            resource_ids=[active_id, inactive_id],
             ttl=timedelta(seconds=-1),
             metadata=ConcurrencyLimitLeaseMetadata(slots=1),
         )
@@ -390,76 +556,104 @@ class TestRevokeExpiredLease:
         with pytest.raises(OSError, match="simulated unlink failure"):
             await revoke_expired_lease(lease_a.id, db=db, lease_storage=fs_storage)
 
-        # Decrement committed and marker was written, even though the lease file remains.
-        assert await fs_storage.read_lease(lease_a.id) is not None
         assert await fs_storage.is_lease_repossessed(lease_a.id)
-        assert not await fs_storage.renew_lease(lease_a.id, timedelta(minutes=5))
         session.expire_all()
-        limits = await bulk_read_concurrency_limits(session, [limit_name])
+        limits = await bulk_read_concurrency_limits(session, [active_name])
         assert limits[0].active_slots == 0
 
-        # A replacement run legitimately acquires the freed slot before retry runs.
-        await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
+        # Replacement run takes active_limit's freed slot before retry runs.
+        await bulk_increment_active_slots(session, [active_id], 1)
         await session.commit()
-        lease_b = await fs_storage.create_lease(
-            resource_ids=[concurrency_limit.id],
-            ttl=timedelta(minutes=5),
-            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
-        )
 
-        # Retrying revokes the stale lease file without decrementing lease_b's slot.
         monkeypatch.setattr(fs_storage, "revoke_lease", original_revoke)
         await revoke_expired_lease(lease_a.id, db=db, lease_storage=fs_storage)
 
-        assert await fs_storage.read_lease(lease_a.id) is None
-        assert await fs_storage.read_lease(lease_b.id) is not None
+        assert not fs_storage._lease_file_path(lease_a.id).exists()
+        session.expire_all()
+        limits = await bulk_read_concurrency_limits(session, [active_name])
+        assert limits[0].active_slots == 1
+
+    async def test_delete_orphaned_flow_run_after_repossession_preserves_replacement_slot(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+    ):
+        """Deleting an orphaned RUNNING flow run whose lease was already repossessed
+        must not decrement a replacement run's active slot."""
+        limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(
+                name="delete_repossessed_limit",
+                limit=1,
+                slot_decay_per_second=0.0,
+            ),
+        )
+        deployment = await deployments.create_deployment(
+            session=session,
+            deployment=Deployment(
+                name=f"dep-{uuid4()}",
+                flow_id=flow.id,
+                concurrency_limit_id=limit.id,
+            ),
+        )
+        await bulk_increment_active_slots(session, [limit.id], 1)
+        lease_a = await lease_storage.create_lease(
+            resource_ids=[limit.id],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        orphaned_run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment.id,
+                state=states.State(
+                    type=states.StateType.RUNNING,
+                    state_details=states.StateDetails(
+                        deployment_concurrency_lease_id=lease_a.id
+                    ),
+                ),
+            ),
+        )
+        await session.commit()
+        limit_id, limit_name, orphaned_run_id = limit.id, limit.name, orphaned_run.id
+
+        db = provide_database_interface()
+        await revoke_expired_lease(lease_a.id, db=db, lease_storage=lease_storage)
+
+        # Replacement run acquires the freed slot.
+        await bulk_increment_active_slots(session, [limit_id], 1)
+        await session.commit()
+
+        assert await flow_runs.delete_flow_run(
+            session=session, flow_run_id=orphaned_run_id
+        )
+        await session.commit()
+
         session.expire_all()
         limits = await bulk_read_concurrency_limits(session, [limit_name])
         assert limits[0].active_slots == 1
 
-    async def test_revoke_expired_lease_mark_failure_rolls_back_decrement(
+    async def test_revoke_expired_lease_empty_resources_does_not_mark_repossessed(
         self,
         lease_storage: ConcurrencyLeaseStorage,
-        concurrency_limit: orm_models.ConcurrencyLimitV2,
-        session: AsyncSession,
-        monkeypatch: pytest.MonkeyPatch,
     ):
-        """If mark_lease_repossessed fails, the SQL decrement must roll back so retry is safe."""
-        limit_name = concurrency_limit.name
-        await bulk_increment_active_slots(session, [concurrency_limit.id], 1)
-        await session.commit()
-
+        """A lease with no resource_ids is revoked without recording a repossession marker."""
         lease = await lease_storage.create_lease(
-            resource_ids=[concurrency_limit.id],
+            resource_ids=[],
             ttl=timedelta(seconds=-1),
             metadata=ConcurrencyLimitLeaseMetadata(slots=1),
         )
 
-        original_mark = lease_storage.mark_lease_repossessed
-
-        async def failing_mark(lease_id: UUID) -> None:
-            raise OSError("simulated marker write failure")
-
-        monkeypatch.setattr(lease_storage, "mark_lease_repossessed", failing_mark)
-        db = provide_database_interface()
-
-        with pytest.raises(OSError, match="simulated marker write failure"):
-            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
-
-        assert await lease_storage.read_lease(lease.id) is not None
-        assert not await lease_storage.is_lease_repossessed(lease.id)
-        session.expire_all()
-        limits = await bulk_read_concurrency_limits(session, [limit_name])
-        assert limits[0].active_slots == 1
-
-        monkeypatch.setattr(lease_storage, "mark_lease_repossessed", original_mark)
-        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        await revoke_expired_lease(
+            lease.id,
+            db=provide_database_interface(),
+            lease_storage=lease_storage,
+        )
 
         assert await lease_storage.read_lease(lease.id) is None
-        assert await lease_storage.is_lease_repossessed(lease.id)
-        session.expire_all()
-        limits = await bulk_read_concurrency_limits(session, [limit_name])
-        assert limits[0].active_slots == 0
+        assert not await lease_storage.is_lease_repossessed(lease.id)
 
     async def test_revoke_expired_lease_without_marker_support_rolls_back_on_revoke_error(
         self,

@@ -30,6 +30,7 @@ from sqlalchemy.sql import Select
 import prefect.server.models as models
 import prefect.server.schemas as schemas
 from prefect.logging.loggers import get_logger
+from prefect.server.concurrency.lease_storage import get_concurrency_lease_storage
 from prefect.server.database import PrefectDBInterface, db_injector, orm_models
 from prefect.server.exceptions import ObjectNotFoundError
 from prefect.server.orchestration.core_policy import (
@@ -375,6 +376,17 @@ async def cleanup_flow_run_concurrency_slots(
             schemas.states.StateType.CANCELLING,
         )
     ):
+        if (
+            state is not None
+            and (lease_id := state.state_details.deployment_concurrency_lease_id)
+            is not None
+        ):
+            is_repossessed = getattr(
+                get_concurrency_lease_storage(), "is_lease_repossessed", None
+            )
+            if is_repossessed is not None and await is_repossessed(lease_id):
+                return
+
         deployment = await models.deployments.read_deployment(
             session, flow_run.deployment_id
         )

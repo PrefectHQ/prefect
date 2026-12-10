@@ -17,7 +17,9 @@ from prefect.server.concurrency.lease_storage import (
     get_concurrency_lease_storage,
 )
 from prefect.server.database import PrefectDBInterface, provide_database_interface
-from prefect.server.models.concurrency_limits_v2 import bulk_decrement_active_slots
+from prefect.server.models.concurrency_limits_v2 import (
+    _bulk_decrement_active_slots_count,
+)
 from prefect.server.services.perpetual_services import perpetual_service
 from prefect.settings.context import get_current_settings
 
@@ -70,37 +72,26 @@ async def revoke_expired_lease(
         f"concurrency limits with {expired_lease.metadata.slots} slots"
     )
 
+    if not expired_lease.resource_ids:
+        await lease_storage.revoke_lease(lease_id)
+        return
+
     mark_repossessed = getattr(lease_storage, "mark_lease_repossessed", None)
-    unmark_repossessed = getattr(lease_storage, "unmark_lease_repossessed", None)
-    marked_repossessed = False
-    try:
-        async with db.session_context(begin_transaction=True) as session:
-            await bulk_decrement_active_slots(
-                session=session,
-                concurrency_limit_ids=expired_lease.resource_ids,
-                slots=expired_lease.metadata.slots,
-                occupancy_seconds=occupancy_seconds,
-            )
-            if mark_repossessed is not None:
-                # Mark inside the transaction so a marker failure rolls back
-                # the decrement, and defer revoke_lease until after commit so
-                # a commit failure can unmark while the lease stays intact.
-                await mark_repossessed(lease_id)
-                marked_repossessed = True
-            else:
-                await lease_storage.revoke_lease(lease_id)
-    except BaseException:
-        if marked_repossessed and unmark_repossessed is not None:
-            try:
-                await unmark_repossessed(lease_id)
-            except Exception:
-                logger.warning(
-                    f"Failed to unmark repossessed lease {lease_id} after rollback",
-                    exc_info=True,
-                )
-        raise
+    async with db.session_context(begin_transaction=True) as session:
+        decremented_count = await _bulk_decrement_active_slots_count(
+            session=session,
+            concurrency_limit_ids=expired_lease.resource_ids,
+            slots=expired_lease.metadata.slots,
+            occupancy_seconds=occupancy_seconds,
+        )
+        if mark_repossessed is None:
+            await lease_storage.revoke_lease(lease_id)
 
     if mark_repossessed is not None:
+        # Publish the marker and revoke only after the SQL decrement commits so
+        # rollbacks, cancellations, and concurrent readers never see uncommitted state.
+        if decremented_count > 0:
+            await mark_repossessed(lease_id)
         await lease_storage.revoke_lease(lease_id)
 
 

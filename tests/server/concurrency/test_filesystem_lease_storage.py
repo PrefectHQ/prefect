@@ -973,5 +973,38 @@ class TestFilesystemConcurrencyLeaseStorage:
         assert not await other_instance.is_lease_repossessed(uuid4())
         assert set(await other_instance._load_repossessed_index()) == {str(lease_id)}
 
-        await other_instance.unmark_lease_repossessed(lease_id)
-        assert not await storage.is_lease_repossessed(lease_id)
+        # Repeated reads hit the stat cache and reflect updates written by other instances.
+        second_id = uuid4()
+        await storage.mark_lease_repossessed(second_id)
+        assert await other_instance.is_lease_repossessed(second_id)
+
+    async def test_read_and_renew_handle_concurrent_unlink(
+        self,
+        storage: ConcurrencyLeaseStorage,
+        sample_resource_ids: list[UUID],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Concurrent lease unlink between exists() and open() must return None/False instead of raising."""
+        lease = await storage.create_lease(sample_resource_ids, timedelta(minutes=5))
+        lease_file = storage._lease_file_path(lease.id)
+
+        original_is_repossessed = storage.is_lease_repossessed
+
+        async def unlink_during_check(
+            lease_id: UUID, *, use_cache: bool = True
+        ) -> bool:
+            lease_file.unlink(missing_ok=True)
+            return await original_is_repossessed(lease_id, use_cache=use_cache)
+
+        monkeypatch.setattr(storage, "is_lease_repossessed", unlink_during_check)
+        assert await storage.read_lease(lease.id) is None
+
+        lease2 = await storage.create_lease(sample_resource_ids, timedelta(minutes=5))
+        lease_file2 = storage._lease_file_path(lease2.id)
+
+        async def unlink_before_open(lease_id: UUID, *, use_cache: bool = True) -> bool:
+            lease_file2.unlink(missing_ok=True)
+            return False
+
+        monkeypatch.setattr(storage, "is_lease_repossessed", unlink_before_open)
+        assert await storage.renew_lease(lease2.id, timedelta(minutes=5)) is False
