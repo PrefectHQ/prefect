@@ -27,6 +27,7 @@ from prefect.logging.loggers import get_run_logger
 from .services import (
     ConcurrencySlotAcquisitionService,
     ConcurrencySlotAcquisitionWithLeaseService,
+    notify_concurrency_slot_released,
 )
 
 if TYPE_CHECKING:
@@ -207,6 +208,7 @@ async def arelease_concurrency_slots(
         response = await client.release_concurrency_slots(
             names=names, slots=slots, occupancy_seconds=occupancy_seconds
         )
+        notify_concurrency_slot_released(names)
         return _response_to_minimal_concurrency_limit_response(response)
 
 
@@ -373,5 +375,6 @@ async def concurrency(
             pass
         else:
             _discard_cleanup_lease(response.lease_id)
+            notify_concurrency_slot_released(names)
 
         emit_concurrency_release_events(response.limits, occupy, emitted_events)
