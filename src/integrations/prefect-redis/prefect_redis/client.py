@@ -253,12 +253,23 @@ def close_all_cached_connections() -> None:
         _client_cache.pop(key, None)
 
 
+def _has_in_use_connections(client: Redis) -> bool:
+    """Return True if the client's connection pool has checked-out connections."""
+    pool = getattr(client, "connection_pool", None)
+    if pool is None:
+        return False
+    in_use = getattr(pool, "_in_use_connections", None)
+    return isinstance(in_use, (set, list, tuple)) and bool(in_use)
+
+
 async def clear_cached_clients() -> None:
     """Clear cached Redis clients and the cached messaging settings.
 
-    Closes all cached clients before clearing so their connection pools and
-    sockets are not orphaned. The messaging URL and the publisher defaults are
-    read again on next use.
+    Closes idle cached clients on the current event loop and releases sockets
+    for clients whose event loop has already closed. Clients belonging to other
+    active event loops or with in-use connections are left open so concurrent
+    operations (such as a blocked `XREADGROUP`) are not interrupted. The
+    messaging URL and the publisher defaults are read again on next use.
     """
     # Deferred because `prefect_redis.messaging` imports this module.
     from prefect_redis.messaging import _get_publisher_settings
@@ -266,6 +277,7 @@ async def clear_cached_clients() -> None:
     _get_redis_messaging_url.cache_clear()
     _get_publisher_settings.cache_clear()
 
+    current_loop = _running_loop()
     entries = list(_client_cache.items())
     _client_cache.clear()
 
@@ -276,11 +288,18 @@ async def clear_cached_clients() -> None:
         closed_ids.add(id(client))
         if loop is not None and loop.is_closed():
             _close_closed_loop_client(client)
+        elif loop is not None and loop is not current_loop:
+            # Another event loop is still running and may have active
+            # operations (e.g. a blocked XREADGROUP) on this client.
+            continue
+        elif _has_in_use_connections(client):
+            # Another task on this event loop is currently using a connection
+            # from this pool; disconnect idle connections only.
+            pool = getattr(client, "connection_pool", None)
+            if pool is not None:
+                await pool.disconnect(inuse_connections=False)
         else:
-            try:
-                await aclose_redis_client(client)
-            except RuntimeError:
-                _close_closed_loop_client(client)
+            await aclose_redis_client(client)
 
 
 @cached

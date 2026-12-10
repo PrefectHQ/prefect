@@ -1,6 +1,7 @@
 import asyncio
 import os
 import socket
+import threading
 import warnings
 from unittest.mock import MagicMock, patch
 
@@ -665,3 +666,95 @@ def test_close_all_cached_connections_closes_real_transport_socket_after_loop_cl
         _client_cache.clear()
         s1.close()
         s2.close()
+
+
+async def test_clear_cached_clients_keeps_blocked_xreadgroup_on_other_event_loop_alive():
+    """Clearing cached clients from one loop must not break a blocked XREADGROUP on another loop."""
+    stream = "test-clear-cache-cross-loop-stream"
+    group = "test-clear-cache-cross-loop-group"
+    read_started = threading.Event()
+    result: dict[str, object] = {}
+
+    def run_reader_loop() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+
+        async def reader() -> None:
+            other_client = get_async_redis_client()
+            await other_client.xgroup_create(stream, group, id="0", mkstream=True)
+
+            read_task = asyncio.create_task(
+                other_client.xreadgroup(
+                    groupname=group,
+                    consumername="other-consumer",
+                    streams={stream: ">"},
+                    count=1,
+                    block=5000,
+                )
+            )
+            while not other_client.connection_pool._in_use_connections:
+                await asyncio.sleep(0.01)
+            read_started.set()
+
+            try:
+                result["entries"] = await read_task
+            except BaseException as exc:
+                result["error"] = exc
+            finally:
+                await other_client.aclose()
+
+        try:
+            loop.run_until_complete(reader())
+        finally:
+            loop.close()
+
+    thread = threading.Thread(target=run_reader_loop, daemon=True)
+    thread.start()
+    assert read_started.wait(timeout=5.0), "Blocked XREADGROUP did not start in time"
+
+    # Simulate another consumer reconnecting on a different event loop.
+    await clear_cached_clients()
+    assert len(_client_cache) == 0
+
+    publisher_client = get_async_redis_client()
+    await publisher_client.xadd(stream, {"payload": "still-alive"})
+
+    await asyncio.to_thread(thread.join, 5.0)
+    assert not thread.is_alive(), "Background XREADGROUP thread did not finish"
+    assert "error" not in result, f"Blocked XREADGROUP failed: {result.get('error')!r}"
+    entries = result["entries"]
+    assert isinstance(entries, list) and len(entries) == 1
+    assert entries[0][1][0][1] == {"payload": "still-alive"}
+
+
+async def test_clear_cached_clients_keeps_blocked_xreadgroup_on_same_event_loop_alive():
+    """Clearing cached clients must not break a blocked XREADGROUP sharing the same event loop."""
+    stream = "test-clear-cache-same-loop-stream"
+    group = "test-clear-cache-same-loop-group"
+
+    client = get_async_redis_client()
+    await client.xgroup_create(stream, group, id="0", mkstream=True)
+
+    read_task = asyncio.create_task(
+        client.xreadgroup(
+            groupname=group,
+            consumername="same-loop-consumer",
+            streams={stream: ">"},
+            count=1,
+            block=5000,
+        )
+    )
+    while not client.connection_pool._in_use_connections:
+        await asyncio.sleep(0.01)
+
+    await clear_cached_clients()
+    assert len(_client_cache) == 0
+
+    publisher_client = get_async_redis_client()
+    assert publisher_client is not client
+    await publisher_client.xadd(stream, {"payload": "same-loop-alive"})
+
+    entries = await asyncio.wait_for(read_task, timeout=5.0)
+    assert len(entries) == 1
+    assert entries[0][1][0][1] == {"payload": "same-loop-alive"}
+    await client.aclose()
