@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from prefect.client.schemas.filters import (
     FlowRunFilter,
@@ -27,6 +28,21 @@ if TYPE_CHECKING:
     from prefect.client.orchestration import PrefectClient, SyncPrefectClient
     from prefect.client.schemas.objects import FlowRun
     from prefect.states import State
+
+_T = TypeVar("_T")
+
+
+async def _read_all_pages(
+    read: Callable[..., Awaitable[list[_T]]], **kwargs: Any
+) -> list[_T]:
+    """Collect every page before any run is mutated, so offsets stay stable.
+
+    The page size is left to the server, which caps `limit` at its own default.
+    """
+    runs: list[_T] = []
+    while page := await read(offset=len(runs), **kwargs):
+        runs.extend(page)
+    return runs
 
 
 class StateProposer:
@@ -148,16 +164,17 @@ class StateProposer:
     ) -> None:
         """Force non-terminal subflow and task runs of a dead process to Crashed.
 
-        Subflows with a deployment ran in their own infrastructure and are left
-        alone, along with everything beneath them. Best effort: failures are
-        logged so the parent's crash handling is never affected.
+        Only subflows the process created itself are touched: a subflow with a
+        deployment, work pool or work queue runs in its own infrastructure, and
+        it is left alone along with everything beneath it. Best effort: failures
+        are logged so the parent's crash handling is never affected.
         """
         open_types = [t for t in StateType if t not in TERMINAL_STATES]
         parent_ids = [flow_run.id]
         try:
-            # shortcut: one server page (default 200) per level, upgrade if runs exceed it
             while parent_ids:
-                task_runs = await self._client.read_task_runs(
+                task_runs = await _read_all_pages(
+                    self._client.read_task_runs,
                     flow_run_filter=FlowRunFilter(id=FlowRunFilterId(any_=parent_ids)),
                     task_run_filter=TaskRunFilter(
                         state=TaskRunFilterState(
@@ -169,14 +186,21 @@ class StateProposer:
                     await self._client.set_task_run_state(
                         task_run.id, Crashed(message=message), force=True
                     )
-                subflow_runs = await self._client.read_flow_runs(
+                subflow_runs = await _read_all_pages(
+                    self._client.read_flow_runs,
                     flow_run_filter=FlowRunFilter(
                         parent_flow_run_id=FlowRunFilterParentFlowRunId(
                             any_=parent_ids
                         ),
                         deployment_id=FlowRunFilterDeploymentId(is_null_=True),
-                    )
+                    ),
                 )
+                # the server has no is-null filter for work pools, so check here
+                subflow_runs = [
+                    r
+                    for r in subflow_runs
+                    if r.work_pool_name is None and r.work_queue_name is None
+                ]
                 parent_ids = [r.id for r in subflow_runs]
                 for subflow_run in subflow_runs:
                     if subflow_run.state and not subflow_run.state.is_final():

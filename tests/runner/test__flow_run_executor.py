@@ -796,3 +796,97 @@ class TestCrashedProcessDescendants:
         assert await state_type(prefect_client.read_task_run, nested_task) == "CRASHED"
         assert await state_type(prefect_client.read_task_run, done_task) == "COMPLETED"
         assert await state_type(prefect_client.read_flow_run, deployed) == "RUNNING"
+
+    async def test_process_crash_leaves_subflow_in_separate_work_pool_alone(
+        self, prefect_client, work_pool
+    ):
+        """A subflow submitted to another work pool has no deployment but runs
+        elsewhere, so the dead process must not crash it or its descendants."""
+
+        @flow_decorator
+        def child():
+            pass
+
+        @task_decorator
+        def work():
+            pass
+
+        parent = await prefect_client.create_flow_run(child, state=Running())
+        tracking_task = await prefect_client.create_task_run(
+            task=work, flow_run_id=parent.id, dynamic_key="remote", state=Running()
+        )
+        remote = await prefect_client.create_flow_run(
+            child,
+            state=Running(),
+            parent_task_run_id=tracking_task.id,
+            work_pool_name=work_pool.name,
+        )
+        assert remote.deployment_id is None
+        remote_task = await prefect_client.create_task_run(
+            task=work, flow_run_id=remote.id, dynamic_key="nested", state=Running()
+        )
+
+        executor, _ = _make_executor(
+            flow_run=parent,
+            handle_returncode=1,
+            propose_submitting=False,
+            state_proposer=StateProposer(client=prefect_client),
+        )
+        await executor.submit()
+
+        assert (await prefect_client.read_flow_run(parent.id)).state.is_crashed()
+        assert (await prefect_client.read_flow_run(remote.id)).state.is_running()
+        assert (await prefect_client.read_task_run(remote_task.id)).state.is_running()
+
+    async def test_process_crash_crashes_descendants_across_multiple_pages(
+        self, prefect_client, monkeypatch
+    ):
+        """With a server page size of 2, five subflows and five task runs
+        still all get crashed."""
+
+        def cap_page_size(name, size=2):
+            read = getattr(prefect_client, name)
+
+            async def capped(**kwargs):
+                kwargs["limit"] = min(kwargs.get("limit") or size, size)
+                return await read(**kwargs)
+
+            monkeypatch.setattr(prefect_client, name, capped)
+
+        cap_page_size("read_flow_runs")
+        cap_page_size("read_task_runs")
+
+        @flow_decorator
+        def child():
+            pass
+
+        @task_decorator
+        def work():
+            pass
+
+        parent = await prefect_client.create_flow_run(child, state=Running())
+        task_runs = [
+            await prefect_client.create_task_run(
+                task=work, flow_run_id=parent.id, dynamic_key=str(i), state=Running()
+            )
+            for i in range(5)
+        ]
+        subflows = [
+            await prefect_client.create_flow_run(
+                child, state=Running(), parent_task_run_id=task_run.id
+            )
+            for task_run in task_runs
+        ]
+
+        executor, _ = _make_executor(
+            flow_run=parent,
+            handle_returncode=1,
+            propose_submitting=False,
+            state_proposer=StateProposer(client=prefect_client),
+        )
+        await executor.submit()
+
+        for run in subflows:
+            assert (await prefect_client.read_flow_run(run.id)).state.is_crashed()
+        for run in task_runs:
+            assert (await prefect_client.read_task_run(run.id)).state.is_crashed()
