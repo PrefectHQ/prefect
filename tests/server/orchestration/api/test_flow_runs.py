@@ -1574,6 +1574,11 @@ class TestResumeFlowrun:
 
         return flow_run
 
+    async def test_resuming_missing_flow_run_returns_404(self, client: AsyncClient):
+        response = await client.post(f"/flow_runs/{uuid4()}/resume")
+        assert response.status_code == status.HTTP_404_NOT_FOUND, response.text
+        assert response.json()["detail"] == "Flow run not found"
+
     async def test_resuming_blocking_pauses(
         self, blocking_paused_flow_run, client, session
     ):
