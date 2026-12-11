@@ -12,7 +12,7 @@ from typing_extensions import Self
 
 from prefect._internal.schemas.bases import IDBaseModel
 from prefect._internal.schemas.serializers import from_json
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.websockets import subscriber_connect
 from prefect.logging import get_logger
 from prefect.settings import get_current_settings
 
@@ -37,10 +37,7 @@ class Subscription(Generic[S]):
 
         self.keys: list[str] = list(keys)
 
-        self._connect = websocket_connect(
-            self.subscription_url,
-            subprotocols=[websockets.Subprotocol("prefect")],
-        )
+        self._connect = subscriber_connect(self.subscription_url)
         self._websocket = None
 
     def __aiter__(self) -> Self:

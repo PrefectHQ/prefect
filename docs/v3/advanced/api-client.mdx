@@ -151,6 +151,18 @@ Certain headers are protected and cannot be overridden by custom headers for sec
 If you attempt to override these headers, Prefect will log a warning and ignore the custom header value.
 </Warning>
 
+### WebSocket subscriptions behind a Basic auth gateway
+
+When you set any custom headers, event, log, and task-run subscribers skip generating a Basic auth header for the WebSocket upgrade because your gateway may use those headers for authentication. This applies even to a tracing header such as `X-Trace`. With that tracing header alone, the event publisher still sends a Basic auth header from `PREFECT_API_AUTH_STRING`.
+
+If your self-hosted gateway requires Basic auth and your API URL contains no credentials, add `Authorization` alongside your tracing header. Replace `<encoded-credentials>` with the Base64 encoding of the gateway's `username:password`.
+
+```bash
+export PREFECT_CLIENT_CUSTOM_HEADERS='{"X-Trace":"example","Authorization":"Basic <encoded-credentials>"}'
+```
+
+Keep `PREFECT_API_AUTH_STRING` set to the Prefect server credentials. Subscribers use it to authenticate to Prefect after the WebSocket opens.
+
 ## Examples
 
 These examples are meant to illustrate how one might develop their own utilities for interacting with the API.

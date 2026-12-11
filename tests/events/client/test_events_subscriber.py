@@ -6,11 +6,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
 from websockets.exceptions import (
     ConnectionClosed,
     ConnectionClosedError,
     ConnectionClosedOK,
 )
+from websockets.headers import build_authorization_basic
 from websockets.protocol import State as WebsocketState
 
 from prefect.events import Event, get_events_subscriber
@@ -21,8 +24,11 @@ from prefect.events.clients import (
 )
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_KEY,
     PREFECT_API_URL,
+    PREFECT_CLIENT_CUSTOM_HEADERS,
+    PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED,
     PREFECT_CLOUD_API_URL,
     PREFECT_SERVER_ALLOW_EPHEMERAL_MODE,
     temporary_settings,
@@ -711,3 +717,89 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
     assert recorder.connections == 1
     assert websocket is not None
     assert websocket.state is WebsocketState.CLOSED
+
+
+@pytest.mark.parametrize(
+    "userinfo,custom_headers,expected_authorization",
+    [
+        pytest.param("", {}, [build_authorization_basic("admin", "pass")], id="basic"),
+        pytest.param(
+            "gateway:secret@",
+            {},
+            [build_authorization_basic("gateway", "secret")],
+            id="url-credentials",
+        ),
+        pytest.param(
+            "", {"authorization": "Bearer custom"}, ["Bearer custom"], id="bearer"
+        ),
+        pytest.param("", {"Cookie": "session=custom"}, [], id="cookie"),
+        pytest.param("", {"X-Gateway-Key": "custom"}, [], id="gateway-key"),
+        pytest.param(
+            "",
+            {
+                "X-Trace": "trace",
+                "Authorization": build_authorization_basic("gw", "pw"),
+            },
+            [build_authorization_basic("gw", "pw")],
+            id="trace-and-explicit-basic",
+        ),
+    ],
+)
+async def test_subscriber_gateway_credentials_and_prefect_auth_frame(
+    userinfo: str, custom_headers: dict[str, str], expected_authorization: list[str]
+):
+    handshakes: list[tuple[Headers, dict[str, str]]] = []
+
+    async def handler(socket: ServerConnection) -> None:
+        assert socket.request is not None
+        handshakes.append((socket.request.headers, json.loads(await socket.recv())))
+        await socket.send('{"type":"auth_success"}')
+        await socket.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0, subprotocols=["prefect"]) as server:
+        port = server.sockets[0].getsockname()[1]
+        with temporary_settings(
+            {
+                PREFECT_API_URL: f"http://{userinfo}127.0.0.1:{port}/api",
+                PREFECT_API_AUTH_STRING: "admin:pass",
+                PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
+                PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED: False,
+            }
+        ):
+            async with PrefectEventSubscriber():
+                headers, auth_frame = handshakes[0]
+                assert headers.get_all("Authorization") == expected_authorization
+                for name, value in custom_headers.items():
+                    assert headers.get_all(name) == [value]
+                assert auth_frame == {"type": "auth", "token": "admin:pass"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    assert not subscriber._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "subscriber_class",
+    [PrefectCloudEventSubscriber, PrefectCloudAccountEventSubscriber],
+)
+def test_cloud_subscribers_omit_basic_auth_header(
+    subscriber_class: Type[PrefectEventSubscriber],
+):
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api/accounts/1/workspaces/2",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = subscriber_class()
+
+    assert not subscriber._connect.additional_headers

@@ -4,18 +4,25 @@ import warnings
 from typing import Any, Optional
 from unittest.mock import patch
 
+import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.headers import build_authorization_basic
+from websockets.http11 import Response
 from websockets.protocol import Subprotocol
 
 import prefect
 from prefect._internal.websockets import (
     create_ssl_context_for_websocket,
+    subscriber_connect,
     websocket_connect,
 )
 from prefect.client.constants import SERVER_API_VERSION
-from prefect.events.clients import events_in_socket_from_api_url
+from prefect.events.clients import PrefectEventsClient, events_in_socket_from_api_url
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
     PREFECT_CLIENT_CUSTOM_HEADERS,
     temporary_settings,
@@ -26,6 +33,65 @@ def test_websocket_connect_factory():
     """Test that websocket_connect returns a connect instance"""
     connector = websocket_connect("wss://example.com")
     assert isinstance(connector, connect)
+
+
+@pytest.mark.parametrize(
+    "location, same_origin",
+    [
+        ("ws://FIRST.example.invalid:80/stream", True),
+        ("ws://second.example.invalid/stream", False),
+        ("ws://first.example.invalid:8080/stream", False),
+        ("wss://first.example.invalid:80/stream", False),
+    ],
+)
+def test_subscriber_sends_generated_basic_only_on_same_origin_redirects(
+    location: str, same_origin: bool
+):
+    with temporary_settings(
+        {PREFECT_API_AUTH_STRING: "example:example", PREFECT_CLIENT_CUSTOM_HEADERS: {}}
+    ):
+        connector = subscriber_connect("ws://first.example.invalid/events/out")
+
+    basic = build_authorization_basic("example", "example")
+    assert Headers(connector.additional_headers or {}).get_all("Authorization") == [
+        basic
+    ]
+    response = Response(307, "Temporary Redirect", Headers({"Location": location}))
+    assert connector.process_redirect(InvalidStatus(response)) == location
+    headers = Headers(connector.additional_headers or {})
+    assert headers.get_all("Authorization") == ([basic] if same_origin else [])
+
+
+@pytest.mark.parametrize(
+    "custom_headers",
+    [
+        {"Authorization": build_authorization_basic("example", "example")},
+        {"authorization": "Bearer custom"},
+        {"Cookie": "session=custom"},
+    ],
+    ids=["explicit-basic-matches-generated", "bearer", "cookie"],
+)
+def test_subscriber_uses_native_redirect_policy_for_custom_headers(
+    custom_headers: dict[str, str],
+):
+    with temporary_settings(
+        {
+            PREFECT_API_AUTH_STRING: "example:example",
+            PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
+        }
+    ):
+        connector = subscriber_connect("ws://first.example.invalid/events/out")
+
+    assert type(connector).process_redirect is connect.process_redirect
+
+
+def test_event_publisher_uses_native_redirect_policy_for_basic_auth():
+    with temporary_settings(
+        {PREFECT_API_AUTH_STRING: "example:example", PREFECT_CLIENT_CUSTOM_HEADERS: {}}
+    ):
+        publisher = PrefectEventsClient(api_url="http://first.example.invalid/api")
+
+    assert type(publisher._connect).process_redirect is connect.process_redirect
 
 
 def test_create_ssl_context_for_websocket_ws_scheme():
@@ -157,6 +223,18 @@ def test_websocket_custom_headers_merge_with_existing():
         # Verify both custom and existing headers are present
         assert connector.additional_headers["X-Custom-Header"] == "test-value"
         assert connector.additional_headers["X-Existing-Header"] == "existing-value"
+
+
+def test_websocket_custom_headers_replace_existing_case_insensitively():
+    with temporary_settings(
+        {PREFECT_CLIENT_CUSTOM_HEADERS: {"authorization": "Bearer custom"}}
+    ):
+        connector = websocket_connect(
+            "wss://example.com",
+            additional_headers={"Authorization": "Basic generated"},
+        )
+
+    assert connector.additional_headers == {"authorization": "Bearer custom"}
 
 
 def test_websocket_custom_headers_protected_headers_warning():
