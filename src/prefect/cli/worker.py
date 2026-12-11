@@ -10,15 +10,27 @@ import json
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated
+from uuid import uuid4
 
+import anyio
 import cyclopts
 
 import prefect.cli._app as _cli
+from prefect.cli._background_worker import (
+    _claim_worker,
+    _start_worker,
+    _stop_command,
+    _stop_worker,
+    _watch_stop_request,
+)
 from prefect.cli._utilities import (
     exit_with_error,
+    print_verbatim,
     with_cli_exception_handling,
 )
+from prefect.context import get_settings_context
+from prefect.settings import PREFECT_API_URL
 
 worker_app: cyclopts.App = cyclopts.App(
     name="worker", help="Start and interact with workers."
@@ -37,19 +49,19 @@ class InstallPolicy(str, Enum):
 async def start(
     *,
     worker_name: Annotated[
-        Optional[str],
+        str | None,
         cyclopts.Parameter(
             "--name", alias="-n", help="The name to give to the started worker."
         ),
     ] = None,
     work_pool_name: Annotated[
-        Optional[str],
+        str | None,
         cyclopts.Parameter(
             "--pool", alias="-p", help="The work pool the started worker should poll."
         ),
     ] = None,
     work_queues: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         cyclopts.Parameter(
             "--work-queue",
             alias="-q",
@@ -57,7 +69,7 @@ async def start(
         ),
     ] = None,
     worker_type: Annotated[
-        Optional[str],
+        str | None,
         cyclopts.Parameter(
             "--type",
             alias="-t",
@@ -65,7 +77,7 @@ async def start(
         ),
     ] = None,
     prefetch_seconds: Annotated[
-        Optional[int],
+        int | None,
         cyclopts.Parameter(
             "--prefetch-seconds",
             help="Seconds to look ahead for scheduled flow runs. [from PREFECT_WORKER_PREFETCH_SECONDS]",
@@ -76,7 +88,7 @@ async def start(
         cyclopts.Parameter("--run-once", help="Only run worker polling once."),
     ] = False,
     limit: Annotated[
-        Optional[int],
+        int | None,
         cyclopts.Parameter(
             "--limit",
             alias="-l",
@@ -95,7 +107,7 @@ async def start(
         ),
     ] = InstallPolicy.PROMPT,
     base_job_template: Annotated[
-        Optional[Path],
+        Path | None,
         cyclopts.Parameter(
             "--base-job-template",
             help="Path to JSON file containing base job template.",
@@ -112,6 +124,10 @@ async def start(
             ),
         ),
     ] = True,
+    background: Annotated[
+        bool,
+        cyclopts.Parameter("--background", alias="-b", help="Run in the background."),
+    ] = False,
 ):
     """Start a worker process to poll a work pool for flow runs."""
     from prefect.cli._prompts import confirm
@@ -130,6 +146,8 @@ async def start(
     )
     from prefect.utilities.processutils import setup_signal_handlers_worker
 
+    managed_directory = _claim_worker()
+
     # Prompt for work pool name if not provided (matches typer's prompt=True)
     if work_pool_name is None:
         if _cli.is_interactive():
@@ -139,13 +157,19 @@ async def start(
         else:
             exit_with_error("Missing required option '--pool' / '-p'.")
 
+    if background and not PREFECT_API_URL.value():
+        exit_with_error(
+            "Background workers require a configured PREFECT_API_URL. "
+            "Connect to Prefect Cloud or start a dedicated Prefect server first."
+        )
+
     # Resolve settings-backed defaults
     if prefetch_seconds is None:
         prefetch_seconds = PREFECT_WORKER_PREFETCH_SECONDS.value()
 
     healthcheck = None
     healthcheck_server = contextlib.nullcontext()
-    if with_healthcheck:
+    if with_healthcheck and not background:
         from prefect.workers.server import (
             _run_healthcheck_server,  # pyright: ignore[reportPrivateUsage]
             _WorkerStartupHealthcheck,  # pyright: ignore[reportPrivateUsage]
@@ -238,6 +262,52 @@ async def start(
                 " installed to run your desired worker type."
             )
 
+        if background:
+            local_id = uuid4().hex
+            worker_name = worker_name or f"worker-{local_id}"
+            arguments = [
+                "--pool",
+                work_pool_name,
+                "--name",
+                worker_name,
+                "--type",
+                worker_type,
+                "--prefetch-seconds",
+                str(prefetch_seconds),
+                "--install-policy",
+                InstallPolicy.NEVER.value,
+            ]
+            for queue in work_queues or []:
+                arguments.extend(["--work-queue", queue])
+            if run_once:
+                arguments.append("--run-once")
+            if limit is not None:
+                arguments.extend(["--limit", str(limit)])
+            if with_healthcheck:
+                arguments.append("--with-healthcheck")
+            if base_job_template is not None:
+                # Validate before detaching; the child retains the same working directory.
+                json.loads(base_job_template.read_text())
+                arguments.extend(
+                    ["--base-job-template", str(base_job_template.resolve())]
+                )
+            if not create_pool_if_not_found:
+                arguments.append("--no-create-pool-if-not-found")
+            settings = get_settings_context()
+            env = os.environ.copy()
+            env.update(settings.settings.to_environment_variables(exclude_unset=True))
+            env["PREFECT_PROFILE"] = settings.profile.name
+            try:
+                directory = await _start_worker(local_id, arguments, env)
+            except (OSError, RuntimeError) as exc:
+                exit_with_error(str(exc))
+            print_verbatim(
+                f"Worker {worker_name!r} in pool {work_pool_name!r} started in the background.\n"
+                f"Local ID: {local_id}\nLogs: {directory / 'worker.log'}\n"
+                f"Stop: {_stop_command(local_id, settings.profile.name)}",
+            )
+            return
+
         worker_process_id = os.getpid()
         setup_signal_handlers_worker(
             worker_process_id, f"the {worker_type} worker", _cli.console.print
@@ -259,11 +329,49 @@ async def start(
         )
         if healthcheck is not None:
             healthcheck.worker = worker
+        stop_watcher = None
+        if managed_directory is not None:
+            worker._stop_event = anyio.Event()
+            stop_watcher = asyncio.create_task(
+                _watch_stop_request(managed_directory, worker._stop_event)
+            )
+
+        def print_worker_message(message: str) -> None:
+            _cli.console.print(message)
+            if (
+                managed_directory is not None
+                and message == f"Worker {worker.name!r} started!"
+            ):
+                (managed_directory / "ready").touch(mode=0o600)
+
         try:
             await worker.start(
                 run_once=run_once,
                 with_healthcheck=False,
-                printer=_cli.console.print,
+                printer=print_worker_message,
             )
         except asyncio.CancelledError:
             _cli.console.print(f"Worker {worker.name!r} stopped!", style="yellow")
+        finally:
+            if stop_watcher is not None:
+                stop_watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stop_watcher
+
+
+@worker_app.command()
+@with_cli_exception_handling
+async def stop(
+    local_id: str,
+    *,
+    timeout: Annotated[
+        float,
+        cyclopts.Parameter(help="Seconds to wait for exit while active work drains."),
+    ] = 60,
+):
+    """Gracefully stop a worker started locally with `worker start --background`."""
+    try:
+        await _stop_worker(local_id, timeout)
+    except (ValueError, OSError, RuntimeError) as exc:
+        exit_with_error(str(exc))
+    print_verbatim(f"Background worker {local_id} has exited.")
