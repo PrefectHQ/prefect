@@ -11,6 +11,7 @@ import distributed
 import pandas as pd
 import pytest
 from distributed import LocalCluster
+from distributed.deploy.cluster import Status
 from prefect_dask import DaskTaskRunner
 from prefect_dask.client import PrefectDaskClient
 from prefect_dask.task_runners import PrefectDaskFuture
@@ -121,27 +122,67 @@ class TestDaskTaskRunner:
             assert future_ref() is None
             assert len(client._prefect_futures) == 0
 
-    def test_cancel_all_closes_client_and_cluster(self):
+    def test_cancel_all_unwinds_runner_exit_stack(self):
         task_runner = DaskTaskRunner()
         task_runner._client = MagicMock()
-        task_runner._cluster = MagicMock()
-        task_runner._cluster_created = True
+        task_runner._exit_stack = MagicMock()
 
         task_runner.cancel_all()
 
         task_runner._client.cancel_all.assert_called_once_with()
-        task_runner._client.close.assert_called_once_with()
-        task_runner._cluster.close.assert_called_once_with()
+        task_runner._exit_stack.pop_all.assert_called_once_with()
+        task_runner._exit_stack.pop_all.return_value.close.assert_called_once_with()
+
+    def test_cancel_all_closes_ephemeral_cluster(self):
+        task_runner = DaskTaskRunner(
+            cluster_kwargs={
+                "processes": False,
+                "dashboard_address": None,
+                "n_workers": 0,
+            }
+        )
+
+        with task_runner:
+            assert task_runner.client is not None
+            cluster = task_runner._cluster
+            task_runner.cancel_all()
+
+        assert cluster is not None
+        assert cluster.status == Status.closed
 
     def test_cancel_all_preserves_external_cluster(self):
-        task_runner = DaskTaskRunner()
-        task_runner._client = MagicMock()
-        task_runner._cluster = MagicMock()
-        task_runner._cluster_created = False
+        with LocalCluster(
+            processes=False, dashboard_address=None, n_workers=0
+        ) as cluster:
+            task_runner = DaskTaskRunner(cluster=cluster)
 
-        task_runner.cancel_all()
+            with task_runner:
+                assert task_runner.client is not None
+                task_runner.cancel_all()
 
-        task_runner._cluster.close.assert_not_called()
+            assert cluster.status == Status.running
+
+    def test_cancel_all_generates_performance_report(self, tmp_path):
+        report_path = tmp_path / "dask-report.html"
+        task_runner = DaskTaskRunner(
+            cluster_kwargs={
+                "processes": False,
+                "dashboard_address": None,
+                "n_workers": 0,
+            },
+            performance_report_path=str(report_path),
+        )
+
+        @task
+        def add_one(x: int) -> int:
+            return x + 1
+
+        with task_runner:
+            task_runner.submit(add_one, parameters={"x": 1})
+            task_runner.cancel_all()
+
+        assert report_path.exists()
+        assert "Dask Performance Report" in report_path.read_text()
 
     async def test_successful_flow_run(self, task_runner: DaskTaskRunner):
         @task

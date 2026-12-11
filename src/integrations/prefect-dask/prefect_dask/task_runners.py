@@ -282,7 +282,6 @@ class DaskTaskRunner(TaskRunner):
         # Runtime attributes
         self._client: PrefectDaskClient | None = None
         self._cluster: distributed.deploy.cluster.Cluster | None = cluster
-        self._cluster_created = False
         self._cancel_all_called = False
 
         self._exit_stack = ExitStack()
@@ -355,7 +354,6 @@ class DaskTaskRunner(TaskRunner):
                     self._connect_to = self._cluster = self._exit_stack.enter_context(
                         class_to_instantiate(**self.cluster_kwargs)
                     )
-                    self._cluster_created = True
                 except Exception:
                     self.logger.error(
                         f"Failed to create {cluster_name} cluster: ", exc_info=True
@@ -492,11 +490,13 @@ class DaskTaskRunner(TaskRunner):
         self._cancel_all_called = True
 
         self._client.cancel_all()
-        self._client.close()
-        if self._cluster_created and self._cluster is not None:
-            maybe_coro = self._cluster.close()
-            if asyncio.iscoroutine(maybe_coro):
-                run_coro_as_sync(maybe_coro)
+        try:
+            self._exit_stack.pop_all().close()
+        except Exception:
+            self.logger.warning(
+                "Failed to cleanly close Dask task runner during cancellation",
+                exc_info=True,
+            )
 
     def __enter__(self):
         """
