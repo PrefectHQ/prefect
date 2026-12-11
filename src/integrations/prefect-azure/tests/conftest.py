@@ -131,7 +131,7 @@ def mock_blob_storage_credentials():
 
 class CosmosDbClientMethodsMock:
     def query_items(self, *args, **kwargs):
-        return [{"name": "Someone", "age": 23}]
+        return iter([{"name": "Someone", "age": 23}])
 
     def read_item(self, *args, **kwargs):
         return {"name": "Someone", "age": 23}
