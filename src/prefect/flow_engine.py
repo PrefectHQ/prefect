@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import datetime
+import json
 import logging
+import math
 import multiprocessing
 import multiprocessing.context
 import os
@@ -31,6 +33,7 @@ from typing import (
     Iterable,
     Literal,
     Optional,
+    Sequence,
     Type,
     TypeVar,
     Union,
@@ -116,6 +119,8 @@ from prefect.logging.loggers import (
     patch_print,
 )
 from prefect.results import (
+    ResultRecord,
+    ResultRecordMetadata,
     ResultStore,
     _aget_default_persist_result,
     _get_default_persist_result,
@@ -495,6 +500,140 @@ class BaseFlowRunEngine(Generic[P, R]):
         )
         if hasattr(task_runner, "cancel_all"):
             task_runner.cancel_all()  # type: ignore
+
+    def _subflow_parameters_match(self, loaded_parameters: dict[str, Any]) -> bool:
+        """Compare retry parameters only when their stored JSON is unambiguous.
+
+        JSON transport loses container and key types, so a completed child
+        cannot safely be reused for values that do not round-trip exactly.
+        """
+
+        def _is_lossless(value: Any, seen: set[int]) -> bool:
+            if type(value) is str:
+                # Prefect records unserializable inputs as "<TypeName>".
+                return not (value.startswith("<") and value.endswith(">"))
+            if type(value) in (int, bool, type(None)):
+                return True
+            if type(value) is float:
+                # Integral floats (e.g. 1e20) can be normalized to integer tokens
+                # by JSONB backends and later collide with int arguments.
+                return math.isfinite(value) and not value.is_integer()
+            if type(value) not in (dict, list):
+                return False
+            if id(value) in seen:
+                return False
+            seen.add(id(value))
+            try:
+                if type(value) is list:
+                    return all(_is_lossless(item, seen) for item in value)
+                return all(
+                    type(key) is str
+                    and key.lower() not in ("true", "false", "null")
+                    and not _looks_numeric(key)
+                    and _is_lossless(item, seen)
+                    for key, item in value.items()
+                )
+            finally:
+                seen.remove(id(value))
+
+        def _looks_numeric(key: str) -> bool:
+            try:
+                float(key)
+            except ValueError:
+                return False
+            return True
+
+        try:
+            comparable = {}
+            for key, value in (self.parameters or {}).items():
+                if self.flow.ismethod and value is getattr(
+                    self.flow.fn, "__prefect_self__", None
+                ):
+                    continue
+                if self.flow.isclassmethod and value is getattr(
+                    self.flow.fn, "__prefect_cls__", None
+                ):
+                    continue
+                comparable[key] = value
+            # Parameter names come from signature binding; only keys inside
+            # argument values can have lost their type in JSON transport.
+            if not all(
+                type(key) is str and _is_lossless(value, set())
+                for key, value in comparable.items()
+            ) or not all(
+                type(key) is str and _is_lossless(value, set())
+                for key, value in loaded_parameters.items()
+            ):
+                return False
+            return json.dumps(
+                comparable, sort_keys=True, allow_nan=False
+            ) == json.dumps(loaded_parameters, sort_keys=True, allow_nan=False)
+        except Exception:
+            # A failed comparison must execute a fresh child, not fail the retry.
+            return False
+
+    def _select_reusable_subflow_run(
+        self,
+        flow_runs: Sequence[FlowRun],
+        parent_task_run: TaskRun,
+        rerunning: bool,
+    ) -> FlowRun | None:
+        assert isinstance(parent_task_run.state, State)
+        for loaded_flow_run in flow_runs:
+            if rerunning and parent_task_run.state.is_completed():
+                if (
+                    loaded_flow_run.state is None
+                    or not loaded_flow_run.state.is_completed()
+                ):
+                    continue
+                if loaded_flow_run.state.data is None:
+                    # Without a persisted result the child must execute again. A
+                    # fresh run preserves its history and restores its retry budget.
+                    continue
+
+                # Historical runs have no evidence that serialization preserved
+                # their original types or keys. Retry them conservatively.
+                if (getattr(loaded_flow_run, "context", None) or {}).get(
+                    "_prefect_subflow_retry_parameters_lossless"
+                ) is not True:
+                    continue
+                if not self._subflow_parameters_match(loaded_flow_run.parameters):
+                    # When concurrent or reordered direct subflow calls collide on
+                    # a positional tracking key during a retry, inspect earlier
+                    # attached runs before creating a fresh child (#18601).
+                    continue
+
+            # Keep the previous state available when reusing a finished run.
+            if parent_task_run.state.is_final():
+                self._return_value = loaded_flow_run.state
+            return loaded_flow_run
+        return None
+
+    def _build_refreshed_tracking_task_state(
+        self,
+        match: FlowRun,
+        parent_task_run: TaskRun,
+        rerunning: bool,
+    ) -> State | None:
+        if (
+            not rerunning
+            or parent_task_run.state is None
+            or not parent_task_run.state.is_completed()
+            or match.state is None
+        ):
+            return None
+        current_child_id = getattr(
+            parent_task_run.state.state_details, "child_flow_run_id", None
+        )
+        if current_child_id is None or current_child_id == match.id:
+            return None
+        refreshed_state = match.state.fresh_copy(deep=True)
+        refreshed_state.state_details.child_flow_run_id = match.id
+        if isinstance(match.state.data, ResultRecordMetadata):
+            record = ResultRecord(metadata=match.state.data, result=None)
+            record.mark_persisted()
+            refreshed_state.data = record
+        return refreshed_state
 
     def _capture_state_report(self, state: State) -> None:
         if (
@@ -1098,31 +1237,35 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         ):
             return None
 
-        # Look for an existing subflow run attached to this parent task run.
-        flow_runs = client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                parent_task_run_id={"any_": [parent_task_run.id]}
-            ),
-            sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=1,
-        )
-        if flow_runs:
-            loaded_flow_run = flow_runs[0]
-            if (
-                rerunning
-                and parent_task_run.state.is_completed()
-                and loaded_flow_run.state is not None
-                and loaded_flow_run.state.is_completed()
-                and loaded_flow_run.state.data is None
+        # A completed match can be older than the API's default page size.
+        # Inspect every page before creating a new child with duplicate effects.
+        search_all = rerunning and parent_task_run.state.is_completed()
+        page_size = None if search_all else 1
+        offset = 0
+        while True:
+            flow_runs = client.read_flow_runs(
+                flow_run_filter=FlowRunFilter(
+                    parent_task_run_id={"any_": [parent_task_run.id]}
+                ),
+                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                limit=page_size,
+                offset=offset,
+            )
+            if match := self._select_reusable_subflow_run(
+                flow_runs, parent_task_run, rerunning=rerunning
             ):
-                # Without a persisted result the child must execute again. A
-                # fresh run preserves its history and restores its retry budget.
+                if refreshed_state := self._build_refreshed_tracking_task_state(
+                    match, parent_task_run, rerunning=rerunning
+                ):
+                    client.set_task_run_state(
+                        task_run_id=parent_task_run.id,
+                        state=refreshed_state,
+                        force=True,
+                    )
+                return match
+            if not search_all or not flow_runs:
                 return None
-
-            # Keep the previous state available when reusing a finished run.
-            if parent_task_run.state.is_final():
-                self._return_value = loaded_flow_run.state
-            return loaded_flow_run
+            offset += len(flow_runs)
 
     def create_flow_run(self, client: SyncPrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -1154,11 +1297,21 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             ):
                 return subflow_run
 
+        serialized_parameters = self.flow.serialize_parameters(parameters)
         return client.create_flow_run(
             flow=self.flow,
-            parameters=self.flow.serialize_parameters(parameters),
+            parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
+            context=(
+                {
+                    "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
+                        serialized_parameters
+                    )
+                }
+                if parent_task_run is not None
+                else None
+            ),
             tags=TagsContext.get().current_tags,
         )
 
@@ -1876,31 +2029,35 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         ):
             return None
 
-        # Look for an existing subflow run attached to this parent task run.
-        flow_runs = await client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                parent_task_run_id={"any_": [parent_task_run.id]}
-            ),
-            sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=1,
-        )
-        if flow_runs:
-            loaded_flow_run = flow_runs[0]
-            if (
-                rerunning
-                and parent_task_run.state.is_completed()
-                and loaded_flow_run.state is not None
-                and loaded_flow_run.state.is_completed()
-                and loaded_flow_run.state.data is None
+        # A completed match can be older than the API's default page size.
+        # Inspect every page before creating a new child with duplicate effects.
+        search_all = rerunning and parent_task_run.state.is_completed()
+        page_size = None if search_all else 1
+        offset = 0
+        while True:
+            flow_runs = await client.read_flow_runs(
+                flow_run_filter=FlowRunFilter(
+                    parent_task_run_id={"any_": [parent_task_run.id]}
+                ),
+                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                limit=page_size,
+                offset=offset,
+            )
+            if match := self._select_reusable_subflow_run(
+                flow_runs, parent_task_run, rerunning=rerunning
             ):
-                # Without a persisted result the child must execute again. A
-                # fresh run preserves its history and restores its retry budget.
+                if refreshed_state := self._build_refreshed_tracking_task_state(
+                    match, parent_task_run, rerunning=rerunning
+                ):
+                    await client.set_task_run_state(
+                        task_run_id=parent_task_run.id,
+                        state=refreshed_state,
+                        force=True,
+                    )
+                return match
+            if not search_all or not flow_runs:
                 return None
-
-            # Keep the previous state available when reusing a finished run.
-            if parent_task_run.state.is_final():
-                self._return_value = loaded_flow_run.state
-            return loaded_flow_run
+            offset += len(flow_runs)
 
     async def create_flow_run(self, client: PrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -1930,11 +2087,21 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             ):
                 return subflow_run
 
+        serialized_parameters = self.flow.serialize_parameters(parameters)
         return await client.create_flow_run(
             flow=self.flow,
-            parameters=self.flow.serialize_parameters(parameters),
+            parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
+            context=(
+                {
+                    "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
+                        serialized_parameters
+                    )
+                }
+                if parent_task_run is not None
+                else None
+            ),
             tags=TagsContext.get().current_tags,
         )
 

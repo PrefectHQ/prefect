@@ -10,6 +10,7 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import date
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
@@ -2744,6 +2745,469 @@ class TestSubflowDynamicKeyRace:
         assert task_run.dynamic_key == "0", (
             f"Expected stable key '0', got: {task_run.dynamic_key}"
         )
+
+    async def test_direct_async_subflow_reordered_on_retry_does_not_reuse_wrong_result(
+        self,
+    ):
+        """Regression test for #18601: when concurrent direct async subflows
+        arrive in a different order on parent retry, a subflow landing on a
+        sibling's completed positional tracking key must not reuse that
+        sibling's persisted result when parameters do not match."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+        first_entered: asyncio.Event
+
+        @flow(persist_result=True)
+        async def child(item: str) -> str:
+            executions.append((attempt, item))
+            first_entered.set()
+            if attempt == 1 and item == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        async def parent() -> dict[str, str]:
+            nonlocal attempt, first_entered
+            attempt += 1
+            first_entered = asyncio.Event()
+
+            async def run_item(item: str, wait_first: bool) -> str:
+                if wait_first:
+                    await first_entered.wait()
+                return await child(item)
+
+            if attempt == 1:
+                # Attempt 1: C acquires key "0" (fails), A acquires key "1" (completes).
+                res_c, res_a = await asyncio.gather(
+                    run_item("C", wait_first=False),
+                    run_item("A", wait_first=True),
+                    return_exceptions=True,
+                )
+                if isinstance(res_c, BaseException):
+                    raise res_c
+                assert not isinstance(res_a, BaseException)
+                return {"A": res_a, "C": res_c}
+            else:
+                # Attempt 2: reversed order — A acquires key "0", C acquires key "1"
+                # (which holds A's completed subflow run from Attempt 1).
+                res_a, res_c = await asyncio.gather(
+                    run_item("A", wait_first=False),
+                    run_item("C", wait_first=True),
+                )
+                return {"A": res_a, "C": res_c}
+
+        result = await parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions, (
+            "child('C') was skipped and reused child('A')'s result"
+        )
+
+    async def test_direct_async_subflow_always_failing_not_masked_by_reordered_retry(
+        self,
+    ):
+        """Regression test for #18601: a direct async subflow that always fails
+        must not silently succeed on retry by adopting a sibling's completed
+        persisted result when arrival order flips."""
+        attempt = 0
+        first_entered: asyncio.Event
+
+        @flow(persist_result=True)
+        async def child(item: str) -> str:
+            first_entered.set()
+            if item == "C":
+                raise ValueError("permanent failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        async def parent() -> dict[str, str]:
+            nonlocal attempt, first_entered
+            attempt += 1
+            first_entered = asyncio.Event()
+
+            async def run_item(item: str, wait_first: bool) -> str:
+                if wait_first:
+                    await first_entered.wait()
+                return await child(item)
+
+            if attempt == 1:
+                res_c, res_a = await asyncio.gather(
+                    run_item("C", wait_first=False),
+                    run_item("A", wait_first=True),
+                    return_exceptions=True,
+                )
+                if isinstance(res_c, BaseException):
+                    raise res_c
+                assert not isinstance(res_a, BaseException)
+                return {"A": res_a, "C": res_c}
+            else:
+                res_a, res_c = await asyncio.gather(
+                    run_item("A", wait_first=False),
+                    run_item("C", wait_first=True),
+                )
+                return {"A": res_a, "C": res_c}
+
+        with pytest.raises(ValueError, match="permanent failure for C"):
+            await parent()
+
+        assert attempt == 2
+
+    def test_direct_sync_subflow_reordered_on_retry_does_not_reuse_wrong_result(
+        self,
+    ):
+        """Sync counterpart for #18601: reordered direct sync subflow calls on
+        retry must not reuse a completed subflow run with different parameters."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(item: str) -> str:
+            executions.append((attempt, item))
+            if attempt == 1 and item == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{item}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> dict[str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                # Attempt 1: A completes at key "0", then C fails at key "1".
+                res_a = child("A")
+                res_c = child("C")
+                return {"A": res_a, "C": res_c}
+            else:
+                # Attempt 2: C called first (hits key "0", which belongs to A).
+                res_c = child("C")
+                res_a = child("A")
+                return {"A": res_a, "C": res_c}
+
+        result = parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            ((1, 2), [1, 2], "list"),
+            ([1, 2], (1, 2), "tuple"),
+            (date(2026, 1, 1), "2026-01-01", "str"),
+        ],
+    )
+    def test_direct_subflow_retry_distinguishes_historical_container_types(
+        self, first: Any, second: Any, expected: str
+    ):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(first if attempt == 1 else second)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == expected
+        assert executions == [type(first).__name__, expected]
+
+    def test_direct_subflow_retry_rejects_dropped_sa_keys(self):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            label = value.get("_sa_label", "missing")
+            executions.append(label)
+            return label
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(
+                {"_sa_label": "A", "items": []} if attempt == 1 else {"items": []}
+            )
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "missing"
+        assert executions == ["A", "missing"]
+
+    def test_direct_subflow_retry_with_non_string_dict_keys_reruns(self):
+        """Stored JSON cannot distinguish integer and string mapping keys."""
+        executions = 0
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(mapping: dict[int, str]) -> str:
+            nonlocal executions
+            executions += 1
+            return mapping[1]
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            value = child({1: "x"})
+            if attempt == 1:
+                raise ValueError("fail after child")
+            return value
+
+        assert parent() == "x"
+        assert attempt == 2
+        assert executions == 2
+
+    @pytest.mark.parametrize(
+        ("first", "second", "expected"),
+        [
+            (True, 1, "int"),
+            (1, True, "bool"),
+        ],
+    )
+    def test_direct_subflow_retry_distinguishes_bool_and_int(
+        self, first: Any, second: Any, expected: str
+    ):
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(first if attempt == 1 else second)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == expected
+        assert executions == [type(first).__name__, expected]
+
+    def test_direct_subflow_retry_with_ambiguous_parameter_name_reuses_result(self):
+        executions = 0
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(null: str) -> str:
+            nonlocal executions
+            executions += 1
+            return null
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child("ok")
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "ok"
+        assert attempt == 2
+        assert executions == 1
+
+    def test_subflow_retry_rejects_ambiguous_keys_and_cycles(self):
+        @flow(validate_parameters=False)
+        def child(mapping: Any) -> None:
+            pass
+
+        engine = FlowRunEngine(flow=child, parameters={"mapping": {"1": "x"}})
+        assert not engine._subflow_parameters_match({"mapping": {"1": "x"}})
+
+        engine.parameters = {"mapping": {1: "x"}}
+        assert not engine._subflow_parameters_match({"mapping": {"1": "x"}})
+
+        engine.parameters = {"mapping": "<State>"}
+        assert not engine._subflow_parameters_match({"mapping": "<State>"})
+
+        cycle: list[Any] = []
+        cycle.append(cycle)
+        engine.parameters = {"mapping": cycle}
+        assert not engine._subflow_parameters_match({"mapping": ["<list>"]})
+
+        class BrokenMapping(dict):
+            def items(self):
+                raise RuntimeError("cannot traverse")
+
+        engine.parameters = {"mapping": BrokenMapping(x=1)}
+        assert not engine._subflow_parameters_match({"mapping": {"x": 1}})
+
+    @pytest.mark.parametrize("engine_type", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_subflow_retry_checks_later_server_pages(
+        self, engine_type: type[FlowRunEngine] | type[AsyncFlowRunEngine]
+    ):
+        @flow
+        def child(value: str) -> str:
+            return value
+
+        engine = engine_type(flow=child, parameters={"value": "wanted"})
+        tracking = SimpleNamespace(id=uuid.uuid4(), state=states.Completed())
+        context = SimpleNamespace(flow_run=FlowRun.model_construct(run_count=2))
+
+        def attached(value: str) -> FlowRun:
+            return FlowRun.model_construct(
+                parameters={"value": value},
+                context={"_prefect_subflow_retry_parameters_lossless": True},
+                state=states.Completed(data=42),
+            )
+
+        pages = [[attached("other")], [attached("wanted")]]
+        if engine_type is AsyncFlowRunEngine:
+            client = SimpleNamespace(read_flow_runs=AsyncMock(side_effect=pages))
+            found = await engine.load_subflow_run(tracking, client, context)
+        else:
+            client = SimpleNamespace(read_flow_runs=MagicMock(side_effect=pages))
+            found = engine.load_subflow_run(tracking, client, context)
+
+        assert found is pages[1][0]
+        assert [
+            call.kwargs["offset"] for call in client.read_flow_runs.call_args_list
+        ] == [
+            0,
+            1,
+        ]
+        assert all(
+            call.kwargs["limit"] is None
+            for call in client.read_flow_runs.call_args_list
+        )
+
+    def test_subflow_retry_skips_old_failed_run_after_unusable_completion(self):
+        @flow
+        def child(value: str) -> str:
+            return value
+
+        engine = FlowRunEngine(flow=child, parameters={"value": "new"})
+        parent_task_run = SimpleNamespace(state=states.Completed())
+        recent = SimpleNamespace(
+            state=states.Completed(data=42), parameters={"value": "different"}
+        )
+        older = SimpleNamespace(state=states.Failed(), parameters={"value": "new"})
+        assert (
+            engine._select_reusable_subflow_run(
+                [recent, older], parent_task_run, rerunning=True
+            )
+            is None
+        )
+
+    def test_direct_subflow_reuses_earlier_matching_attached_run_across_three_attempts(
+        self,
+    ):
+        """Attempt 1 completes A at key '0', attempt 2 completes C at key '0'
+        (attaching a second run to the same tracking task), and attempt 3
+        calls A again; it must reuse A's completed run from attempt 1."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+        a_flow_run_id: UUID | None = None
+
+        @flow(persist_result=True)
+        def child(item: str) -> str:
+            nonlocal a_flow_run_id
+            executions.append((attempt, item))
+            if attempt == 1 and item == "A":
+                ctx = get_run_context()
+                assert ctx.flow_run is not None
+                a_flow_run_id = ctx.flow_run.id
+            return f"result-{item}"
+
+        @flow(retries=2, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                child("A")
+                raise ValueError("fail attempt 1")
+            if attempt == 2:
+                child("C")
+                raise ValueError("fail attempt 2")
+            return child("A")
+
+        assert parent() == "result-A"
+        assert attempt == 3
+        assert executions == [(1, "A"), (2, "C")]
+        assert a_flow_run_id is not None
+        with get_client(sync_client=True) as client:
+            reused_child = client.read_flow_run(a_flow_run_id)
+            assert reused_child.parent_task_run_id is not None
+            tracking_task = client.read_task_run(reused_child.parent_task_run_id)
+            assert tracking_task.state is not None
+            assert tracking_task.state.state_details.child_flow_run_id == a_flow_run_id
+
+    def test_direct_subflow_retry_distinguishes_integral_float_and_int(self):
+        """Integral floats (e.g. 1e20) can normalize to int tokens in JSONB."""
+        executions: list[str] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: Any) -> str:
+            executions.append(type(value).__name__)
+            return type(value).__name__
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(1e20 if attempt == 1 else 100000000000000000000)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == "int"
+        assert executions == ["float", "int"]
+
+    def test_direct_subflow_reordered_with_lossy_parameters_does_not_reuse(self):
+        """Subflows passed PrefectFuture or unserializable objects (which
+        serialize to type-only placeholders) must not falsely match a sibling's
+        completed subflow run on a reordered retry."""
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        class Unserializable:
+            def __init__(self, label: str) -> None:
+                self.label = label
+
+            def __reduce__(self):
+                raise TypeError("cannot serialize")
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(box: Unserializable) -> str:
+            executions.append((attempt, box.label))
+            if attempt == 1 and box.label == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{box.label}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> dict[str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                res_a = child(Unserializable("A"))
+                res_c = child(Unserializable("C"))
+                return {"A": res_a, "C": res_c}
+            else:
+                res_c = child(Unserializable("C"))
+                res_a = child(Unserializable("A"))
+                return {"A": res_a, "C": res_c}
+
+        result = parent()
+
+        assert attempt == 2
+        assert result == {"A": "result-A", "C": "result-C"}
+        assert (2, "C") in executions
 
 
 class TestFlowCrashDetection:
