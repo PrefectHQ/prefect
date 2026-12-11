@@ -10,6 +10,8 @@ import redis.asyncio
 from prefect_redis.client import (
     RedisMessagingSettings,
     _client_cache,
+    _client_owning_loop,
+    _evict_closed_loop_clients,
     async_redis_from_settings,
     clear_cached_clients,
     close_all_cached_connections,
@@ -911,3 +913,126 @@ async def test_clear_cached_clients_respects_owning_loop_over_closed_constructio
         _client_cache.clear()
         s1.close()
         s2.close()
+
+
+def test_evict_closed_loop_clients_skips_concurrently_replaced_loopless_client():
+    """Eviction must not pop or close a replacement client inserted under the same key."""
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    release = threading.Event()
+    read_result: dict[str, object] = {}
+
+    class SwitchingLoop(asyncio.AbstractEventLoop):
+        def __init__(self, on_is_closed) -> None:
+            self._on_is_closed = on_is_closed
+
+        def is_closed(self) -> bool:
+            self._on_is_closed()
+            return True
+
+    replacement_conn = MagicMock()
+    replacement_conn._writer = None
+    replacement_client = MagicMock(spec=Redis)
+    replacement_client.connection_pool = MagicMock(
+        _available_connections=[],
+        _in_use_connections=[replacement_conn],
+        sentinel_manager=None,
+    )
+
+    def run_replacement_loop() -> None:
+        loop_b = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop_b)
+
+        async def hold_connection() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            replacement_conn._writer = writer
+            ready.set()
+            try:
+                read_result["data"] = await asyncio.wait_for(
+                    reader.read(1), timeout=5.0
+                )
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                writer.close()
+
+        try:
+            loop_b.run_until_complete(hold_connection())
+        finally:
+            loop_b.close()
+
+    key = (get_async_redis_client, ("loopless-replacement-race",), (), None)
+
+    def swap_cache_entry() -> None:
+        _client_cache[key] = replacement_client
+
+    stale_conn = MagicMock()
+    stale_conn._writer = MagicMock(
+        _loop=SwitchingLoop(swap_cache_entry), transport=None
+    )
+    stale_client = MagicMock(spec=Redis)
+    stale_client.connection_pool = MagicMock(
+        _available_connections=[stale_conn],
+        _in_use_connections=[],
+        sentinel_manager=None,
+    )
+
+    thread = threading.Thread(target=run_replacement_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Replacement owner loop did not connect in time"
+        _client_cache[key] = stale_client
+
+        # Simulates another thread evicting stale_client and caching replacement_client
+        # under the same loop=None key between inspection and removal.
+        _evict_closed_loop_clients()
+
+        assert _client_cache.get(key) is replacement_client
+        assert s1.fileno() != -1
+
+        s2.sendall(b"r")
+        release.set()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert read_result.get("data") == b"r"
+    finally:
+        release.set()
+        _client_cache.clear()
+        s1.close()
+        s2.close()
+
+
+def test_client_owning_loop_snapshots_mutating_in_use_connections():
+    """Inspecting pool connection sets must tolerate concurrent check-in/check-out mutations."""
+    in_use: set[object] = set()
+
+    class MutatingConn:
+        def __init__(self) -> None:
+            self._mutated = False
+            self._writer_val = None
+
+        @property
+        def _writer(self) -> object:
+            if not self._mutated:
+                self._mutated = True
+                in_use.add(object())
+            return self._writer_val
+
+    in_use.add(MutatingConn())
+    in_use.add(object())
+
+    client = MagicMock(spec=Redis)
+    client.connection_pool = MagicMock(
+        _in_use_connections=in_use,
+        _available_connections=[],
+        sentinel_manager=None,
+    )
+
+    _client_cache.clear()
+    _client_cache[(get_async_redis_client, ("mutating-set",), (), None)] = client
+    try:
+        assert _client_owning_loop(client) is None
+        get_async_redis_client(url="redis://localhost:6379/0")
+    finally:
+        _client_cache.clear()

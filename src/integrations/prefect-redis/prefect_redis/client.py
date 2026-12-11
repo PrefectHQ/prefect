@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import functools
+import threading
 import warnings
 from typing import Any, Callable, Optional, Union
 from urllib.parse import urlparse, urlunparse
@@ -107,6 +108,7 @@ CacheKey: TypeAlias = tuple[
 ]
 
 _client_cache: dict[CacheKey, Redis] = {}
+_client_cache_lock = threading.RLock()
 
 
 def is_cluster_url(url: str) -> bool:
@@ -213,27 +215,68 @@ def _effective_client_loop(
     return _client_owning_loop(client) or cached_loop
 
 
+def _snapshot_connections(connections: Any) -> list[Any]:
+    """Return a point-in-time list snapshot of a pool connection collection."""
+    if not isinstance(connections, (set, list, tuple)):
+        return []
+    for _ in range(16):
+        try:
+            if isinstance(connections, set):
+                return list(connections.copy())
+            return list(connections)
+        except RuntimeError:
+            continue
+    return []
+
+
+def _pop_cached_client(key: CacheKey, expected_client: Redis) -> bool:
+    """Remove *key* only if `_client_cache` still maps it to *expected_client*."""
+    with _client_cache_lock:
+        if isinstance(_client_cache, dict):
+            if _client_cache.get(key, _UNSET) is not expected_client:
+                return False
+            _client_cache.pop(key, None)
+            return True
+        _client_cache.pop(key, None)
+        return True
+
+
+def _pop_closed_loop_clients() -> list[Redis]:
+    """Atomically evict and return cached clients whose owning loop has closed."""
+    clients_to_close: list[Redis] = []
+    seen_ids: set[int] = set()
+    with _client_cache_lock:
+        for key, client in list(_client_cache.items()):
+            effective_loop = _effective_client_loop(client, key[3])
+            if (
+                effective_loop is not None
+                and effective_loop.is_closed()
+                and _pop_cached_client(key, client)
+                and id(client) not in seen_ids
+            ):
+                seen_ids.add(id(client))
+                clients_to_close.append(client)
+    return clients_to_close
+
+
 def _evict_closed_loop_clients() -> None:
     """Evict and close cached clients whose owning event loop has closed."""
-    stale_keys = []
-    for key, client in list(_client_cache.items()):
-        effective_loop = _effective_client_loop(client, key[3])
-        if effective_loop is not None and effective_loop.is_closed():
-            stale_keys.append(key)
-    for key in stale_keys:
-        client = _client_cache.pop(key, None)
-        if client is not None:
-            _close_closed_loop_client(client)
+    for client in _pop_closed_loop_clients():
+        _close_closed_loop_client(client)
 
 
 def cached(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)
     def cached_fn(*args: Any, **kwargs: Any) -> Redis:
-        _evict_closed_loop_clients()
-        key = (fn, args, tuple(kwargs.items()), _running_loop())
-        if key not in _client_cache:
-            _client_cache[key] = fn(*args, **kwargs)
-        return _client_cache[key]
+        with _client_cache_lock:
+            stale_clients = _pop_closed_loop_clients()
+            key = (fn, args, tuple(kwargs.items()), _running_loop())
+            if key not in _client_cache:
+                _client_cache[key] = fn(*args, **kwargs)
+            client = _client_cache[key]
+        for stale_client in stale_clients:
+            _close_closed_loop_client(stale_client)
+        return client
 
     return cached_fn
 
@@ -247,18 +290,21 @@ def close_all_cached_connections() -> None:
     """
     loop: Union[asyncio.AbstractEventLoop, None]
 
-    for key, client in list(_client_cache.items()):
+    with _client_cache_lock:
+        entries = list(_client_cache.items())
+
+    for key, client in entries:
         _, _, _, loop = key
         effective_loop = _effective_client_loop(client, loop)
         if effective_loop is not None and effective_loop.is_closed():
-            _close_closed_loop_client(client)
-            _client_cache.pop(key, None)
+            if _pop_cached_client(key, client):
+                _close_closed_loop_client(client)
             continue
         if not effective_loop:
             continue
         effective_loop.run_until_complete(client.connection_pool.disconnect())
         effective_loop.run_until_complete(aclose_redis_client(client))
-        _client_cache.pop(key, None)
+        _pop_cached_client(key, client)
 
 
 def _has_in_use_connections(client: Redis) -> bool:
@@ -285,9 +331,7 @@ def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]
     closed_loop: Union[asyncio.AbstractEventLoop, None] = None
     for current_pool in pools:
         for attr in ("_in_use_connections", "_available_connections"):
-            connections = getattr(current_pool, attr, None)
-            if not isinstance(connections, (set, list, tuple)):
-                continue
+            connections = _snapshot_connections(getattr(current_pool, attr, None))
             for conn in connections:
                 writer = getattr(conn, "_writer", None)
                 if writer is None:
@@ -320,8 +364,9 @@ async def clear_cached_clients() -> None:
     _get_publisher_settings.cache_clear()
 
     current_loop = _running_loop()
-    entries = list(_client_cache.items())
-    _client_cache.clear()
+    with _client_cache_lock:
+        entries = list(_client_cache.items())
+        _client_cache.clear()
 
     closed_ids: set[int] = set()
     for (_, _, _, loop), client in entries:
