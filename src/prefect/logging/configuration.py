@@ -137,9 +137,11 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         incremental if incremental is not None else bool(PROCESS_LOGGING_CONFIG)
     )
 
-    # Capture root logger state before dictConfig so handlers partially installed
-    # by a failing custom config are not mistaken for pre-existing user handlers
+    # Capture root logger state and pre-existing logger filters before dictConfig
+    # so handlers or filters partially installed by a failing custom config do not
+    # leak into the fallback configuration
     preserve_root_logger = _has_user_root_handlers()
+    saved_logger_filters: dict[str, list[Any]] = {}
 
     config = _prepare_logging_config(
         config_path,
@@ -147,12 +149,26 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         preserve_root_logger=preserve_root_logger,
     )
 
+    if using_custom_config:
+        custom_loggers = config.get("loggers")
+        logger_names = (
+            [name for name in custom_loggers if isinstance(name, str)]
+            if isinstance(custom_loggers, dict)
+            else []
+        )
+        if "root" in config:
+            logger_names.append("")
+        for name in logger_names:
+            saved_logger_filters[name] = list(logging.getLogger(name).filters)
+
     try:
         logging.config.dictConfig(config)
     except (ValueError, TypeError, AttributeError, ImportError) as exc:
         if isinstance(exc, ValueError) and incremental:
             return setup_logging(incremental=False)
         elif using_custom_config:
+            for name, filters in saved_logger_filters.items():
+                logging.getLogger(name).filters[:] = filters
             cause_detail = f" ({exc.__cause__})" if exc.__cause__ else ""
             warnings.warn(
                 f"Failed to configure logging from {settings_path}: {exc}{cause_detail}. "

@@ -572,6 +572,46 @@ root:
         setup_logging(incremental=False)
 
 
+def test_setup_logging_fallback_restores_partially_installed_logger_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "partial_filter.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+filters:
+  drop_all:
+    (): logging.Filter
+    name: unmatched.logger.name
+loggers:
+  prefect.flow_runs:
+    level: NOTSET
+    filters: [drop_all]
+root:
+  level: WARNING
+  handlers: [missing_handler]
+"""
+    )
+
+    flow_runs_logger = logging.getLogger("prefect.flow_runs")
+    old_filters = list(flow_runs_logger.filters)
+    flow_runs_logger.filters[:] = []
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning, match="Falling back to default"),
+        ):
+            setup_logging(incremental=False)
+
+        assert flow_runs_logger.filters == []
+    finally:
+        flow_runs_logger.filters[:] = old_filters
+        setup_logging(incremental=False)
+
+
 def test_setup_logging_raises_on_invalid_default_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
