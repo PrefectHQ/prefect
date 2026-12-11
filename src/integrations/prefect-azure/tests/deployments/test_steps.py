@@ -327,6 +327,48 @@ class TestPush:
 
 class TestPull:
     @pytest.mark.usefixtures("mock_azure_blob_storage")
+    def test_pull_rejects_destination_outside_working_directory(
+        self, tmp_path, monkeypatch, container_client_mock
+    ):
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+        monkeypatch.chdir(workspace)
+        blob = MagicMock(name="blob", metadata=None)
+        blob.name = "deployment/linked/nested/flow.py"
+        client = container_client_mock.from_connection_string().__enter__()
+        client.list_blobs.return_value = [blob]
+
+        with pytest.raises(ValueError, match="destination must be inside"):
+            pull_from_azure_blob_storage(
+                "container", "deployment", {"connection_string": "placeholder"}
+            )
+
+        assert not list(outside.iterdir())
+        client.download_blob.assert_not_called()
+
+    @pytest.mark.usefixtures("mock_azure_blob_storage")
+    def test_pull_preserves_nested_paths(
+        self, tmp_path, monkeypatch, container_client_mock
+    ):
+        monkeypatch.chdir(tmp_path)
+        blob = MagicMock(name="blob", metadata=None)
+        blob.name = "deployment/nested/flow.py"
+        client = container_client_mock.from_connection_string().__enter__()
+        client.list_blobs.return_value = [blob]
+        client.download_blob.return_value.readinto.side_effect = lambda stream: (
+            stream.write(b"flow contents")
+        )
+
+        pull_from_azure_blob_storage(
+            "container", "deployment", {"connection_string": "placeholder"}
+        )
+
+        assert (tmp_path / "nested" / "flow.py").read_bytes() == b"flow contents"
+
+    @pytest.mark.usefixtures("mock_azure_blob_storage")
     def test_pull_from_azure_blob_storage_with_connection_string(
         self, tmp_path, container_client_mock
     ):
