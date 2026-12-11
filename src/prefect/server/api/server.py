@@ -69,11 +69,7 @@ from prefect.server.schemas.ui import UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
 from prefect.server.utilities.database import get_dialect
 from prefect.settings import (
-    PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_LOG_RETRYABLE_ERRORS,
-    PREFECT_DEBUG_MODE,
-    PREFECT_MEMO_STORE_PATH,
-    PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION,
     PREFECT_SERVER_API_BASE_PATH,
     PREFECT_SERVER_EPHEMERAL_STARTUP_TIMEOUT_SECONDS,
     PREFECT_UI_SERVE_BASE,
@@ -910,17 +906,19 @@ def _memoize_block_auto_registration(
     Decorator to handle skipping the wrapped function if the block registry has
     not changed since the last invocation
     """
-    import toml
-
     import prefect.plugins
-    from prefect._internal.compatibility.backports import tomllib
     from prefect.blocks.core import Block
-    from prefect.server.models.block_registration import _load_collection_blocks_data
+    from prefect.server.models.block_registration import (
+        _load_collection_blocks_data,
+        read_block_auto_registration_hash,
+        write_block_auto_registration_hash,
+    )
     from prefect.utilities.dispatch import get_registry_for_type
 
     @wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> None:
-        if not PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION.value():
+        settings = get_current_settings()
+        if not settings.server.memoize_block_auto_registration:
             await fn(*args, **kwargs)
             return
 
@@ -933,50 +931,45 @@ def _memoize_block_auto_registration(
         current_blocks_loading_hash = hash_objects(
             blocks_registry,
             collection_blocks_data,
-            PREFECT_API_DATABASE_CONNECTION_URL.value(),
             hash_algo=sha256,
         )
 
-        memo_store_path = PREFECT_MEMO_STORE_PATH.value()
-        try:
-            if memo_store_path.exists():
-                saved_blocks_loading_hash = tomllib.loads(
-                    memo_store_path.read_text(encoding="utf-8")
-                ).get("block_auto_registration")
-                if (
-                    saved_blocks_loading_hash is not None
-                    and current_blocks_loading_hash == saved_blocks_loading_hash
-                ):
-                    if PREFECT_DEBUG_MODE.value():
+        if current_blocks_loading_hash is not None:
+            try:
+                db = provide_database_interface()
+                async with db.session_context() as session:
+                    saved_blocks_loading_hash = await read_block_auto_registration_hash(
+                        session
+                    )
+
+                if saved_blocks_loading_hash == current_blocks_loading_hash:
+                    if settings.debug_mode:
                         logger.debug(
                             "Skipping block loading due to matching hash for block "
-                            "auto-registration found in memo store."
+                            "auto-registration found in the server database."
                         )
                     return
-        except Exception as exc:
-            logger.warning(
-                ""
-                f"Unable to read memo_store.toml from {PREFECT_MEMO_STORE_PATH} during "
-                f"block auto-registration: {exc!r}.\n"
-                "All blocks will be registered."
-            )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to read the block auto-registration memo from the server "
+                    f"database: {exc!r}.\nAll blocks will be registered."
+                )
 
         await fn(*args, **kwargs)
 
         if current_blocks_loading_hash is not None:
             try:
-                if not memo_store_path.exists():
-                    memo_store_path.touch(mode=0o0600)
-
-                memo_store_path.write_text(
-                    toml.dumps({"block_auto_registration": current_blocks_loading_hash})
-                )
+                db = provide_database_interface()
+                async with db.session_context(begin_transaction=True) as session:
+                    await write_block_auto_registration_hash(
+                        session, current_blocks_loading_hash
+                    )
             except Exception as exc:
                 logger.warning(
-                    "Unable to write to memo_store.toml at"
-                    f" {PREFECT_MEMO_STORE_PATH} after block auto-registration:"
-                    f" {exc!r}.\n Subsequent server start ups will perform block"
-                    " auto-registration, which may result in slower server startup."
+                    "Unable to write the block auto-registration memo to the server "
+                    f"database after block auto-registration: {exc!r}.\n"
+                    "Subsequent server startups may perform block auto-registration, "
+                    "which may result in slower server startup."
                 )
 
     return wrapper
