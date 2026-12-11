@@ -42,7 +42,8 @@ const BLOCK_NAME_REGEX = /^[a-z0-9-_]+$/;
 
 const BlockNameFormSchema = z.object({
 	blockName: z.string().regex(BLOCK_NAME_REGEX, {
-		message: "Name must only contain lowercase letters, numbers, dashes, and underscores",
+		message:
+			"Name must only contain lowercase letters, numbers, dashes, and underscores",
 	}),
 });
 
