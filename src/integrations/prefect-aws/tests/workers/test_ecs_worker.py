@@ -378,6 +378,31 @@ async def test_image(aws_credentials: AwsCredentials, flow_run: FlowRun):
 
 
 @pytest.mark.usefixtures("ecs_mocks")
+async def test_image_does_not_call_get_prefect_image_name_when_set(
+    aws_credentials: AwsCredentials, flow_run: FlowRun
+):
+    configuration = await construct_configuration(
+        aws_credentials=aws_credentials, image="prefecthq/prefect-dev:main-python3.9"
+    )
+
+    session = aws_credentials.get_boto3_session()
+    ecs_client = session.client("ecs")
+
+    with patch("prefect_aws.workers.ecs_worker.get_prefect_image_name") as mock_image:
+        async with ECSWorker(work_pool_name="test") as worker:
+            result = await worker.run(flow_run, configuration)
+
+    mock_image.assert_not_called()
+    _, task_arn = parse_identifier(result.identifier)
+    task = describe_task(ecs_client, task_arn)
+    task_definition = describe_task_definition(ecs_client, task)
+    assert (
+        task_definition["containerDefinitions"][0]["image"]
+        == "prefecthq/prefect-dev:main-python3.9"
+    )
+
+
+@pytest.mark.usefixtures("ecs_mocks")
 @pytest.mark.parametrize("launch_type", ["EC2", "FARGATE", "FARGATE_SPOT"])
 async def test_launch_types(
     aws_credentials: AwsCredentials, launch_type: str, flow_run: FlowRun

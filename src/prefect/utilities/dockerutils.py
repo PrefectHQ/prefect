@@ -57,17 +57,23 @@ def get_prefect_image_name(
     """
     parsed_version = Version(prefect_version or prefect.__version__)
     is_prod_build = parsed_version.local is None
-    try:
-        # Try to get the short SHA from git because it can add additional characters to avoid ambiguity
-        short_sha = (
-            subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"])
-            .decode("utf-8")
-            .strip()
-        )
-    except Exception:
-        # If git is not available, fallback to the first 7 characters of the full revision ID
-        short_sha = prefect.__version_info__["full-revisionid"][:7]
-    prefect_version = parsed_version.public if is_prod_build else f"sha-{short_sha}"
+    if is_prod_build:
+        prefect_version = parsed_version.public
+    else:
+        try:
+            # Try to get the short SHA from git because it can add additional characters to avoid ambiguity
+            short_sha = (
+                subprocess.check_output(
+                    ["git", "rev-parse", "--short=7", "HEAD"],
+                    stderr=subprocess.DEVNULL,
+                )
+                .decode("utf-8")
+                .strip()
+            )
+        except Exception:
+            # If git is not available, fallback to the first 7 characters of the full revision ID
+            short_sha = prefect.__version_info__["full-revisionid"][:7]
+        prefect_version = f"sha-{short_sha}"
 
     python_version = python_version or python_version_minor()
 
