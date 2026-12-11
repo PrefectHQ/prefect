@@ -100,6 +100,64 @@ def _has_user_root_handlers() -> bool:
     )
 
 
+def _snapshot_loggers(
+    config: dict[str, Any],
+) -> list[tuple[logging.Logger, int, list[logging.Handler], list[Any], bool, bool]]:
+    loggers: dict[int, logging.Logger] = {}
+    root_logger = logging.getLogger()
+    loggers[id(root_logger)] = root_logger
+
+    for existing in list(logging.Logger.manager.loggerDict.values()):
+        if isinstance(existing, logging.Logger):
+            loggers[id(existing)] = existing
+
+    custom_loggers = config.get("loggers")
+    if isinstance(custom_loggers, dict):
+        for name in custom_loggers:
+            if isinstance(name, str):
+                logger = logging.getLogger(name)
+                loggers[id(logger)] = logger
+
+    return [
+        (
+            logger,
+            logger.level,
+            list(logger.handlers),
+            list(logger.filters),
+            bool(logger.propagate),
+            logger.disabled,
+        )
+        for logger in loggers.values()
+    ]
+
+
+def _restore_loggers(
+    snapshot: list[
+        tuple[logging.Logger, int, list[logging.Handler], list[Any], bool, bool]
+    ],
+) -> None:
+    saved_handler_ids = {
+        id(handler) for _, _, handlers, _, _, _ in snapshot for handler in handlers
+    }
+    handlers_to_close: dict[int, logging.Handler] = {}
+
+    for logger, level, handlers, filters, propagate, disabled in snapshot:
+        for handler in logger.handlers:
+            if id(handler) not in saved_handler_ids:
+                handlers_to_close[id(handler)] = handler
+        logger.level = level
+        logger.handlers[:] = handlers
+        logger.filters[:] = filters
+        logger.propagate = propagate
+        logger.disabled = disabled
+
+    for handler in handlers_to_close.values():
+        try:
+            handler.close()
+        except Exception:
+            pass
+
+
 def _prepare_logging_config(
     path: Path, incremental: bool, preserve_root_logger: bool
 ) -> dict[str, Any]:
@@ -137,11 +195,9 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         incremental if incremental is not None else bool(PROCESS_LOGGING_CONFIG)
     )
 
-    # Capture root logger state and pre-existing logger filters before dictConfig
-    # so handlers or filters partially installed by a failing custom config do not
-    # leak into the fallback configuration
+    # Capture root logger state and existing logger configuration before dictConfig
+    # so partial mutations from a failing custom config do not leak into the fallback
     preserve_root_logger = _has_user_root_handlers()
-    saved_logger_filters: dict[str, list[Any]] = {}
 
     config = _prepare_logging_config(
         config_path,
@@ -149,17 +205,7 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         preserve_root_logger=preserve_root_logger,
     )
 
-    if using_custom_config:
-        custom_loggers = config.get("loggers")
-        logger_names = (
-            [name for name in custom_loggers if isinstance(name, str)]
-            if isinstance(custom_loggers, dict)
-            else []
-        )
-        if "root" in config:
-            logger_names.append("")
-        for name in logger_names:
-            saved_logger_filters[name] = list(logging.getLogger(name).filters)
+    logger_snapshot = _snapshot_loggers(config) if using_custom_config else []
 
     try:
         logging.config.dictConfig(config)
@@ -167,8 +213,7 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         if isinstance(exc, ValueError) and incremental:
             return setup_logging(incremental=False)
         elif using_custom_config:
-            for name, filters in saved_logger_filters.items():
-                logging.getLogger(name).filters[:] = filters
+            _restore_loggers(logger_snapshot)
             cause_detail = f" ({exc.__cause__})" if exc.__cause__ else ""
             warnings.warn(
                 f"Failed to configure logging from {settings_path}: {exc}{cause_detail}. "

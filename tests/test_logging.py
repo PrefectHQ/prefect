@@ -572,19 +572,22 @@ root:
         setup_logging(incremental=False)
 
 
-def test_setup_logging_fallback_restores_partially_installed_logger_filters(
+def test_setup_logging_fallback_restores_partially_installed_logger_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    config_file = tmp_path / "partial_filter.yaml"
+    config_file = tmp_path / "partial_logger_state.yaml"
     config_file.write_text(
         """
 version: 1
-disable_existing_loggers: False
+disable_existing_loggers: True
 filters:
   drop_all:
     (): logging.Filter
     name: unmatched.logger.name
 loggers:
+  prefect:
+    level: INFO
+    propagate: False
   prefect.flow_runs:
     level: NOTSET
     filters: [drop_all]
@@ -594,9 +597,15 @@ root:
 """
     )
 
+    prefect_logger = logging.getLogger("prefect")
     flow_runs_logger = logging.getLogger("prefect.flow_runs")
+    other_logger = logging.getLogger("prefect.test_disable_restore")
+    old_propagate = prefect_logger.propagate
     old_filters = list(flow_runs_logger.filters)
+    old_disabled = other_logger.disabled
+    prefect_logger.propagate = True
     flow_runs_logger.filters[:] = []
+    other_logger.disabled = False
     monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
 
     try:
@@ -606,9 +615,13 @@ root:
         ):
             setup_logging(incremental=False)
 
+        assert prefect_logger.propagate is True
         assert flow_runs_logger.filters == []
+        assert other_logger.disabled is False
     finally:
+        prefect_logger.propagate = old_propagate
         flow_runs_logger.filters[:] = old_filters
+        other_logger.disabled = old_disabled
         setup_logging(incremental=False)
 
 
