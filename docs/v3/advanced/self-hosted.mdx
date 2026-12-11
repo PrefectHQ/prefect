@@ -105,6 +105,25 @@ export PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://user:passwor
 PostgreSQL version 14.9 or higher is required for multi-server deployments. SQLite does not support the features needed for state synchronization across multiple servers.
 </Warning>
 
+### TLS connections
+
+Hosted PostgreSQL services usually require TLS and provide a connection string that ends in `?sslmode=require`. Prefect connects with `asyncpg`, which doesn't accept the `sslmode` parameter, so the server fails at startup with `TypeError: connect() got an unexpected keyword argument 'sslmode'`. Use the `ssl` parameter instead:
+
+```bash
+export PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://user:password@host:5432/prefect?ssl=require"
+```
+
+`ssl=require` encrypts the connection without verifying the server certificate. To verify the certificate and hostname against your system's trusted certificate authorities, leave the `ssl` parameter out of the URL and enable Prefect's TLS settings:
+
+```bash
+export PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://user:password@host:5432/prefect"
+export PREFECT_SERVER_DATABASE_SQLALCHEMY_CONNECT_ARGS_TLS_ENABLED=true
+```
+
+See the [TLS settings reference](/v3/api-ref/settings-ref#sqlalchemytlssettings) to supply your own CA file or a client certificate.
+
+If your provider offers both a direct and a pooled endpoint, use the direct one. The server keeps a `LISTEN` connection open to learn about automation changes, and a transaction-mode pooler doesn't deliver those notifications. For example, with [Prisma Postgres](https://www.prisma.io/postgres) the direct host is `db.prisma.io`. Through `pooled.db.prisma.io` the server still migrates the database and runs flows, but a new automation isn't loaded until the next periodic reload.
+
 ### AWS RDS IAM Authentication
 
 To use AWS IAM authentication for your PostgreSQL database (experimental):
