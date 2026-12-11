@@ -511,6 +511,7 @@ class EcsServiceStack(Stack):
             self,
             "EcsEventsDLQ",
             queue_name=f"{self.work_pool_name.value_as_string}-ecs-events-dlq",
+            encryption=sqs.QueueEncryption.SQS_MANAGED,
             visibility_timeout=Duration.seconds(60),
             retention_period=Duration.days(14),
         )
@@ -520,6 +521,7 @@ class EcsServiceStack(Stack):
             self,
             "EcsEventsQueue",
             queue_name=f"{self.work_pool_name.value_as_string}-ecs-events",
+            encryption=sqs.QueueEncryption.SQS_MANAGED,
             visibility_timeout=Duration.seconds(300),
             dead_letter_queue=sqs.DeadLetterQueue(
                 max_receive_count=3,
