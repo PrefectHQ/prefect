@@ -488,3 +488,50 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == (
             expected
         )
+
+    @pytest.mark.parametrize(
+        "timezone, cutoff, expected_utc",
+        [
+            (
+                "America/New_York",
+                "20260104T160000Z",
+                [
+                    datetime.datetime(2026, 1, 2, 18, 0, tzinfo=ZoneInfo("UTC")),
+                    datetime.datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
+                ],
+            ),
+            (
+                "Europe/Berlin",
+                "20260104T125959Z",
+                [
+                    datetime.datetime(2026, 1, 2, 12, 0, tzinfo=ZoneInfo("UTC")),
+                    datetime.datetime(2026, 1, 3, 12, 0, tzinfo=ZoneInfo("UTC")),
+                    datetime.datetime(2026, 1, 4, 12, 0, tzinfo=ZoneInfo("UTC")),
+                ],
+            ),
+        ],
+    )
+    def test_to_rrule_preserves_explicit_utc_until_in_non_utc_timezone(
+        self,
+        timezone: str,
+        cutoff: str,
+        expected_utc: list[datetime.datetime],
+    ) -> None:
+        schedule = RRuleSchedule(
+            rrule=f"DTSTART;TZID={timezone}:20260102T130000\nRRULE:FREQ=DAILY;UNTIL={cutoff}",
+            timezone=timezone,
+        )
+        assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == (
+            expected_utc
+        )
+
+    def test_to_rrule_localizes_naive_until_in_schedule_timezone(self) -> None:
+        schedule = RRuleSchedule(
+            rrule="DTSTART:20260102T130000\nRRULE:FREQ=DAILY;UNTIL=20260104T130000",
+            timezone="America/New_York",
+        )
+        assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 2, 18, 0, tzinfo=ZoneInfo("UTC")),
+            datetime.datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
+            datetime.datetime(2026, 1, 4, 18, 0, tzinfo=ZoneInfo("UTC")),
+        ]
