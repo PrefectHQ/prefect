@@ -24,12 +24,10 @@ class _LockInfo(TypedDict):
     Attributes:
         holder: The holder of the lock.
         expiration: Datetime when the lock expires.
-        path: Path to the lock file.
     """
 
     holder: str
     expiration: Optional[datetime.datetime]
-    path: Path
 
 
 class FileSystemLockManager(LockManager):
@@ -48,9 +46,10 @@ class FileSystemLockManager(LockManager):
         self.lock_files_directory.mkdir(parents=True, exist_ok=True)
 
     def _lock_path_for_key(self, key: str) -> Path:
-        if (lock_info := self._locks.get(key)) is not None:
-            return lock_info["path"]
-        return self.lock_files_directory.joinpath(key).with_suffix(".lock")
+        lock_path = self.lock_files_directory.joinpath(key).with_suffix(".lock")
+        if not lock_path.resolve().is_relative_to(self.lock_files_directory):
+            raise ValueError("Lock key must resolve inside the lock files directory")
+        return lock_path
 
     def _get_lock_info(self, key: str, use_cache: bool = True) -> Optional[_LockInfo]:
         if use_cache:
@@ -58,11 +57,9 @@ class FileSystemLockManager(LockManager):
                 return lock_info
 
         lock_path = self._lock_path_for_key(key)
-
         try:
             with open(lock_path, "rb") as lock_file:
                 lock_info = pydantic_core.from_json(lock_file.read())
-                lock_info["path"] = lock_path
                 expiration = lock_info.get("expiration")
                 lock_info["expiration"] = (
                     parse_datetime(expiration) if expiration is not None else None
@@ -80,11 +77,9 @@ class FileSystemLockManager(LockManager):
                 return lock_info
 
         lock_path = self._lock_path_for_key(key)
-
         try:
             lock_info_bytes = await anyio.Path(lock_path).read_bytes()
             lock_info = pydantic_core.from_json(lock_info_bytes)
-            lock_info["path"] = lock_path
             expiration = lock_info.get("expiration")
             lock_info["expiration"] = (
                 parse_datetime(expiration) if expiration is not None else None
@@ -138,7 +133,6 @@ class FileSystemLockManager(LockManager):
         self._locks[key] = {
             "holder": holder,
             "expiration": expiration,
-            "path": lock_path,
         }
 
         return True
@@ -187,7 +181,6 @@ class FileSystemLockManager(LockManager):
         self._locks[key] = {
             "holder": holder,
             "expiration": expiration,
-            "path": lock_path,
         }
 
         return True
@@ -216,7 +209,7 @@ class FileSystemLockManager(LockManager):
 
         expired = expiration < now("UTC")
         if expired:
-            Path(lock_info["path"]).unlink()
+            self._lock_path_for_key(key).unlink()
             self._locks.pop(key, None)
             return False
         else:

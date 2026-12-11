@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
 from functools import partial
+from pathlib import Path
 from time import sleep
 from uuid import uuid4
 
@@ -395,6 +396,22 @@ class TestFileSystemLockManager:
         assert store.is_locked(key)
         store.release_lock(key, holder="holder1")
         assert not store.is_locked(key)
+
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_rejects_lock_key_outside_directory(self, tmp_path: Path, absolute: bool):
+        store = FileSystemLockManager(tmp_path / "locks")
+        key = str(tmp_path / "outside") if absolute else "../outside"
+
+        with pytest.raises(ValueError, match="inside the lock files directory"):
+            store.is_locked(key)
+
+    def test_preserves_nested_lock_paths(self, store: FileSystemLockManager):
+        (store.lock_files_directory / "nested").mkdir()
+
+        assert store.acquire_lock("nested/key", holder="holder1")
+        assert (store.lock_files_directory / "nested/key.lock").is_file()
+        store.release_lock("nested/key", holder="holder1")
+        assert not store.is_locked("nested/key")
 
     async def test_acquire_lock_async(self, store):
         key = str(uuid4())
