@@ -20,8 +20,7 @@ from prefect.server.concurrency.lease_storage import (
 )
 from prefect.server.database import PrefectDBInterface, provide_database_interface
 from prefect.server.models.concurrency_limits_v2 import (
-    _bulk_decrement_active_slots_count,
-    _has_concurrency_limits,
+    bulk_decrement_active_slots,
     delete_expired_repossessed_lease_markers,
     is_lease_repossessed,
     mark_lease_repossessed,
@@ -73,36 +72,32 @@ async def revoke_expired_lease(
         f"concurrency limits with {expired_lease.metadata.slots} slots"
     )
 
-    try:
-        async with db.session_context(
-            begin_transaction=True, with_for_update=True
-        ) as session:
-            # A marker means an earlier attempt committed the decrement but
-            # failed to revoke the lease; only the revocation is left to retry.
-            if not await is_lease_repossessed(session, lease_id):
-                decremented = await _bulk_decrement_active_slots_count(
-                    session=session,
-                    concurrency_limit_ids=expired_lease.resource_ids,
-                    slots=expired_lease.metadata.slots,
-                    occupancy_seconds=occupancy_seconds,
-                )
-                # Only mark a zero-decrement lease when all of its limits were
-                # deleted; any existing limit still holds unreclaimed slots.
-                should_mark = decremented > 0 or (
-                    bool(expired_lease.resource_ids)
-                    and not await _has_concurrency_limits(
-                        session, expired_lease.resource_ids
+    if expired_lease.resource_ids:
+        try:
+            async with db.session_context(
+                begin_transaction=True, with_for_update=True
+            ) as session:
+                # A marker means an earlier attempt committed the decrement but
+                # failed to revoke the lease; only the revocation is left to retry.
+                if not await is_lease_repossessed(session, lease_id):
+                    # Every resource_id on a lease was active and incremented when
+                    # acquired; reclaim disabled limits too so re-enabling them
+                    # cannot strand capacity or lose a partial-reap retry.
+                    await bulk_decrement_active_slots(
+                        session=session,
+                        concurrency_limit_ids=expired_lease.resource_ids,
+                        slots=expired_lease.metadata.slots,
+                        occupancy_seconds=occupancy_seconds,
+                        include_inactive=True,
                     )
-                )
-                if should_mark:
                     await mark_lease_repossessed(session, lease_id)
-    except IntegrityError:
-        # Only a duplicate marker means a concurrent repossession won and this
-        # attempt's decrement rolled back; anything else must stay retryable.
-        async with db.session_context() as session:
-            if not await is_lease_repossessed(session, lease_id):
-                raise
-        logger.info(f"Lease {lease_id} was already repossessed")
+        except IntegrityError:
+            # Only a duplicate marker means a concurrent repossession won and this
+            # attempt's decrement rolled back; anything else must stay retryable.
+            async with db.session_context() as session:
+                if not await is_lease_repossessed(session, lease_id):
+                    raise
+            logger.info(f"Lease {lease_id} was already repossessed")
 
     await lease_storage.revoke_lease(lease_id)
 

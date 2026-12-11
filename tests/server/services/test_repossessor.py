@@ -643,12 +643,12 @@ class TestRevokeExpiredLease:
             )
         assert await _active_slots(session, new_name) == 1
 
-    async def test_unreclaimed_slots_are_not_marked(
+    async def test_disabled_limit_is_reclaimed_and_marked_atomically(
         self,
         lease_storage: ConcurrencyLeaseStorage,
         session: AsyncSession,
     ):
-        """An inactive limit keeps its count, so the fallback must stay available."""
+        """An occupied limit disabled before expiry is reclaimed immediately and marked."""
         limit = await create_concurrency_limit(
             session=session,
             concurrency_limit=ConcurrencyLimitV2(name="inactive", limit=1),
@@ -664,84 +664,27 @@ class TestRevokeExpiredLease:
 
         db = provide_database_interface()
         await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
-        assert not await _is_repossessed(lease.id)
-        assert await _active_slots(session, name) == 1
+        assert await _is_repossessed(lease.id)
+        assert await _active_slots(session, name) == 0
 
         await update_concurrency_limit(
             session=session,
             concurrency_limit=ConcurrencyLimitV2Update(active=True),
             concurrency_limit_id=limit_id,
         )
-        await _release_concurrency_lease(
-            session=session,
-            lease_id=lease.id,
-            fallback_concurrency_limit_ids=[limit_id],
-        )
-        await session.commit()
-        assert await _active_slots(session, name) == 0
-
-    async def test_limit_reenabled_after_zero_decrement_preserves_fallback(
-        self,
-        lease_storage: ConcurrencyLeaseStorage,
-        session: AsyncSession,
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        """A limit re-enabled under READ COMMITTED after a 0-row decrement must stay unmarked."""
-        limit = await create_concurrency_limit(
-            session=session,
-            concurrency_limit=ConcurrencyLimitV2(name="reenabled-mid-reap", limit=1),
-        )
-        limit_id, name = limit.id, limit.name
-        lease = await self._expired_lease(lease_storage, session, [limit_id])
-        await update_concurrency_limit(
-            session=session,
-            concurrency_limit=ConcurrencyLimitV2Update(active=False),
-            concurrency_limit_id=limit_id,
-        )
         await session.commit()
 
-        async def decrement_then_reenable(
-            *,
-            session: AsyncSession,
-            concurrency_limit_ids: list[UUID],
-            slots: int,
-            occupancy_seconds: float | None = None,
-        ) -> int:
-            count = (
-                await models.concurrency_limits_v2._bulk_decrement_active_slots_count(
-                    session=session,
-                    concurrency_limit_ids=concurrency_limit_ids,
-                    slots=slots,
-                    occupancy_seconds=occupancy_seconds,
-                )
-            )
-            # Simulate a concurrent Postgres READ COMMITTED transaction enabling
-            # the limit before the follow-up existence check runs.
-            await session.execute(
-                sa.update(orm_models.ConcurrencyLimitV2)
-                .where(orm_models.ConcurrencyLimitV2.id == limit_id)
-                .values(active=True)
-            )
-            return count
-
-        db = provide_database_interface()
-        with monkeypatch.context() as patch:
-            patch.setattr(
-                "prefect.server.services.repossessor._bulk_decrement_active_slots_count",
-                decrement_then_reenable,
-            )
-            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
-
-        assert not await _is_repossessed(lease.id)
-        assert await _active_slots(session, name) == 1
-
+        # Re-enabling finds the reclaimed slot free; if a replacement takes it,
+        # the orphaned run's terminal fallback still skips the marked lease.
+        assert await bulk_increment_active_slots(session, [limit_id], 1)
+        await session.commit()
         async with db.session_context(begin_transaction=True) as tx_session:
             await _release_concurrency_lease(
                 session=tx_session,
                 lease_id=lease.id,
                 fallback_concurrency_limit_ids=[limit_id],
             )
-        assert await _active_slots(session, name) == 0
+        assert await _active_slots(session, name) == 1
 
     async def test_repossessed_between_marker_check_and_read_lease_skips_fallback(
         self,
@@ -785,11 +728,13 @@ class TestRevokeExpiredLease:
 
         assert await _active_slots(session, name) == 1
 
-    async def test_partially_reclaimed_multi_resource_lease_is_marked(
+    async def test_multi_resource_lease_with_disabled_limit_reclaims_all_across_revoke_failure(
         self,
         lease_storage: ConcurrencyLeaseStorage,
         session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
     ):
+        """Disabling one resource of a multi-limit lease must not strand its slot across a revoke retry."""
         active = await create_concurrency_limit(
             session=session,
             concurrency_limit=ConcurrencyLimitV2(name="multi-active", limit=1),
@@ -798,9 +743,10 @@ class TestRevokeExpiredLease:
             session=session,
             concurrency_limit=ConcurrencyLimitV2(name="multi-inactive", limit=1),
         )
-        active_name, inactive_id = active.name, inactive.id
+        active_id, active_name = active.id, active.name
+        inactive_id, inactive_name = inactive.id, inactive.name
         lease = await self._expired_lease(
-            lease_storage, session, [active.id, inactive_id]
+            lease_storage, session, [active_id, inactive_id]
         )
         await update_concurrency_limit(
             session=session,
@@ -809,11 +755,71 @@ class TestRevokeExpiredLease:
         )
         await session.commit()
 
+        db = provide_database_interface()
+        original_revoke = lease_storage.revoke_lease
+
+        async def failing_revoke(_lease_id: UUID) -> None:
+            raise OSError("simulated unlink failure")
+
+        monkeypatch.setattr(lease_storage, "revoke_lease", failing_revoke)
+        with pytest.raises(OSError, match="simulated unlink failure"):
+            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+
+        assert await _is_repossessed(lease.id)
+        assert await _active_slots(session, active_name) == 0
+        assert await _active_slots(session, inactive_name) == 0
+
+        # Re-enable the disabled limit before the revocation retry runs.
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=True),
+            concurrency_limit_id=inactive_id,
+        )
+        await session.commit()
+        monkeypatch.setattr(lease_storage, "revoke_lease", original_revoke)
+
+        await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+        assert await lease_storage.read_lease(lease.id) is None
+        assert await _active_slots(session, active_name) == 0
+        assert await _active_slots(session, inactive_name) == 0
+
+        # A disabled limit simultaneously zeroed (`active=False, limit=0`) also
+        # reclaims cleanly without dividing by zero on occupancy averaging.
+        disabled_zero = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(name="multi-disabled-zero", limit=1),
+        )
+        disabled_zero_id, disabled_zero_name = disabled_zero.id, disabled_zero.name
+        zero_lease = await self._expired_lease(
+            lease_storage, session, [active_id, disabled_zero_id]
+        )
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=False, limit=0),
+            concurrency_limit_id=disabled_zero_id,
+        )
+        await session.commit()
+
+        await revoke_expired_lease(zero_lease.id, db=db, lease_storage=lease_storage)
+        assert await lease_storage.read_lease(zero_lease.id) is None
+        assert await _active_slots(session, active_name) == 0
+        assert await _active_slots(session, disabled_zero_name) == 0
+
+    async def test_empty_resource_lease_revokes_without_marker(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+    ):
+        """Empty leases from inactive-at-acquisition calls hold no slots and write no marker."""
+        lease = await lease_storage.create_lease(
+            resource_ids=[],
+            ttl=timedelta(seconds=-1),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
         await revoke_expired_lease(
             lease.id, db=provide_database_interface(), lease_storage=lease_storage
         )
-        assert await _is_repossessed(lease.id)
-        assert await _active_slots(session, active_name) == 0
+        assert await lease_storage.read_lease(lease.id) is None
+        assert not await _is_repossessed(lease.id)
 
     async def test_deleting_orphaned_run_keeps_replacement_slot(
         self,

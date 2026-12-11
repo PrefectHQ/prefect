@@ -286,27 +286,31 @@ async def bulk_increment_active_slots(
 
 
 @db_injector
-async def _bulk_decrement_active_slots_count(
+async def bulk_decrement_active_slots(
     db: PrefectDBInterface,
     session: AsyncSession,
     concurrency_limit_ids: List[UUID],
     slots: int,
     occupancy_seconds: Optional[float] = None,
-) -> int:
+    include_inactive: bool = False,
+) -> bool:
     if not concurrency_limit_ids:
-        return 0
+        return True
 
     batch_size = max(1, get_max_query_parameters() - 64)
     updated_rows = 0
     for id_batch in batched_iterable(concurrency_limit_ids, batch_size):
+        where = (
+            db.ConcurrencyLimitV2.id.in_(id_batch)
+            if include_inactive
+            else sa.and_(
+                db.ConcurrencyLimitV2.id.in_(id_batch),
+                db.ConcurrencyLimitV2.active == True,  # noqa
+            )
+        )
         query = (
             sa.update(db.ConcurrencyLimitV2)
-            .where(
-                sa.and_(
-                    db.ConcurrencyLimitV2.id.in_(id_batch),
-                    db.ConcurrencyLimitV2.active == True,  # noqa
-                )
-            )
+            .where(where)
             .values(
                 active_slots=sa.case(
                     (active_slots_after_decay(db) - slots < 0, 0),
@@ -320,11 +324,8 @@ async def _bulk_decrement_active_slots_count(
             occupancy_seconds_per_slot = max(
                 occupancy_seconds / slots, MINIMUM_OCCUPANCY_SECONDS_PER_SLOT
             )
-
-            query = query.values(
-                # Update the average occupancy seconds per slot as a weighted
-                # average over the last `limit * OCCUPANCY_SAMPLE_MULTIPLIER` samples.
-                avg_slot_occupancy_seconds=db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
+            avg_occupancy_update = (
+                db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
                 + (
                     occupancy_seconds_per_slot
                     / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
@@ -332,29 +333,30 @@ async def _bulk_decrement_active_slots_count(
                 - (
                     db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
                     / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+                )
+            )
+            query = query.values(
+                # Update the average occupancy seconds per slot as a weighted
+                # average over the last `limit * OCCUPANCY_SAMPLE_MULTIPLIER` samples.
+                avg_slot_occupancy_seconds=(
+                    sa.case(
+                        (
+                            sa.and_(
+                                db.ConcurrencyLimitV2.active.is_(False),
+                                db.ConcurrencyLimitV2.limit == 0,
+                            ),
+                            db.ConcurrencyLimitV2.avg_slot_occupancy_seconds,
+                        ),
+                        else_=avg_occupancy_update,
+                    )
+                    if include_inactive
+                    else avg_occupancy_update
                 ),
             )
 
         result = await session.execute(query)
         updated_rows += result.rowcount
 
-    return updated_rows
-
-
-@db_injector
-async def bulk_decrement_active_slots(
-    db: PrefectDBInterface,
-    session: AsyncSession,
-    concurrency_limit_ids: List[UUID],
-    slots: int,
-    occupancy_seconds: Optional[float] = None,
-) -> bool:
-    updated_rows = await _bulk_decrement_active_slots_count(
-        session=session,
-        concurrency_limit_ids=concurrency_limit_ids,
-        slots=slots,
-        occupancy_seconds=occupancy_seconds,
-    )
     return updated_rows == len(concurrency_limit_ids)
 
 
@@ -366,24 +368,6 @@ async def bulk_decrement_active_slots(
 # once claim authority is implemented.
 _LEASE_MARKER_PREFIX = "repossessed-concurrency-lease:"
 _LEASE_MARKER_RETENTION = timedelta(days=90)
-
-
-@db_injector
-async def _has_concurrency_limits(
-    db: PrefectDBInterface,
-    session: AsyncSession,
-    concurrency_limit_ids: List[UUID],
-) -> bool:
-    if not concurrency_limit_ids:
-        return False
-    batch_size = max(1, get_max_query_parameters() - 8)
-    for id_batch in batched_iterable(concurrency_limit_ids, batch_size):
-        exists = await session.scalar(
-            sa.select(sa.exists().where(db.ConcurrencyLimitV2.id.in_(id_batch)))
-        )
-        if exists:
-            return True
-    return False
 
 
 @db_injector
