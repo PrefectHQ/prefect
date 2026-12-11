@@ -11,6 +11,7 @@ on:
       - "benches/**/*.py"
       - "src/prefect/**/*.py"
       - pyproject.toml
+      - uv.lock
       - Dockerfile
   push:
     branches:
