@@ -18,6 +18,7 @@ from prefect.concurrency.services import (
     _create_empty_limits_response,
     _no_limits_cache,
     _should_use_cache,
+    notify_concurrency_slot_released,
 )
 
 pytestmark = pytest.mark.clear_db
@@ -254,10 +255,8 @@ async def test_retries_failed_call_respects_retry_after_header(
         frozenset(limit_names)
     )
 
-    # Patch `asyncio.sleep` only as seen by the service module. Patching it
-    # globally also records sleeps from unrelated background tasks.
-    sleep = mock.AsyncMock()
-    with mock.patch("prefect.concurrency.services.asyncio", wraps=asyncio, sleep=sleep):
+    wait_for_retry = mock.AsyncMock()
+    with mock.patch.object(service, "_wait_for_retry", wait_for_retry):
         future: Future[Response] = service.send(
             (
                 1,  # slots
@@ -274,8 +273,8 @@ async def test_retries_failed_call_respects_retry_after_header(
 
         assert returned_response == responses[1]
 
-        # Verify sleep was called with the Retry-After value
-        sleep.assert_called_once_with(
+        # Verify retry wait was called with the Retry-After value
+        wait_for_retry.assert_called_once_with(
             float(responses[0].response.headers["Retry-After"])
         )
         assert (
@@ -318,8 +317,8 @@ async def test_retries_failed_call_with_unusable_retry_after_header(
         frozenset(["tag:test"])
     )
 
-    sleep = mock.AsyncMock()
-    with mock.patch("prefect.concurrency.services.asyncio", wraps=asyncio, sleep=sleep):
+    wait_for_retry = mock.AsyncMock()
+    with mock.patch.object(service, "_wait_for_retry", wait_for_retry):
         future: Future[Response] = service.send(
             (1, "concurrency", None, None, 60.0, False, None)
         )
@@ -327,7 +326,7 @@ async def test_retries_failed_call_with_unusable_retry_after_header(
         returned_response = await asyncio.wrap_future(future)
 
         assert returned_response == responses[1]
-        sleep.assert_called_once_with(expected_sleep)
+        wait_for_retry.assert_called_once_with(expected_sleep)
         assert (
             mocked_client.client.increment_concurrency_slots_with_lease.call_count == 2
         )
@@ -378,7 +377,7 @@ async def test_max_retries_honored(mocked_client: Any) -> None:
         frozenset(limit_names)
     )
 
-    with mock.patch("asyncio.sleep"):
+    with mock.patch.object(service, "_wait_for_retry", new_callable=mock.AsyncMock):
         future: Future[Response] = service.send(
             (
                 1,  # slots
@@ -684,3 +683,47 @@ class TestCachingBehavior:
         assert (
             mocked_client.client.increment_concurrency_slots_with_lease.call_count == 2
         )
+
+
+async def test_wakes_immediately_on_local_slot_release(mocked_client: Any) -> None:
+    """A local slot release wakes a waiter sleeping on a long Retry-After."""
+    locked_response = Response(423, headers={"Retry-After": "60"})
+    locked_error = HTTPStatusError(
+        "Locked",
+        request=Request(
+            "POST", "http://test/v2/concurrency_limits/increment-with-lease"
+        ),
+        response=locked_response,
+    )
+    ok_response = Response(200, json={"lease_id": str(uuid4()), "limits": []})
+
+    first_attempt = threading.Event()
+    calls = 0
+
+    async def side_effect(*args: Any, **kwargs: Any) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_attempt.set()
+            raise locked_error
+        return ok_response
+
+    mocked_client.client.increment_concurrency_slots_with_lease.side_effect = (
+        side_effect
+    )
+
+    service = ConcurrencySlotAcquisitionWithLeaseService.instance(
+        frozenset(["wake-limit"])
+    )
+    future: Future[Response] = service.send(
+        (1, "concurrency", 5.0, None, 60.0, False, None)
+    )
+
+    assert first_attempt.wait(timeout=2.0)
+    await asyncio.sleep(0.05)
+    notify_concurrency_slot_released(["wake-limit"])
+
+    result = await asyncio.wait_for(asyncio.wrap_future(future), timeout=2.0)
+    assert result.status_code == 200
+    assert calls == 2
+    await service.drain()

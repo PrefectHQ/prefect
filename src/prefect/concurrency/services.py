@@ -1,7 +1,7 @@
 import asyncio
 import concurrent.futures
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from threading import Lock
 from typing import TYPE_CHECKING, Literal, Optional
@@ -13,7 +13,7 @@ from starlette import status
 from typing_extensions import TypeAlias, Unpack
 
 from prefect._internal.concurrency import logger
-from prefect._internal.concurrency.services import FutureQueueService
+from prefect._internal.concurrency.services import FutureQueueService, _QueueServiceBase
 from prefect.client.base import _parse_retry_after
 from prefect.client.orchestration import get_client
 from prefect.utilities.timeout import timeout_async
@@ -67,12 +67,36 @@ class ConcurrencySlotAcquisitionService(
         super().__init__(concurrency_limit_names)
         self._client: PrefectClient
         self.concurrency_limit_names: list[str] = sorted(list(concurrency_limit_names))
+        self._release_event: Optional[asyncio.Event] = None
 
     @asynccontextmanager
     async def _lifespan(self) -> AsyncGenerator[None, None]:
         async with get_client() as client:
             self._client = client
-            yield
+            self._release_event = asyncio.Event()
+            try:
+                yield
+            finally:
+                self._release_event = None
+
+    def notify_slot_released(self) -> None:
+        """Wake a waiter sleeping on Retry-After when a local slot is released."""
+        with self._lock:
+            loop = self._loop
+            event = self._release_event
+            if self._stopped or loop is None or loop.is_closed() or event is None:
+                return
+            loop.call_soon_threadsafe(event.set)
+
+    async def _wait_for_retry(self, retry_after: float) -> None:
+        event = self._release_event
+        if event is None:
+            await asyncio.sleep(retry_after)
+            return
+        try:
+            await asyncio.wait_for(event.wait(), timeout=retry_after)
+        except TimeoutError:
+            pass
 
     async def acquire(
         self,
@@ -83,6 +107,8 @@ class ConcurrencySlotAcquisitionService(
     ) -> httpx.Response:
         with timeout_async(seconds=timeout_seconds):
             while True:
+                if self._release_event is not None:
+                    self._release_event.clear()
                 try:
                     return await self._client.increment_concurrency_slots(
                         names=self.concurrency_limit_names,
@@ -99,7 +125,7 @@ class ConcurrencySlotAcquisitionService(
                     logger.debug(
                         f"Unable to acquire concurrency slot. Retrying in {retry_after} second(s)."
                     )
-                    await asyncio.sleep(retry_after)
+                    await self._wait_for_retry(retry_after)
                     if max_retries is not None:
                         max_retries -= 1
 
@@ -122,14 +148,17 @@ class ConcurrencySlotAcquisitionWithLeaseService(
         self._client: PrefectClient
         self.concurrency_limit_names: list[str] = sorted(list(concurrency_limit_names))
         self._pending_releases: set[concurrent.futures.Future[None]] = set()
+        self._release_event: Optional[asyncio.Event] = None
 
     @asynccontextmanager
     async def _lifespan(self) -> AsyncGenerator[None, None]:
         async with get_client() as client:
             self._client = client
+            self._release_event = asyncio.Event()
             try:
                 yield
             finally:
+                self._release_event = None
                 # The client closes when this exits, so releases scheduled by
                 # cancelled callers have to finish first or their slots leak.
                 if self._pending_releases:
@@ -140,6 +169,25 @@ class ConcurrencySlotAcquisitionWithLeaseService(
                         ),
                         return_exceptions=True,
                     )
+
+    def notify_slot_released(self) -> None:
+        """Wake a waiter sleeping on Retry-After when a local slot is released."""
+        with self._lock:
+            loop = self._loop
+            event = self._release_event
+            if self._stopped or loop is None or loop.is_closed() or event is None:
+                return
+            loop.call_soon_threadsafe(event.set)
+
+    async def _wait_for_retry(self, retry_after: float) -> None:
+        event = self._release_event
+        if event is None:
+            await asyncio.sleep(retry_after)
+            return
+        try:
+            await asyncio.wait_for(event.wait(), timeout=retry_after)
+        except TimeoutError:
+            pass
 
     async def acquire(
         self,
@@ -174,6 +222,8 @@ class ConcurrencySlotAcquisitionWithLeaseService(
 
         with timeout_async(seconds=timeout_seconds):
             while True:
+                if self._release_event is not None:
+                    self._release_event.clear()
                 try:
                     if use_cache:
                         with _cache_lock:
@@ -211,7 +261,7 @@ class ConcurrencySlotAcquisitionWithLeaseService(
                     logger.debug(
                         f"Unable to acquire concurrency slot with lease for {self.concurrency_limit_names}. Retrying in {retry_after} second(s)."
                     )
-                    await asyncio.sleep(retry_after)
+                    await self._wait_for_retry(retry_after)
                     if max_retries is not None:
                         max_retries -= 1
 
@@ -233,6 +283,8 @@ class ConcurrencySlotAcquisitionWithLeaseService(
                 f"{self.concurrency_limit_names} after the acquiring caller was cancelled",
                 exc_info=True,
             )
+        else:
+            notify_concurrency_slot_released(self.concurrency_limit_names)
 
     def release_orphaned_lease(
         self, response: httpx.Response
@@ -282,6 +334,26 @@ class ConcurrencySlotAcquisitionWithLeaseService(
                 exc_info=True,
             )
             return None
+
+
+def notify_concurrency_slot_released(names: Iterable[str]) -> None:
+    """Wake local acquisition services waiting on any of the released limits."""
+    released = set(names)
+    if not released:
+        return
+
+    with _QueueServiceBase._instance_cache_lock:
+        services = list(_QueueServiceBase._instances.values())
+
+    for service in services:
+        if isinstance(
+            service,
+            (
+                ConcurrencySlotAcquisitionService,
+                ConcurrencySlotAcquisitionWithLeaseService,
+            ),
+        ) and released.intersection(service.concurrency_limit_names):
+            service.notify_slot_released()
 
 
 def _should_use_cache(
