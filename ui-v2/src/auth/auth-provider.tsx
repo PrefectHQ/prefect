@@ -1,5 +1,7 @@
+import createClient from "openapi-fetch";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import type { paths } from "@/api/prefect";
 import { uiSettings } from "@/api/ui-settings";
 import { AuthContext, type AuthState } from "./auth-context";
 
@@ -28,7 +30,8 @@ async function validateCredentials(
 
 async function checkApiHealth(apiUrl: string): Promise<boolean> {
 	try {
-		const response = await fetch(`${apiUrl}/health`);
+		const client = createClient<paths>({ baseUrl: apiUrl });
+		const { response } = await client.GET("/health");
 		return response.ok;
 	} catch {
 		return false;

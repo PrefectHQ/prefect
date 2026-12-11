@@ -44,6 +44,8 @@ const authMiddleware: Middleware = {
 
 let client: ReturnType<typeof createClient<paths>> | null = null;
 let clientBaseUrl: string | null = null;
+let rawClient: ReturnType<typeof createClient<paths>> | null = null;
+let rawClientBaseUrl: string | null = null;
 
 /**
  * Get the API query service client.
@@ -66,6 +68,26 @@ export const getQueryService = async () => {
 	}
 
 	return client;
+};
+
+/**
+ * Get an API client with CSRF, auth, and 401 handling middleware,
+ * without the error-throwing middleware (for callers that inspect non-2xx bodies).
+ */
+export const getRawQueryService = async () => {
+	const apiUrl = await uiSettings.getApiUrl();
+
+	if (!rawClient || rawClientBaseUrl !== apiUrl) {
+		rawClient = createClient<paths>({
+			baseUrl: apiUrl,
+		});
+		rawClient.use(csrfMiddleware);
+		rawClient.use(authMiddleware);
+		rawClient.use(handleUnauthorized);
+		rawClientBaseUrl = apiUrl;
+	}
+
+	return rawClient;
 };
 
 /**

@@ -1,4 +1,5 @@
 import datetime
+import os
 import time
 from datetime import timedelta
 from logging import Logger
@@ -56,7 +57,10 @@ class FileSystemLockManager(LockManager):
             if (lock_info := self._locks.get(key)) is not None:
                 return lock_info
 
-        lock_path = self._lock_path_for_key(key)
+        lock_path = os.path.realpath(self._lock_path_for_key(key))
+        lock_dir = os.path.realpath(self.lock_files_directory)
+        if not lock_path.startswith(lock_dir + os.sep):
+            raise ValueError("Lock key must resolve inside the lock files directory")
         try:
             with open(lock_path, "rb") as lock_file:
                 lock_info = pydantic_core.from_json(lock_file.read())
@@ -118,7 +122,11 @@ class FileSystemLockManager(LockManager):
             else None
         )
 
-        with open(Path(lock_path), "wb") as lock_file:
+        resolved_lock_path = os.path.realpath(lock_path)
+        lock_dir = os.path.realpath(self.lock_files_directory)
+        if not resolved_lock_path.startswith(lock_dir + os.sep):
+            raise ValueError("Lock key must resolve inside the lock files directory")
+        with open(resolved_lock_path, "wb") as lock_file:
             lock_file.write(
                 pydantic_core.to_json(
                     {

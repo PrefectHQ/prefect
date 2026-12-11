@@ -413,7 +413,8 @@ describe("AuthProvider", () => {
 				);
 			});
 
-			expect(fetchSpy).toHaveBeenCalledWith("http://localhost:4200/api/health");
+			const healthRequest = fetchSpy.mock.calls[0]?.[0] as Request;
+			expect(healthRequest.url).toBe("http://localhost:4200/api/health");
 		});
 
 		it("shows persistent connection error toast when /health returns non-ok after auth is not required", async () => {
@@ -454,9 +455,9 @@ describe("AuthProvider", () => {
 				flags: [],
 			});
 
-			vi.spyOn(globalThis, "fetch").mockResolvedValue({
-				ok: true,
-			} as Response);
+			vi.spyOn(globalThis, "fetch").mockResolvedValue(
+				new Response(null, { status: 200 }),
+			);
 
 			const { result } = renderHook(() => useAuth(), { wrapper });
 
@@ -502,10 +503,8 @@ describe("AuthProvider", () => {
 				);
 			});
 
-			expect(fetchSpy).toHaveBeenNthCalledWith(
-				2,
-				"http://localhost:4200/api/health",
-			);
+			const healthRequest = fetchSpy.mock.calls[1]?.[0] as Request;
+			expect(healthRequest.url).toBe("http://localhost:4200/api/health");
 		});
 
 		it("shows persistent connection error toast when /health fails after successful login", async () => {
@@ -544,9 +543,9 @@ describe("AuthProvider", () => {
 				);
 			});
 
-			expect(fetchSpy).toHaveBeenLastCalledWith(
-				"http://localhost:4200/api/health",
-			);
+			const lastCall = fetchSpy.mock.calls.at(-1);
+			const healthRequest = lastCall?.[0] as Request;
+			expect(healthRequest.url).toBe("http://localhost:4200/api/health");
 		});
 
 		it("does not show connection error toast on failed login", async () => {
