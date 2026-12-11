@@ -170,13 +170,36 @@ def _extract_raw_socket(transport: Any) -> Any:
     return getattr(sock, "_sock", None) or getattr(transport, "_sock", None)
 
 
+def _conn_owning_loop(conn: Any) -> Union[asyncio.AbstractEventLoop, None]:
+    """Return the event loop owning *conn*, if attached to a writer or transport."""
+    writer = getattr(conn, "_writer", None)
+    if writer is None:
+        return None
+    owning_loop = getattr(writer, "_loop", None)
+    if owning_loop is None:
+        transport = getattr(writer, "transport", None)
+        owning_loop = getattr(transport, "_loop", None)
+    if isinstance(owning_loop, asyncio.AbstractEventLoop):
+        return owning_loop
+    return None
+
+
 def _close_connection_pool_sync(pool: Any) -> None:
     """Close sockets/transports on a connection pool whose event loop is closed."""
     for attr in ("_available_connections", "_in_use_connections"):
         connections = getattr(pool, attr, None)
         if not connections:
             continue
-        for conn in list(connections):
+        snapshot = (
+            list(connections.copy())
+            if isinstance(connections, set)
+            else list(connections)
+        )
+        closed_connections = []
+        for conn in snapshot:
+            owning_loop = _conn_owning_loop(conn)
+            if owning_loop is not None and not owning_loop.is_closed():
+                continue
             writer = getattr(conn, "_writer", None)
             if writer is not None:
                 transport = getattr(writer, "transport", None)
@@ -191,7 +214,18 @@ def _close_connection_pool_sync(pool: Any) -> None:
                             raw_sock.close()
                 conn._writer = None
             conn._reader = None
-        connections.clear()
+            closed_connections.append(conn)
+        if not closed_connections:
+            continue
+        if isinstance(connections, list):
+            closed_ids = {id(conn) for conn in closed_connections}
+            connections[:] = [
+                conn for conn in connections if id(conn) not in closed_ids
+            ]
+        elif isinstance(connections, set):
+            connections.difference_update(closed_connections)
+        elif len(closed_connections) == len(snapshot):
+            connections.clear()
 
 
 def _close_closed_loop_client(client: Redis) -> None:
@@ -227,6 +261,32 @@ def _snapshot_connections(connections: Any) -> list[Any]:
         except RuntimeError:
             continue
     return []
+
+
+def _snapshot_pool_connections(pool: Any) -> list[Any]:
+    """Return a consistent snapshot across a pool's available and in-use sets."""
+    in_use_1: list[Any] = []
+    avail_1: list[Any] = []
+    in_use_2: list[Any] = []
+    avail_2: list[Any] = []
+    for _ in range(16):
+        in_use_1 = _snapshot_connections(getattr(pool, "_in_use_connections", None))
+        avail_1 = _snapshot_connections(getattr(pool, "_available_connections", None))
+        in_use_2 = _snapshot_connections(getattr(pool, "_in_use_connections", None))
+        avail_2 = _snapshot_connections(getattr(pool, "_available_connections", None))
+        if {id(c) for c in in_use_1} == {id(c) for c in in_use_2} and [
+            id(c) for c in avail_1
+        ] == [id(c) for c in avail_2]:
+            return [*in_use_1, *avail_1]
+
+    seen_ids: set[int] = set()
+    combined: list[Any] = []
+    for conn in [*in_use_1, *avail_1, *in_use_2, *avail_2]:
+        conn_id = id(conn)
+        if conn_id not in seen_ids:
+            seen_ids.add(conn_id)
+            combined.append(conn)
+    return combined
 
 
 def _pop_cached_client(key: CacheKey, expected_client: Redis) -> bool:
@@ -268,15 +328,17 @@ def _evict_closed_loop_clients() -> None:
 def cached(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)
     def cached_fn(*args: Any, **kwargs: Any) -> Redis:
-        with _client_cache_lock:
-            stale_clients = _pop_closed_loop_clients()
-            key = (fn, args, tuple(kwargs.items()), _running_loop())
-            if key not in _client_cache:
-                _client_cache[key] = fn(*args, **kwargs)
-            client = _client_cache[key]
-        for stale_client in stale_clients:
-            _close_closed_loop_client(stale_client)
-        return client
+        stale_clients: list[Redis] = []
+        try:
+            with _client_cache_lock:
+                stale_clients = _pop_closed_loop_clients()
+                key = (fn, args, tuple(kwargs.items()), _running_loop())
+                if key not in _client_cache:
+                    _client_cache[key] = fn(*args, **kwargs)
+                return _client_cache[key]
+        finally:
+            for stale_client in stale_clients:
+                _close_closed_loop_client(stale_client)
 
     return cached_fn
 
@@ -330,21 +392,13 @@ def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]
                 pools.append(daemon_pool)
     closed_loop: Union[asyncio.AbstractEventLoop, None] = None
     for current_pool in pools:
-        for attr in ("_in_use_connections", "_available_connections"):
-            connections = _snapshot_connections(getattr(current_pool, attr, None))
-            for conn in connections:
-                writer = getattr(conn, "_writer", None)
-                if writer is None:
-                    continue
-                owning_loop = getattr(writer, "_loop", None)
-                if owning_loop is None:
-                    transport = getattr(writer, "transport", None)
-                    owning_loop = getattr(transport, "_loop", None)
-                if isinstance(owning_loop, asyncio.AbstractEventLoop):
-                    if not owning_loop.is_closed():
-                        return owning_loop
-                    if closed_loop is None:
-                        closed_loop = owning_loop
+        for conn in _snapshot_pool_connections(current_pool):
+            owning_loop = _conn_owning_loop(conn)
+            if owning_loop is not None:
+                if not owning_loop.is_closed():
+                    return owning_loop
+                if closed_loop is None:
+                    closed_loop = owning_loop
     return closed_loop
 
 

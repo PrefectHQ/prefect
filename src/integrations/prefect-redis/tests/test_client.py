@@ -1036,3 +1036,126 @@ def test_client_owning_loop_snapshots_mutating_in_use_connections():
         get_async_redis_client(url="redis://localhost:6379/0")
     finally:
         _client_cache.clear()
+
+
+def test_cached_closes_evicted_clients_when_factory_raises():
+    """Evicted stale clients must still be closed if replacement construction raises."""
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+
+    async def make_writer() -> asyncio.StreamWriter:
+        _, writer = await asyncio.open_connection(sock=s1)
+        return writer
+
+    closed_loop = asyncio.new_event_loop()
+    try:
+        writer = closed_loop.run_until_complete(make_writer())
+    finally:
+        closed_loop.close()
+
+    stale_conn = MagicMock()
+    stale_conn._writer = writer
+    stale_client = MagicMock(spec=Redis)
+    stale_client.connection_pool = MagicMock(
+        _available_connections=[stale_conn],
+        _in_use_connections=[],
+        sentinel_manager=None,
+    )
+    stale_key = (get_async_redis_client, ("stale-before-error",), (), closed_loop)
+    _client_cache[stale_key] = stale_client
+
+    try:
+        with pytest.raises(NotImplementedError):
+            get_async_redis_client(url="redis+cluster://localhost:6379/0")
+
+        assert stale_key not in _client_cache
+        assert s1.fileno() == -1
+    finally:
+        _client_cache.clear()
+        s1.close()
+        s2.close()
+
+
+def test_evict_closed_loop_clients_survives_concurrent_checkout_snapshot():
+    """Ownership lookup must not miss a live connection moved from available to in-use."""
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    release = threading.Event()
+    read_result: dict[str, object] = {}
+
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+
+    conn = MagicMock()
+    conn._writer = None
+
+    class CheckoutRacingPool:
+        def __init__(self) -> None:
+            self._avail = [conn]
+            self._in_use: set[object] = set()
+            self.sentinel_manager = None
+            self._moved_on_read = False
+
+        @property
+        def _in_use_connections(self) -> set[object]:
+            return self._in_use
+
+        @property
+        def _available_connections(self) -> list[object]:
+            if not self._moved_on_read:
+                # Simulate ConnectionPool.get_available_connection() moving the
+                # connection out of _available_connections into _in_use_connections
+                # between the _in_use_connections and _available_connections reads.
+                self._moved_on_read = True
+                moved = self._avail.pop()
+                self._in_use.add(moved)
+            return self._avail
+
+    client = MagicMock(spec=Redis)
+    client.connection_pool = CheckoutRacingPool()
+    key = (get_async_redis_client, ("checkout-race",), (), closed_loop)
+
+    def run_owner_loop() -> None:
+        loop_b = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop_b)
+
+        async def hold_connection() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            conn._writer = writer
+            ready.set()
+            try:
+                read_result["data"] = await asyncio.wait_for(
+                    reader.read(1), timeout=5.0
+                )
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                writer.close()
+
+        try:
+            loop_b.run_until_complete(hold_connection())
+        finally:
+            loop_b.close()
+
+    thread = threading.Thread(target=run_owner_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Owner loop did not connect in time"
+        _client_cache[key] = client
+
+        _evict_closed_loop_clients()
+
+        assert key in _client_cache
+        assert s1.fileno() != -1
+
+        s2.sendall(b"x")
+        release.set()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert read_result.get("data") == b"x"
+    finally:
+        release.set()
+        _client_cache.clear()
+        s1.close()
+        s2.close()
