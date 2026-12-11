@@ -497,6 +497,7 @@ jobs:
               tests/test_ui_build_validation.py
               tests/test_variables.py
               tests/test_versioning.py
+              tests/test_write_build_info.py
           - id: client-execution
             name: "Client Tests: Execution"
             modules: >-
