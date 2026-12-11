@@ -9,12 +9,18 @@ on:
       - ".github/workflows/integration-docker-images.yaml"
       - ".github/workflows/integration-docker-test.yaml"
 
+permissions:
+  contents: read
+
 jobs:
   detect-changes:
     name: Detect changed integration Dockerfiles
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
-      integrations: ${{ steps.build-matrix.outputs.integrations }}
+      integrations: ${{ steps.filter.outputs.changes }}
       prefect_version: ${{ steps.get-prefect-version.outputs.PREFECT_VERSION }}
     steps:
       - name: Detect relevant changes with path filters
@@ -22,42 +28,22 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
-            workflows:
-              - ".github/workflows/integration-docker-images.yaml"
-              - ".github/workflows/integration-docker-test.yaml"
             aws:
               - "src/integrations/prefect-aws/Dockerfile"
+              - ".github/workflows/integration-docker-images.yaml"
+              - ".github/workflows/integration-docker-test.yaml"
             azure:
               - "src/integrations/prefect-azure/Dockerfile"
+              - ".github/workflows/integration-docker-images.yaml"
+              - ".github/workflows/integration-docker-test.yaml"
             gcp:
               - "src/integrations/prefect-gcp/Dockerfile"
-
-      - name: Build integration matrix
-        id: build-matrix
-        env:
-          WORKFLOWS_CHANGED: ${{ steps.filter.outputs.workflows }}
-          AWS_CHANGED: ${{ steps.filter.outputs.aws }}
-          AZURE_CHANGED: ${{ steps.filter.outputs.azure }}
-          GCP_CHANGED: ${{ steps.filter.outputs.gcp }}
-        run: |
-          if [ "$WORKFLOWS_CHANGED" = "true" ]; then
-            MATRIX='["aws","azure","gcp"]'
-          else
-            INTEGRATIONS=()
-            [ "$AWS_CHANGED" = "true" ] && INTEGRATIONS+=("aws")
-            [ "$AZURE_CHANGED" = "true" ] && INTEGRATIONS+=("azure")
-            [ "$GCP_CHANGED" = "true" ] && INTEGRATIONS+=("gcp")
-            if [ "${#INTEGRATIONS[@]}" -eq 0 ]; then
-              MATRIX='[]'
-            else
-              MATRIX=$(printf '%s\n' "${INTEGRATIONS[@]}" | jq -Rc . | jq -cs .)
-            fi
-          fi
-          echo "integrations=$MATRIX" >> "$GITHUB_OUTPUT"
+              - ".github/workflows/integration-docker-images.yaml"
+              - ".github/workflows/integration-docker-test.yaml"
 
       - name: Get latest Prefect version
         id: get-prefect-version
-        if: steps.build-matrix.outputs.integrations != '[]'
+        if: steps.filter.outputs.changes != '[]'
         run: |
           PREFECT_VERSION=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name')
           echo "PREFECT_VERSION=$PREFECT_VERSION" >> "$GITHUB_OUTPUT"
@@ -72,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        integration: ${{ fromJson(needs.detect-changes.outputs.integrations) }}
+        integration: ${{ fromJSON(needs.detect-changes.outputs.integrations) }}
 
     steps:
       - name: Checkout
