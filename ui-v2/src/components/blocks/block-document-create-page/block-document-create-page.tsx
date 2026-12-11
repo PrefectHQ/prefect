@@ -37,12 +37,12 @@ type BlockDocumentCreatePageProps = {
 	redirect?: string;
 };
 
-// Lowercase letters, numbers, and dashes only
-const BLOCK_NAME_REGEX = /^[a-z0-9-]+$/;
+// Lowercase letters, numbers, dashes, and underscores only
+const BLOCK_NAME_REGEX = /^[a-z0-9-_]+$/;
 
 const BlockNameFormSchema = z.object({
 	blockName: z.string().regex(BLOCK_NAME_REGEX, {
-		message: "Name must only contain lowercase letters, numbers, and dashes",
+		message: "Name must only contain lowercase letters, numbers, dashes, and underscores",
 	}),
 });
 
