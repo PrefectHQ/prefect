@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 import contextlib
 import functools
 import os
@@ -443,8 +444,15 @@ def close_all_cached_connections() -> None:
                     effective_loop.create_task(coro)
                 else:
                     future = asyncio.run_coroutine_threadsafe(coro, effective_loop)
-                    with contextlib.suppress(TimeoutError, RuntimeError):
+                    try:
                         future.result(timeout=5.0)
+                    except (
+                        TimeoutError,
+                        RuntimeError,
+                        concurrent.futures.CancelledError,
+                    ):
+                        if effective_loop.is_closed():
+                            _close_closed_loop_client(client)
             except RuntimeError:
                 coro.close()
                 if effective_loop.is_closed():

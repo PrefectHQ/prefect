@@ -1475,3 +1475,70 @@ def test_close_all_cached_connections_handles_running_background_owner_loop() ->
         _client_cache.clear()
         s1.close()
         s2.close()
+
+
+def test_close_all_cached_connections_handles_cancelled_owner_loop_shutdown() -> None:
+    """When a background asyncio.run() loop exits and cancels the scheduled
+    _shutdown_redis_client() task, close_all_cached_connections() must swallow
+    concurrent.futures.CancelledError, finalize closed-loop socket cleanup, and
+    still process remaining cache entries."""
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    finish_loop = threading.Event()
+    holder: dict[str, object] = {}
+
+    def run_bg() -> None:
+        async def main() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            holder["reader"] = reader
+            holder["writer"] = writer
+            ready.set()
+            while not finish_loop.is_set():
+                await asyncio.sleep(0.01)
+
+        asyncio.run(main())
+
+    thread = threading.Thread(target=run_bg, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0)
+        conn = MagicMock(_reader=holder["reader"], _writer=holder["writer"])
+
+        async def slow_disconnect() -> None:
+            finish_loop.set()
+            await asyncio.sleep(10.0)
+
+        bg_pool = MagicMock(
+            _available_connections=[conn],
+            _in_use_connections=set(),
+            sentinel_manager=None,
+        )
+        bg_pool.disconnect = slow_disconnect
+        bg_client = MagicMock(connection_pool=bg_pool)
+
+        closed_loop = asyncio.new_event_loop()
+        closed_loop.close()
+        second_pool = MagicMock(
+            _available_connections=[],
+            _in_use_connections=set(),
+            sentinel_manager=None,
+        )
+        second_client = MagicMock(connection_pool=second_pool)
+
+        _client_cache.clear()
+        key_bg = (get_async_redis_client, ("bg-cancel",), (), None)
+        key_second = (get_async_redis_client, ("second-cancel",), (), closed_loop)
+        _client_cache[key_bg] = bg_client
+        _client_cache[key_second] = second_client
+
+        close_all_cached_connections()
+        thread.join(timeout=5.0)
+
+        assert key_bg not in _client_cache
+        assert key_second not in _client_cache
+    finally:
+        finish_loop.set()
+        thread.join(timeout=5.0)
+        _client_cache.clear()
+        s1.close()
+        s2.close()
