@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import functools
+import os
 import threading
 import warnings
 from typing import Any, Callable, Optional, Union
@@ -8,6 +9,7 @@ from urllib.parse import urlparse, urlunparse
 
 from pydantic import Field, model_validator
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from typing_extensions import Self, TypeAlias
 
 from prefect.settings.base import (
@@ -111,6 +113,19 @@ _client_cache: dict[CacheKey, Redis] = {}
 _client_cache_lock = threading.RLock()
 
 
+def _reset_client_cache_lock_after_fork() -> None:
+    """Reinitialize `_client_cache_lock` in forked child processes."""
+    global _client_cache_lock
+    _client_cache_lock = threading.RLock()
+
+
+if hasattr(os, "register_at_fork"):
+    try:
+        os.register_at_fork(after_in_child=_reset_client_cache_lock_after_fork)
+    except RuntimeError:
+        pass
+
+
 def is_cluster_url(url: str) -> bool:
     """Return True if the URL uses the Redis Cluster scheme."""
     return url.partition("://")[0].lower() in {"redis+cluster", "rediss+cluster"}
@@ -184,9 +199,13 @@ def _conn_owning_loop(conn: Any) -> Union[asyncio.AbstractEventLoop, None]:
     return None
 
 
-def _close_connection_pool_sync(pool: Any) -> None:
+def _close_connection_pool_sync(
+    pool: Any,
+    attrs: tuple[str, ...] = ("_available_connections", "_in_use_connections"),
+    force_loop: Union[asyncio.AbstractEventLoop, None] = None,
+) -> None:
     """Close sockets/transports on a connection pool whose event loop is closed."""
-    for attr in ("_available_connections", "_in_use_connections"):
+    for attr in attrs:
         connections = getattr(pool, attr, None)
         if not connections:
             continue
@@ -198,7 +217,11 @@ def _close_connection_pool_sync(pool: Any) -> None:
         closed_connections = []
         for conn in snapshot:
             owning_loop = _conn_owning_loop(conn)
-            if owning_loop is not None and not owning_loop.is_closed():
+            if (
+                owning_loop is not None
+                and not owning_loop.is_closed()
+                and owning_loop is not force_loop
+            ):
                 continue
             writer = getattr(conn, "_writer", None)
             if writer is not None:
@@ -228,18 +251,24 @@ def _close_connection_pool_sync(pool: Any) -> None:
             connections.clear()
 
 
-def _close_closed_loop_client(client: Redis) -> None:
+def _close_closed_loop_client(
+    client: Redis,
+    attrs: tuple[str, ...] = ("_available_connections", "_in_use_connections"),
+    force_loop: Union[asyncio.AbstractEventLoop, None] = None,
+) -> None:
     """Release sockets held by a Redis client whose event loop is already closed."""
     pool = getattr(client, "connection_pool", None)
     if pool is None:
         return
-    _close_connection_pool_sync(pool)
+    _close_connection_pool_sync(pool, attrs=attrs, force_loop=force_loop)
     manager = getattr(pool, "sentinel_manager", None)
     if manager is not None:
         for daemon_client in getattr(manager, "sentinels", ()):
             daemon_pool = getattr(daemon_client, "connection_pool", None)
             if daemon_pool is not None:
-                _close_connection_pool_sync(daemon_pool)
+                _close_connection_pool_sync(
+                    daemon_pool, attrs=attrs, force_loop=force_loop
+                )
 
 
 def _effective_client_loop(
@@ -439,12 +468,19 @@ async def clear_cached_clients() -> None:
             # from this pool; disconnect idle connections only.
             pool = getattr(client, "connection_pool", None)
             if pool is not None:
-                await pool.disconnect(inuse_connections=False)
+                try:
+                    await pool.disconnect(inuse_connections=False)
+                except (RedisError, OSError, TimeoutError, RuntimeError):
+                    _close_closed_loop_client(
+                        client,
+                        attrs=("_available_connections",),
+                        force_loop=current_loop,
+                    )
         else:
             try:
                 await aclose_redis_client(client)
-            except RuntimeError:
-                _close_closed_loop_client(client)
+            except (RedisError, OSError, TimeoutError, RuntimeError):
+                _close_closed_loop_client(client, force_loop=current_loop)
 
 
 @cached

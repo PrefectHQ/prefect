@@ -1159,3 +1159,112 @@ def test_evict_closed_loop_clients_survives_concurrent_checkout_snapshot():
         _client_cache.clear()
         s1.close()
         s2.close()
+
+
+async def test_clear_cached_clients_handles_disconnect_timeout_without_aborting():
+    """Recoverable disconnect errors must not abort Consumer reconnect cleanup."""
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    _client_cache.clear()
+    active_loop = asyncio.get_running_loop()
+
+    in_use_transport = MagicMock()
+    in_use_conn = MagicMock()
+    in_use_conn._writer = MagicMock(_loop=active_loop, transport=in_use_transport)
+    idle_transport = MagicMock()
+    idle_conn = MagicMock()
+    idle_conn._writer = MagicMock(_loop=active_loop, transport=idle_transport)
+    in_use_client = MagicMock(spec=Redis)
+    in_use_client.connection_pool = MagicMock(
+        _in_use_connections=[in_use_conn],
+        _available_connections=[idle_conn],
+        sentinel_manager=None,
+    )
+
+    async def timeout_disconnect(inuse_connections: bool = True) -> None:
+        raise RedisTimeoutError("idle disconnect timed out")
+
+    in_use_client.connection_pool.disconnect = timeout_disconnect
+
+    stalled_transport = MagicMock()
+    stalled_conn = MagicMock()
+    stalled_conn._writer = MagicMock(_loop=active_loop, transport=stalled_transport)
+    timeout_client = MagicMock(spec=Redis)
+    timeout_client.connection_pool = MagicMock(
+        _in_use_connections=[],
+        _available_connections=[stalled_conn],
+        sentinel_manager=None,
+    )
+
+    healthy_client = MagicMock(spec=Redis)
+    healthy_client.connection_pool = MagicMock(
+        _in_use_connections=[],
+        _available_connections=[],
+        sentinel_manager=None,
+    )
+
+    _client_cache[(get_async_redis_client, ("in-use-timeout",), (), active_loop)] = (
+        in_use_client
+    )
+    _client_cache[(get_async_redis_client, ("close-timeout",), (), active_loop)] = (
+        timeout_client
+    )
+    _client_cache[(get_async_redis_client, ("healthy-after",), (), active_loop)] = (
+        healthy_client
+    )
+
+    closed: list[object] = []
+
+    async def fake_aclose(client: Redis) -> None:
+        if client is timeout_client:
+            raise RedisTimeoutError("aclose timed out")
+        closed.append(client)
+
+    try:
+        with patch("prefect_redis.client.aclose_redis_client", side_effect=fake_aclose):
+            await clear_cached_clients()
+
+        assert len(_client_cache) == 0
+        assert in_use_client.connection_pool._in_use_connections == [in_use_conn]
+        in_use_transport.close.assert_not_called()
+        idle_transport.close.assert_called_once()
+        stalled_transport.close.assert_called_once()
+        assert healthy_client in closed
+    finally:
+        _client_cache.clear()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "register_at_fork"),
+    reason="POSIX os.register_at_fork is required",
+)
+def test_client_cache_lock_resets_after_fork_in_child():
+    """Forked children must not inherit _client_cache_lock held by another thread."""
+    from prefect_redis import client as client_mod
+
+    locked = threading.Event()
+    release = threading.Event()
+
+    def hold_lock() -> None:
+        with client_mod._client_cache_lock:
+            locked.set()
+            release.wait(timeout=5.0)
+
+    thread = threading.Thread(target=hold_lock, daemon=True)
+    thread.start()
+    try:
+        assert locked.wait(timeout=5.0), "Parent thread did not acquire lock in time"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:
+            acquired = client_mod._client_cache_lock.acquire(blocking=False)
+            if acquired:
+                client_mod._client_cache_lock.release()
+                os._exit(0)
+            os._exit(1)
+        _, status = os.waitpid(pid, 0)
+        assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    finally:
+        release.set()
+        thread.join(timeout=5.0)
