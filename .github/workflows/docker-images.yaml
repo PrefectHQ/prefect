@@ -201,10 +201,11 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [publish-docker-images, get-prefect-aws-version]
     if: github.event_name == 'release' && needs.get-prefect-aws-version.outputs.PREFECT_AWS_VERSION != ''
-    uses: ./.github/workflows/prefect-aws-docker-images.yaml
+    uses: ./.github/workflows/integration-docker-images.yaml
     with:
+      integration: aws
       prefect_version: ${{ github.ref_name }}
-      prefect_aws_version: ${{ needs.get-prefect-aws-version.outputs.PREFECT_AWS_VERSION }}
+      integration_version: ${{ needs.get-prefect-aws-version.outputs.PREFECT_AWS_VERSION }}
     secrets: inherit
 
   check-latest-release:
@@ -278,10 +279,11 @@ jobs:
     name: Build prefect-azure Docker images
     needs: [publish-docker-images, get-prefect-azure-version]
     if: github.event_name == 'release' && needs.get-prefect-azure-version.outputs.PREFECT_AZURE_VERSION != ''
-    uses: ./.github/workflows/prefect-azure-docker-images.yaml
+    uses: ./.github/workflows/integration-docker-images.yaml
     with:
+      integration: azure
       prefect_version: ${{ github.ref_name }}
-      prefect_azure_version: ${{ needs.get-prefect-azure-version.outputs.PREFECT_AZURE_VERSION }}
+      integration_version: ${{ needs.get-prefect-azure-version.outputs.PREFECT_AZURE_VERSION }}
     secrets: inherit
 
   get-prefect-gcp-version:
@@ -309,8 +311,9 @@ jobs:
     name: Build prefect-gcp Docker images
     needs: [publish-docker-images, get-prefect-gcp-version]
     if: github.event_name == 'release' && needs.get-prefect-gcp-version.outputs.PREFECT_GCP_VERSION != ''
-    uses: ./.github/workflows/prefect-gcp-docker-images.yaml
+    uses: ./.github/workflows/integration-docker-images.yaml
     with:
+      integration: gcp
       prefect_version: ${{ github.ref_name }}
-      prefect_gcp_version: ${{ needs.get-prefect-gcp-version.outputs.PREFECT_GCP_VERSION }}
+      integration_version: ${{ needs.get-prefect-gcp-version.outputs.PREFECT_GCP_VERSION }}
     secrets: inherit
