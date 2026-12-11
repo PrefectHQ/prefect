@@ -85,6 +85,7 @@ class BaseTransaction(ContextModel, abc.ABC):
     _stored_values: dict[str, Any] = PrivateAttr(default_factory=dict)
     _staged_value: ResultRecord[Any] | Any = None
     _holder: str = PrivateAttr(default_factory=lambda: str(uuid.uuid4()))
+    _commit_error: Optional[Exception] = PrivateAttr(default=None)
     __var__: ClassVar[ContextVar[Self]] = ContextVar("transaction")
 
     def set(self, name: str, value: Any) -> None:
@@ -359,14 +360,20 @@ class Transaction(BaseTransaction):
                 self.run_hook(hook, "commit")
 
             if self.store and self.key and self.write_on_commit:
-                if isinstance(self._staged_value, ResultRecord):
-                    self.store.persist_result_record(
-                        result_record=self._staged_value, holder=self._holder
-                    )
-                else:
-                    self.store.write(
-                        key=self.key, obj=self._staged_value, holder=self._holder
-                    )
+                try:
+                    if isinstance(self._staged_value, ResultRecord):
+                        self.store.persist_result_record(
+                            result_record=self._staged_value, holder=self._holder
+                        )
+                    else:
+                        self.store.write(
+                            key=self.key, obj=self._staged_value, holder=self._holder
+                        )
+                except SerializationError:
+                    raise
+                except Exception as exc:
+                    self._commit_error = exc
+                    raise
 
             self.state = TransactionState.COMMITTED
             if (
@@ -523,14 +530,20 @@ class AsyncTransaction(BaseTransaction):
                 await self.run_hook(hook, "commit")
 
             if self.store and self.key and self.write_on_commit:
-                if isinstance(self._staged_value, ResultRecord):
-                    await self.store.apersist_result_record(
-                        result_record=self._staged_value, holder=self._holder
-                    )
-                else:
-                    await self.store.awrite(
-                        key=self.key, obj=self._staged_value, holder=self._holder
-                    )
+                try:
+                    if isinstance(self._staged_value, ResultRecord):
+                        await self.store.apersist_result_record(
+                            result_record=self._staged_value, holder=self._holder
+                        )
+                    else:
+                        await self.store.awrite(
+                            key=self.key, obj=self._staged_value, holder=self._holder
+                        )
+                except SerializationError:
+                    raise
+                except Exception as exc:
+                    self._commit_error = exc
+                    raise
 
             self.state = TransactionState.COMMITTED
             if (

@@ -104,6 +104,7 @@ from prefect.states import (
 from prefect.telemetry.run_telemetry import RunTelemetry
 from prefect.transactions import (
     AsyncTransaction,
+    CommitMode,
     IsolationLevel,
     Transaction,
     atransaction,
@@ -258,6 +259,7 @@ class BaseTaskRunEngine(Generic[P, R]):
     _return_value: Union[R, Type[NotSet]] = NotSet
     # holds the exception raised by the user code, if any
     _raised: Union[Exception, BaseException, Type[NotSet]] = NotSet
+    _pending_completion: Optional[tuple[State, Any]] = None
     _initial_run_context: Optional[TaskRunContext] = None
     _is_started: bool = False
     _task_name_set: bool = False
@@ -430,10 +432,15 @@ class BaseTaskRunEngine(Generic[P, R]):
     def handle_rollback(self, txn: Transaction) -> None:
         assert self.task_run is not None
 
-        rolled_back_state = Completed(
-            name="RolledBack",
-            message="Task rolled back as part of transaction",
-        )
+        if txn.write_on_commit and txn._commit_error is not None:
+            rolled_back_state = Failed(
+                message=f"Task run failed to persist result: {txn._commit_error}"
+            )
+        else:
+            rolled_back_state = Completed(
+                name="RolledBack",
+                message="Task rolled back as part of transaction",
+            )
 
         self._last_event = emit_task_run_state_change_event(
             task_run=self.task_run,
@@ -681,13 +688,27 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                         )
             transaction.write_on_commit = False
 
+        defer_completion = (
+            not terminal_state.is_failed()
+            and not transaction.is_committed()
+            and transaction.write_on_commit
+            and (
+                transaction.commit_mode == CommitMode.EAGER
+                or not transaction.get_parent()
+            )
+        )
+
         # Avoid logging when running this rollback hook since it is not user-defined
         handle_rollback = partial(self.handle_rollback)
         handle_rollback.log_on_run = False
 
         transaction.stage(
             terminal_state.data,
-            on_rollback_hooks=([] if terminal_state.is_failed() else [handle_rollback])
+            on_rollback_hooks=(
+                []
+                if terminal_state.is_failed() or defer_completion
+                else [handle_rollback]
+            )
             + self.task.on_rollback_hooks,
             on_commit_hooks=self.task.on_commit_hooks,
         )
@@ -695,6 +716,10 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             transaction.rollback()
         elif transaction.is_committed():
             terminal_state.name = "Cached"
+
+        if defer_completion:
+            self._pending_completion = (terminal_state, result)
+            return
 
         self.set_state(terminal_state)
         self._return_value = result
@@ -1038,6 +1063,17 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         ) as txn:
             yield txn
 
+        if txn.write_on_commit and txn._commit_error is not None:
+            self._pending_completion = None
+            self._return_value = NotSet
+            self.handle_exception(txn._commit_error)
+        elif self._pending_completion is not None:
+            terminal_state, result = self._pending_completion
+            self._pending_completion = None
+            self.set_state(terminal_state)
+            self._return_value = result
+            self._telemetry.end_span_on_success()
+
     @contextmanager
     def run_context(self):
         # reenter the run context to ensure it is up to date for every run
@@ -1344,13 +1380,27 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                         )
             transaction.write_on_commit = False
 
+        defer_completion = (
+            not terminal_state.is_failed()
+            and not transaction.is_committed()
+            and transaction.write_on_commit
+            and (
+                transaction.commit_mode == CommitMode.EAGER
+                or not transaction.get_parent()
+            )
+        )
+
         # Avoid logging when running this rollback hook since it is not user-defined
         handle_rollback = partial(self.handle_rollback)
         handle_rollback.log_on_run = False
 
         transaction.stage(
             terminal_state.data,
-            on_rollback_hooks=([] if terminal_state.is_failed() else [handle_rollback])
+            on_rollback_hooks=(
+                []
+                if terminal_state.is_failed() or defer_completion
+                else [handle_rollback]
+            )
             + self.task.on_rollback_hooks,
             on_commit_hooks=self.task.on_commit_hooks,
         )
@@ -1358,6 +1408,10 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             await transaction.rollback()
         elif transaction.is_committed():
             terminal_state.name = "Cached"
+
+        if defer_completion:
+            self._pending_completion = (terminal_state, result)
+            return result
 
         await self.set_state(terminal_state)
         self._return_value = result
@@ -1706,6 +1760,17 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             isolation_level=isolation_level,
         ) as txn:
             yield txn
+
+        if txn.write_on_commit and txn._commit_error is not None:
+            self._pending_completion = None
+            self._return_value = NotSet
+            await self.handle_exception(txn._commit_error)
+        elif self._pending_completion is not None:
+            terminal_state, result = self._pending_completion
+            self._pending_completion = None
+            await self.set_state(terminal_state)
+            self._return_value = result
+            self._telemetry.end_span_on_success()
 
     @asynccontextmanager
     async def run_context(self):
