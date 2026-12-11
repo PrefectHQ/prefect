@@ -37,7 +37,7 @@
     "vue-tsc": "^3.1.2"
   },
   "overrides": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "jsdom": "^31.0.1",
     "postcss-selector-parser": "^7.0.0"
   }
