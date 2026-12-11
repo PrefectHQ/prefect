@@ -1365,3 +1365,113 @@ def test_close_connection_pool_sync_preserves_concurrently_reconnected_writer():
         old_s2.close()
         live_s1.close()
         live_s2.close()
+
+
+def test_evict_closed_loop_clients_defers_pending_in_use_connection() -> None:
+    """Clients with checked-out connections still connecting (_writer=_reader=None)
+    must not be evicted or stripped from _in_use_connections while owner is unknown."""
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+
+    pending_conn = MagicMock(_reader=None, _writer=None)
+    pool = MagicMock(
+        _available_connections=[],
+        _in_use_connections={pending_conn},
+        sentinel_manager=None,
+    )
+    client = MagicMock(connection_pool=pool)
+
+    _client_cache.clear()
+    key = (get_async_redis_client, (), (), closed_loop)
+    _client_cache[key] = client
+    try:
+        _evict_closed_loop_clients()
+        assert key in _client_cache
+        assert pending_conn in pool._in_use_connections
+
+        _close_connection_pool_sync(pool)
+        assert pending_conn in pool._in_use_connections
+    finally:
+        _client_cache.clear()
+
+
+def test_close_all_cached_connections_handles_running_background_owner_loop() -> None:
+    """close_all_cached_connections() schedules shutdown on an already-running
+    background owner loop instead of raising RuntimeError and continues processing
+    subsequent cache entries."""
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    stop_loop = threading.Event()
+    holder: dict[str, object] = {}
+    disconnected = threading.Event()
+    closed = threading.Event()
+
+    def run_bg_loop() -> None:
+        bg_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(bg_loop)
+
+        async def hold() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            holder["loop"] = bg_loop
+            holder["reader"] = reader
+            holder["writer"] = writer
+            ready.set()
+            while not stop_loop.is_set():
+                await asyncio.sleep(0.01)
+
+        try:
+            bg_loop.run_until_complete(hold())
+        finally:
+            bg_loop.close()
+
+    thread = threading.Thread(target=run_bg_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Background loop did not connect in time"
+
+        conn = MagicMock(_reader=holder["reader"], _writer=holder["writer"])
+
+        async def fake_disconnect() -> None:
+            holder["writer"].close()
+            disconnected.set()
+
+        async def fake_aclose() -> None:
+            closed.set()
+
+        bg_pool = MagicMock(
+            _available_connections=[conn],
+            _in_use_connections=set(),
+            sentinel_manager=None,
+        )
+        bg_pool.disconnect = fake_disconnect
+        bg_client = MagicMock(connection_pool=bg_pool)
+        bg_client.aclose = fake_aclose
+
+        # Second entry on a closed loop to verify subsequent entries are still processed
+        closed_loop = asyncio.new_event_loop()
+        closed_loop.close()
+        second_pool = MagicMock(
+            _available_connections=[],
+            _in_use_connections=set(),
+            sentinel_manager=None,
+        )
+        second_client = MagicMock(connection_pool=second_pool)
+
+        _client_cache.clear()
+        key_bg = (get_async_redis_client, ("bg",), (), None)
+        key_second = (get_async_redis_client, ("second",), (), closed_loop)
+        _client_cache[key_bg] = bg_client
+        _client_cache[key_second] = second_client
+
+        close_all_cached_connections()
+
+        assert disconnected.is_set()
+        assert closed.is_set()
+        assert key_bg not in _client_cache
+        assert key_second not in _client_cache
+    finally:
+        stop_loop.set()
+        thread.join(timeout=5.0)
+        _client_cache.clear()
+        s1.close()
+        s2.close()

@@ -225,6 +225,8 @@ def _close_connection_pool_sync(
         for conn in snapshot:
             reader = getattr(conn, "_reader", None)
             writer = getattr(conn, "_writer", None)
+            if attr == "_in_use_connections" and writer is None and reader is None:
+                continue
             transport = (
                 getattr(writer, "transport", None) if writer is not None else None
             )
@@ -342,6 +344,20 @@ def _pop_cached_client(key: CacheKey, expected_client: Redis) -> bool:
         return True
 
 
+def _has_pending_in_use_connection(client: Redis) -> bool:
+    """Return True if *client* has a checked-out connection with no writer/reader yet."""
+    for current_pool in _client_pools(client):
+        for conn in _snapshot_connections(
+            getattr(current_pool, "_in_use_connections", None)
+        ):
+            if (
+                getattr(conn, "_writer", None) is None
+                and getattr(conn, "_reader", None) is None
+            ):
+                return True
+    return False
+
+
 def _pop_closed_loop_clients() -> list[Redis]:
     """Atomically evict and return cached clients whose owning loop has closed."""
     clients_to_close: list[Redis] = []
@@ -352,6 +368,7 @@ def _pop_closed_loop_clients() -> list[Redis]:
             if (
                 effective_loop is not None
                 and effective_loop.is_closed()
+                and not _has_pending_in_use_connection(client)
                 and _pop_cached_client(key, client)
                 and id(client) not in seen_ids
             ):
@@ -384,6 +401,14 @@ def cached(fn: Callable[..., Any]) -> Callable[..., Any]:
     return cached_fn
 
 
+async def _shutdown_redis_client(client: Redis) -> None:
+    """Disconnect and close a Redis client on its owning event loop."""
+    with contextlib.suppress(RedisError, OSError, TimeoutError, RuntimeError):
+        await client.connection_pool.disconnect()
+    with contextlib.suppress(RedisError, OSError, TimeoutError, RuntimeError):
+        await aclose_redis_client(client)
+
+
 def close_all_cached_connections() -> None:
     """Close all cached Redis connections.
 
@@ -396,14 +421,34 @@ def close_all_cached_connections() -> None:
     with _client_cache_lock:
         entries = list(_client_cache.items())
 
+    current_loop = _running_loop()
+
     for key, client in entries:
         _, _, _, loop = key
         effective_loop = _effective_client_loop(client, loop)
         if effective_loop is not None and effective_loop.is_closed():
-            if _pop_cached_client(key, client):
+            if not _has_pending_in_use_connection(client) and _pop_cached_client(
+                key, client
+            ):
                 _close_closed_loop_client(client)
             continue
         if not effective_loop:
+            continue
+        if effective_loop.is_running() is True:
+            if not _pop_cached_client(key, client):
+                continue
+            coro = _shutdown_redis_client(client)
+            try:
+                if effective_loop is current_loop:
+                    effective_loop.create_task(coro)
+                else:
+                    future = asyncio.run_coroutine_threadsafe(coro, effective_loop)
+                    with contextlib.suppress(TimeoutError, RuntimeError):
+                        future.result(timeout=5.0)
+            except RuntimeError:
+                coro.close()
+                if effective_loop.is_closed():
+                    _close_closed_loop_client(client)
             continue
         effective_loop.run_until_complete(client.connection_pool.disconnect())
         effective_loop.run_until_complete(aclose_redis_client(client))
@@ -419,11 +464,11 @@ def _has_in_use_connections(client: Redis) -> bool:
     return isinstance(in_use, (set, list, tuple)) and bool(in_use)
 
 
-def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]:
-    """Return the event loop owning any connection in *client*'s pool, if known."""
+def _client_pools(client: Redis) -> list[Any]:
+    """Return the primary and any Sentinel daemon connection pools for *client*."""
     pool = getattr(client, "connection_pool", None)
     if pool is None:
-        return None
+        return []
     pools = [pool]
     manager = getattr(pool, "sentinel_manager", None)
     if manager is not None:
@@ -431,8 +476,13 @@ def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]
             daemon_pool = getattr(daemon_client, "connection_pool", None)
             if daemon_pool is not None:
                 pools.append(daemon_pool)
+    return pools
+
+
+def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]:
+    """Return the event loop owning any connection in *client*'s pool, if known."""
     closed_loop: Union[asyncio.AbstractEventLoop, None] = None
-    for current_pool in pools:
+    for current_pool in _client_pools(client):
         for conn in _snapshot_pool_connections(current_pool):
             owning_loop = _conn_owning_loop(conn)
             if owning_loop is not None:
