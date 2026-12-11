@@ -418,6 +418,27 @@ class TestPrefectDbtRunnerCompiledCode:
 
         assert result == ""
 
+    def test_asset_description_omits_compiled_code_outside_compiled_directory(
+        self, tmp_path: Path, mock_manifest, mock_manifest_node
+    ):
+        runner = PrefectDbtRunner(manifest=mock_manifest, include_compiled_code=True)
+        runner._project_dir = tmp_path
+        runner._target_path = tmp_path / "artifacts"
+
+        outside_file = tmp_path / "external.sql"
+        outside_file.write_text("SELECT 'outside the compiled directory'")
+        project_compiled_dir = runner.target_path / "compiled" / "test_project"
+        project_compiled_dir.mkdir(parents=True)
+        (project_compiled_dir / "models").mkdir()
+        (project_compiled_dir / mock_manifest_node.original_file_path).symlink_to(
+            outside_file
+        )
+
+        asset = runner._create_asset_from_node(mock_manifest_node, "snowflake")
+
+        assert asset.properties is not None
+        assert asset.properties.description == mock_manifest_node.description
+
 
 class TestPrefectDbtRunnerEventProcessing:
     """Test event processing functionality."""
