@@ -70,8 +70,6 @@ from prefect.server.services.base import RunInEphemeralServers, RunInWebservers,
 from prefect.server.utilities.database import get_dialect
 from prefect.settings import (
     PREFECT_API_LOG_RETRYABLE_ERRORS,
-    PREFECT_DEBUG_MODE,
-    PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION,
     PREFECT_SERVER_API_BASE_PATH,
     PREFECT_SERVER_EPHEMERAL_STARTUP_TIMEOUT_SECONDS,
     PREFECT_UI_SERVE_BASE,
@@ -919,7 +917,8 @@ def _memoize_block_auto_registration(
 
     @wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> None:
-        if not PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION.value():
+        settings = get_current_settings()
+        if not settings.server.memoize_block_auto_registration:
             await fn(*args, **kwargs)
             return
 
@@ -944,7 +943,7 @@ def _memoize_block_auto_registration(
                     )
 
                 if saved_blocks_loading_hash == current_blocks_loading_hash:
-                    if PREFECT_DEBUG_MODE.value():
+                    if settings.debug_mode:
                         logger.debug(
                             "Skipping block loading due to matching hash for block "
                             "auto-registration found in the server database."
