@@ -169,7 +169,7 @@ async def start(
 
     healthcheck = None
     healthcheck_server = contextlib.nullcontext()
-    if with_healthcheck and not background:
+    if with_healthcheck:
         from prefect.workers.server import (
             _run_healthcheck_server,  # pyright: ignore[reportPrivateUsage]
             _WorkerStartupHealthcheck,  # pyright: ignore[reportPrivateUsage]
@@ -182,7 +182,8 @@ async def start(
         )
         healthcheck_server = _run_healthcheck_server(healthcheck)
 
-    with healthcheck_server:
+    with contextlib.ExitStack() as healthcheck_stack:
+        healthcheck_stack.enter_context(healthcheck_server)
         is_paused = await _check_work_pool_paused(work_pool_name)
         if is_paused:
             _cli.console.print(
@@ -297,6 +298,9 @@ async def start(
             env = os.environ.copy()
             env.update(settings.settings.to_environment_variables(exclude_unset=True))
             env["PREFECT_PROFILE"] = settings.profile.name
+            # The child serves its own healthcheck; release the parent's port
+            # only after all API preflight and worker-type discovery completes.
+            healthcheck_stack.close()
             try:
                 directory = await _start_worker(local_id, arguments, env)
             except (OSError, RuntimeError) as exc:

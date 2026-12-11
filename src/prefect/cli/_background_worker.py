@@ -81,6 +81,13 @@ async def _start_worker(
     (directory / "process.lock").write_bytes(b"0")
     env = {**env, _WORKER_DIRECTORY_ENV: str(directory)}
     log_path = directory / "worker.log"
+    startupinfo = None
+    if sys.platform == "win32":
+        # Flow cancellation sends console control events. Give the worker a
+        # console its flow subprocesses can share, hidden from the user's desktop.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
     with open(  # noqa: ASYNC230
         log_path, "x", opener=lambda path, flags: os.open(path, flags, 0o600)
     ) as log:
@@ -92,10 +99,9 @@ async def _start_worker(
             stderr=subprocess.STDOUT,
             start_new_session=sys.platform != "win32",
             creationflags=(
-                subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                if sys.platform == "win32"
-                else 0
+                subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0
             ),
+            startupinfo=startupinfo,
         )
     try:
         (directory / "metadata.json").write_text(

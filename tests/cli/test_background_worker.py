@@ -169,6 +169,58 @@ async def test_startup_failure_leaves_no_running_worker(tmp_path: Path):
         assert (directory / "worker.log").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console control events")
+async def test_background_worker_can_cancel_flow_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The worker needs a console shared with its flow process for CTRL_BREAK."""
+    real_popen = subprocess.Popen
+    script = """
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from prefect.runner._process_manager import _SingleProcessTerminationScope
+
+directory = Path(os.environ["PREFECT__BACKGROUND_WORKER_DIRECTORY"])
+child_script = '''
+import signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGBREAK, lambda *_: sys.exit(0))
+Path(sys.argv[1]).touch()
+time.sleep(60)
+'''
+child = subprocess.Popen(
+    [sys.executable, "-c", child_script, str(directory / "flow-started")],
+    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+)
+try:
+    deadline = time.monotonic() + 15
+    while not (directory / "flow-started").exists():
+        assert child.poll() is None and time.monotonic() < deadline
+        time.sleep(0.01)
+    _SingleProcessTerminationScope().graceful_kill(child.pid)
+    assert child.wait(timeout=15) == 0
+    (directory / "ready").touch()
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+"""
+
+    def spawn_worker(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        return real_popen([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(background.subprocess, "Popen", spawn_worker)
+    with temporary_settings({PREFECT_HOME: tmp_path}):
+        directory = await background._start_worker(
+            uuid4().hex, ["--pool", "pool", "--name", "worker"], os.environ.copy()
+        )
+    assert (directory / "ready").exists()
+
+
 @pytest.mark.parametrize(
     "ignore_sigterm",
     [

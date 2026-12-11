@@ -228,12 +228,15 @@ def test_start_worker_when_api_is_unreachable(mock_worker: MagicMock):
 
 
 @pytest.mark.usefixtures("use_hosted_api_server")
+@pytest.mark.parametrize("background", [False, True])
 def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance(
     mock_worker: MagicMock,
     process_work_pool,
     respx_mock: respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     unused_tcp_port: int,
+    tmp_path: Path,
+    background: bool,
 ):
     healthcheck_created = threading.Event()
     healthcheck_serving = threading.Event()
@@ -283,6 +286,19 @@ def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance
     ).mock(side_effect=in_maintenance_once)
     respx_mock.route().pass_through()
 
+    async def start_background_worker(
+        local_id: str, arguments: list[str], env: dict[str, str]
+    ) -> Path:
+        # The parent must release its listener before the child binds the port.
+        async with httpx.AsyncClient() as http:
+            with pytest.raises(httpx.ConnectError):
+                await http.get(f"http://localhost:{unused_tcp_port}/health")
+        assert "--with-healthcheck" in arguments
+        return tmp_path
+
+    start_background = AsyncMock(side_effect=start_background_worker)
+    monkeypatch.setattr("prefect.cli.worker._start_worker", start_background)
+
     try:
         with temporary_settings(
             {
@@ -300,6 +316,7 @@ def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance
                     "process",
                     "--run-once",
                     "--with-healthcheck",
+                    *(["--background"] if background else []),
                 ],
                 expected_code=0,
             )
@@ -307,9 +324,13 @@ def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance
         reset_maintenance_backoff()
 
     assert health_during_maintenance == [200]
-    mock_worker.return_value.start.assert_awaited_once_with(
-        run_once=True, with_healthcheck=False, printer=ANY
-    )
+    if background:
+        start_background.assert_awaited_once()
+        mock_worker.return_value.start.assert_not_awaited()
+    else:
+        mock_worker.return_value.start.assert_awaited_once_with(
+            run_once=True, with_healthcheck=False, printer=ANY
+        )
 
 
 @pytest.mark.parametrize(
