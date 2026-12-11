@@ -1,6 +1,8 @@
 import asyncio
+import gc
 import threading
 import time
+import weakref
 from typing import Generator, List
 from unittest.mock import MagicMock
 
@@ -90,13 +92,34 @@ class TestDaskTaskRunner:
     def test_cancel_all_cancels_prefect_futures(self):
         client = object.__new__(distributed.Client)
         future = MagicMock()
-        client._prefect_futures = {future}
+        client._prefect_futures = weakref.WeakSet([future])
         client._prefect_futures_lock = threading.Lock()
         client.cancel = MagicMock()
 
         PrefectDaskClient.cancel_all(client)
 
         client.cancel.assert_called_once_with([future], force=True)
+
+    def test_prefect_futures_are_weakly_tracked(self):
+        @task
+        def add_one(x: int) -> int:
+            return x + 1
+
+        with (
+            distributed.LocalCluster(
+                processes=False, dashboard_address=None, n_workers=0
+            ) as cluster,
+            PrefectDaskClient(cluster) as client,
+        ):
+            future = client.submit(add_one, 1)
+            assert future in client._prefect_futures
+
+            future_ref = weakref.ref(future)
+            del future
+            gc.collect()
+
+            assert future_ref() is None
+            assert len(client._prefect_futures) == 0
 
     def test_cancel_all_closes_client_and_cluster(self):
         task_runner = DaskTaskRunner()
