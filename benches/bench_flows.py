@@ -31,11 +31,12 @@ def bench_flow_call(benchmark: "BenchmarkFixture", options):
     benchmark(noop_flow)
 
 
-# The benchmarks below this comment take too long to run with CodSpeed and are not included in the
-# CodSpeed benchmarks. They are included in the local benchmarks. These benchmarks could be improved
-# because we can only run the benchmarks with a large number of tasks once for each run which may
-# not be enough to get a good reading.
-# TODO: Find a way to measure these in CodSpeed.
+# CodSpeed simulation mode runs the smallest parameterizations of the
+# sequential task/subflow benchmarks below (`num_tasks=10`, `num_flows=5`).
+# Larger parameterizations take too long under Valgrind simulation overhead,
+# and `bench_async_flow_with_concurrent_subflows` contends on the single
+# SQLite server lock, making results noisy. All parameterizations remain
+# available for local runs.
 
 
 @pytest.mark.parametrize("num_tasks", [10, 50, 100])
