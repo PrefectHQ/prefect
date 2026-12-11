@@ -347,7 +347,9 @@ def test_ensure_logging_setup_is_idempotent(dictConfigMock: MagicMock):
     dictConfigMock.assert_called_once()
 
 
-def test_setting_aliases_respected_for_logging_config(tmp_path: Path):
+def test_setting_aliases_respected_for_logging_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     logging_config_content = """
 version: 1
 disable_existing_loggers: False
@@ -358,14 +360,19 @@ loggers:
     config_file = tmp_path / "logging.yaml"
     config_file.write_text(logging_config_content)
 
-    with temporary_settings(
-        {
-            PREFECT_LOGGING_SETTINGS_PATH: config_file,
-            PREFECT_SERVER_LOGGING_LEVEL: "INFO",
-        }
-    ):
-        config = setup_logging()
-        assert config["loggers"]["prefect"]["level"] == "INFO"
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with temporary_settings(
+            {
+                PREFECT_LOGGING_SETTINGS_PATH: config_file,
+                PREFECT_SERVER_LOGGING_LEVEL: "INFO",
+            }
+        ):
+            config = setup_logging()
+            assert config["loggers"]["prefect"]["level"] == "INFO"
+    finally:
+        setup_logging(incremental=False)
 
 
 def test_setup_logging_warns_and_falls_back_on_invalid_custom_config(
