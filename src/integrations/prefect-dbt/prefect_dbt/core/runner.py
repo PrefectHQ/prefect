@@ -341,11 +341,8 @@ class PrefectDbtRunner(DbtHookMixin):
 
         compiled_code_path = self._get_compiled_code_path(manifest_node)
         if compiled_code_path is not None and compiled_code_path.is_file():
-            with open(compiled_code_path, "r") as f:
-                code_content = f.read()
-                description = (
-                    f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
-                )
+            code_content = compiled_code_path.read_text()
+            description = f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
 
             if len(description) > MAX_ASSET_DESCRIPTION_LENGTH:
                 warning_msg = (
