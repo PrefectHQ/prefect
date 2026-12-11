@@ -230,7 +230,7 @@ def pull_from_azure_blob_storage(
                 )
 
             target.parent.mkdir(parents=True, exist_ok=True)
-            with open(target, "wb") as f:
+            with target.open("wb") as f:
                 client.download_blob(blob).readinto(f)
 
     return {
