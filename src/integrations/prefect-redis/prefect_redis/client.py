@@ -206,13 +206,20 @@ def _close_closed_loop_client(client: Redis) -> None:
                 _close_connection_pool_sync(daemon_pool)
 
 
+def _effective_client_loop(
+    client: Redis, cached_loop: Union[asyncio.AbstractEventLoop, None]
+) -> Union[asyncio.AbstractEventLoop, None]:
+    """Prefer the event loop owning *client* connections over *cached_loop*."""
+    return _client_owning_loop(client) or cached_loop
+
+
 def _evict_closed_loop_clients() -> None:
-    """Evict and close cached clients bound to event loops that have closed."""
-    stale_keys = [
-        key
-        for key in list(_client_cache.keys())
-        if key[3] is not None and key[3].is_closed()
-    ]
+    """Evict and close cached clients whose owning event loop has closed."""
+    stale_keys = []
+    for key, client in list(_client_cache.items()):
+        effective_loop = _effective_client_loop(client, key[3])
+        if effective_loop is not None and effective_loop.is_closed():
+            stale_keys.append(key)
     for key in stale_keys:
         client = _client_cache.pop(key, None)
         if client is not None:
@@ -242,14 +249,15 @@ def close_all_cached_connections() -> None:
 
     for key, client in list(_client_cache.items()):
         _, _, _, loop = key
-        if loop is not None and loop.is_closed():
+        effective_loop = _effective_client_loop(client, loop)
+        if effective_loop is not None and effective_loop.is_closed():
             _close_closed_loop_client(client)
             _client_cache.pop(key, None)
             continue
-        if not loop:
+        if not effective_loop:
             continue
-        loop.run_until_complete(client.connection_pool.disconnect())
-        loop.run_until_complete(aclose_redis_client(client))
+        effective_loop.run_until_complete(client.connection_pool.disconnect())
+        effective_loop.run_until_complete(aclose_redis_client(client))
         _client_cache.pop(key, None)
 
 
@@ -274,6 +282,7 @@ def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]
             daemon_pool = getattr(daemon_client, "connection_pool", None)
             if daemon_pool is not None:
                 pools.append(daemon_pool)
+    closed_loop: Union[asyncio.AbstractEventLoop, None] = None
     for current_pool in pools:
         for attr in ("_in_use_connections", "_available_connections"):
             connections = getattr(current_pool, attr, None)
@@ -288,8 +297,11 @@ def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]
                     transport = getattr(writer, "transport", None)
                     owning_loop = getattr(transport, "_loop", None)
                 if isinstance(owning_loop, asyncio.AbstractEventLoop):
-                    return owning_loop
-    return None
+                    if not owning_loop.is_closed():
+                        return owning_loop
+                    if closed_loop is None:
+                        closed_loop = owning_loop
+    return closed_loop
 
 
 async def clear_cached_clients() -> None:
@@ -316,7 +328,7 @@ async def clear_cached_clients() -> None:
         if id(client) in closed_ids:
             continue
         closed_ids.add(id(client))
-        effective_loop = loop if loop is not None else _client_owning_loop(client)
+        effective_loop = _effective_client_loop(client, loop)
         if effective_loop is not None and effective_loop.is_closed():
             _close_closed_loop_client(client)
         elif effective_loop is not None and effective_loop is not current_loop:

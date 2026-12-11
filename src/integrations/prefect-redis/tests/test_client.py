@@ -773,3 +773,138 @@ def test_clear_cached_clients_handles_loopless_client_after_loop_close():
         assert client.connection_pool._available_connections == []
     finally:
         _client_cache.clear()
+
+
+def test_cached_eviction_uses_owning_loop_when_construction_loop_is_closed():
+    """A client constructed in a closed loop but connected on a running loop must stay open."""
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    release = threading.Event()
+    read_result: dict[str, object] = {}
+
+    loop_a = asyncio.new_event_loop()
+    try:
+        conn = MagicMock()
+        conn._writer = None
+        client = MagicMock(spec=Redis)
+        client.connection_pool = MagicMock(
+            _available_connections=[],
+            _in_use_connections=[conn],
+            sentinel_manager=None,
+        )
+        key = (get_async_redis_client, ("owning-loop-evict",), (), loop_a)
+        _client_cache[key] = client
+    finally:
+        loop_a.close()
+
+    def run_owner_loop() -> None:
+        loop_b = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop_b)
+
+        async def hold_connection() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            conn._writer = writer
+            ready.set()
+            try:
+                read_result["data"] = await asyncio.wait_for(reader.read(1), timeout=5.0)
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                writer.close()
+
+        try:
+            loop_b.run_until_complete(hold_connection())
+        finally:
+            loop_b.close()
+
+    thread = threading.Thread(target=run_owner_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Owner loop did not connect in time"
+
+        # Calling cached() from outside loop_b must NOT evict or close live loop_b socket.
+        get_async_redis_client(url="redis://localhost:6379/0")
+        assert key in _client_cache
+        assert s1.fileno() != -1
+
+        s2.sendall(b"k")
+        release.set()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert read_result.get("data") == b"k"
+
+        # Once loop_b itself closes, cached() now evicts and closes the stale entry.
+        get_async_redis_client(url="redis://localhost:6379/0")
+        assert key not in _client_cache
+        assert s1.fileno() == -1
+    finally:
+        release.set()
+        _client_cache.clear()
+        s1.close()
+        s2.close()
+
+
+async def test_clear_cached_clients_respects_owning_loop_over_closed_construction_loop():
+    """clear_cached_clients must check the connection's owning loop even for non-None cache keys."""
+    _client_cache.clear()
+    s1, s2 = socket.socketpair()
+    ready = threading.Event()
+    release = threading.Event()
+    read_result: dict[str, object] = {}
+
+    loop_a = asyncio.new_event_loop()
+    loop_a.close()
+
+    conn = MagicMock()
+    conn._writer = None
+    client = MagicMock(spec=Redis)
+    client.connection_pool = MagicMock(
+        _available_connections=[],
+        _in_use_connections=[conn],
+        sentinel_manager=None,
+    )
+    key = (get_async_redis_client, ("owning-loop-clear",), (), loop_a)
+    _client_cache[key] = client
+
+    def run_owner_loop() -> None:
+        loop_b = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop_b)
+
+        async def hold_connection() -> None:
+            reader, writer = await asyncio.open_connection(sock=s1)
+            conn._writer = writer
+            ready.set()
+            try:
+                read_result["data"] = await asyncio.wait_for(reader.read(1), timeout=5.0)
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                writer.close()
+
+        try:
+            loop_b.run_until_complete(hold_connection())
+        finally:
+            loop_b.close()
+
+    thread = threading.Thread(target=run_owner_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Owner loop did not connect in time"
+
+        # Clearing cache from current loop must skip loop_b's active client instead of closing it.
+        await clear_cached_clients()
+        assert len(_client_cache) == 0
+        assert s1.fileno() != -1
+
+        s2.sendall(b"m")
+        release.set()
+        await asyncio.to_thread(thread.join, 5.0)
+        assert not thread.is_alive()
+        assert read_result.get("data") == b"m"
+    finally:
+        release.set()
+        _client_cache.clear()
+        s1.close()
+        s2.close()
+
