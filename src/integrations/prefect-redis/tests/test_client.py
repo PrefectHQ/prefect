@@ -807,7 +807,9 @@ def test_cached_eviction_uses_owning_loop_when_construction_loop_is_closed():
             conn._writer = writer
             ready.set()
             try:
-                read_result["data"] = await asyncio.wait_for(reader.read(1), timeout=5.0)
+                read_result["data"] = await asyncio.wait_for(
+                    reader.read(1), timeout=5.0
+                )
                 while not release.is_set():
                     await asyncio.sleep(0.01)
             finally:
@@ -876,7 +878,9 @@ async def test_clear_cached_clients_respects_owning_loop_over_closed_constructio
             conn._writer = writer
             ready.set()
             try:
-                read_result["data"] = await asyncio.wait_for(reader.read(1), timeout=5.0)
+                read_result["data"] = await asyncio.wait_for(
+                    reader.read(1), timeout=5.0
+                )
                 while not release.is_set():
                     await asyncio.sleep(0.01)
             finally:
@@ -907,4 +911,3 @@ async def test_clear_cached_clients_respects_owning_loop_over_closed_constructio
         _client_cache.clear()
         s1.close()
         s2.close()
-
