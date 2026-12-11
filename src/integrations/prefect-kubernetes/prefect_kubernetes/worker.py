@@ -1185,9 +1185,11 @@ class KubernetesWorker(
         # Only a Job request with an unclear outcome may have created a Job
         job_may_exist = False
         try:
-            if configuration.registry_credentials:
+            credentials = configuration.registry_credentials
+            if credentials is not None:
                 await self._create_image_pull_secret(
                     configuration=configuration,
+                    credentials=credentials,
                     client=client,
                     job_secret_names=job_secret_names,
                 )
@@ -1439,6 +1441,7 @@ class KubernetesWorker(
     async def _create_image_pull_secret(
         self,
         configuration: KubernetesWorkerJobConfiguration,
+        credentials: KubernetesRegistryCredentials,
         client: "ApiClient",
         job_secret_names: list[str],
     ) -> None:
@@ -1448,9 +1451,6 @@ class KubernetesWorker(
         it, and to the pod's `imagePullSecrets`, after any the job manifest lists
         or, if it lists none, after those of the pod's ServiceAccount.
         """
-        credentials = configuration.registry_credentials
-        assert credentials is not None, "Expected registry credentials to be set"
-
         pod_spec = configuration.job_manifest["spec"]["template"]["spec"]
         pull_secrets = list(pod_spec.get("imagePullSecrets") or [])
         if not pull_secrets:
