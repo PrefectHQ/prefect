@@ -176,7 +176,7 @@ if sys.platform == "win32":
             return self._stderr
 
     async def _open_anyio_process(
-        command: Union[str, bytes, list["StrOrBytesPath"]],
+        command: list[str],
         *,
         stdin: Union[int, IO[Any], None] = None,
         stdout: Union[int, IO[Any], None] = None,
@@ -196,30 +196,16 @@ if sys.platform == "win32":
         Returns:
             A `Process` object
         """
-        # call either asyncio.create_subprocess_exec or asyncio.create_subprocess_shell
-        # depending on whether the command is a list or a string
-        if isinstance(command, list):
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                cwd=cwd,
-                env=env,
-                start_new_session=start_new_session,
-                **kwargs,
-            )
-        else:
-            process = await asyncio.create_subprocess_shell(
-                command,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                cwd=cwd,
-                env=env,
-                start_new_session=start_new_session,
-                **kwargs,
-            )
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            cwd=cwd,
+            env=env,
+            start_new_session=start_new_session,
+            **kwargs,
+        )
 
         return Process(
             process,
@@ -294,13 +280,12 @@ async def open_process(
 ) -> AsyncGenerator[anyio.abc.Process, Any]:
     """
     Like `anyio.open_process` but with:
-    - Support for Windows command joining
+    - Support for Windows process groups
     - Termination of the process on exception during yield
     - Forced cleanup of process resources during cancellation
+
+    Pass an argument list. To run shell commands, invoke the shell explicitly.
     """
-    # Passing a string to open_process is equivalent to shell=True which is
-    # generally necessary for Unix-like commands on Windows but otherwise should
-    # be avoided
     if not TYPE_CHECKING:
         if not isinstance(command, list):
             raise TypeError(
@@ -309,7 +294,6 @@ async def open_process(
             )
 
     if sys.platform == "win32":
-        command = subprocess.list2cmdline(command)
         process = await _open_anyio_process(command, **kwargs)
     else:
         process = await anyio.open_process(command, **kwargs)
