@@ -758,3 +758,18 @@ async def test_clear_cached_clients_keeps_blocked_xreadgroup_on_same_event_loop_
     assert len(entries) == 1
     assert entries[0][1][0][1] == {"payload": "same-loop-alive"}
     await client.aclose()
+
+
+def test_clear_cached_clients_handles_loopless_client_after_loop_close():
+    """A client cached synchronously (loop=None) and used on a closed loop must close cleanly."""
+    _client_cache.clear()
+    try:
+        client = get_async_redis_client()
+        assert asyncio.run(client.ping()) is True
+        assert len(client.connection_pool._available_connections) == 1
+
+        asyncio.run(clear_cached_clients())
+        assert len(_client_cache) == 0
+        assert client.connection_pool._available_connections == []
+    finally:
+        _client_cache.clear()

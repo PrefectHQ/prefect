@@ -262,6 +262,36 @@ def _has_in_use_connections(client: Redis) -> bool:
     return isinstance(in_use, (set, list, tuple)) and bool(in_use)
 
 
+def _client_owning_loop(client: Redis) -> Union[asyncio.AbstractEventLoop, None]:
+    """Return the event loop owning any connection in *client*'s pool, if known."""
+    pool = getattr(client, "connection_pool", None)
+    if pool is None:
+        return None
+    pools = [pool]
+    manager = getattr(pool, "sentinel_manager", None)
+    if manager is not None:
+        for daemon_client in getattr(manager, "sentinels", ()):
+            daemon_pool = getattr(daemon_client, "connection_pool", None)
+            if daemon_pool is not None:
+                pools.append(daemon_pool)
+    for current_pool in pools:
+        for attr in ("_in_use_connections", "_available_connections"):
+            connections = getattr(current_pool, attr, None)
+            if not isinstance(connections, (set, list, tuple)):
+                continue
+            for conn in connections:
+                writer = getattr(conn, "_writer", None)
+                if writer is None:
+                    continue
+                owning_loop = getattr(writer, "_loop", None)
+                if owning_loop is None:
+                    transport = getattr(writer, "transport", None)
+                    owning_loop = getattr(transport, "_loop", None)
+                if isinstance(owning_loop, asyncio.AbstractEventLoop):
+                    return owning_loop
+    return None
+
+
 async def clear_cached_clients() -> None:
     """Clear cached Redis clients and the cached messaging settings.
 
@@ -286,9 +316,10 @@ async def clear_cached_clients() -> None:
         if id(client) in closed_ids:
             continue
         closed_ids.add(id(client))
-        if loop is not None and loop.is_closed():
+        effective_loop = loop if loop is not None else _client_owning_loop(client)
+        if effective_loop is not None and effective_loop.is_closed():
             _close_closed_loop_client(client)
-        elif loop is not None and loop is not current_loop:
+        elif effective_loop is not None and effective_loop is not current_loop:
             # Another event loop is still running and may have active
             # operations (e.g. a blocked XREADGROUP) on this client.
             continue
@@ -299,7 +330,10 @@ async def clear_cached_clients() -> None:
             if pool is not None:
                 await pool.disconnect(inuse_connections=False)
         else:
-            await aclose_redis_client(client)
+            try:
+                await aclose_redis_client(client)
+            except RuntimeError:
+                _close_closed_loop_client(client)
 
 
 @cached
