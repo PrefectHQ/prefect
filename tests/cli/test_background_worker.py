@@ -279,6 +279,97 @@ async def test_startup_timeout_reaps_unready_child(
         assert children[0].returncode == -signal.SIGKILL
 
 
+@pytest.mark.parametrize("maintenance", [True, False])
+async def test_startup_deadline_excludes_only_maintenance_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance: bool
+):
+    """A child's real HTTP maintenance retries must outlive the parent's deadline."""
+    real_popen = subprocess.Popen
+    children: list[subprocess.Popen[bytes]] = []
+    script = """
+import asyncio
+import os
+from pathlib import Path
+import anyio
+import httpx
+from prefect.cli._background_worker import _report_startup_maintenance
+from prefect.client.base import PrefectHttpxAsyncClient
+from prefect.settings import PREFECT_CLIENT_RETRY_JITTER_FACTOR, temporary_settings
+
+directory = Path(os.environ["PREFECT__BACKGROUND_WORKER_DIRECTORY"])
+maintenance = os.environ["TEST_MAINTENANCE"] == "True"
+attempts = 0
+
+def respond(request):
+    global attempts
+    attempts += 1
+    if attempts == 1:
+        headers = {"Retry-After": "2"}
+        if maintenance:
+            headers["Prefect-Maintenance"] = "true"
+        return httpx.Response(503, headers=headers)
+    return httpx.Response(200)
+
+original_sleep = anyio.sleep
+
+async def sleep(delay):
+    (directory / "retrying").touch()
+    await original_sleep(delay)
+
+anyio.sleep = sleep
+
+async def main():
+    async with _report_startup_maintenance(directory):
+        with temporary_settings({PREFECT_CLIENT_RETRY_JITTER_FACTOR: 0}):
+            async with PrefectHttpxAsyncClient(transport=httpx.MockTransport(respond)) as client:
+                response = await client.get("https://test.prefect.io/startup")
+                assert response.status_code == 200
+        (directory / "ready").touch()
+
+asyncio.run(main())
+"""
+
+    def spawn_worker(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = real_popen([sys.executable, "-c", script], **kwargs)
+        children.append(child)
+        directory = Path(kwargs["env"][background._WORKER_DIRECTORY_ENV])
+        barrier = directory / ("maintenance" if maintenance else "retrying")
+        deadline = time.monotonic() + 15
+        while not barrier.exists():
+            if child.poll() is not None or time.monotonic() >= deadline:
+                child.kill()
+                child.wait()
+                raise AssertionError((directory / "worker.log").read_text())
+            time.sleep(0.01)
+        return child
+
+    monkeypatch.setattr(background.subprocess, "Popen", spawn_worker)
+    monkeypatch.setattr(background, "_STARTUP_TIMEOUT", 0.5)
+    try:
+        with temporary_settings({PREFECT_HOME: tmp_path}):
+            if maintenance:
+                directory = await background._start_worker(
+                    uuid4().hex,
+                    ["--pool", "pool", "--name", "worker"],
+                    {**os.environ, "TEST_MAINTENANCE": str(maintenance)},
+                )
+                assert (directory / "ready").exists()
+                assert await asyncio.to_thread(children[0].wait, timeout=10) == 0
+            else:
+                with pytest.raises(RuntimeError, match="did not become ready"):
+                    await background._start_worker(
+                        uuid4().hex,
+                        ["--pool", "pool", "--name", "worker"],
+                        {**os.environ, "TEST_MAINTENANCE": str(maintenance)},
+                    )
+                assert children[0].poll() is not None
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            await asyncio.to_thread(child.wait, timeout=10)
+
+
 @pytest.mark.usefixtures("use_hosted_api_server")
 async def test_background_run_once_completes(tmp_path: Path):
     with temporary_settings({PREFECT_HOME: tmp_path}):

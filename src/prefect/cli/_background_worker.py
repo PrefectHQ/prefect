@@ -1,6 +1,7 @@
 """Local lifecycle bookkeeping for detached workers, independent of API worker IDs."""
 
 import asyncio
+import contextlib
 import errno
 import json
 import math
@@ -8,11 +9,13 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import UUID
 
 import anyio
 
+from prefect._internal.server_maintenance import _maintenance_backoff_seconds
 from prefect.settings import PREFECT_HOME
 
 if sys.platform == "win32":
@@ -72,6 +75,34 @@ async def _watch_stop_request(directory: Path, stop_event: anyio.Event) -> None:
     stop_event.set()
 
 
+@contextlib.asynccontextmanager
+async def _report_startup_maintenance(directory: Path | None) -> AsyncIterator[None]:
+    """Share this child's maintenance backoff allowance with its waiting parent."""
+    if directory is None:
+        yield
+        return
+
+    async def report() -> None:
+        allowance = 0.0
+        while not (directory / "ready").exists():
+            total = _maintenance_backoff_seconds()
+            if total > allowance:
+                allowance = total
+                # Replace atomically so the parent never reads a partial number.
+                pending = directory / "maintenance.tmp"
+                pending.write_text(str(allowance))
+                pending.replace(directory / "maintenance")
+            await asyncio.sleep(0.1)
+
+    task = asyncio.create_task(report())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 async def _start_worker(
     local_id: str, arguments: list[str], env: dict[str, str]
 ) -> Path:
@@ -124,7 +155,9 @@ async def _start_worker(
                 raise RuntimeError(f"Worker failed to start. See {log_path}.")
             if (directory / "ready").exists():
                 return directory
-            if asyncio.get_running_loop().time() >= deadline:
+            maintenance = directory / "maintenance"
+            allowance = float(maintenance.read_text()) if maintenance.exists() else 0.0
+            if asyncio.get_running_loop().time() >= deadline + allowance:
                 raise RuntimeError(f"Worker did not become ready. See {log_path}.")
             await asyncio.sleep(0.1)
     except BaseException:

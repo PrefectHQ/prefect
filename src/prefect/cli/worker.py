@@ -19,6 +19,7 @@ import cyclopts
 import prefect.cli._app as _cli
 from prefect.cli._background_worker import (
     _claim_worker,
+    _report_startup_maintenance,
     _start_worker,
     _stop_command,
     _stop_worker,
@@ -182,7 +183,10 @@ async def start(
         )
         healthcheck_server = _run_healthcheck_server(healthcheck)
 
-    with contextlib.ExitStack() as healthcheck_stack:
+    async with contextlib.AsyncExitStack() as healthcheck_stack:
+        await healthcheck_stack.enter_async_context(
+            _report_startup_maintenance(managed_directory)
+        )
         healthcheck_stack.enter_context(healthcheck_server)
         is_paused = await _check_work_pool_paused(work_pool_name)
         if is_paused:
@@ -300,7 +304,7 @@ async def start(
             env["PREFECT_PROFILE"] = settings.profile.name
             # The child serves its own healthcheck; release the parent's port
             # only after all API preflight and worker-type discovery completes.
-            healthcheck_stack.close()
+            await healthcheck_stack.aclose()
             try:
                 directory = await _start_worker(local_id, arguments, env)
             except (OSError, RuntimeError) as exc:
