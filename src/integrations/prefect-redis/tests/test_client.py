@@ -7,10 +7,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import redis.asyncio
+from prefect_redis import client as client_mod
 from prefect_redis.client import (
     RedisMessagingSettings,
     _client_cache,
     _client_owning_loop,
+    _close_connection_pool_sync,
     _evict_closed_loop_clients,
     async_redis_from_settings,
     clear_cached_clients,
@@ -23,6 +25,7 @@ from prefect_redis.client import (
 )
 from redis.asyncio import Redis
 from redis.cluster import key_slot
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 
 def test_redis_settings_defaults(isolated_redis_db_number: int):
@@ -1163,8 +1166,6 @@ def test_evict_closed_loop_clients_survives_concurrent_checkout_snapshot():
 
 async def test_clear_cached_clients_handles_disconnect_timeout_without_aborting():
     """Recoverable disconnect errors must not abort Consumer reconnect cleanup."""
-    from redis.exceptions import TimeoutError as RedisTimeoutError
-
     _client_cache.clear()
     active_loop = asyncio.get_running_loop()
 
@@ -1240,8 +1241,6 @@ async def test_clear_cached_clients_handles_disconnect_timeout_without_aborting(
 )
 def test_client_cache_lock_resets_after_fork_in_child():
     """Forked children must not inherit _client_cache_lock held by another thread."""
-    from prefect_redis import client as client_mod
-
     locked = threading.Event()
     release = threading.Event()
 
@@ -1268,3 +1267,101 @@ def test_client_cache_lock_resets_after_fork_in_child():
     finally:
         release.set()
         thread.join(timeout=5.0)
+
+
+def test_close_connection_pool_sync_preserves_concurrently_reconnected_writer():
+    """Closing a closed-loop writer must not close or erase a live replacement writer."""
+    old_s1, old_s2 = socket.socketpair()
+    live_s1, live_s2 = socket.socketpair()
+    old_s1.setblocking(False)
+    live_s1.setblocking(False)
+
+    old_loop = asyncio.new_event_loop()
+    try:
+        old_reader, old_writer = old_loop.run_until_complete(
+            asyncio.open_connection(sock=old_s1)
+        )
+    finally:
+        old_loop.close()
+
+    ready = threading.Event()
+    release = threading.Event()
+    live_holder: dict[str, object] = {}
+    read_result: dict[str, bytes] = {}
+
+    def run_live_loop() -> None:
+        live_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(live_loop)
+
+        async def hold_live_connection() -> None:
+            live_reader, live_writer = await asyncio.open_connection(sock=live_s1)
+            live_holder["reader"] = live_reader
+            live_holder["writer"] = live_writer
+            ready.set()
+            try:
+                read_result["data"] = await asyncio.wait_for(
+                    live_reader.read(1), timeout=5.0
+                )
+                while not release.is_set():
+                    await asyncio.sleep(0.01)
+            finally:
+                live_writer.close()
+
+        try:
+            live_loop.run_until_complete(hold_live_connection())
+        finally:
+            live_loop.close()
+
+    thread = threading.Thread(target=run_live_loop, daemon=True)
+    thread.start()
+    try:
+        assert ready.wait(timeout=5.0), "Live loop did not connect in time"
+        live_reader = live_holder["reader"]
+        live_writer = live_holder["writer"]
+
+        class ReconnectingConn:
+            def __init__(self) -> None:
+                self._reads = 0
+                self._current_writer: object = old_writer
+                self._reader: object = old_reader
+
+            @property
+            def _writer(self) -> object:
+                self._reads += 1
+                if self._reads == 1:
+                    # Simulate concurrent reconnect right after first _writer read
+                    self._current_writer = live_writer
+                    self._reader = live_reader
+                    return old_writer
+                return self._current_writer
+
+            @_writer.setter
+            def _writer(self, value: object) -> None:
+                self._current_writer = value
+
+        conn = ReconnectingConn()
+        pool = MagicMock(
+            _available_connections=[conn],
+            _in_use_connections=[],
+        )
+
+        _close_connection_pool_sync(pool)
+
+        # Old writer was closed, while live replacement writer/reader and pool entry survive
+        assert old_s1.fileno() == -1
+        assert live_s1.fileno() != -1
+        assert conn._current_writer is live_writer
+        assert conn._reader is live_reader
+        assert conn in pool._available_connections
+
+        live_s2.sendall(b"k")
+        release.set()
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert read_result.get("data") == b"k"
+    finally:
+        release.set()
+        old_s1.close()
+        old_s2.close()
+        live_s1.close()
+        live_s2.close()

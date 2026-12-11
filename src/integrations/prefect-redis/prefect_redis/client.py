@@ -185,18 +185,25 @@ def _extract_raw_socket(transport: Any) -> Any:
     return getattr(sock, "_sock", None) or getattr(transport, "_sock", None)
 
 
-def _conn_owning_loop(conn: Any) -> Union[asyncio.AbstractEventLoop, None]:
-    """Return the event loop owning *conn*, if attached to a writer or transport."""
-    writer = getattr(conn, "_writer", None)
+def _writer_owning_loop(
+    writer: Any, transport: Any = None
+) -> Union[asyncio.AbstractEventLoop, None]:
+    """Return the event loop owning *writer*, if attached to the writer or its transport."""
     if writer is None:
         return None
     owning_loop = getattr(writer, "_loop", None)
     if owning_loop is None:
-        transport = getattr(writer, "transport", None)
+        if transport is None:
+            transport = getattr(writer, "transport", None)
         owning_loop = getattr(transport, "_loop", None)
     if isinstance(owning_loop, asyncio.AbstractEventLoop):
         return owning_loop
     return None
+
+
+def _conn_owning_loop(conn: Any) -> Union[asyncio.AbstractEventLoop, None]:
+    """Return the event loop owning *conn*, if attached to a writer or transport."""
+    return _writer_owning_loop(getattr(conn, "_writer", None))
 
 
 def _close_connection_pool_sync(
@@ -216,28 +223,33 @@ def _close_connection_pool_sync(
         )
         closed_connections = []
         for conn in snapshot:
-            owning_loop = _conn_owning_loop(conn)
+            reader = getattr(conn, "_reader", None)
+            writer = getattr(conn, "_writer", None)
+            transport = (
+                getattr(writer, "transport", None) if writer is not None else None
+            )
+            owning_loop = _writer_owning_loop(writer, transport)
             if (
                 owning_loop is not None
                 and not owning_loop.is_closed()
                 and owning_loop is not force_loop
             ):
                 continue
-            writer = getattr(conn, "_writer", None)
-            if writer is not None:
-                transport = getattr(writer, "transport", None)
-                if transport is not None:
-                    raw_sock = _extract_raw_socket(transport)
+            if writer is not None and transport is not None:
+                raw_sock = _extract_raw_socket(transport)
+                with contextlib.suppress(OSError, RuntimeError):
+                    transport.close()
+                if raw_sock is not None and callable(getattr(raw_sock, "close", None)):
                     with contextlib.suppress(OSError, RuntimeError):
-                        transport.close()
-                    if raw_sock is not None and callable(
-                        getattr(raw_sock, "close", None)
-                    ):
-                        with contextlib.suppress(OSError, RuntimeError):
-                            raw_sock.close()
-                conn._writer = None
-            conn._reader = None
-            closed_connections.append(conn)
+                        raw_sock.close()
+            if (
+                getattr(conn, "_writer", None) is writer
+                and getattr(conn, "_reader", None) is reader
+            ):
+                if writer is not None:
+                    conn._writer = None
+                conn._reader = None
+                closed_connections.append(conn)
         if not closed_connections:
             continue
         if isinstance(connections, list):
