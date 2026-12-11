@@ -1,7 +1,28 @@
 ---
 title: prefect-kubernetes release notes
 sidebarTitle: prefect-kubernetes
-description: Release notes for prefect-kubernetes 0.6.5 through 0.8.3, including private registry credentials for Kubernetes workers.
+description: Release notes for prefect-kubernetes 0.6.5 through 0.8.4, including private registry credentials for Kubernetes workers.
+---
+
+## 0.8.4
+
+_Released on December 11, 2026_
+
+**Bug Fixes**
+
+- Support dict-typed deployment patches with `kubernetes-asyncio` 37.3 [#24249](https://github.com/PrefectHQ/prefect/pull/24249) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Keep the observer running when the events WebSocket is rejected [#24296](https://github.com/PrefectHQ/prefect/pull/24296) by [@jamiezieziula](https://github.com/jamiezieziula)
+- Retry observer startup after a temporary events WebSocket rejection [#24298](https://github.com/PrefectHQ/prefect/pull/24298) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Point documentation links at current pages [#24175](https://github.com/PrefectHQ/prefect/pull/24175) by [@madureira-gabriel](https://github.com/madureira-gabriel)
+
+**Maintenance**
+
+- Modernize type annotations to Python 3.10+ syntax [#24116](https://github.com/PrefectHQ/prefect/pull/24116) by [@vyagubov](https://github.com/vyagubov)
+
 ---
 
 ## 0.8.3
