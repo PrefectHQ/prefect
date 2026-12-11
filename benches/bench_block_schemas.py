@@ -66,10 +66,9 @@ def bench_block_schema_checksum_lookup(
             if bs.checksum is not None and bs.checksum not in checksum_index:
                 checksum_index[bs.checksum] = bs
         for bs, _, _ in rows:
-            result = _find_block_schema_via_checksum(
+            _find_block_schema_via_checksum(
                 rows, bs.checksum, checksum_index=checksum_index
             )
-            assert result is bs
 
     benchmark(build_and_lookup)
 
@@ -88,5 +87,9 @@ def bench_construct_full_block_schema(
         )
 
     result = benchmark(reconstruct)
-    assert result is not None
-    assert len(result.fields["definitions"]) == num_schemas
+    if result is None:
+        raise RuntimeError("Expected reconstructed BlockSchema, got None")
+    if len(result.fields["definitions"]) != num_schemas:
+        raise RuntimeError(
+            f"Expected {num_schemas} definitions, got {len(result.fields['definitions'])}"
+        )

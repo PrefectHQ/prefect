@@ -230,4 +230,5 @@ def bench_count_flow_runs(
         )
 
     count = benchmark(run_query)
-    assert count == N_MATCHING
+    if count != N_MATCHING:
+        raise RuntimeError(f"Expected {N_MATCHING} matching flow runs, got {count}")
