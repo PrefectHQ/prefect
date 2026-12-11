@@ -210,10 +210,11 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
     try:
         logging.config.dictConfig(config)
     except (ValueError, TypeError, AttributeError, ImportError) as exc:
+        if using_custom_config:
+            _restore_loggers(logger_snapshot)
         if isinstance(exc, ValueError) and incremental:
             return setup_logging(incremental=False)
         elif using_custom_config:
-            _restore_loggers(logger_snapshot)
             cause_detail = f" ({exc.__cause__})" if exc.__cause__ else ""
             warnings.warn(
                 f"Failed to configure logging from {settings_path}: {exc}{cause_detail}. "

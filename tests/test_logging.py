@@ -625,6 +625,43 @@ root:
         setup_logging(incremental=False)
 
 
+def test_setup_logging_incremental_retry_restores_logger_state_before_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "partial_incremental.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+loggers:
+  prefect:
+    level: INFO
+    propagate: False
+  prefect.bad:
+    level: NOT_A_REAL_LEVEL
+"""
+    )
+
+    prefect_logger = logging.getLogger("prefect")
+    old_propagate = prefect_logger.propagate
+    prefect_logger.propagate = True
+    monkeypatch.setattr(
+        prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {"version": 1}
+    )
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning, match="Falling back to default"),
+        ):
+            setup_logging()
+
+        assert prefect_logger.propagate is True
+    finally:
+        prefect_logger.propagate = old_propagate
+        setup_logging(incremental=False)
+
+
 def test_setup_logging_raises_on_invalid_default_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
