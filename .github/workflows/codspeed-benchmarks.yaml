@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/codspeed-benchmarks.yaml
       - .github/workflows/python-tests.yaml
+      - "benches/**/*.py"
       - "src/prefect/**/*.py"
       - pyproject.toml
       - Dockerfile
@@ -27,7 +28,7 @@ jobs:
   run-benchmarks:
     name: Benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,12 +98,20 @@ jobs:
             uv run pytest benches/bench_import.py::bench_import_prefect_flow \
               --codspeed -vv -o 'filterwarnings=' --timeout=600 || status=1
             uv run pytest \
+              benches/bench_block_schemas.py \
+              benches/bench_count_flow_runs.py \
+              --codspeed \
+              -vv || status=1
+            uv run pytest \
               benches/bench_tasks.py \
               benches/bench_flows.py::bench_flow_decorator \
               benches/bench_flows.py::bench_flow_call \
+              "benches/bench_flows.py::bench_flow_with_called_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_submitted_tasks[10]" \
+              "benches/bench_flows.py::bench_async_flow_with_async_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_subflows[5]" \
+              "benches/bench_flows.py::bench_async_flow_with_sequential_subflows[5]" \
               --codspeed \
-              --numprocesses auto \
-              --dist worksteal \
               -vv || status=1
             exit $status
           token: ${{ secrets.CODSPEED_TOKEN }}
