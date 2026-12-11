@@ -241,7 +241,7 @@ class DeploymentCreate(ActionBaseModel):
     )
     pull_steps: Optional[List[dict[str, Any]]] = Field(None)
 
-    work_queue_name: Optional[str] = Field(None)
+    work_queue_name: Optional[NameOrEmpty] = Field(None)
     work_pool_name: Optional[str] = Field(
         default=None,
         description="The name of the deployment's work pool.",
@@ -365,7 +365,7 @@ class DeploymentUpdate(ActionBaseModel):
         description="A list of deployment tags.",
         examples=[["tag-1", "tag-2"]],
     )
-    work_queue_name: Optional[str] = Field(default=None)
+    work_queue_name: Optional[NameOrEmpty] = Field(default=None)
     work_pool_name: Optional[str] = Field(
         default=None,
         description="The name of the deployment's work pool.",
@@ -713,7 +713,7 @@ class DeploymentFlowRunCreate(ActionBaseModel):
         examples=[{"key": "value1", "key2": 42}],
     )
     parent_task_run_id: Optional[UUID] = Field(None)
-    work_queue_name: Optional[str] = Field(None)
+    work_queue_name: Optional[NameOrEmpty] = Field(None)
     job_variables: Optional[Dict[str, Any]] = Field(
         default_factory=dict,
         json_schema_extra={"additionalProperties": True},
