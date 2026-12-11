@@ -1717,11 +1717,13 @@ async def test_process_worker_drains_active_runs_on_sigterm(
     assert signal.SIGTERM in removed_signals
 
 
+@pytest.mark.parametrize("lookup_released", [True, False])
 async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_lookup(
     process_work_pool: WorkPool,
     flow_run: FlowRun,
     prefect_client: PrefectClient,
     monkeypatch: pytest.MonkeyPatch,
+    lookup_released: bool,
 ):
     loop = asyncio.get_running_loop()
     handlers: dict[int, Any] = {}
@@ -1743,10 +1745,14 @@ async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_
 
     lookup_started = anyio.Event()
     lookup_can_finish = anyio.Event()
+    lookup_exited = anyio.Event()
 
     async def read_deployment(*args, **kwargs):
         lookup_started.set()
-        await lookup_can_finish.wait()
+        try:
+            await lookup_can_finish.wait()
+        finally:
+            lookup_exited.set()
 
     async def poll_once():
         monkeypatch.setattr(worker.client, "read_deployment", read_deployment)
@@ -1769,8 +1775,10 @@ async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_
             group.start_soon(partial(worker.start, printer=lambda _: None))
             await lookup_started.wait()
             handlers[signal.SIGTERM]()
-            lookup_can_finish.set()
+            if lookup_released:
+                lookup_can_finish.set()
 
+    assert lookup_exited.is_set()
     propose_pending.assert_not_awaited()
     persisted_run = await prefect_client.read_flow_run(flow_run.id)
     assert persisted_run.state is not None and persisted_run.state.is_scheduled()
