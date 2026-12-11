@@ -349,6 +349,8 @@ def test_ensure_logging_setup_is_idempotent(dictConfigMock: MagicMock):
 
 def test_setting_aliases_respected_for_logging_config(tmp_path: Path):
     logging_config_content = """
+version: 1
+disable_existing_loggers: False
 loggers:
   prefect:
     level: "${PREFECT_LOGGING_SERVER_LEVEL}"
@@ -364,6 +366,172 @@ loggers:
     ):
         config = setup_logging()
         assert config["loggers"]["prefect"]["level"] == "INFO"
+
+
+def test_setup_logging_warns_and_falls_back_on_invalid_custom_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+filters:
+  my_filter:
+    (): nonexistent_pkg.logs.DropMessages
+loggers:
+  prefect.flow_runs:
+    level: NOTSET
+    filters: [my_filter]
+"""
+    )
+
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning) as record,
+        ):
+            config = setup_logging(incremental=False)
+
+        assert len(record) == 1
+        warning_msg = str(record[0].message)
+        assert str(config_file) in warning_msg
+        assert "Unable to configure filter 'my_filter'" in warning_msg
+        assert "nonexistent_pkg" in warning_msg
+        assert "Falling back to default Prefect logging configuration" in warning_msg
+
+        expected_fallback = load_logging_config(DEFAULT_LOGGING_SETTINGS_PATH)
+        expected_fallback["incremental"] = False
+        assert config["handlers"].keys() == expected_fallback["handlers"].keys()
+        assert config["loggers"].keys() == expected_fallback["loggers"].keys()
+        assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG == config
+        assert any(
+            isinstance(handler, APILogHandler)
+            for handler in logging.getLogger("prefect.flow_runs").handlers
+        )
+    finally:
+        setup_logging(incremental=False)
+
+
+def test_setup_logging_invalid_custom_config_warns_and_logs_in_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+filters:
+  my_filter:
+    (): nonexistent_pkg.logs.DropMessages
+loggers:
+  prefect.flow_runs:
+    level: NOTSET
+    filters: [my_filter]
+"""
+    )
+
+    monkeypatch.setenv("PREFECT_LOGGING_SETTINGS_PATH", str(config_file))
+    monkeypatch.setenv("PREFECT_LOGGING_TO_API_ENABLED", "false")
+    monkeypatch.setenv("PREFECT_LOGGING_LEVEL", "INFO")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import logging
+import prefect.main  # noqa: F401
+from prefect.logging.handlers import APILogHandler, PrefectConsoleHandler
+from prefect.logging.loggers import get_logger
+
+assert any(isinstance(h, PrefectConsoleHandler) for h in logging.getLogger().handlers)
+assert any(
+    isinstance(h, APILogHandler)
+    for h in logging.getLogger("prefect.flow_runs").handlers
+)
+get_logger("fallback-check").info("Fallback logging works")
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "UserWarning: Failed to configure logging from" in result.stderr
+    assert str(config_file) in result.stderr
+    assert "Unable to configure filter 'my_filter'" in result.stderr
+    assert "nonexistent_pkg" in result.stderr
+    assert "prefect.fallback-check - Fallback logging works" in result.stderr
+
+
+def test_setup_logging_incremental_value_error_retries_and_returns_non_incremental(
+    dictConfigMock: MagicMock,
+):
+    calls: list[bool] = []
+
+    def side_effect(cfg: dict[str, Any]) -> None:
+        calls.append(cfg["incremental"])
+        if cfg["incremental"]:
+            raise ValueError("Cannot apply incremental config")
+
+    dictConfigMock.side_effect = side_effect
+
+    prefect.logging.configuration.PROCESS_LOGGING_CONFIG["version"] = 1
+    config = setup_logging()
+
+    assert calls == [True, False]
+    assert config["incremental"] is False
+    assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG["incremental"] is False
+
+
+def test_setup_logging_fallback_preserves_existing_root_logger_configuration(
+    tmp_path: Path, dictConfigMock: MagicMock
+):
+    config_file = tmp_path / "invalid.yaml"
+    config_file.write_text("version: 1\nfilters:\n  bad:\n    (): missing.mod.Filter\n")
+
+    root_logger = logging.getLogger()
+    user_handler = logging.StreamHandler()
+    user_handler.setFormatter(logging.Formatter("%(message)s"))
+    old_handlers = list(root_logger.handlers)
+    root_logger.handlers = [user_handler]
+
+    def side_effect(cfg: dict[str, Any]) -> None:
+        if "filters" in cfg and "bad" in cfg["filters"]:
+            raise ValueError("Unable to configure filter 'bad'")
+
+    dictConfigMock.side_effect = side_effect
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning, match="Falling back to default"),
+        ):
+            setup_logging(incremental=False)
+
+        assert dictConfigMock.call_count == 2
+        fallback_config = dictConfigMock.call_args_list[1][0][0]
+        assert "root" not in fallback_config
+    finally:
+        root_logger.handlers = old_handlers
+
+
+def test_setup_logging_raises_on_invalid_default_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+    monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_CLASS", "nonexistent.Handler")
+
+    with (
+        temporary_settings(
+            {PREFECT_LOGGING_SETTINGS_PATH: tmp_path / "does-not-exist.yaml"}
+        ),
+        pytest.raises(ValueError, match="Unable to configure handler 'console'"),
+    ):
+        setup_logging(incremental=False)
 
 
 @pytest.mark.parametrize("name", ["default", None, ""])
