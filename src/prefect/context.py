@@ -26,7 +26,7 @@ from typing import (
 )
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 from typing_extensions import Self
 
 import prefect.settings
@@ -38,7 +38,7 @@ from prefect.client.orchestration import PrefectClient, SyncPrefectClient, get_c
 from prefect.client.schemas import FlowRun, TaskRun
 from prefect.client.schemas.objects import RunType
 from prefect.events.worker import EventsWorker
-from prefect.exceptions import MissingContextError
+from prefect.exceptions import MissingContextError, ProfileSettingsValidationError
 from prefect.logging.configuration import ensure_logging_setup
 from prefect.results import (
     ResultStore,
@@ -50,6 +50,7 @@ from prefect.settings.legacy import (
     Setting,
     _get_settings_fields,  # type: ignore[reportPrivateUsage]
 )
+from prefect.settings.sources import _is_profile_recovery_command
 from prefect.states import State
 from prefect.task_runners import TaskRunner
 from prefect.types import DateTime
@@ -1054,7 +1055,32 @@ def use_profile(
             if key in _get_settings_fields(Settings):
                 profile_settings.pop(_get_settings_fields(Settings)[key], None)
 
-    new_settings = settings.copy_with_update(updates=profile_settings)
+    try:
+        new_settings = settings.copy_with_update(updates=profile_settings)
+    except ValidationError:
+        # A command that repairs profiles reports and skips an invalid value, as
+        # the profile loader does, so `prefect --profile <name> config unset`
+        # can fix the profile. Everywhere else, and for an error that no single
+        # value causes, the error is raised.
+        if not _is_profile_recovery_command():
+            raise
+        try:
+            Profile(name=profile.name, settings=profile_settings).validate_settings()
+        except ProfileSettingsValidationError as exc:
+            for setting, error in exc.errors:
+                problems = "; ".join(item["msg"] for item in error.errors())
+                fix = f"prefect --profile {profile.name}"
+                warnings.warn(
+                    f"Ignoring invalid value for setting {setting.name} in profile "
+                    f"{profile.name!r}: {problems}. Fix it with "
+                    f"`{fix} config set {setting.name}=<value>` or remove it with "
+                    f"`{fix} config unset {setting.name}`.",
+                    stacklevel=3,
+                )
+                profile_settings.pop(setting, None)
+        else:
+            raise
+        new_settings = settings.copy_with_update(updates=profile_settings)
 
     with SettingsContext(profile=profile, settings=new_settings) as ctx:
         yield ctx

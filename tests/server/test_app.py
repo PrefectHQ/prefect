@@ -4,10 +4,13 @@ from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 import prefect
+from prefect.context import use_profile
 from prefect.server.api.server import create_app
 from prefect.settings import (
+    PREFECT_PROFILES_PATH,
     PREFECT_SERVER_API_AUTH_STRING,
     PREFECT_SERVER_CSRF_PROTECTION_ENABLED,
     PREFECT_UI_API_URL,
@@ -81,6 +84,25 @@ def test_app_add_csrf_middleware_when_enabled(enabled: bool):
             if "CsrfMiddleware" in str(middleware)
         ]
         assert len(matching) == (1 if enabled else 0)
+
+
+class TestInvalidProfileValue:
+    def test_switching_to_profile_with_invalid_auth_string_does_not_reach_cached_app(
+        self, tmp_path: pathlib.Path
+    ):
+        profiles_path = tmp_path / "profiles.toml"
+        profiles_path.write_text(
+            "[profiles.foo]\nPREFECT_SERVER_API_AUTH_STRING = 12345\n"
+        )
+
+        with temporary_settings({PREFECT_PROFILES_PATH: profiles_path}):
+            create_app()  # cached under the current, valid settings
+            with pytest.raises(ValidationError, match="auth_string"):
+                with use_profile("foo"):
+                    response = TestClient(create_app()).get("/api/version")
+                    pytest.fail(
+                        f"served {response.status_code} under the invalid profile"
+                    )
 
 
 class TestAuthMiddleware:
