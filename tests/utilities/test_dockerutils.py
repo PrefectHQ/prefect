@@ -112,6 +112,7 @@ def test_get_prefect_image_name_no_stderr_outside_git_repo(
             ),
         ],
         cwd=tmp_path,
+        env={**os.environ, "GIT_DIR": str(tmp_path / "nonexistent-git-dir")},
         capture_output=True,
         text=True,
         check=True,
