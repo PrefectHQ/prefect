@@ -8,7 +8,13 @@ from unittest.mock import patch
 import pytest
 
 from prefect import __version_info__
-from prefect.utilities.dockerutils import ImageBuilder, get_prefect_image_name
+from prefect.utilities.dockerutils import (
+    BuildError,
+    ImageBuilder,
+    _is_transient_build_error,
+    build_image,
+    get_prefect_image_name,
+)
 
 # Get the short SHA from git, with fallback to version info
 try:
@@ -230,3 +236,73 @@ Path(sys.argv[1]).write_bytes(captured["dockerfile"])
         assert output.read_bytes() == (
             'FROM python:3.12\nLABEL description="\U0001f525"\n'.encode("utf-8")
         )
+
+
+class TestBuildImageTransientRetries:
+    @pytest.mark.parametrize(
+        "error_message",
+        [
+            "500 Internal Server Error",
+            "502 Bad Gateway",
+            "503 Service Unavailable",
+            (
+                'unknown: failed to resolve reference "docker.io/prefecthq/prefect:3-latest": '
+                "failed to authorize: failed to fetch oauth token: unexpected status from "
+                "POST request to https://auth.docker.io/token: 504 Gateway Timeout"
+            ),
+            "i/o timeout",
+            "TLS handshake timeout",
+            "connection reset by peer",
+            "context deadline exceeded",
+        ],
+    )
+    def test_is_transient_build_error_matches_transient_patterns(
+        self, error_message: str
+    ):
+        assert _is_transient_build_error(error_message) is True
+
+    @pytest.mark.parametrize(
+        "error_message",
+        [
+            "Dockerfile parse error on line 1",
+            "manifest for prefecthq/prefect:nonexistent not found: 404 Not Found",
+            "permission denied",
+        ],
+    )
+    def test_is_transient_build_error_ignores_non_transient_errors(
+        self, error_message: str
+    ):
+        assert _is_transient_build_error(error_message) is False
+
+    def test_build_image_retries_on_transient_504_error(self, tmp_path: Path):
+        with (
+            patch(
+                "prefect.utilities.dockerutils._build_image_once",
+                side_effect=[
+                    BuildError(
+                        "unexpected status from POST request to https://auth.docker.io/token: 504 Gateway Timeout"
+                    ),
+                    "sha256:abc123",
+                ],
+            ) as mock_build_once,
+            patch("prefect.utilities.dockerutils.time.sleep") as mock_sleep,
+        ):
+            image_id = build_image(context=tmp_path)
+
+        assert image_id == "sha256:abc123"
+        assert mock_build_once.call_count == 2
+        mock_sleep.assert_called_once_with(2)
+
+    def test_build_image_does_not_retry_non_transient_error(self, tmp_path: Path):
+        with (
+            patch(
+                "prefect.utilities.dockerutils._build_image_once",
+                side_effect=BuildError("Dockerfile parse error"),
+            ) as mock_build_once,
+            patch("prefect.utilities.dockerutils.time.sleep") as mock_sleep,
+            pytest.raises(BuildError, match="Dockerfile parse error"),
+        ):
+            build_image(context=tmp_path)
+
+        assert mock_build_once.call_count == 1
+        mock_sleep.assert_not_called()

@@ -142,6 +142,7 @@ class BuildError(Exception):
 _TRANSIENT_ERROR_PATTERNS = (
     "502 Bad Gateway",
     "503 Service Unavailable",
+    "504 Gateway Timeout",
     "500 Internal Server Error",
     "i/o timeout",
     "TLS handshake timeout",
