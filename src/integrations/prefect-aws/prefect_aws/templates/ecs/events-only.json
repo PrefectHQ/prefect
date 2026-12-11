@@ -26,6 +26,7 @@
       ]
      ]
     },
+    "SqsManagedSseEnabled": true,
     "VisibilityTimeout": 60
    },
    "UpdateReplacePolicy": "Delete",
@@ -58,6 +59,7 @@
      },
      "maxReceiveCount": 3
     },
+    "SqsManagedSseEnabled": true,
     "VisibilityTimeout": 300
    },
    "UpdateReplacePolicy": "Delete",
