@@ -3,6 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
+from unittest.mock import patch
 
 import pytest
 
@@ -86,6 +87,60 @@ def test_get_prefect_image_name_preserves_dev_version_info(
 ):
     """Test that production builds preserve dev version info instead of stripping it."""
     assert get_prefect_image_name(prefect_version) == expected
+
+
+@pytest.mark.parametrize(
+    "prefect_version, expected",
+    [
+        ("3.9.8", f"prefecthq/prefect:3.9.8-python{PYTHON_VERSION}"),
+        (
+            "3.9.8+1.gabcdef1",
+            f"prefecthq/prefect-dev:sha-{__version_info__['full-revisionid'][:7]}-python{PYTHON_VERSION}",
+        ),
+    ],
+)
+def test_get_prefect_image_name_no_stderr_outside_git_repo(
+    tmp_path: Path, prefect_version: str, expected: str
+):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from prefect.utilities.dockerutils import get_prefect_image_name; "
+                f"print(get_prefect_image_name(prefect_version={prefect_version!r}))"
+            ),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stderr == ""
+    assert result.stdout.strip() == expected
+
+
+def test_get_prefect_image_name_prod_build_does_not_invoke_git():
+    with patch("prefect.utilities.dockerutils.subprocess.check_output") as mock_git:
+        image = get_prefect_image_name("3.9.8")
+
+    mock_git.assert_not_called()
+    assert image == f"prefecthq/prefect:3.9.8-python{PYTHON_VERSION}"
+
+
+def test_get_prefect_image_name_dev_build_suppresses_git_stderr_and_falls_back():
+    with patch(
+        "prefect.utilities.dockerutils.subprocess.check_output",
+        side_effect=subprocess.CalledProcessError(128, "git"),
+    ) as mock_git:
+        image = get_prefect_image_name("3.9.8+1.gabcdef1")
+
+    mock_git.assert_called_once_with(
+        ["git", "rev-parse", "--short=7", "HEAD"],
+        stderr=subprocess.DEVNULL,
+    )
+    expected_sha = __version_info__["full-revisionid"][:7]
+    assert image == f"prefecthq/prefect-dev:sha-{expected_sha}-python{PYTHON_VERSION}"
 
 
 NON_ASCII_TEXT = "print('emoji \U0001f525')\n"
