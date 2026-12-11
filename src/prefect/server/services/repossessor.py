@@ -21,7 +21,7 @@ from prefect.server.concurrency.lease_storage import (
 from prefect.server.database import PrefectDBInterface, provide_database_interface
 from prefect.server.models.concurrency_limits_v2 import (
     _bulk_decrement_active_slots_count,
-    _has_inactive_concurrency_limits,
+    _has_concurrency_limits,
     delete_expired_repossessed_lease_markers,
     is_lease_repossessed,
     mark_lease_repossessed,
@@ -86,11 +86,11 @@ async def revoke_expired_lease(
                     slots=expired_lease.metadata.slots,
                     occupancy_seconds=occupancy_seconds,
                 )
-                # Keep the missing-lease fallback only when an inactive limit
-                # still holds unreclaimed slots; deleted limits have none left.
+                # Only mark a zero-decrement lease when all of its limits were
+                # deleted; any existing limit still holds unreclaimed slots.
                 should_mark = decremented > 0 or (
                     bool(expired_lease.resource_ids)
-                    and not await _has_inactive_concurrency_limits(
+                    and not await _has_concurrency_limits(
                         session, expired_lease.resource_ids
                     )
                 )

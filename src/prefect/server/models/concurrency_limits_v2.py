@@ -369,7 +369,7 @@ _LEASE_MARKER_RETENTION = timedelta(days=90)
 
 
 @db_injector
-async def _has_inactive_concurrency_limits(
+async def _has_concurrency_limits(
     db: PrefectDBInterface,
     session: AsyncSession,
     concurrency_limit_ids: List[UUID],
@@ -378,15 +378,10 @@ async def _has_inactive_concurrency_limits(
         return False
     batch_size = max(1, get_max_query_parameters() - 8)
     for id_batch in batched_iterable(concurrency_limit_ids, batch_size):
-        has_inactive = await session.scalar(
-            sa.select(
-                sa.exists().where(
-                    db.ConcurrencyLimitV2.id.in_(id_batch),
-                    db.ConcurrencyLimitV2.active.is_(False),
-                )
-            )
+        exists = await session.scalar(
+            sa.select(sa.exists().where(db.ConcurrencyLimitV2.id.in_(id_batch)))
         )
-        if has_inactive:
+        if exists:
             return True
     return False
 

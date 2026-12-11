@@ -680,6 +680,111 @@ class TestRevokeExpiredLease:
         await session.commit()
         assert await _active_slots(session, name) == 0
 
+    async def test_limit_reenabled_after_zero_decrement_preserves_fallback(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A limit re-enabled under READ COMMITTED after a 0-row decrement must stay unmarked."""
+        limit = await create_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2(name="reenabled-mid-reap", limit=1),
+        )
+        limit_id, name = limit.id, limit.name
+        lease = await self._expired_lease(lease_storage, session, [limit_id])
+        await update_concurrency_limit(
+            session=session,
+            concurrency_limit=ConcurrencyLimitV2Update(active=False),
+            concurrency_limit_id=limit_id,
+        )
+        await session.commit()
+
+        async def decrement_then_reenable(
+            *,
+            session: AsyncSession,
+            concurrency_limit_ids: list[UUID],
+            slots: int,
+            occupancy_seconds: float | None = None,
+        ) -> int:
+            count = (
+                await models.concurrency_limits_v2._bulk_decrement_active_slots_count(
+                    session=session,
+                    concurrency_limit_ids=concurrency_limit_ids,
+                    slots=slots,
+                    occupancy_seconds=occupancy_seconds,
+                )
+            )
+            # Simulate a concurrent Postgres READ COMMITTED transaction enabling
+            # the limit before the follow-up existence check runs.
+            await session.execute(
+                sa.update(orm_models.ConcurrencyLimitV2)
+                .where(orm_models.ConcurrencyLimitV2.id == limit_id)
+                .values(active=True)
+            )
+            return count
+
+        db = provide_database_interface()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "prefect.server.services.repossessor._bulk_decrement_active_slots_count",
+                decrement_then_reenable,
+            )
+            await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+
+        assert not await _is_repossessed(lease.id)
+        assert await _active_slots(session, name) == 1
+
+        async with db.session_context(begin_transaction=True) as tx_session:
+            await _release_concurrency_lease(
+                session=tx_session,
+                lease_id=lease.id,
+                fallback_concurrency_limit_ids=[limit_id],
+            )
+        assert await _active_slots(session, name) == 0
+
+    async def test_repossessed_between_marker_check_and_read_lease_skips_fallback(
+        self,
+        lease_storage: ConcurrencyLeaseStorage,
+        concurrency_limit: orm_models.ConcurrencyLimitV2,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """If repossession commits and unlinks between the first marker check and read_lease, fallback must skip."""
+        limit_id, name = concurrency_limit.id, concurrency_limit.name
+        lease = await self._expired_lease(lease_storage, session, [limit_id])
+        db = provide_database_interface()
+        original_read_lease = lease_storage.read_lease
+
+        intercepted = False
+
+        async def read_after_concurrent_reap(
+            lease_id: UUID,
+        ) -> ResourceLease[ConcurrencyLimitLeaseMetadata] | None:
+            nonlocal intercepted
+            if not intercepted:
+                intercepted = True
+                await revoke_expired_lease(lease.id, db=db, lease_storage=lease_storage)
+                async with db.session_context(begin_transaction=True) as replacement_tx:
+                    await bulk_increment_active_slots(replacement_tx, [limit_id], 1)
+            return await original_read_lease(lease_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "prefect.server.orchestration.core_policy.get_concurrency_lease_storage",
+                lambda: lease_storage,
+            )
+            patch.setattr(lease_storage, "read_lease", read_after_concurrent_reap)
+            async with db.session_context() as release_session:
+                await _release_concurrency_lease(
+                    session=release_session,
+                    lease_id=lease.id,
+                    fallback_concurrency_limit_ids=[limit_id],
+                )
+                await release_session.commit()
+
+        assert await _active_slots(session, name) == 1
+
     async def test_partially_reclaimed_multi_resource_lease_is_marked(
         self,
         lease_storage: ConcurrencyLeaseStorage,

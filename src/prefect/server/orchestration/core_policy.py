@@ -120,6 +120,8 @@ async def _release_concurrency_lease(
 
     lease = await lease_storage.read_lease(lease_id=lease_id)
     if not lease:
+        if await _skip_repossessed_lease(session, lease_id):
+            return
         logger.warning(f"Lease {lease_id} not found during release")
         if fallback_concurrency_limit_ids:
             slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
@@ -168,6 +170,8 @@ async def _release_concurrency_lease_on_commit(
 
     lease = await get_concurrency_lease_storage().read_lease(lease_id=lease_id)
     if not lease:
+        if await _skip_repossessed_lease(session, lease_id):
+            return
         logger.warning(f"Lease {lease_id} not found during release")
         return
 
