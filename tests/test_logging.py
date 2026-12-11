@@ -526,6 +526,52 @@ def test_setup_logging_fallback_preserves_existing_root_logger_configuration(
         root_logger.handlers = old_handlers
 
 
+def test_setup_logging_fallback_ignores_partially_installed_root_handlers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    log_file = tmp_path / "partial.log"
+    config_file = tmp_path / "partial_root.yaml"
+    config_file.write_text(
+        f"""
+version: 1
+disable_existing_loggers: False
+formatters:
+  simple:
+    format: "%(message)s"
+handlers:
+  file:
+    class: logging.FileHandler
+    filename: "{log_file.as_posix()}"
+    mode: w
+    formatter: simple
+root:
+  level: INFO
+  handlers: [file, missing_handler]
+"""
+    )
+
+    root_logger = logging.getLogger()
+    old_handlers = list(root_logger.handlers)
+    root_logger.handlers = []
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning, match="Falling back to default"),
+        ):
+            config = setup_logging(incremental=False)
+
+        assert "root" in config
+        assert any(
+            isinstance(handler, PrefectConsoleHandler)
+            for handler in root_logger.handlers
+        )
+    finally:
+        root_logger.handlers = old_handlers
+        setup_logging(incremental=False)
+
+
 def test_setup_logging_raises_on_invalid_default_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

@@ -83,26 +83,33 @@ def ensure_logging_setup() -> None:
         setup_logging()
 
 
-def _prepare_logging_config(path: Path, incremental: bool) -> dict[str, Any]:
+def _has_user_root_handlers() -> bool:
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        return False
+
+    from prefect.logging.handlers import PrefectConsoleHandler
+
+    return any(
+        hasattr(handler, "formatter")
+        and handler.formatter is not None
+        and not isinstance(handler, PrefectConsoleHandler)
+        and not handler.__class__.__name__.startswith("_")
+        and handler.__class__.__name__ != "LogCaptureHandler"
+        for handler in root_logger.handlers
+    )
+
+
+def _prepare_logging_config(
+    path: Path, incremental: bool, preserve_root_logger: bool
+) -> dict[str, Any]:
     config = load_logging_config(path)
 
     # Perform an incremental update if setup has already been run
     config.setdefault("incremental", incremental)
 
-    root_logger = logging.getLogger()
-    if root_logger.handlers and not incremental:
-        from prefect.logging.handlers import PrefectConsoleHandler
-
-        has_user_handlers = any(
-            hasattr(handler, "formatter")
-            and handler.formatter is not None
-            and not isinstance(handler, PrefectConsoleHandler)
-            and not handler.__class__.__name__.startswith("_")
-            and not handler.__class__.__name__ == "LogCaptureHandler"
-            for handler in root_logger.handlers
-        )
-        if has_user_handlers:
-            config.pop("root", None)
+    if preserve_root_logger and not incremental:
+        config.pop("root", None)
 
     return config
 
@@ -130,7 +137,15 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         incremental if incremental is not None else bool(PROCESS_LOGGING_CONFIG)
     )
 
-    config = _prepare_logging_config(config_path, incremental=incremental)
+    # Capture root logger state before dictConfig so handlers partially installed
+    # by a failing custom config are not mistaken for pre-existing user handlers
+    preserve_root_logger = _has_user_root_handlers()
+
+    config = _prepare_logging_config(
+        config_path,
+        incremental=incremental,
+        preserve_root_logger=preserve_root_logger,
+    )
 
     try:
         logging.config.dictConfig(config)
@@ -146,7 +161,9 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
                 stacklevel=2,
             )
             config = _prepare_logging_config(
-                DEFAULT_LOGGING_SETTINGS_PATH, incremental=False
+                DEFAULT_LOGGING_SETTINGS_PATH,
+                incremental=False,
+                preserve_root_logger=preserve_root_logger,
             )
             logging.config.dictConfig(config)
         else:
