@@ -83,95 +83,6 @@ def ensure_logging_setup() -> None:
         setup_logging()
 
 
-def _has_user_root_handlers() -> bool:
-    root_logger = logging.getLogger()
-    if not root_logger.handlers:
-        return False
-
-    from prefect.logging.handlers import PrefectConsoleHandler
-
-    return any(
-        hasattr(handler, "formatter")
-        and handler.formatter is not None
-        and not isinstance(handler, PrefectConsoleHandler)
-        and not handler.__class__.__name__.startswith("_")
-        and handler.__class__.__name__ != "LogCaptureHandler"
-        for handler in root_logger.handlers
-    )
-
-
-def _snapshot_loggers(
-    config: dict[str, Any],
-) -> list[tuple[logging.Logger, int, list[logging.Handler], list[Any], bool, bool]]:
-    loggers: dict[int, logging.Logger] = {}
-    root_logger = logging.getLogger()
-    loggers[id(root_logger)] = root_logger
-
-    for existing in list(logging.Logger.manager.loggerDict.values()):
-        if isinstance(existing, logging.Logger):
-            loggers[id(existing)] = existing
-
-    custom_loggers = config.get("loggers")
-    if isinstance(custom_loggers, dict):
-        for name in custom_loggers:
-            if isinstance(name, str):
-                logger = logging.getLogger(name)
-                loggers[id(logger)] = logger
-
-    return [
-        (
-            logger,
-            logger.level,
-            list(logger.handlers),
-            list(logger.filters),
-            bool(logger.propagate),
-            logger.disabled,
-        )
-        for logger in loggers.values()
-    ]
-
-
-def _restore_loggers(
-    snapshot: list[
-        tuple[logging.Logger, int, list[logging.Handler], list[Any], bool, bool]
-    ],
-) -> None:
-    saved_handler_ids = {
-        id(handler) for _, _, handlers, _, _, _ in snapshot for handler in handlers
-    }
-    handlers_to_close: dict[int, logging.Handler] = {}
-
-    for logger, level, handlers, filters, propagate, disabled in snapshot:
-        for handler in logger.handlers:
-            if id(handler) not in saved_handler_ids:
-                handlers_to_close[id(handler)] = handler
-        logger.level = level
-        logger.handlers[:] = handlers
-        logger.filters[:] = filters
-        logger.propagate = propagate
-        logger.disabled = disabled
-
-    for handler in handlers_to_close.values():
-        try:
-            handler.close()
-        except Exception:
-            pass
-
-
-def _prepare_logging_config(
-    path: Path, incremental: bool, preserve_root_logger: bool
-) -> dict[str, Any]:
-    config = load_logging_config(path)
-
-    # Perform an incremental update if setup has already been run
-    config.setdefault("incremental", incremental)
-
-    if preserve_root_logger and not incremental:
-        config.pop("root", None)
-
-    return config
-
-
 def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
     """
     Sets up logging.
@@ -183,53 +94,44 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
     # If the user has specified a logging path and it exists we will ignore the
     # default entirely rather than dealing with complex merging
     settings_path = PREFECT_LOGGING_SETTINGS_PATH.value()
-    using_custom_config = (
-        settings_path.exists()
-        and settings_path.resolve() != DEFAULT_LOGGING_SETTINGS_PATH.resolve()
-    )
     config_path = (
         settings_path if settings_path.exists() else DEFAULT_LOGGING_SETTINGS_PATH
     )
+    config = load_logging_config(config_path)
 
     incremental = (
         incremental if incremental is not None else bool(PROCESS_LOGGING_CONFIG)
     )
 
-    # Capture root logger state and existing logger configuration before dictConfig
-    # so partial mutations from a failing custom config do not leak into the fallback
-    preserve_root_logger = _has_user_root_handlers()
+    # Perform an incremental update if setup has already been run
+    config.setdefault("incremental", incremental)
 
-    config = _prepare_logging_config(
-        config_path,
-        incremental=incremental,
-        preserve_root_logger=preserve_root_logger,
-    )
+    root_logger = logging.getLogger()
+    if root_logger.handlers and not incremental:
+        from prefect.logging.handlers import PrefectConsoleHandler
 
-    logger_snapshot = _snapshot_loggers(config) if using_custom_config else []
+        has_user_handlers = any(
+            hasattr(handler, "formatter")
+            and handler.formatter is not None
+            and not isinstance(handler, PrefectConsoleHandler)
+            and not handler.__class__.__name__.startswith("_")
+            and not handler.__class__.__name__ == "LogCaptureHandler"
+            for handler in root_logger.handlers
+        )
+        if has_user_handlers:
+            config.pop("root", None)
 
     try:
         logging.config.dictConfig(config)
-    except (ValueError, TypeError, AttributeError, ImportError) as exc:
-        if using_custom_config:
-            _restore_loggers(logger_snapshot)
-        if isinstance(exc, ValueError) and incremental:
+    except ValueError as exc:
+        if incremental:
             return setup_logging(incremental=False)
-        elif using_custom_config:
-            cause_detail = f" ({exc.__cause__})" if exc.__cause__ else ""
-            warnings.warn(
-                f"Failed to configure logging from {settings_path}: {exc}{cause_detail}. "
-                "Falling back to default Prefect logging configuration.",
-                UserWarning,
-                stacklevel=2,
-            )
-            config = _prepare_logging_config(
-                DEFAULT_LOGGING_SETTINGS_PATH,
-                incremental=False,
-                preserve_root_logger=preserve_root_logger,
-            )
-            logging.config.dictConfig(config)
-        else:
-            raise
+        warnings.warn(
+            f"Failed to configure logging from {config_path}: {exc}.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return config
 
     # Copy configuration of the 'prefect.extra' logger to the extra loggers
     extra_config = logging.getLogger("prefect.extra")

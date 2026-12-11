@@ -375,7 +375,7 @@ loggers:
         setup_logging(incremental=False)
 
 
-def test_setup_logging_warns_and_falls_back_on_invalid_custom_config(
+def test_setup_logging_warns_without_fallback_on_invalid_custom_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     config_file = tmp_path / "logging.yaml"
@@ -393,6 +393,9 @@ loggers:
 """
     )
 
+    flow_runs_logger = logging.getLogger("prefect.flow_runs")
+    old_flow_run_handlers = list(flow_runs_logger.handlers)
+    flow_runs_logger.handlers = []
     monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
 
     try:
@@ -400,29 +403,57 @@ loggers:
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
             pytest.warns(UserWarning) as record,
         ):
-            config = setup_logging(incremental=False)
+            setup_logging(incremental=False)
 
         assert len(record) == 1
         warning_msg = str(record[0].message)
         assert str(config_file) in warning_msg
         assert "Unable to configure filter 'my_filter'" in warning_msg
-        assert "nonexistent_pkg" in warning_msg
-        assert "Falling back to default Prefect logging configuration" in warning_msg
-
-        expected_fallback = load_logging_config(DEFAULT_LOGGING_SETTINGS_PATH)
-        expected_fallback["incremental"] = False
-        assert config["handlers"].keys() == expected_fallback["handlers"].keys()
-        assert config["loggers"].keys() == expected_fallback["loggers"].keys()
-        assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG == config
-        assert any(
-            isinstance(handler, APILogHandler)
-            for handler in logging.getLogger("prefect.flow_runs").handlers
+        assert "nonexistent_pkg" not in warning_msg
+        assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG == {}
+        assert not any(
+            isinstance(handler, APILogHandler) for handler in flow_runs_logger.handlers
         )
+    finally:
+        flow_runs_logger.handlers = old_flow_run_handlers
+        setup_logging(incremental=False)
+
+
+def test_setup_logging_warning_omits_sensitive_cause_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dummy_secret = "pnu_dummy_secret_api_key_12345"
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        f"""
+version: 1
+disable_existing_loggers: False
+handlers:
+  file:
+    class: logging.FileHandler
+    filename: "/nonexistent/{dummy_secret}/prefect.log"
+"""
+    )
+
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning) as record,
+        ):
+            setup_logging(incremental=False)
+
+        assert len(record) == 1
+        warning_msg = str(record[0].message)
+        assert str(config_file) in warning_msg
+        assert "Unable to configure handler 'file'" in warning_msg
+        assert dummy_secret not in warning_msg
     finally:
         setup_logging(incremental=False)
 
 
-def test_setup_logging_invalid_custom_config_warns_and_logs_in_subprocess(
+def test_setup_logging_invalid_custom_config_warns_in_subprocess(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     config_file = tmp_path / "logging.yaml"
@@ -452,14 +483,12 @@ loggers:
 import logging
 import prefect.main  # noqa: F401
 from prefect.logging.handlers import APILogHandler, PrefectConsoleHandler
-from prefect.logging.loggers import get_logger
 
-assert any(isinstance(h, PrefectConsoleHandler) for h in logging.getLogger().handlers)
-assert any(
+assert not any(isinstance(h, PrefectConsoleHandler) for h in logging.getLogger().handlers)
+assert not any(
     isinstance(h, APILogHandler)
     for h in logging.getLogger("prefect.flow_runs").handlers
 )
-get_logger("fallback-check").info("Fallback logging works")
 """,
         ],
         capture_output=True,
@@ -470,8 +499,7 @@ get_logger("fallback-check").info("Fallback logging works")
     assert "UserWarning: Failed to configure logging from" in result.stderr
     assert str(config_file) in result.stderr
     assert "Unable to configure filter 'my_filter'" in result.stderr
-    assert "nonexistent_pkg" in result.stderr
-    assert "prefect.fallback-check - Fallback logging works" in result.stderr
+    assert "nonexistent_pkg" not in result.stderr
 
 
 def test_setup_logging_incremental_value_error_retries_and_returns_non_incremental(
@@ -492,189 +520,6 @@ def test_setup_logging_incremental_value_error_retries_and_returns_non_increment
     assert calls == [True, False]
     assert config["incremental"] is False
     assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG["incremental"] is False
-
-
-def test_setup_logging_fallback_preserves_existing_root_logger_configuration(
-    tmp_path: Path, dictConfigMock: MagicMock
-):
-    config_file = tmp_path / "invalid.yaml"
-    config_file.write_text("version: 1\nfilters:\n  bad:\n    (): missing.mod.Filter\n")
-
-    root_logger = logging.getLogger()
-    user_handler = logging.StreamHandler()
-    user_handler.setFormatter(logging.Formatter("%(message)s"))
-    old_handlers = list(root_logger.handlers)
-    root_logger.handlers = [user_handler]
-
-    def side_effect(cfg: dict[str, Any]) -> None:
-        if "filters" in cfg and "bad" in cfg["filters"]:
-            raise ValueError("Unable to configure filter 'bad'")
-
-    dictConfigMock.side_effect = side_effect
-
-    try:
-        with (
-            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning, match="Falling back to default"),
-        ):
-            setup_logging(incremental=False)
-
-        assert dictConfigMock.call_count == 2
-        fallback_config = dictConfigMock.call_args_list[1][0][0]
-        assert "root" not in fallback_config
-    finally:
-        root_logger.handlers = old_handlers
-
-
-def test_setup_logging_fallback_ignores_partially_installed_root_handlers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    log_file = tmp_path / "partial.log"
-    config_file = tmp_path / "partial_root.yaml"
-    config_file.write_text(
-        f"""
-version: 1
-disable_existing_loggers: False
-formatters:
-  simple:
-    format: "%(message)s"
-handlers:
-  file:
-    class: logging.FileHandler
-    filename: "{log_file.as_posix()}"
-    mode: w
-    formatter: simple
-root:
-  level: INFO
-  handlers: [file, missing_handler]
-"""
-    )
-
-    root_logger = logging.getLogger()
-    old_handlers = list(root_logger.handlers)
-    root_logger.handlers = []
-    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
-
-    try:
-        with (
-            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning, match="Falling back to default"),
-        ):
-            config = setup_logging(incremental=False)
-
-        assert "root" in config
-        assert any(
-            isinstance(handler, PrefectConsoleHandler)
-            for handler in root_logger.handlers
-        )
-    finally:
-        root_logger.handlers = old_handlers
-        setup_logging(incremental=False)
-
-
-def test_setup_logging_fallback_restores_partially_installed_logger_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    config_file = tmp_path / "partial_logger_state.yaml"
-    config_file.write_text(
-        """
-version: 1
-disable_existing_loggers: True
-filters:
-  drop_all:
-    (): logging.Filter
-    name: unmatched.logger.name
-loggers:
-  prefect:
-    level: INFO
-    propagate: False
-  prefect.flow_runs:
-    level: NOTSET
-    filters: [drop_all]
-root:
-  level: WARNING
-  handlers: [missing_handler]
-"""
-    )
-
-    prefect_logger = logging.getLogger("prefect")
-    flow_runs_logger = logging.getLogger("prefect.flow_runs")
-    other_logger = logging.getLogger("prefect.test_disable_restore")
-    old_propagate = prefect_logger.propagate
-    old_filters = list(flow_runs_logger.filters)
-    old_disabled = other_logger.disabled
-    prefect_logger.propagate = True
-    flow_runs_logger.filters[:] = []
-    other_logger.disabled = False
-    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
-
-    try:
-        with (
-            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning, match="Falling back to default"),
-        ):
-            setup_logging(incremental=False)
-
-        assert prefect_logger.propagate is True
-        assert flow_runs_logger.filters == []
-        assert other_logger.disabled is False
-    finally:
-        prefect_logger.propagate = old_propagate
-        flow_runs_logger.filters[:] = old_filters
-        other_logger.disabled = old_disabled
-        setup_logging(incremental=False)
-
-
-def test_setup_logging_incremental_retry_restores_logger_state_before_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    config_file = tmp_path / "partial_incremental.yaml"
-    config_file.write_text(
-        """
-version: 1
-disable_existing_loggers: False
-loggers:
-  prefect:
-    level: INFO
-    propagate: False
-  prefect.bad:
-    level: NOT_A_REAL_LEVEL
-"""
-    )
-
-    prefect_logger = logging.getLogger("prefect")
-    old_propagate = prefect_logger.propagate
-    prefect_logger.propagate = True
-    monkeypatch.setattr(
-        prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {"version": 1}
-    )
-
-    try:
-        with (
-            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning, match="Falling back to default"),
-        ):
-            setup_logging()
-
-        assert prefect_logger.propagate is True
-    finally:
-        prefect_logger.propagate = old_propagate
-        setup_logging(incremental=False)
-
-
-def test_setup_logging_raises_on_invalid_default_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
-    monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_CLASS", "nonexistent.Handler")
-
-    with (
-        temporary_settings(
-            {PREFECT_LOGGING_SETTINGS_PATH: tmp_path / "does-not-exist.yaml"}
-        ),
-        pytest.raises(ValueError, match="Unable to configure handler 'console'"),
-    ):
-        setup_logging(incremental=False)
 
 
 @pytest.mark.parametrize("name", ["default", None, ""])
