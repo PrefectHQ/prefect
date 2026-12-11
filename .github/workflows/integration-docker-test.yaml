@@ -1,0 +1,130 @@
+name: Integration Docker Test Build
+
+on:
+  pull_request:
+    paths:
+      - "src/integrations/prefect-aws/Dockerfile"
+      - "src/integrations/prefect-azure/Dockerfile"
+      - "src/integrations/prefect-gcp/Dockerfile"
+      - ".github/workflows/integration-docker-images.yaml"
+      - ".github/workflows/integration-docker-test.yaml"
+
+jobs:
+  detect-changes:
+    name: Detect changed integration Dockerfiles
+    runs-on: ubuntu-latest
+    outputs:
+      integrations: ${{ steps.build-matrix.outputs.integrations }}
+      prefect_version: ${{ steps.get-prefect-version.outputs.PREFECT_VERSION }}
+    steps:
+      - name: Detect relevant changes with path filters
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            workflows:
+              - ".github/workflows/integration-docker-images.yaml"
+              - ".github/workflows/integration-docker-test.yaml"
+            aws:
+              - "src/integrations/prefect-aws/Dockerfile"
+            azure:
+              - "src/integrations/prefect-azure/Dockerfile"
+            gcp:
+              - "src/integrations/prefect-gcp/Dockerfile"
+
+      - name: Build integration matrix
+        id: build-matrix
+        env:
+          WORKFLOWS_CHANGED: ${{ steps.filter.outputs.workflows }}
+          AWS_CHANGED: ${{ steps.filter.outputs.aws }}
+          AZURE_CHANGED: ${{ steps.filter.outputs.azure }}
+          GCP_CHANGED: ${{ steps.filter.outputs.gcp }}
+        run: |
+          if [ "$WORKFLOWS_CHANGED" = "true" ]; then
+            MATRIX='["aws","azure","gcp"]'
+          else
+            INTEGRATIONS=()
+            [ "$AWS_CHANGED" = "true" ] && INTEGRATIONS+=("aws")
+            [ "$AZURE_CHANGED" = "true" ] && INTEGRATIONS+=("azure")
+            [ "$GCP_CHANGED" = "true" ] && INTEGRATIONS+=("gcp")
+            if [ "${#INTEGRATIONS[@]}" -eq 0 ]; then
+              MATRIX='[]'
+            else
+              MATRIX=$(printf '%s\n' "${INTEGRATIONS[@]}" | jq -Rc . | jq -cs .)
+            fi
+          fi
+          echo "integrations=$MATRIX" >> "$GITHUB_OUTPUT"
+
+      - name: Get latest Prefect version
+        id: get-prefect-version
+        if: steps.build-matrix.outputs.integrations != '[]'
+        run: |
+          PREFECT_VERSION=$(gh api repos/${{ github.repository }}/releases/latest --jq '.tag_name')
+          echo "PREFECT_VERSION=$PREFECT_VERSION" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  test-build:
+    name: Test build prefect-${{ matrix.integration }} Docker image
+    needs: detect-changes
+    if: needs.detect-changes.outputs.integrations != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        integration: ${{ fromJson(needs.detect-changes.outputs.integrations) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-tags: true
+
+      - name: Get latest prefect-${{ matrix.integration }} version from tags
+        env:
+          INTEGRATION: ${{ matrix.integration }}
+        run: |
+          INTEGRATION_UPPER=$(echo "$INTEGRATION" | tr '[:lower:]' '[:upper:]')
+          INTEGRATION_VERSION=$(git tag --list "prefect-${INTEGRATION}-*" --sort=-version:refname | head -1 | sed "s/^prefect-${INTEGRATION}-//")
+          if [ -z "$INTEGRATION_VERSION" ]; then
+            echo "Unable to determine most recent prefect-${INTEGRATION} version!"
+            exit 1
+          fi
+          echo "INTEGRATION_UPPER=$INTEGRATION_UPPER" >> "$GITHUB_ENV"
+          echo "INTEGRATION_VERSION=$INTEGRATION_VERSION" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Test Docker build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src/integrations/prefect-${{ matrix.integration }}
+          platforms: linux/amd64
+          build-args: |
+            PYTHON_VERSION=3.12
+            PREFECT_VERSION=${{ needs.detect-changes.outputs.prefect_version }}
+            PREFECT_${{ env.INTEGRATION_UPPER }}_VERSION=${{ env.INTEGRATION_VERSION }}
+          push: false
+          pull: true
+          tags: prefect-${{ matrix.integration }}-test:latest
+          load: true
+
+      - name: Test prefect-${{ matrix.integration }} version in image
+        env:
+          INTEGRATION: ${{ matrix.integration }}
+        run: |
+          MODULE="prefect_${INTEGRATION}"
+          INSTALLED_VERSION=$(docker run --rm "prefect-${INTEGRATION}-test:latest" python -c "import ${MODULE}; print(${MODULE}.__version__)")
+          echo "Expected prefect-${INTEGRATION} version: $INTEGRATION_VERSION"
+          echo "Installed prefect-${INTEGRATION} version: $INSTALLED_VERSION"
+
+          if [ "$INSTALLED_VERSION" != "$INTEGRATION_VERSION" ]; then
+            echo "ERROR: Version mismatch!"
+            echo "Expected: $INTEGRATION_VERSION"
+            echo "Found: $INSTALLED_VERSION"
+            exit 1
+          fi
+
+          echo "prefect-${INTEGRATION} version matches expected version"
