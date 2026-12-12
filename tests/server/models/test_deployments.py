@@ -834,6 +834,262 @@ class TestScheduledRuns:
         db_scheduled_runs = query_result.scalars().all()
         assert len(db_scheduled_runs) == PREFECT_API_SERVICES_SCHEDULER_MIN_RUNS.value()
 
+    async def test_insert_drops_runs_generated_before_schedule_update(
+        self, deployment, session, db
+    ):
+        # Simulate the scheduler generating runs in a read session, as
+        # `_collect_flow_runs` does before the insert batches run.
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        # A concurrent schedule update deletes scheduled runs so they can be
+        # recreated from the new configuration.
+        schedule = (
+            await models.deployments.read_deployment_schedules(
+                session=session, deployment_id=deployment.id
+            )
+        )[0]
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            await models.deployments.update_deployment_schedule(
+                session=write_session,
+                deployment_id=deployment.id,
+                deployment_schedule_id=schedule.id,
+                schedule=schemas.actions.DeploymentScheduleUpdate(
+                    schedule=schemas.schedules.IntervalSchedule(
+                        interval=datetime.timedelta(hours=2)
+                    )
+                ),
+            )
+            await models.deployments._delete_scheduled_runs(
+                session=write_session,
+                deployment_id=deployment.id,
+                auto_scheduled_only=True,
+                future_only=True,
+            )
+
+        # Inserting the stale batch must not resurrect the old runs.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
+        query_result = await session.execute(
+            sa.select(orm_models.FlowRun).where(
+                orm_models.FlowRun.deployment_id == deployment.id
+            )
+        )
+        assert query_result.scalars().all() == []
+
+    async def test_insert_detects_update_when_rows_are_cached_in_session(
+        self, deployment, session, db
+    ):
+        # The scheduler's insert session can hold deployment and schedule ORM
+        # objects in its identity map from earlier reads (e.g. the eager
+        # `Deployment.schedules` load). A schedule update that commits after
+        # those reads must still be detected when the rows are locked.
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        schedule = (
+            await models.deployments.read_deployment_schedules(
+                session=session, deployment_id=deployment.id
+            )
+        )[0]
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            # Load the rows into this session's identity map before the
+            # "concurrent" update, like `schedule_deployments` does.
+            await write_session.get(orm_models.Deployment, deployment.id)
+            await write_session.execute(
+                sa.select(orm_models.DeploymentSchedule).where(
+                    orm_models.DeploymentSchedule.id == schedule.id
+                )
+            )
+
+            # Simulate a concurrent update committing new row values without
+            # refreshing this session's cached instances.
+            await write_session.execute(
+                sa.update(orm_models.DeploymentSchedule)
+                .where(orm_models.DeploymentSchedule.id == schedule.id)
+                .values(
+                    updated=now("UTC") + datetime.timedelta(seconds=1),
+                    active=False,
+                )
+                .execution_options(synchronize_session=False)
+            )
+
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
+    async def test_insert_keeps_runs_when_deployment_is_unchanged(
+        self, deployment, session, db
+    ):
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert set(inserted) == {run["id"] for run in runs}
+
+    async def test_insert_keeps_runs_when_only_the_description_changes(
+        self, deployment, session, db
+    ):
+        # A description edit bumps deployment.updated and deletes future
+        # auto-scheduled runs, but it does not change the rows a backfill
+        # would insert. Dropping that batch returns success with zero runs.
+        updated_before = deployment.updated
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        # `updated` is stored at second resolution on some backends. Give the
+        # description edit a later timestamp than the snapshot taken above.
+        await anyio.sleep(1.1)
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            await models.deployments.update_deployment(
+                session=write_session,
+                deployment_id=deployment.id,
+                deployment=schemas.actions.DeploymentUpdate(
+                    description="updated during backfill"
+                ),
+            )
+
+        async with db.session_context() as read_session:
+            refreshed = await models.deployments.read_deployment(
+                session=read_session, deployment_id=deployment.id
+            )
+        assert refreshed is not None
+        assert refreshed.description == "updated during backfill"
+        assert refreshed.updated != updated_before
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert set(inserted) == {run["id"] for run in runs}
+
+    async def test_insert_drops_runs_generated_before_parameter_update(
+        self, deployment, session, db
+    ):
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            await models.deployments.update_deployment(
+                session=write_session,
+                deployment_id=deployment.id,
+                deployment=schemas.actions.DeploymentUpdate(parameters={"n": 1}),
+            )
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
+    async def test_insert_drops_runs_when_deployment_is_paused_after_generation(
+        self, deployment, session, db
+    ):
+        async with db.session_context(begin_transaction=False) as read_session:
+            runs = await models.deployments._generate_scheduled_flow_runs(
+                db,
+                session=read_session,
+                deployment_id=deployment.id,
+                start_time=now("UTC"),
+                end_time=now("UTC") + datetime.timedelta(days=30),
+                min_time=datetime.timedelta(days=1),
+                min_runs=3,
+                max_runs=10,
+            )
+        assert runs
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            await models.deployments.update_deployment(
+                session=write_session,
+                deployment_id=deployment.id,
+                deployment=schemas.actions.DeploymentUpdate(paused=True),
+            )
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as write_session:
+            inserted = await models.deployments._insert_scheduled_flow_runs(
+                session=write_session, runs=runs
+            )
+        assert list(inserted) == []
+
     async def test_schedule_n_runs(self, flow, deployment, session):
         scheduled_runs = await models.deployments.schedule_runs(
             session, deployment_id=deployment.id, min_runs=5
@@ -2684,3 +2940,485 @@ class TestMarkDeploymentsNotReady:
             )
             assert refreshed is not None
             assert refreshed.status == DeploymentStatus.NOT_READY
+
+
+def _require_postgresql(db) -> None:
+    if db.dialect.name != "postgresql":
+        pytest.skip(
+            "PostgreSQL row locks and deadlock cycles are not visible on SQLite"
+        )
+
+
+async def _wait_for_ungranted_deployment_lock(db) -> None:
+    # PostgreSQL records a row-lock wait as an ungranted ShareLock on the
+    # holder's transaction id. The deployment tuple lock often does not appear
+    # in pg_locks, so relation = 'deployment' AND NOT granted never matches.
+    deadline = asyncio.get_running_loop().time() + 8
+    while asyncio.get_running_loop().time() < deadline:
+        async with db.session_context() as session:
+            waiting = (
+                await session.execute(
+                    sa.text(
+                        """
+                        SELECT count(*)
+                        FROM pg_stat_activity AS waiter
+                        JOIN pg_locks AS waiting
+                          ON waiting.pid = waiter.pid
+                         AND NOT waiting.granted
+                         AND waiting.locktype = 'transactionid'
+                        JOIN pg_locks AS held
+                          ON held.granted
+                         AND held.locktype = 'transactionid'
+                         AND held.transactionid = waiting.transactionid
+                         AND held.pid <> waiting.pid
+                        JOIN pg_stat_activity AS holder
+                          ON holder.pid = held.pid
+                        WHERE waiter.wait_event_type = 'Lock'
+                          AND waiter.query ILIKE '%deployment%'
+                          AND waiter.query ILIKE '%FOR UPDATE%'
+                          AND holder.query ILIKE '%deployment%'
+                          AND holder.query ILIKE '%FOR UPDATE%'
+                        """
+                    )
+                )
+            ).scalar_one()
+            await session.rollback()
+        if waiting:
+            return
+        await asyncio.sleep(0.05)
+    raise TimeoutError("timed out waiting for a deployment row lock")
+
+
+def _assert_no_deadlock(results: list[Any]) -> None:
+    for result in results:
+        if isinstance(result, Exception):
+            if "deadlock" in str(result).lower():
+                pytest.fail(f"PostgreSQL deadlock: {result}")
+            raise result
+
+
+class TestPostgreSQLSchedulingLocks:
+    """Interleavings that SQLite BEGIN IMMEDIATE cannot reproduce."""
+
+    async def test_schedule_update_after_selectin_load_does_not_resurrect_runs(
+        self, deployment, db
+    ):
+        _require_postgresql(db)
+        generated = asyncio.Event()
+        committed = asyncio.Event()
+        inserted: list[UUID] = []
+
+        async def backfill() -> None:
+            async with db.session_context(begin_transaction=True) as session:
+                # The same load the scheduler uses. schedules are selectin-loaded
+                # into this session before the concurrent update commits.
+                await session.get(orm_models.Deployment, deployment.id)
+                runs = await models.deployments._generate_scheduled_flow_runs(
+                    db,
+                    session=session,
+                    deployment_id=deployment.id,
+                    start_time=now("UTC"),
+                    end_time=now("UTC") + datetime.timedelta(days=30),
+                    min_time=datetime.timedelta(days=1),
+                    min_runs=3,
+                    max_runs=10,
+                )
+                assert runs
+                generated.set()
+                await asyncio.wait_for(committed.wait(), 8)
+                inserted.extend(
+                    await models.deployments._insert_scheduled_flow_runs(
+                        session=session, runs=runs
+                    )
+                )
+
+        async def deactivate_schedule() -> None:
+            await asyncio.wait_for(generated.wait(), 8)
+            async with db.session_context(begin_transaction=True) as session:
+                schedule = (
+                    await models.deployments.read_deployment_schedules(
+                        session=session, deployment_id=deployment.id
+                    )
+                )[0]
+                await models.deployments.update_deployment_schedule(
+                    session=session,
+                    deployment_id=deployment.id,
+                    deployment_schedule_id=schedule.id,
+                    schedule=schemas.actions.DeploymentScheduleUpdate(active=False),
+                )
+            committed.set()
+
+        await asyncio.wait_for(
+            asyncio.gather(backfill(), deactivate_schedule()), timeout=20
+        )
+        assert inserted == []
+        async with db.session_context() as session:
+            rows = await session.execute(
+                sa.select(orm_models.FlowRun).where(
+                    orm_models.FlowRun.deployment_id == deployment.id
+                )
+            )
+            assert rows.scalars().all() == []
+
+    async def test_description_update_during_open_backfill_still_inserts_runs(
+        self, deployment, db
+    ):
+        _require_postgresql(db)
+        generated = asyncio.Event()
+        committed = asyncio.Event()
+        inserted: list[UUID] = []
+
+        async def backfill() -> None:
+            async with db.session_context(begin_transaction=True) as session:
+                await session.get(orm_models.Deployment, deployment.id)
+                runs = await models.deployments._generate_scheduled_flow_runs(
+                    db,
+                    session=session,
+                    deployment_id=deployment.id,
+                    start_time=now("UTC"),
+                    end_time=now("UTC") + datetime.timedelta(days=30),
+                    min_time=datetime.timedelta(days=1),
+                    min_runs=3,
+                    max_runs=10,
+                )
+                assert runs
+                generated.set()
+                await asyncio.wait_for(committed.wait(), 8)
+                inserted.extend(
+                    await models.deployments._insert_scheduled_flow_runs(
+                        session=session, runs=runs
+                    )
+                )
+
+        async def describe() -> None:
+            await asyncio.wait_for(generated.wait(), 8)
+            async with db.session_context(begin_transaction=True) as session:
+                await models.deployments.update_deployment(
+                    session=session,
+                    deployment_id=deployment.id,
+                    deployment=schemas.actions.DeploymentUpdate(
+                        description="updated during backfill"
+                    ),
+                )
+            committed.set()
+
+        await asyncio.wait_for(asyncio.gather(backfill(), describe()), timeout=20)
+        assert set(inserted)
+        async with db.session_context() as session:
+            refreshed = await models.deployments.read_deployment(
+                session=session, deployment_id=deployment.id
+            )
+            assert refreshed is not None
+            assert refreshed.description == "updated during backfill"
+
+    async def test_delete_deployment_does_not_deadlock_with_scheduler_run_lock(
+        self, deployment, flow, db
+    ):
+        _require_postgresql(db)
+        async with db.session_context(begin_transaction=True) as session:
+            created = await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=schemas.states.Scheduled(
+                        scheduled_time=now("UTC") + datetime.timedelta(days=1)
+                    ),
+                ),
+            )
+            run_id = created.id
+
+        await self._assert_delete_waits_on_deployment_before_run(
+            db,
+            deployment_id=deployment.id,
+            run_id=run_id,
+            delete=models.deployments.delete_deployment,
+        )
+        async with db.session_context() as session:
+            assert (
+                await models.deployments.read_deployment(
+                    session=session, deployment_id=deployment.id
+                )
+                is None
+            )
+
+    async def test_delete_deployments_does_not_deadlock_with_scheduler_run_lock(
+        self, deployment, flow, db
+    ):
+        _require_postgresql(db)
+        async with db.session_context(begin_transaction=True) as session:
+            created = await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=schemas.states.Scheduled(
+                        scheduled_time=now("UTC") + datetime.timedelta(days=1)
+                    ),
+                ),
+            )
+            run_id = created.id
+
+        async def delete_many(session, deployment_id):
+            await models.deployments.delete_deployments(
+                session=session, deployment_ids=[deployment_id]
+            )
+
+        await self._assert_delete_waits_on_deployment_before_run(
+            db,
+            deployment_id=deployment.id,
+            run_id=run_id,
+            delete=delete_many,
+        )
+
+    async def test_delete_flow_does_not_deadlock_with_scheduler_insert(
+        self, deployment, flow, db
+    ):
+        _require_postgresql(db)
+        held = asyncio.Event()
+        release = asyncio.Event()
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as session:
+                await session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == deployment.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await models.flow_runs.create_flow_run(
+                    session=session,
+                    flow_run=schemas.core.FlowRun(
+                        flow_id=flow.id,
+                        name="scheduled-during-flow-delete",
+                    ),
+                )
+
+        async def delete_flow() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as session:
+                await models.flows.delete_flow(session=session, flow_id=flow.id)
+
+        holder = asyncio.create_task(scheduler())
+        deleter = asyncio.create_task(delete_flow())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            await _wait_for_ungranted_deployment_lock(db)
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, deleter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, deleter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, deleter, return_exceptions=True)
+
+        async with db.session_context() as session:
+            assert (
+                await models.flows.read_flow(session=session, flow_id=flow.id) is None
+            )
+
+    async def test_concurrent_deletes_of_shared_limit_do_not_deadlock(
+        self, session, flow, db
+    ):
+        _require_postgresql(db)
+        await self._assert_shared_limit_deletes(
+            session,
+            flow,
+            db,
+            delete_one=lambda db_session, deployment_id: (
+                models.deployments.delete_deployment(
+                    session=db_session, deployment_id=deployment_id
+                )
+            ),
+        )
+
+    async def test_concurrent_bulk_deletes_of_shared_limit_do_not_deadlock(
+        self, session, flow, db
+    ):
+        _require_postgresql(db)
+
+        async def delete_one(db_session, deployment_id):
+            await models.deployments.delete_deployments(
+                session=db_session, deployment_ids=[deployment_id]
+            )
+
+        await self._assert_shared_limit_deletes(
+            session, flow, db, delete_one=delete_one
+        )
+
+    async def _assert_delete_waits_on_deployment_before_run(
+        self, db, deployment_id, run_id, delete
+    ) -> None:
+        held = asyncio.Event()
+        release = asyncio.Event()
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as session:
+                await session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == deployment_id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await session.execute(
+                    sa.select(db.FlowRun.id)
+                    .where(db.FlowRun.id == run_id)
+                    .with_for_update()
+                )
+
+        async def deleter() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as session:
+                await delete(session=session, deployment_id=deployment_id)
+
+        holder = asyncio.create_task(scheduler())
+        waiter = asyncio.create_task(deleter())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            await _wait_for_ungranted_deployment_lock(db)
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+    async def _assert_shared_limit_deletes(self, session, flow, db, delete_one) -> None:
+        limit = await models.concurrency_limits_v2.create_concurrency_limit(
+            session=session,
+            concurrency_limit=schemas.actions.ConcurrencyLimitV2Create(
+                name=f"shared-{uuid4().hex[:12]}",
+                limit=1,
+            ),
+        )
+        await session.commit()
+        deployments = []
+        for index in (1, 2):
+            created = await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=f"shared-limit-{uuid4().hex[:8]}-{index}",
+                    flow_id=flow.id,
+                    concurrency_limit_id=limit.id,
+                ),
+            )
+            await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=created.id,
+                    state=schemas.states.Scheduled(
+                        scheduled_time=now("UTC") + datetime.timedelta(days=1)
+                    ),
+                ),
+            )
+            deployments.append(created)
+        await session.commit()
+
+        async with db.session_context(begin_transaction=True) as setup:
+            await setup.execute(
+                sa.text(
+                    """
+                    CREATE TABLE IF NOT EXISTS prefect_pr24169_pause_deployment (
+                        id UUID PRIMARY KEY
+                    )
+                    """
+                )
+            )
+            await setup.execute(
+                sa.text(
+                    """
+                    CREATE OR REPLACE FUNCTION prefect_pr24169_pause_run_delete()
+                    RETURNS trigger
+                    LANGUAGE plpgsql
+                    AS $$
+                    BEGIN
+                        IF EXISTS (
+                            SELECT 1
+                            FROM prefect_pr24169_pause_deployment
+                            WHERE id = OLD.deployment_id
+                        ) THEN
+                            PERFORM pg_sleep(1);
+                        END IF;
+                        RETURN OLD;
+                    END;
+                    $$
+                    """
+                )
+            )
+            await setup.execute(
+                sa.text(
+                    "DROP TRIGGER IF EXISTS prefect_pr24169_pause_run_delete ON flow_run"
+                )
+            )
+            await setup.execute(
+                sa.text(
+                    """
+                    CREATE TRIGGER prefect_pr24169_pause_run_delete
+                    BEFORE DELETE ON flow_run
+                    FOR EACH ROW
+                    EXECUTE FUNCTION prefect_pr24169_pause_run_delete()
+                    """
+                )
+            )
+            await setup.execute(
+                sa.text(
+                    """
+                    INSERT INTO prefect_pr24169_pause_deployment (id)
+                    VALUES (:first_id), (:second_id)
+                    """
+                ),
+                {
+                    "first_id": deployments[0].id,
+                    "second_id": deployments[1].id,
+                },
+            )
+        try:
+
+            async def run_delete(deployment_id):
+                async with db.session_context(begin_transaction=True) as db_session:
+                    await delete_one(db_session, deployment_id)
+
+            _assert_no_deadlock(
+                list(
+                    await asyncio.gather(
+                        run_delete(deployments[0].id),
+                        run_delete(deployments[1].id),
+                        return_exceptions=True,
+                    )
+                )
+            )
+        finally:
+            async with db.session_context(begin_transaction=True) as teardown:
+                await teardown.execute(
+                    sa.text(
+                        "DROP TRIGGER IF EXISTS prefect_pr24169_pause_run_delete "
+                        "ON flow_run"
+                    )
+                )
+                await teardown.execute(
+                    sa.text(
+                        "DROP FUNCTION IF EXISTS prefect_pr24169_pause_run_delete()"
+                    )
+                )
+                await teardown.execute(
+                    sa.text("DROP TABLE IF EXISTS prefect_pr24169_pause_deployment")
+                )
+
+        async with db.session_context() as db_session:
+            for created in deployments:
+                assert (
+                    await models.deployments.read_deployment(
+                        session=db_session, deployment_id=created.id
+                    )
+                    is None
+                )

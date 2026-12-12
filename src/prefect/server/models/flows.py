@@ -324,6 +324,17 @@ async def delete_flow(
 
     await emit_flow_deleted_event(existing)
 
+    # Lock child deployments before the flow row. The scheduler locks a
+    # deployment, then inserts a flow run, which takes a key-share lock on
+    # this flow. Deleting the flow first locks the flow and the cascade waits
+    # on the deployment, which deadlocks with that insert on PostgreSQL.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.flow_id == flow_id)
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     await session.execute(delete(db.Flow).where(db.Flow.id == flow_id))
     return True
 
