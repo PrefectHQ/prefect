@@ -306,6 +306,10 @@ class PrefectLogsSubscriber:
         assert self._reconnection_attempts >= 0
         consecutive_failures = 0
         consecutive_clean_closes = 0
+        # A successful reconnect resets the retry limit, but a server that accepts
+        # the connection and then drops it again must not get a tight reconnect
+        # loop, so the backoff counts every retry until a log comes through.
+        retries_without_log = 0
         while consecutive_failures <= self._reconnection_attempts:
             try:
                 # If we're here and the websocket is None, then we've had a failure in a
@@ -344,6 +348,7 @@ class PrefectLogsSubscriber:
                     consecutive_clean_closes += 1
 
                 consecutive_failures += 1
+                retries_without_log += 1
                 attempts = (
                     consecutive_clean_closes
                     if isinstance(exc, ConnectionClosedOK)
@@ -360,7 +365,7 @@ class PrefectLogsSubscriber:
                 ):
                     raise
 
-                if attempts > 2:
+                if retries_without_log > 2:
                     # let the first two attempts happen quickly in case this is just
                     # a standard load balancer timeout, but after that, just take a
                     # beat to let things come back around.
