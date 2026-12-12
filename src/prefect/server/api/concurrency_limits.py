@@ -589,7 +589,9 @@ async def decrement_concurrency_limits_v1(
     lease_storage = get_concurrency_lease_storage()
     v2_names = [f"tag:{tag}" for tag in names]
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         # Bulk read V2 limits
         v2_limits = await cl_v2_models.bulk_read_concurrency_limits(
             session=session, names=v2_names
@@ -611,11 +613,14 @@ async def decrement_concurrency_limits_v1(
             for lease_id in leases_ids_to_revoke:
                 lease = await lease_storage.read_lease(lease_id)
                 if lease:
-                    await cl_v2_models.bulk_decrement_active_slots(
-                        session=session,
-                        concurrency_limit_ids=lease.resource_ids,
-                        slots=lease.metadata.slots if lease.metadata else 0,
-                    )
+                    # The repossessor already reclaimed these slots if its
+                    # revocation failed.
+                    if not await cl_v2_models.is_lease_repossessed(session, lease.id):
+                        await cl_v2_models.bulk_decrement_active_slots(
+                            session=session,
+                            concurrency_limit_ids=lease.resource_ids,
+                            slots=lease.metadata.slots if lease.metadata else 0,
+                        )
                     await lease_storage.revoke_lease(lease.id)
                 else:
                     logger.warning(f"Lease {lease_id} not found during decrement")

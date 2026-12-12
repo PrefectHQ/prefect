@@ -451,13 +451,19 @@ async def bulk_decrement_active_slots_with_lease(
 
     occupancy_seconds = (datetime.now(timezone.utc) - lease.created_at).total_seconds()
 
-    async with db.session_context(begin_transaction=True) as session:
-        await models.concurrency_limits_v2.bulk_decrement_active_slots(
-            session=session,
-            concurrency_limit_ids=lease.resource_ids,
-            slots=lease.metadata.slots if lease.metadata else 0,
-            occupancy_seconds=occupancy_seconds,
-        )
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
+        # The repossessor already reclaimed these slots if its revocation failed.
+        if not await models.concurrency_limits_v2.is_lease_repossessed(
+            session, lease_id
+        ):
+            await models.concurrency_limits_v2.bulk_decrement_active_slots(
+                session=session,
+                concurrency_limit_ids=lease.resource_ids,
+                slots=lease.metadata.slots if lease.metadata else 0,
+                occupancy_seconds=occupancy_seconds,
+            )
     await lease_storage.revoke_lease(lease_id)
 
 
@@ -471,11 +477,19 @@ async def renew_concurrency_lease(
         description="The duration of the lease in seconds.",
         embed=True,
     ),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> None:
     lease_storage = get_concurrency_lease_storage()
 
+    # A repossessed lease whose revocation failed must not be renewed: its
+    # slots may already belong to another holder.
+    async with db.session_context() as session:
+        repossessed = await models.concurrency_limits_v2.is_lease_repossessed(
+            session, lease_id
+        )
+
     # Atomically renew the lease (checks existence and updates index in single operation)
-    renewed = await lease_storage.renew_lease(
+    renewed = not repossessed and await lease_storage.renew_lease(
         lease_id=lease_id,
         ttl=timedelta(seconds=lease_duration),
     )
