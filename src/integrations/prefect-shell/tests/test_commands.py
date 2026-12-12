@@ -417,13 +417,15 @@ class TestShellOperation:
         assert await self.execute(op, method) == ["hi"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
-    async def test_output_strips_trailing_spaces_of_each_streams_last_line(
-        self, method: str
-    ):
+    async def test_output_strips_each_streams_last_line_in_order(self, method: str):
         op = ShellOperation(
-            commands=["printf 'a  \\n'; printf 'b  \\n' >&2"], stream_output=False
+            commands=[
+                "printf 'a  \\n'; sleep 0.3; printf 'b\\n' >&2; sleep 0.3;"
+                " printf 'c  \\n' >&2"
+            ],
+            stream_output=False,
         )
-        assert sorted(await self.execute(op, method)) == ["a", "b"]
+        assert await self.execute(op, method) == ["a", "b", "c"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
