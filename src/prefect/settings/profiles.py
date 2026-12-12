@@ -26,9 +26,43 @@ from prefect._internal.compatibility.backports import tomllib
 from prefect.exceptions import ProfileSettingsValidationError
 from prefect.settings.constants import DEFAULT_PROFILES_PATH
 from prefect.settings.context import get_current_settings
-from prefect.settings.legacy import Setting, _get_settings_fields
+from prefect.settings.legacy import (
+    Setting,
+    _get_logging_override_setting,
+    _get_settings_fields,
+    _is_logging_override_setting,
+)
 from prefect.settings.models.root import Settings
 from prefect.utilities.collections import set_in_dict
+
+
+def _resolve_setting_key(
+    key: str | Setting,
+    settings_fields: dict[str, Setting],
+    *,
+    case_insensitive_str: bool = False,
+) -> tuple[Setting, bool] | None:
+    """Resolve a Setting object or string name to `(canonical_setting, is_canonical)`."""
+    if isinstance(key, Setting):
+        canonical = settings_fields.get(key.name)
+        if canonical is None:
+            canonical = settings_fields.get(key.accessor)
+        if canonical is None and _is_logging_override_setting(key.name):
+            return _get_logging_override_setting(key.name), True
+        if canonical is None:
+            raise KeyError(key.accessor)
+        return canonical, key.name == canonical.name
+
+    canonical = settings_fields.get(key)
+    if canonical is None and case_insensitive_str:
+        canonical = settings_fields.get(key.upper())
+    if canonical is not None:
+        return canonical, key == canonical.name or key == canonical.accessor
+
+    lookup_name = key.upper() if case_insensitive_str else key
+    if _is_logging_override_setting(lookup_name):
+        return _get_logging_override_setting(lookup_name), True
+    return None
 
 
 class _SettingsDict(dict):
@@ -42,18 +76,12 @@ class _SettingsDict(dict):
     """
 
     def _canonical_key(self, key: Any) -> Any:
-        if isinstance(key, Setting):
-            settings_fields = _get_settings_fields(Settings)
-            canonical = settings_fields.get(key.name)
-            if canonical is None:
-                canonical = settings_fields[key.accessor]
-            return canonical
-        if isinstance(key, str):
-            settings_fields = _get_settings_fields(Settings)
-            canonical = settings_fields.get(key)
-            if canonical is None:
-                canonical = settings_fields.get(key.upper())
-            return canonical if canonical is not None else key
+        if isinstance(key, (Setting, str)):
+            resolved = _resolve_setting_key(
+                key, _get_settings_fields(Settings), case_insensitive_str=True
+            )
+            if resolved is not None:
+                return resolved[0]
         return key
 
     def __getitem__(self, key: Any) -> Any:
@@ -142,14 +170,10 @@ def _cast_settings(
     settings_fields = _get_settings_fields(Settings)
 
     def _resolve_key(k: str | Setting) -> tuple[Setting, bool]:
-        if isinstance(k, Setting):
-            canonical = settings_fields.get(k.name)
-            if canonical is None:
-                canonical = settings_fields[k.accessor]
-            is_canonical = k.name == canonical.name
-            return canonical, is_canonical
-        setting = settings_fields[k]
-        return setting, k == setting.name or k == setting.accessor
+        resolved = _resolve_setting_key(k, settings_fields)
+        if resolved is None:
+            raise KeyError(k)
+        return resolved
 
     # First pass: canonical keys win over aliases regardless of input order.
     for k, value in settings.items():

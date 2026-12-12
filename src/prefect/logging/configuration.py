@@ -29,10 +29,34 @@ PROCESS_LOGGING_CONFIG: dict[str, Any] = {}
 to_envvar: Callable[[str], str] = partial(re.sub, re.compile(r"[^0-9a-zA-Z]+"), "_")
 
 
+def get_logging_config_env_vars(path: Path | None = None) -> set[str]:
+    """Return valid `PREFECT_LOGGING_*` override names derived from the logging YAML."""
+    if path is None:
+        config_path = PREFECT_LOGGING_SETTINGS_PATH.value()
+        if isinstance(config_path, Path) and config_path.exists():
+            resolved_path = config_path
+        else:
+            resolved_path = DEFAULT_LOGGING_SETTINGS_PATH
+    else:
+        resolved_path = path
+
+    config = yaml.safe_load(resolved_path.read_text())
+    if not isinstance(config, dict):
+        return set()
+
+    return {
+        to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        for key_tup in dict_to_flatdict(config)
+    }
+
+
 def load_logging_config(path: Path) -> dict[str, Any]:
     """
     Loads logging configuration from a path allowing override from the environment
     """
+    # Deferred to avoid circular imports with prefect.context
+    from prefect.context import SettingsContext
+
     current_settings = get_current_settings()
     template = string.Template(path.read_text())
 
@@ -45,13 +69,29 @@ def load_logging_config(path: Path) -> dict[str, Any]:
             )
         )
 
-    # Load overrides from the environment
+    dotenv_path = Path(".env")
+    if dotenv_path.is_file():
+        import dotenv
+
+        dotenv_vars = dotenv.dotenv_values(dotenv_path)
+    else:
+        dotenv_vars = {}
+    settings_ctx = SettingsContext.get()
+    profile_vars = (
+        settings_ctx.profile.to_environment_variables()
+        if settings_ctx is not None and settings_ctx.profile.settings
+        else {}
+    )
+
+    # Load overrides from the environment, .env, and active profile
     flat_config = dict_to_flatdict(config)
 
     for key_tup, val in flat_config.items():
-        env_val = os.environ.get(
-            # Generate a valid environment variable with nesting indicated with '_'
-            to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        env_var = to_envvar("PREFECT_LOGGING_" + "_".join(key_tup)).upper()
+        env_val = (
+            os.environ.get(env_var)
+            or dotenv_vars.get(env_var)
+            or profile_vars.get(env_var)
         )
         if env_val:
             if isinstance(val, list):
