@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 from typing import Optional, Type
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import orjson
 import pytest
@@ -666,6 +667,87 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
 
     assert reconnect_count == 4
     assert recorder.events == [example_event_1]
+
+
+async def test_subscriber_backs_off_when_reconnects_keep_dropping(
+    example_event_1: Event, monkeypatch: pytest.MonkeyPatch
+):
+    """A server that accepts the connection and then drops it right away must
+    not make the client reconnect in a tight loop: a successful reconnect
+    resets the retry limit, but not the backoff."""
+    subscriber = PrefectEventSubscriber(
+        "http://example.com",
+        reconnection_attempts=2,
+    )
+    subscriber._websocket = AsyncMock()
+    subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+
+    reconnect_count = 0
+
+    async def reconnect() -> None:
+        nonlocal reconnect_count
+        reconnect_count += 1
+        subscriber._websocket = AsyncMock()
+        if reconnect_count < 6:
+            subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+        else:
+            subscriber._websocket.recv.return_value = orjson.dumps(
+                {"type": "event", "event": example_event_1.model_dump(mode="json")}
+            )
+
+    subscriber._reconnect = reconnect
+    sleep = AsyncMock()
+    monkeypatch.setattr("prefect.events.clients.asyncio.sleep", sleep)
+
+    assert await anext(subscriber) == example_event_1
+    assert reconnect_count == 6
+    # The first two retries are quick; every one after that waits.
+    assert sleep.await_count == 4
+
+
+async def test_subscriber_backoff_resets_on_new_event_not_on_replayed_event(
+    example_event_1: Event, example_event_2: Event, monkeypatch: pytest.MonkeyPatch
+):
+    """A replayed event the client has already seen is not progress, so the
+    backoff keeps counting through it; a newly delivered event starts it over."""
+    example_event_3 = example_event_2.model_copy(update={"id": uuid4()})
+    subscriber = PrefectEventSubscriber(
+        "http://example.com",
+        reconnection_attempts=2,
+    )
+    subscriber._seen_events[example_event_1.id] = True
+    subscriber._websocket = AsyncMock()
+    subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+
+    def frame(event: Event) -> bytes:
+        return orjson.dumps({"type": "event", "event": event.model_dump(mode="json")})
+
+    sockets = [
+        [ConnectionClosedError(None, None)],
+        [ConnectionClosedError(None, None)],
+        # the already-seen event is replayed, then the connection drops again
+        [frame(example_event_1), ConnectionClosedError(None, None)],
+        [frame(example_event_2), ConnectionClosedError(None, None)],
+        [frame(example_event_3)],
+    ]
+
+    async def reconnect() -> None:
+        subscriber._websocket = AsyncMock()
+        subscriber._websocket.recv.side_effect = sockets.pop(0)
+
+    subscriber._reconnect = reconnect
+    sleep = AsyncMock()
+    monkeypatch.setattr("prefect.events.clients.asyncio.sleep", sleep)
+
+    # four drops before a new event: the first two retries are quick, and the
+    # replayed event between the third and fourth does not reset the backoff
+    assert await anext(subscriber) == example_event_2
+    assert sleep.await_count == 2
+
+    # the new event started the backoff over: the next drop retries at once
+    assert await anext(subscriber) == example_event_3
+    assert sleep.await_count == 2
+    assert not sockets
 
 
 async def test_subscriber_closes_socket_when_setup_is_cancelled(
