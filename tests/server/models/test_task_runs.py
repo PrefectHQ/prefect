@@ -801,6 +801,61 @@ class TestReadTaskRuns:
             expected = [*ties, long.id]
         assert [task_run.id for task_run in result] == expected
 
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            schemas.sorting.TaskRunSort.END_TIME_DESC,
+            schemas.sorting.TaskRunSort.NEXT_SCHEDULED_START_TIME_ASC,
+        ],
+    )
+    async def test_read_task_runs_sorts_nulls_last_and_breaks_ties(
+        self, flow_run, session, sort: schemas.sorting.TaskRunSort
+    ):
+        now_dt = now("UTC")
+        null_a = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="null-a",
+                end_time=None,
+                next_scheduled_start_time=None,
+            ),
+        )
+        null_b = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="null-b",
+                end_time=None,
+                next_scheduled_start_time=None,
+            ),
+        )
+        non_null = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="non-null",
+                end_time=now_dt,
+                next_scheduled_start_time=now_dt + timedelta(minutes=5),
+            ),
+        )
+        await session.commit()
+
+        tied_null_ids = sorted([null_a.id, null_b.id], reverse=True)
+        expected = [non_null.id, *tied_null_ids]
+
+        paged_ids = []
+        for offset in range(3):
+            page = await models.task_runs.read_task_runs(
+                session=session, sort=sort, offset=offset, limit=1
+            )
+            assert len(page) == 1
+            paged_ids.append(page[0].id)
+        assert paged_ids == expected
+
 
 class TestDeleteTaskRun:
     async def test_delete_task_run(self, task_run, session):

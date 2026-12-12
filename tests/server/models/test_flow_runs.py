@@ -1378,6 +1378,110 @@ class TestReadFlowRuns:
         )
         assert {res.id for res in result} == {flow_run_1.id, flow_run_2.id}
 
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+            schemas.sorting.FlowRunSort.NEXT_SCHEDULED_START_TIME_ASC,
+        ],
+    )
+    async def test_read_flow_runs_sorts_nulls_last(
+        self,
+        flow: orm_models.Flow,
+        session: AsyncSession,
+        sort: schemas.sorting.FlowRunSort,
+    ):
+        now_dt = now("UTC")
+        null_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="null-run",
+                end_time=None,
+                next_scheduled_start_time=None,
+            ),
+        )
+        early_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="early-run",
+                end_time=now_dt - datetime.timedelta(minutes=5),
+                next_scheduled_start_time=now_dt + datetime.timedelta(minutes=5),
+            ),
+        )
+        late_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="late-run",
+                end_time=now_dt,
+                next_scheduled_start_time=now_dt + datetime.timedelta(minutes=10),
+            ),
+        )
+        await session.commit()
+
+        result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
+        result_ids = [r.id for r in result]
+
+        if sort == schemas.sorting.FlowRunSort.END_TIME_DESC:
+            assert result_ids == [late_run.id, early_run.id, null_run.id]
+        else:
+            assert result_ids == [early_run.id, late_run.id, null_run.id]
+
+    async def test_read_flow_runs_paginates_stably_on_ties(
+        self, flow: orm_models.Flow, session: AsyncSession
+    ):
+        tied_runs = [
+            await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    name="same-name",
+                    end_time=None,
+                ),
+            )
+            for _ in range(4)
+        ]
+        await session.commit()
+
+        expected_ids = sorted((r.id for r in tied_runs), reverse=True)
+        for sort in [
+            schemas.sorting.FlowRunSort.NAME_ASC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        ]:
+            paged_ids = []
+            for offset in range(4):
+                page = await models.flow_runs.read_flow_runs(
+                    session=session, sort=sort, offset=offset, limit=1
+                )
+                assert len(page) == 1
+                paged_ids.append(page[0].id)
+            assert paged_ids == expected_ids
+
+    async def test_flow_run_sort_compiled_sql_parity(self, db: PrefectDBInterface):
+        from sqlalchemy.dialects import postgresql, sqlite
+
+        nullable_sorts = {
+            schemas.sorting.FlowRunSort.START_TIME_ASC,
+            schemas.sorting.FlowRunSort.START_TIME_DESC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
+            schemas.sorting.FlowRunSort.NEXT_SCHEDULED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        }
+        for sort in schemas.sorting.FlowRunSort:
+            query = sa.select(db.FlowRun.id).order_by(*sort.as_sql_sort())
+            sqlite_sql = str(query.compile(dialect=sqlite.dialect()))
+            pg_sql = str(query.compile(dialect=postgresql.dialect()))
+            sqlite_order = sqlite_sql.split("ORDER BY ", 1)[1]
+            pg_order = pg_sql.split("ORDER BY ", 1)[1]
+
+            assert sqlite_order == pg_order
+            assert "flow_run.id DESC" in sqlite_order
+            if sort in nullable_sorts:
+                assert "NULLS LAST" in sqlite_order
+
 
 class TestReadFlowRunTaskRunDependencies:
     async def test_read_task_run_dependencies(self, flow_run, session):

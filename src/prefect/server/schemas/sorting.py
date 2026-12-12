@@ -35,23 +35,35 @@ class FlowRunSort(AutoEnum):
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.FlowRun.id.desc()],
             "START_TIME_ASC": [
-                sa.func.coalesce(
-                    db.FlowRun.start_time, db.FlowRun.expected_start_time
-                ).asc()
+                sa.func.coalesce(db.FlowRun.start_time, db.FlowRun.expected_start_time)
+                .asc()
+                .nulls_last(),
+                db.FlowRun.id.desc(),
             ],
             "START_TIME_DESC": [
-                sa.func.coalesce(
-                    db.FlowRun.start_time, db.FlowRun.expected_start_time
-                ).desc()
+                sa.func.coalesce(db.FlowRun.start_time, db.FlowRun.expected_start_time)
+                .desc()
+                .nulls_last(),
+                db.FlowRun.id.desc(),
             ],
-            "EXPECTED_START_TIME_ASC": [db.FlowRun.expected_start_time.asc()],
-            "EXPECTED_START_TIME_DESC": [db.FlowRun.expected_start_time.desc()],
-            "NAME_ASC": [db.FlowRun.name.asc()],
-            "NAME_DESC": [db.FlowRun.name.desc()],
+            "EXPECTED_START_TIME_ASC": [
+                db.FlowRun.expected_start_time.asc().nulls_last(),
+                db.FlowRun.id.desc(),
+            ],
+            "EXPECTED_START_TIME_DESC": [
+                db.FlowRun.expected_start_time.desc().nulls_last(),
+                db.FlowRun.id.desc(),
+            ],
+            "NAME_ASC": [db.FlowRun.name.asc(), db.FlowRun.id.desc()],
+            "NAME_DESC": [db.FlowRun.name.desc(), db.FlowRun.id.desc()],
             "NEXT_SCHEDULED_START_TIME_ASC": [
-                db.FlowRun.next_scheduled_start_time.asc()
+                db.FlowRun.next_scheduled_start_time.asc().nulls_last(),
+                db.FlowRun.id.desc(),
             ],
-            "END_TIME_DESC": [db.FlowRun.end_time.desc()],
+            "END_TIME_DESC": [
+                db.FlowRun.end_time.desc().nulls_last(),
+                db.FlowRun.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 
@@ -76,14 +88,24 @@ class TaskRunSort(AutoEnum):
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.TaskRun.id.desc()],
-            "EXPECTED_START_TIME_ASC": [db.TaskRun.expected_start_time.asc()],
-            "EXPECTED_START_TIME_DESC": [db.TaskRun.expected_start_time.desc()],
-            "NAME_ASC": [db.TaskRun.name.asc()],
-            "NAME_DESC": [db.TaskRun.name.desc()],
-            "NEXT_SCHEDULED_START_TIME_ASC": [
-                db.TaskRun.next_scheduled_start_time.asc()
+            "EXPECTED_START_TIME_ASC": [
+                db.TaskRun.expected_start_time.asc().nulls_last(),
+                db.TaskRun.id.desc(),
             ],
-            "END_TIME_DESC": [db.TaskRun.end_time.desc()],
+            "EXPECTED_START_TIME_DESC": [
+                db.TaskRun.expected_start_time.desc().nulls_last(),
+                db.TaskRun.id.desc(),
+            ],
+            "NAME_ASC": [db.TaskRun.name.asc(), db.TaskRun.id.desc()],
+            "NAME_DESC": [db.TaskRun.name.desc(), db.TaskRun.id.desc()],
+            "NEXT_SCHEDULED_START_TIME_ASC": [
+                db.TaskRun.next_scheduled_start_time.asc().nulls_last(),
+                db.TaskRun.id.desc(),
+            ],
+            "END_TIME_DESC": [
+                db.TaskRun.end_time.desc().nulls_last(),
+                db.TaskRun.id.desc(),
+            ],
             # break ties (e.g. task runs that haven't started yet) so that
             # paginated results are stable
             "DURATION_DESC": [
@@ -134,10 +156,10 @@ class FlowSort(AutoEnum):
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.Flow.id.desc()],
-            "CREATED_DESC": [db.Flow.created.desc()],
-            "UPDATED_DESC": [db.Flow.updated.desc()],
-            "NAME_ASC": [db.Flow.name.asc()],
-            "NAME_DESC": [db.Flow.name.desc()],
+            "CREATED_DESC": [db.Flow.created.desc(), db.Flow.id.desc()],
+            "UPDATED_DESC": [db.Flow.updated.desc(), db.Flow.id.desc()],
+            "NAME_ASC": [db.Flow.name.asc(), db.Flow.id.desc()],
+            "NAME_DESC": [db.Flow.name.desc(), db.Flow.id.desc()],
         }
         return sort_mapping[self.value]
 
@@ -158,10 +180,10 @@ class DeploymentSort(AutoEnum):
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.Deployment.id.desc()],
-            "CREATED_DESC": [db.Deployment.created.desc()],
-            "UPDATED_DESC": [db.Deployment.updated.desc()],
-            "NAME_ASC": [db.Deployment.name.asc()],
-            "NAME_DESC": [db.Deployment.name.desc()],
+            "CREATED_DESC": [db.Deployment.created.desc(), db.Deployment.id.desc()],
+            "UPDATED_DESC": [db.Deployment.updated.desc(), db.Deployment.id.desc()],
+            "NAME_ASC": [db.Deployment.name.asc(), db.Deployment.id.desc()],
+            "NAME_DESC": [db.Deployment.name.desc(), db.Deployment.id.desc()],
         }
         return sort_mapping[self.value]
 
@@ -181,11 +203,17 @@ class ArtifactSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "CREATED_DESC": [db.Artifact.created.desc()],
-            "UPDATED_DESC": [db.Artifact.updated.desc()],
+            "CREATED_DESC": [db.Artifact.created.desc(), db.Artifact.id.desc()],
+            "UPDATED_DESC": [db.Artifact.updated.desc(), db.Artifact.id.desc()],
             "ID_DESC": [db.Artifact.id.desc()],
-            "KEY_DESC": [db.Artifact.key.desc()],
-            "KEY_ASC": [db.Artifact.key.asc()],
+            "KEY_DESC": [
+                db.Artifact.key.desc().nulls_last(),
+                db.Artifact.id.desc(),
+            ],
+            "KEY_ASC": [
+                db.Artifact.key.asc().nulls_last(),
+                db.Artifact.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 
@@ -205,11 +233,23 @@ class ArtifactCollectionSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "CREATED_DESC": [db.ArtifactCollection.created.desc()],
-            "UPDATED_DESC": [db.ArtifactCollection.updated.desc()],
+            "CREATED_DESC": [
+                db.ArtifactCollection.created.desc(),
+                db.ArtifactCollection.id.desc(),
+            ],
+            "UPDATED_DESC": [
+                db.ArtifactCollection.updated.desc(),
+                db.ArtifactCollection.id.desc(),
+            ],
             "ID_DESC": [db.ArtifactCollection.id.desc()],
-            "KEY_DESC": [db.ArtifactCollection.key.desc()],
-            "KEY_ASC": [db.ArtifactCollection.key.asc()],
+            "KEY_DESC": [
+                db.ArtifactCollection.key.desc(),
+                db.ArtifactCollection.id.desc(),
+            ],
+            "KEY_ASC": [
+                db.ArtifactCollection.key.asc(),
+                db.ArtifactCollection.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 
@@ -228,10 +268,10 @@ class VariableSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "CREATED_DESC": [db.Variable.created.desc()],
-            "UPDATED_DESC": [db.Variable.updated.desc()],
-            "NAME_DESC": [db.Variable.name.desc()],
-            "NAME_ASC": [db.Variable.name.asc()],
+            "CREATED_DESC": [db.Variable.created.desc(), db.Variable.id.desc()],
+            "UPDATED_DESC": [db.Variable.updated.desc(), db.Variable.id.desc()],
+            "NAME_DESC": [db.Variable.name.desc(), db.Variable.id.desc()],
+            "NAME_ASC": [db.Variable.name.asc(), db.Variable.id.desc()],
         }
         return sort_mapping[self.value]
 
@@ -249,11 +289,12 @@ class BlockDocumentSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "NAME_DESC": [db.BlockDocument.name.desc()],
-            "NAME_ASC": [db.BlockDocument.name.asc()],
+            "NAME_DESC": [db.BlockDocument.name.desc(), db.BlockDocument.id.desc()],
+            "NAME_ASC": [db.BlockDocument.name.asc(), db.BlockDocument.id.desc()],
             "BLOCK_TYPE_AND_NAME_ASC": [
-                db.BlockDocument.block_type_name.asc(),
+                db.BlockDocument.block_type_name.asc().nulls_last(),
                 db.BlockDocument.name.asc(),
+                db.BlockDocument.id.desc(),
             ],
         }
         return sort_mapping[self.value]
