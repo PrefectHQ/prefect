@@ -92,7 +92,10 @@ from prefect.utilities.annotations import NotSet
 from prefect.utilities.collections import deep_merge, set_in_dict
 from prefect.utilities.dispatch import get_registry_for_type, register_base_type
 from prefect.utilities.engine import propose_state
-from prefect.utilities.processutils import command_to_string
+from prefect.utilities.processutils import (
+    command_to_string,
+    is_prefect_signal_forwarder,
+)
 from prefect.utilities.services import (
     critical_service_loop,
     start_client_metrics_server,
@@ -1052,6 +1055,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         finally:
             self._startup_sigterm_scope = None
             host_handler = None
+            host_posix_handler = None
             if loop is not None and sigterm_entry is not None:
                 sigterm_entry["scopes"].discard(startup_scope)
                 if polling_scope is not None:
@@ -1067,12 +1071,18 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     )
                     if sigterm_entry["signal_count"] == 1:
                         host_handler = sigterm_entry["previous_loop_handler"]
+                        previous_handler = sigterm_entry["previous_handler"]
+                        if (
+                            host_handler is None
+                            and callable(previous_handler)
+                            and not is_prefect_signal_forwarder(previous_handler)
+                        ):
+                            host_posix_handler = previous_handler
             stop_client_metrics_server()
             healthcheck_stack.close()
 
-            # A prior loop handler may be waiting for this shutdown notification.
-            # Repeated signals already reached it via the escalation path. Do
-            # not replay the raw POSIX handler, which may terminate the process.
+            # A host handler may be waiting for this shutdown notification.
+            # Repeated signals already reached it via the escalation path.
             if loop is not None and host_handler is not None:
                 loop.call_soon(
                     host_handler._callback,
@@ -1083,6 +1093,8 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         else None
                     ),
                 )
+            elif loop is not None and host_posix_handler is not None:
+                loop.call_soon(host_posix_handler, signal.SIGTERM, None)
 
         printer(f"Worker {worker.name!r} stopped!")
 

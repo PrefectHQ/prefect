@@ -15,6 +15,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 
 import anyio
 import anyio.abc
+import anyio.lowlevel
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1788,16 +1789,23 @@ async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_
     observer.remove_in_flight_flow_run_id.assert_called_once_with(flow_run.id)
 
 
+@pytest.mark.parametrize(
+    ("signal_count", "prefect_forwarder"), [(1, False), (2, False), (1, True)]
+)
 async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
-):
-    """The first SIGTERM drains polling; the next reaches the prior handler."""
+    signal_count: int,
+    prefect_forwarder: bool,
+) -> None:
+    """Replay raw host notifications but not Prefect's own CLI forwarding."""
     loop = asyncio.get_running_loop()
     registered_handlers: dict[int, Any] = {}
     restored_posix_handlers: list[Any] = []
     removed_signals: list[int] = []
     previous_handler = MagicMock()
+    if prefect_forwarder:
+        previous_handler._prefect_forwards_signal = True
 
     monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
     monkeypatch.setattr(loop, "_signal_handlers", {}, raising=False)
@@ -1839,8 +1847,10 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
             registered_handlers[signal.SIGTERM]()
             assert removed_signals == []
             assert restored_posix_handlers == []
-            registered_handlers[signal.SIGTERM]()
-            previous_handler.assert_called_once_with(signal.SIGTERM, None)
+            previous_handler.assert_not_called()
+            if signal_count == 2:
+                registered_handlers[signal.SIGTERM]()
+                previous_handler.assert_called_once_with(signal.SIGTERM, None)
             run_can_finish.set()
         await anyio.sleep(10)
 
@@ -1851,3 +1861,8 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
 
     assert removed_signals == [signal.SIGTERM]
     assert restored_posix_handlers == [(signal.SIGTERM, previous_handler)]
+    await anyio.lowlevel.checkpoint()
+    if prefect_forwarder:
+        previous_handler.assert_not_called()
+    else:
+        previous_handler.assert_called_once_with(signal.SIGTERM, None)

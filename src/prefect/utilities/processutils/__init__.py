@@ -504,6 +504,11 @@ def _register_signal(
         signal.signal(signum, handler)
 
 
+def is_prefect_signal_forwarder(handler: object) -> bool:
+    """Distinguish Prefect's terminating CLI forwarders from host callbacks."""
+    return getattr(handler, "_prefect_forwards_signal", False) is True
+
+
 def forward_signal_handler(
     pid: int, signum: int, *signums: int, process_name: str, print_fn: PrintFn
 ) -> None:
@@ -535,7 +540,8 @@ def forward_signal_handler(
                 print_fn=print_fn,
             )
 
-    # register current and future signal handlers
+    # The worker drains the first SIGTERM without replaying CLI forwarding.
+    vars(handler)["_prefect_forwards_signal"] = True
     _register_signal(signum, handler)
 
 
