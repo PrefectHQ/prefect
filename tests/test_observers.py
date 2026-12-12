@@ -1597,6 +1597,32 @@ class TestSharedFlowRunSuspensionObserver:
                 )
                 assert len(instances) == 3
 
+            with temporary_settings(
+                {
+                    "api.url": "http://api-a.local/api",
+                    "client.custom_headers": {"Authorization": "Bearer token-1"},
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 4
+
+            with temporary_settings(
+                {
+                    "api.url": "http://api-a.local/api",
+                    "client.custom_headers": {"Authorization": "Bearer token-2"},
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 5
+
     async def test_failure_during_startup_sets_ready_and_allows_recovery(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1730,6 +1756,35 @@ class TestSharedFlowRunSuspensionObserver:
         finally:
             release_blocked.set()
             await asyncio.wait_for(blocked_task, timeout=5)
+
+    async def test_polling_batches_more_than_200_watched_flow_runs(self):
+        notified: list[uuid.UUID] = []
+        observer = FlowRunSuspendingObserver(
+            on_suspended=lambda flow_run_id, _state: notified.append(flow_run_id)
+        )
+        flow_run_ids = [uuid.uuid4() for _ in range(250)]
+        suspended_state = Suspended()
+        batch_sizes: list[int] = []
+
+        async def read_flow_runs(*, flow_run_filter: FlowRunFilter):
+            assert flow_run_filter.id is not None
+            assert flow_run_filter.id.any_ is not None
+            batch = list(flow_run_filter.id.any_)
+            batch_sizes.append(len(batch))
+            return [
+                MagicMock(id=flow_run_id, state=suspended_state)
+                for flow_run_id in batch
+            ]
+
+        async with observer:
+            for flow_run_id in flow_run_ids:
+                observer.add_in_flight_flow_run_id(flow_run_id)
+
+            with patch.object(observer._client, "read_flow_runs", read_flow_runs):
+                await observer._check_for_suspended_flow_runs()
+
+        assert batch_sizes == [200, 50]
+        assert set(notified) == set(flow_run_ids)
 
     async def test_concurrent_deployment_flow_runs_share_real_observer_and_suspend_only_target(
         self, prefect_client

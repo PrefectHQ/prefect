@@ -116,7 +116,14 @@ class ObserverReadyEvent:
         await self._async_event.wait()
 
 
-_SharedObserverKey = tuple[type[Any], str | None, str | None, str | None, float]
+_SharedObserverKey = tuple[
+    type[Any],
+    str | None,
+    str | None,
+    str | None,
+    tuple[tuple[str, str], ...],
+    float,
+]
 
 
 @dataclass(eq=False)
@@ -404,6 +411,7 @@ def _get_shared_observer_key(
             if settings.api.auth_string is not None
             else None
         ),
+        tuple(sorted(settings.client.custom_headers.items())),
         polling_interval,
     )
 

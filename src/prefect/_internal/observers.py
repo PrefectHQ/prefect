@@ -530,16 +530,25 @@ class FlowRunSuspendingObserver:
         if not watches:
             return
 
+        watch_ids = list(watches)
         self.logger.debug("Checking for suspended flow runs")
-        suspended_flow_runs = await self._client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                state=FlowRunFilterState(
-                    type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
-                    name=FlowRunFilterStateName(any_=["Suspended"]),
-                ),
-                id=FlowRunFilterId(any_=list(watches)),
-            ),
-        )
+        batch_size = 200
+        suspended_flow_runs = []
+        for start in range(0, len(watch_ids), batch_size):
+            if self._is_shutting_down:
+                return
+            batch = watch_ids[start : start + batch_size]
+            suspended_flow_runs.extend(
+                await self._client.read_flow_runs(
+                    flow_run_filter=FlowRunFilter(
+                        state=FlowRunFilterState(
+                            type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
+                            name=FlowRunFilterStateName(any_=["Suspended"]),
+                        ),
+                        id=FlowRunFilterId(any_=batch),
+                    ),
+                )
+            )
 
         if suspended_flow_runs:
             self.logger.info(
