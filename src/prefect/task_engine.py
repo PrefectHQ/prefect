@@ -779,6 +779,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             self._telemetry.end_span_on_failure(state.message if state else None)
 
     def handle_timeout(self, exc: TimeoutError) -> None:
+        self._telemetry.record_exception(exc)
         if not self.handle_retry(exc):
             if isinstance(exc, TaskRunTimeoutError):
                 message = f"Task run exceeded timeout of {self.task.timeout_seconds} second(s)"
@@ -792,6 +793,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             )
             self.set_state(state)
             self._raised = exc
+            self._telemetry.end_span_on_failure(state.message)
 
     def handle_crash(self, exc: BaseException) -> None:
         state = exception_to_crashed_state_sync(exc)
