@@ -486,3 +486,33 @@ async def test_counting_events_too_many_buckets(
         r"The given interval would create \d+ buckets, which is too many.",
         response.text,
     )
+
+
+@pytest.mark.parametrize(
+    "countable,time_unit,time_interval",
+    [
+        # too large for a timedelta
+        *[(c, "second", 1e15) for c in ("time", "day", "event", "resource")],
+        *[(c, "hour", 1.5e308) for c in ("time", "day", "event", "resource")],
+        # fits in a timedelta, but the time spans would end after the year 9999
+        *[(c, "week", 1e8) for c in ("time", "day", "event", "resource")],
+    ],
+)
+async def test_counting_events_interval_too_large(
+    client: AsyncClient,
+    filter: EventFilter,
+    countable: str,
+    time_unit: str,
+    time_interval: float,
+):
+    response = await client.post(
+        f"http://test/api/events/count-by/{countable}",
+        json={
+            "filter": filter.model_dump(mode="json"),
+            "time_unit": time_unit,
+            "time_interval": time_interval,
+        },
+    )
+
+    assert response.status_code == 422, response.content
+    assert "too large" in response.text
