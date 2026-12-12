@@ -119,6 +119,16 @@ async def test_shell_run_command_return_all_keeps_lines_whole():
     assert (await test_flow()) == [line] * 1600
 
 
+async def test_shell_run_command_return_all_keeps_blank_lines_and_spaces():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="printf 'first  \\n\\nlast'", return_all=True
+        )
+
+    assert (await test_flow()) == ["first  ", "", "last"]
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
@@ -372,6 +382,13 @@ class TestShellOperation:
         # 139 KB of output arrives in several reads that end mid-line
         op = ShellOperation(commands=[f"yes {line} | head -1600"], stream_output=False)
         assert await self.execute(op, method) == [line] * 1600
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_blank_lines_and_spaces(self, method: str):
+        op = ShellOperation(
+            commands=["printf 'first  \\n\\nlast'"], stream_output=False
+        )
+        assert await self.execute(op, method) == ["first  ", "", "last"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
