@@ -115,9 +115,7 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
     A pipe read can stop partway through a line. Holding the unfinished line
     back until the rest of it arrives keeps callers that split each piece into
     lines from cutting that line in two (GH #13080). Each piece except a final
-    unterminated line ends with a line break; callers drop only that break,
-    since stripping more would remove blank lines and trailing spaces from the
-    middle of the output.
+    unterminated line ends with a line break.
     """
     unfinished: list[str] = []
     async for text in TextReceiveStream(stream):
@@ -128,6 +126,21 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
         unfinished.append(rest)
     if remainder := "".join(unfinished):
         yield remainder
+
+
+def _add_lines(output: list[str], held: list[str], piece: str, sep: str) -> None:
+    """Add the lines of a `_read_complete_lines` piece to `output`.
+
+    Blank lines go to `held` until a non-blank line follows them, so blank
+    lines inside the output are kept and those at its end are dropped.
+    """
+    for line in piece.removesuffix("\n").removesuffix("\r").split(sep):
+        if line.strip():
+            output.extend(held)
+            held.clear()
+            output.append(line)
+        else:
+            held.append(line)
 
 
 @task
@@ -204,6 +217,7 @@ async def shell_run_command(
         shell_command = [shell, tmp.name]
 
         lines: list[str] = []
+        held_blank_lines: list[str] = []
         stderr_tail = bytearray()
         stderr_truncated = False
         stderr_complete = False
@@ -228,7 +242,7 @@ async def shell_run_command(
             try:
                 async for text in _read_complete_lines(process.stdout):
                     logger.log(level=stream_level, msg=text)
-                    lines.extend(text.removesuffix("\n").split("\n"))
+                    _add_lines(lines, held_blank_lines, text, "\n")
 
                 await process.wait()
                 if process.returncode:
@@ -324,11 +338,12 @@ class ShellProcess(JobRun[list[str]]):
         """
         Capture output from source (async version for anyio Process).
         """
+        held_blank_lines: list[str] = []
         async for output in _read_complete_lines(source):
-            text = output.removesuffix("\n").removesuffix("\r")
             if self._shell_operation.stream_output:
+                text = output.removesuffix("\n").removesuffix("\r")
                 self.logger.info(self._format_output_log(output_label, text))
-            self._output.extend(text.split(os.linesep))
+            _add_lines(self._output, held_blank_lines, output, os.linesep)
 
     def _capture_output_sync(
         self,
