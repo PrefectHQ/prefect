@@ -2950,6 +2950,9 @@ def _require_postgresql(db) -> None:
 
 
 async def _wait_for_ungranted_deployment_lock(db) -> None:
+    # PostgreSQL records a row-lock wait as an ungranted ShareLock on the
+    # holder's transaction id. The deployment tuple lock often does not appear
+    # in pg_locks, so relation = 'deployment' AND NOT granted never matches.
     deadline = asyncio.get_running_loop().time() + 8
     while asyncio.get_running_loop().time() < deadline:
         async with db.session_context() as session:
@@ -2958,9 +2961,23 @@ async def _wait_for_ungranted_deployment_lock(db) -> None:
                     sa.text(
                         """
                         SELECT count(*)
-                        FROM pg_locks
-                        WHERE NOT granted
-                          AND relation = 'deployment'::regclass
+                        FROM pg_stat_activity AS waiter
+                        JOIN pg_locks AS waiting
+                          ON waiting.pid = waiter.pid
+                         AND NOT waiting.granted
+                         AND waiting.locktype = 'transactionid'
+                        JOIN pg_locks AS held
+                          ON held.granted
+                         AND held.locktype = 'transactionid'
+                         AND held.transactionid = waiting.transactionid
+                         AND held.pid <> waiting.pid
+                        JOIN pg_stat_activity AS holder
+                          ON holder.pid = held.pid
+                        WHERE waiter.wait_event_type = 'Lock'
+                          AND waiter.query ILIKE '%deployment%'
+                          AND waiter.query ILIKE '%FOR UPDATE%'
+                          AND holder.query ILIKE '%deployment%'
+                          AND holder.query ILIKE '%FOR UPDATE%'
                         """
                     )
                 )
