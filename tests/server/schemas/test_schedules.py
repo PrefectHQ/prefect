@@ -511,39 +511,22 @@ class TestIntervalScheduleDaylightSavingsTime:
         s = IntervalSchedule(interval=timedelta(hours=1), timezone="America/New_York")
         dates = await s.get_dates(n=5, start=dt)
 
-        if sys.version_info >= (3, 13):
-            # Hour is repeated because the interval is 1 hour
-            assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
-                23,
-                0,
-                1,
-                1,
-                2,
-            ]
-            # Runs on every UTC hour
-            assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
-                3,
-                4,
-                5,
-                6,
-                7,
-            ]
-        else:
-            assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
-                23,
-                0,
-                1,
-                2,
-                3,
-            ]
-            # skips an hour UTC - note interval clocks skip the "6"
-            assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
-                3,
-                4,
-                5,
-                7,
-                8,
-            ]
+        # Hour is repeated because the interval is 1 hour
+        assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
+            23,
+            0,
+            1,
+            1,
+            2,
+        ]
+        # Runs on every UTC hour
+        assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
+            3,
+            4,
+            5,
+            6,
+            7,
+        ]
 
     async def test_interval_schedule_daily_start_daylight_savings_time_forward(self):
         """
