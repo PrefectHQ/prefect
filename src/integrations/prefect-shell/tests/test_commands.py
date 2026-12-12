@@ -137,6 +137,14 @@ async def test_shell_run_command_drops_blank_lines_at_end():
     assert (await test_flow()) == "a"
 
 
+async def test_shell_run_command_strips_trailing_spaces_of_last_line():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'hi  \\n'")
+
+    assert (await test_flow()) == "hi"
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
@@ -402,6 +410,20 @@ class TestShellOperation:
     async def test_output_drops_blank_lines_at_end(self, method: str):
         op = ShellOperation(commands=["printf 'a\\n\\n'"], stream_output=False)
         assert await self.execute(op, method) == ["a"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_trailing_spaces_of_last_line(self, method: str):
+        op = ShellOperation(commands=["printf 'hi  \\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["hi"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_trailing_spaces_of_each_streams_last_line(
+        self, method: str
+    ):
+        op = ShellOperation(
+            commands=["printf 'a  \\n'; printf 'b  \\n' >&2"], stream_output=False
+        )
+        assert sorted(await self.execute(op, method)) == ["a", "b"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
