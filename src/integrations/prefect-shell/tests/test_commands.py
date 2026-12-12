@@ -129,6 +129,14 @@ async def test_shell_run_command_return_all_keeps_blank_lines_and_spaces():
     assert (await test_flow()) == ["first  ", "", "last"]
 
 
+async def test_shell_run_command_drops_blank_lines_at_end():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'a\\n\\n'")
+
+    assert (await test_flow()) == "a"
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
@@ -389,6 +397,11 @@ class TestShellOperation:
             commands=["printf 'first  \\n\\nlast'"], stream_output=False
         )
         assert await self.execute(op, method) == ["first  ", "", "last"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_drops_blank_lines_at_end(self, method: str):
+        op = ShellOperation(commands=["printf 'a\\n\\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["a"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
