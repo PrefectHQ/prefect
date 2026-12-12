@@ -137,7 +137,10 @@ async def hosted_api_server(
                 while True:
                     try:
                         response = await client.get(api_url + "/health")
-                    except httpx.ConnectError:
+                    except (httpx.ConnectError, httpx.TimeoutException):
+                        # Before uvicorn listens on the inherited socket, macOS
+                        # can leave a connection attempt hanging until it times
+                        # out instead of refusing it.
                         pass
                     else:
                         if response.status_code == 200:
