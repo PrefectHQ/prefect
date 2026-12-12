@@ -131,16 +131,22 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
 def _add_lines(output: list[str], held: list[str], piece: str, sep: str) -> None:
     """Add the lines of a `_read_complete_lines` piece to `output`.
 
-    Blank lines go to `held` until a non-blank line follows them, so blank
-    lines inside the output are kept and those at its end are dropped.
+    The last non-blank line and the blank lines after it stay in `held` until
+    another non-blank line follows, so `_finish_lines` can strip the end of
+    the output the way one `rstrip()` of all of it would.
     """
     for line in piece.removesuffix("\n").removesuffix("\r").split(sep):
         if line.strip():
             output.extend(held)
-            held.clear()
-            output.append(line)
+            held[:] = [line]
         else:
             held.append(line)
+
+
+def _finish_lines(output: list[str], held: list[str]) -> None:
+    """Add what `_add_lines` held back, without trailing whitespace."""
+    if held:
+        output.append(held[0].rstrip())
 
 
 @task
@@ -217,7 +223,7 @@ async def shell_run_command(
         shell_command = [shell, tmp.name]
 
         lines: list[str] = []
-        held_blank_lines: list[str] = []
+        held_lines: list[str] = []
         stderr_tail = bytearray()
         stderr_truncated = False
         stderr_complete = False
@@ -242,7 +248,8 @@ async def shell_run_command(
             try:
                 async for text in _read_complete_lines(process.stdout):
                     logger.log(level=stream_level, msg=text)
-                    _add_lines(lines, held_blank_lines, text, "\n")
+                    _add_lines(lines, held_lines, text, "\n")
+                _finish_lines(lines, held_lines)
 
                 await process.wait()
                 if process.returncode:
@@ -338,12 +345,13 @@ class ShellProcess(JobRun[list[str]]):
         """
         Capture output from source (async version for anyio Process).
         """
-        held_blank_lines: list[str] = []
+        held_lines: list[str] = []
         async for output in _read_complete_lines(source):
             if self._shell_operation.stream_output:
                 text = output.removesuffix("\n").removesuffix("\r")
                 self.logger.info(self._format_output_log(output_label, text))
-            _add_lines(self._output, held_blank_lines, output, os.linesep)
+            _add_lines(self._output, held_lines, output, os.linesep)
+        _finish_lines(self._output, held_lines)
 
     def _capture_output_sync(
         self,
