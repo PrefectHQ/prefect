@@ -2396,7 +2396,7 @@ class TestPersistence:
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_task_does_not_publish_completed_before_commit_succeeds(
-        self, is_async: bool, events_pipeline, prefect_client
+        self, is_async: bool, events_pipeline: Any, prefect_client: PrefectClient
     ):
         @task(persist_result=True, retries=1)
         def sync_prepare() -> str:
@@ -2472,7 +2472,7 @@ class TestPersistence:
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_task_emits_rolled_back_when_outer_transaction_commit_fails(
-        self, is_async: bool, events_pipeline, prefect_client
+        self, is_async: bool, events_pipeline: Any, prefect_client: PrefectClient
     ):
         @task(persist_result=True)
         def sync_prepare() -> str:
@@ -2506,7 +2506,7 @@ class TestPersistence:
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_standalone_task_unserializable_result_keeps_rolled_back_state(
-        self, is_async: bool, events_pipeline, prefect_client
+        self, is_async: bool, events_pipeline: Any, prefect_client: PrefectClient
     ):
         unserializable = threading.Lock()
 
@@ -2564,7 +2564,7 @@ class TestPersistence:
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_generator_task_with_persist_result_finalizes_on_close(
-        self, is_async: bool, events_pipeline, prefect_client
+        self, is_async: bool, events_pipeline: Any, prefect_client: PrefectClient
     ):
         running_hook_calls = 0
         completion_states: list[tuple[str, bool]] = []
@@ -2621,6 +2621,49 @@ class TestPersistence:
         task_run = await prefect_client.read_task_run(captured_task_run_id)
         assert task_run.end_time is not None
         assert task_run.total_run_time > timedelta(0)
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_generator_task_with_persist_result_and_retries_does_not_retry_on_close(
+        self, is_async: bool
+    ):
+        calls = 0
+
+        @task(persist_result=True, retries=1)
+        def sync_gen():
+            nonlocal calls
+            calls += 1
+            try:
+                yield "first"
+                yield "second"
+            except GeneratorExit:
+                return
+
+        @task(persist_result=True, retries=1)
+        async def async_gen():
+            nonlocal calls
+            calls += 1
+            try:
+                yield "first"
+                yield "second"
+            except GeneratorExit:
+                return
+
+        method = "apersist_result_record" if is_async else "persist_result_record"
+        with patch.object(
+            ResultStore, method, side_effect=OSError("storage unavailable")
+        ):
+            if is_async:
+                gen = async_gen()
+                assert await gen.__anext__() == "first"
+                with pytest.raises(OSError, match="storage unavailable"):
+                    await gen.aclose()
+            else:
+                gen = sync_gen()
+                assert next(gen) == "first"
+                with pytest.raises(OSError, match="storage unavailable"):
+                    gen.close()
+
+        assert calls == 1
 
     async def test_task_can_return_result_record(self):
         @task

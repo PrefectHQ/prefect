@@ -265,6 +265,7 @@ class BaseTaskRunEngine(Generic[P, R]):
     _task_name_set: bool = False
     _last_event: Optional[PrefectEvent] = None
     _pending_terminal_state: Optional[State[R]] = None
+    _suppress_commit_retry: bool = False
     _telemetry: RunTelemetry = field(default_factory=RunTelemetry)
 
     def __post_init__(self) -> None:
@@ -746,19 +747,22 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     def handle_commit(self, txn: Transaction) -> None:
         pending_state = self._pending_terminal_state
         self._pending_terminal_state = None
-        if (
-            txn.write_on_commit
-            and txn._commit_error is not None
-            and (pending_state is not None or self.state.is_completed())
-        ):
-            self._return_value = NotSet
-            self.handle_exception(txn._commit_error)
-        elif pending_state is not None:
-            if txn.is_rolled_back():
-                self._finalize_rolled_back_commit(pending_state)
-            else:
-                self.set_state(pending_state)
-                self._telemetry.end_span_on_success()
+        try:
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and (pending_state is not None or self.state.is_completed())
+            ):
+                self._return_value = NotSet
+                self.handle_exception(txn._commit_error)
+            elif pending_state is not None:
+                if txn.is_rolled_back():
+                    self._finalize_rolled_back_commit(pending_state)
+                else:
+                    self.set_state(pending_state)
+                    self._telemetry.end_span_on_success()
+        finally:
+            self._suppress_commit_retry = False
 
     @contextmanager
     def _transaction_commit_context(self) -> Generator[Transaction, None, None]:
@@ -777,6 +781,8 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         - If the task has a retry delay, place in AwaitingRetry state with a delayed scheduled time.
         - If the task has no retries left, or the retry condition is not met, return False.
         """
+        if self._suppress_commit_retry:
+            return False
         failure_type = "exception" if isinstance(exc_or_state, Exception) else "state"
         if self.retries < self.task.retries and self.can_retry(exc_or_state):
             if self.task.retry_delay_seconds:
@@ -1403,19 +1409,22 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     async def handle_commit(self, txn: AsyncTransaction) -> None:
         pending_state = self._pending_terminal_state
         self._pending_terminal_state = None
-        if (
-            txn.write_on_commit
-            and txn._commit_error is not None
-            and (pending_state is not None or self.state.is_completed())
-        ):
-            self._return_value = NotSet
-            await self.handle_exception(txn._commit_error)
-        elif pending_state is not None:
-            if txn.is_rolled_back():
-                self._finalize_rolled_back_commit(pending_state)
-            else:
-                await self.set_state(pending_state)
-                self._telemetry.end_span_on_success()
+        try:
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and (pending_state is not None or self.state.is_completed())
+            ):
+                self._return_value = NotSet
+                await self.handle_exception(txn._commit_error)
+            elif pending_state is not None:
+                if txn.is_rolled_back():
+                    self._finalize_rolled_back_commit(pending_state)
+                else:
+                    await self.set_state(pending_state)
+                    self._telemetry.end_span_on_success()
+        finally:
+            self._suppress_commit_retry = False
 
     @asynccontextmanager
     async def _transaction_commit_context(
@@ -1436,6 +1445,8 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         - If the task has a retry delay, place in AwaitingRetry state with a delayed scheduled time.
         - If the task has no retries left, or the retry condition is not met, return False.
         """
+        if self._suppress_commit_retry:
+            return False
         failure_type = "exception" if isinstance(exc_or_state, Exception) else "state"
 
         if self.retries < self.task.retries and await self.can_retry(exc_or_state):
@@ -1920,6 +1931,7 @@ def run_generator_task_sync(
                     except StopIteration as exc:
                         engine.handle_success(exc.value, transaction=txn)
                     except GeneratorExit as exc:
+                        engine._suppress_commit_retry = True
                         engine.handle_success(None, transaction=txn)
                         try:
                             gen.throw(exc)
@@ -1992,6 +2004,8 @@ async def run_generator_task_async(
                             raise_if_flow_run_suspension_requested()
                             yield gen_result
                     except (StopAsyncIteration, GeneratorExit) as exc:
+                        if isinstance(exc, GeneratorExit):
+                            engine._suppress_commit_retry = True
                         await engine.handle_success(None, transaction=txn)
                         if isinstance(exc, GeneratorExit):
                             try:
