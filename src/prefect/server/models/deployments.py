@@ -769,6 +769,69 @@ async def count_deployments(
     return result.scalar_one()
 
 
+async def _lock_deployments_for_delete(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    deployment_ids: Sequence[UUID],
+) -> None:
+    """Lock deployment rows before deleting them, their runs, or their limits.
+
+    Scheduled-run inserts lock the deployment before the flow run. Deletion
+    takes those locks first so the two paths cannot deadlock.
+
+    Deployments that share a concurrency limit are locked together, in id
+    order, before that limit is deleted. ``ON DELETE SET NULL`` updates every
+    deployment referencing the limit. Two deletes that each hold only their
+    own row then deadlock on PostgreSQL.
+    """
+    if not deployment_ids:
+        return
+
+    ids_to_lock: set[UUID] = set(deployment_ids)
+    batch_size = get_max_query_parameters() - 10
+    limit_ids: set[UUID] = set()
+    for id_batch in batched_iterable(list(deployment_ids), batch_size):
+        result = await session.execute(
+            sa.select(db.Deployment.concurrency_limit_id).where(
+                db.Deployment.id.in_(id_batch),
+                db.Deployment.concurrency_limit_id.is_not(None),
+            )
+        )
+        limit_ids.update(
+            limit_id for limit_id in result.scalars().all() if limit_id is not None
+        )
+    for limit_batch in batched_iterable(list(limit_ids), batch_size):
+        result = await session.execute(
+            sa.select(db.Deployment.id).where(
+                db.Deployment.concurrency_limit_id.in_(limit_batch)
+            )
+        )
+        ids_to_lock.update(result.scalars().all())
+
+    if not ids_to_lock:
+        return
+
+    ordered_ids = sorted(ids_to_lock)
+    if len(ordered_ids) <= batch_size:
+        await session.execute(
+            sa.select(db.Deployment.id)
+            .where(db.Deployment.id.in_(ordered_ids))
+            .order_by(db.Deployment.id)
+            .with_for_update()
+        )
+        return
+
+    # Fall back to one lock per id, still in id order, when the set cannot fit
+    # in SQLite's bind limit. Callers that lock a smaller set use one
+    # ``ORDER BY id`` statement, which acquires those rows in the same order.
+    for deployment_id in ordered_ids:
+        await session.execute(
+            sa.select(db.Deployment.id)
+            .where(db.Deployment.id == deployment_id)
+            .with_for_update()
+        )
+
+
 @db_injector
 async def delete_deployment(
     db: PrefectDBInterface, session: AsyncSession, deployment_id: UUID
@@ -792,14 +855,10 @@ async def delete_deployment(
             session=session, deployment=deployment, occurred=now("UTC")
         )
 
-    # Lock the deployment row before deleting its scheduled runs so the lock
-    # order matches the scheduler, which locks deployments before flow runs.
-    # Without this, a concurrent scheduling batch holding the deployment lock
-    # could deadlock against this transaction's run deletes.
-    await session.execute(
-        sa.select(db.Deployment.id)
-        .where(db.Deployment.id == deployment_id)
-        .with_for_update()
+    # Lock this deployment, and any sibling that shares its concurrency limit,
+    # before deleting scheduled runs or the limit.
+    await _lock_deployments_for_delete(
+        db, session=session, deployment_ids=[deployment_id]
     )
 
     # delete scheduled runs, both auto- and user- created.
@@ -874,16 +933,9 @@ async def delete_deployments(
             )
         )
 
-    # Lock all deployment rows, in id order, before deleting scheduled runs so
-    # the lock order matches the scheduler, which locks deployments before
-    # flow runs.  Without this, a concurrent scheduling batch holding a
-    # deployment lock could deadlock against this transaction's run deletes.
-    await session.execute(
-        sa.select(db.Deployment.id)
-        .where(db.Deployment.id.in_(existing_ids))
-        .order_by(db.Deployment.id)
-        .with_for_update()
-    )
+    # Lock these deployments, and any sibling that shares a concurrency limit,
+    # before deleting scheduled runs or those limits.
+    await _lock_deployments_for_delete(db, session=session, deployment_ids=existing_ids)
 
     # Delete scheduled runs for all deployments
     for deployment_id in existing_ids:
@@ -1102,18 +1154,65 @@ async def _generate_scheduled_flow_runs(
                 },
             }
             if auto_scheduled:
-                # Deployment and schedule updates delete auto-scheduled runs so
-                # they can be recreated from the new configuration. Record the
-                # rows this run was generated from so the insert can drop the
-                # run if either changed in the meantime.
+                # Schedule and scheduling-configuration updates delete
+                # auto-scheduled runs so they can be recreated. Record the
+                # values this run was generated from so the insert can drop it
+                # if those values changed. `deployment.updated` is intentionally
+                # omitted: a description edit bumps that timestamp without
+                # changing the run, and treating it as stale makes a backfill
+                # commit successfully while inserting nothing.
                 run["_schedule_snapshot"] = {
-                    "deployment_updated": deployment.updated,
+                    "flow_id": deployment.flow_id,
+                    "version": deployment.version,
+                    "work_queue_name": deployment.work_queue_name,
+                    "work_queue_id": deployment.work_queue_id,
+                    "parameters": parameters,
+                    "infrastructure_document_id": deployment.infrastructure_document_id,
+                    "tags": list(deployment.tags or []),
+                    "labels": (dict(deployment.labels) if deployment.labels else None),
+                    "paused": deployment.paused,
                     "schedule_updated": deployment_schedule.updated,
                     "schedule_active": deployment_schedule.active,
                 }
             runs.append(run)
 
     return runs
+
+
+def _schedule_snapshot_is_stale(
+    snapshot: dict[str, Any],
+    deployment: Any,
+    schedule: Any,
+) -> bool:
+    """Whether a generated run no longer matches the locked rows.
+
+    Column values are compared instead of ORM instances. `Deployment.schedules`
+    is `lazy="selectin"`, so a later `select(DeploymentSchedule)` would reuse
+    the identity map and could miss a schedule update that committed after that
+    load on PostgreSQL. A description-only edit changes `deployment.updated`
+    and is not stale: the run rows are unchanged, and dropping them makes the
+    backfill API commit without scheduling anything.
+    """
+    if deployment is None or schedule is None or not schedule.active:
+        return True
+    merged_parameters = {
+        **(deployment.parameters or {}),
+        **(schedule.parameters or {}),
+    }
+    labels = dict(deployment.labels) if deployment.labels else None
+    return bool(
+        deployment.paused != snapshot["paused"]
+        or deployment.flow_id != snapshot["flow_id"]
+        or deployment.version != snapshot["version"]
+        or deployment.work_queue_name != snapshot["work_queue_name"]
+        or deployment.work_queue_id != snapshot["work_queue_id"]
+        or deployment.infrastructure_document_id
+        != snapshot["infrastructure_document_id"]
+        or list(deployment.tags or []) != list(snapshot["tags"])
+        or labels != snapshot["labels"]
+        or merged_parameters != snapshot["parameters"]
+        or schedule.updated != snapshot["schedule_updated"]
+    )
 
 
 async def _stale_scheduled_run_ids(
@@ -1125,15 +1224,17 @@ async def _stale_scheduled_run_ids(
     Return the ids of runs generated from a stale deployment or schedule.
 
     Runs carry a `_schedule_snapshot` recorded by `_generate_scheduled_flow_runs`
-    with the `updated` values of the deployment and schedule rows they were
-    generated from. Deployment and schedule updates delete auto-scheduled runs
-    so they can be recreated from the new configuration; a scheduler batch that
-    was generated before such an update must not resurrect the old runs.
+    with the scheduling configuration they were generated from. Schedule updates
+    and deployment edits that change that configuration delete auto-scheduled
+    runs so they can be recreated; a scheduler batch generated before such an
+    update must not resurrect the old runs.
 
     The deployment and schedule rows are locked while checking so a concurrent
     update cannot commit between this check and the insert that follows it.
-    `with_for_update` is a no-op on SQLite, where callers that begin the
-    transaction with `with_for_update=True` get `BEGIN IMMEDIATE` instead.
+    Locked columns are selected directly so a schedule already present in the
+    session identity map cannot hide a committed update. `with_for_update` is
+    a no-op on SQLite, where callers that begin the transaction with
+    `with_for_update=True` get `BEGIN IMMEDIATE` instead.
     """
     snapshots: dict[UUID, dict[str, Any]] = {}
     run_by_id: dict[UUID, dict[str, Any]] = {}
@@ -1162,32 +1263,41 @@ async def _stale_scheduled_run_ids(
 
     # Lock rows in a deterministic order to avoid deadlocks with concurrent
     # deployment updates, which lock the deployment row before its schedules.
-    # `populate_existing` forces the locked rows to overwrite any instances
-    # already in the session's identity map; without it a cached deployment
-    # or schedule would keep its stale `updated`/`active` values and a
-    # schedule-only update that committed after these rows were first loaded
-    # could go undetected.
-    current_deployments: dict[UUID, orm_models.Deployment] = {}
+    current_deployments: dict[UUID, Any] = {}
     for id_batch in batched_iterable(deployment_ids, get_max_query_parameters() - 10):
         result = await session.execute(
-            sa.select(db.Deployment)
+            sa.select(
+                db.Deployment.id,
+                db.Deployment.paused,
+                db.Deployment.flow_id,
+                db.Deployment.version,
+                db.Deployment.work_queue_name,
+                db.Deployment.work_queue_id,
+                db.Deployment.parameters,
+                db.Deployment.infrastructure_document_id,
+                db.Deployment.tags,
+                db.Deployment.labels,
+            )
             .where(db.Deployment.id.in_(id_batch))
             .order_by(db.Deployment.id)
             .with_for_update()
-            .execution_options(populate_existing=True)
         )
-        current_deployments.update({row.id: row for row in result.scalars()})
+        current_deployments.update({row.id: row for row in result.all()})
 
-    current_schedules: dict[UUID, orm_models.DeploymentSchedule] = {}
+    current_schedules: dict[UUID, Any] = {}
     for id_batch in batched_iterable(schedule_ids, get_max_query_parameters() - 10):
         result = await session.execute(
-            sa.select(db.DeploymentSchedule)
+            sa.select(
+                db.DeploymentSchedule.id,
+                db.DeploymentSchedule.updated,
+                db.DeploymentSchedule.active,
+                db.DeploymentSchedule.parameters,
+            )
             .where(db.DeploymentSchedule.id.in_(id_batch))
             .order_by(db.DeploymentSchedule.id)
             .with_for_update()
-            .execution_options(populate_existing=True)
         )
-        current_schedules.update({row.id: row for row in result.scalars()})
+        current_schedules.update({row.id: row for row in result.all()})
 
     stale: set[UUID] = set()
     for run_id, snapshot in snapshots.items():
@@ -1200,13 +1310,7 @@ async def _stale_scheduled_run_ids(
             )
         except (TypeError, ValueError):
             schedule = None
-        if (
-            deployment is None
-            or deployment.updated != snapshot["deployment_updated"]
-            or schedule is None
-            or not schedule.active
-            or schedule.updated != snapshot["schedule_updated"]
-        ):
+        if _schedule_snapshot_is_stale(snapshot, deployment, schedule):
             stale.add(run_id)
     return stale
 
