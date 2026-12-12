@@ -1786,6 +1786,95 @@ class TestSharedFlowRunSuspensionObserver:
         assert batch_sizes == [200, 50]
         assert set(notified) == set(flow_run_ids)
 
+    async def test_fork_resets_shared_observer_state(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from prefect._flow_run_suspension import (
+            _reset_shared_observers_after_fork,
+            _shared_observers,
+        )
+
+        instances: list[Any] = []
+
+        class FakeObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+                instances.append(self)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeObserver,
+        )
+
+        async with observe_flow_run_suspension_async(
+            uuid.uuid4(), FlowRunSuspensionRequest()
+        ):
+            assert len(instances) == 1
+            assert len(_shared_observers) == 1
+
+            # Simulate a forked child inheriting the registry with a different PID.
+            monkeypatch.setattr("prefect._flow_run_suspension.os.getpid", lambda: -1)
+            async with observe_flow_run_suspension_async(
+                uuid.uuid4(), FlowRunSuspensionRequest()
+            ):
+                assert len(instances) == 2
+
+            # Simulate the POSIX after_in_child fork hook resetting the registry.
+            _reset_shared_observers_after_fork()
+            assert len(_shared_observers) == 0
+
+            async with observe_flow_run_suspension_async(
+                uuid.uuid4(), FlowRunSuspensionRequest()
+            ):
+                assert len(instances) == 3
+
+    async def test_resumed_execution_does_not_inherit_previous_suspension(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        flow_run_id = uuid.uuid4()
+        suspended_state_1 = Suspended(message="first suspension")
+        suspended_state_2 = Suspended(message="second suspension")
+        states = iter([suspended_state_1, Running()])
+        read_calls = 0
+
+        async def fake_read_flow_run(self, requested_id: uuid.UUID):
+            nonlocal read_calls
+            assert requested_id == flow_run_id
+            read_calls += 1
+            return MagicMock(id=flow_run_id, state=next(states))
+
+        monkeypatch.setattr(
+            "prefect.client.orchestration.PrefectClient.read_flow_run",
+            fake_read_flow_run,
+        )
+
+        request_1 = FlowRunSuspensionRequest()
+        request_2 = FlowRunSuspensionRequest()
+
+        async with observe_flow_run_suspension_async(flow_run_id, request_1):
+            assert request_1.get_state() is suspended_state_1
+            assert read_calls == 1
+
+            # Execution 2 starts after resume while execution 1 has not exited yet.
+            async with observe_flow_run_suspension_async(flow_run_id, request_2):
+                assert read_calls == 2
+                assert request_2.get_state() is None
+
+        # Verify a subsequent watch for the same flow_run_id still receives suspensions.
+        states = iter([suspended_state_2])
+        request_3 = FlowRunSuspensionRequest()
+        async with observe_flow_run_suspension_async(flow_run_id, request_3):
+            assert request_3.get_state() is suspended_state_2
+
     async def test_concurrent_deployment_flow_runs_share_real_observer_and_suspend_only_target(
         self, prefect_client
     ):

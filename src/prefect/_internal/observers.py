@@ -458,7 +458,10 @@ class FlowRunSuspendingObserver:
                 "Client not initialized. Please use `async with` to initialize the observer."
             )
         self.logger.debug("Adding in-flight flow run ID: %s", flow_run_id)
-        if flow_run_id not in self._watches:
+        existing = self._watches.get(flow_run_id)
+        if existing is None or existing.is_suspended:
+            if existing is not None:
+                existing.cancel()
             self._watches[flow_run_id] = self._create_watch(flow_run_id)
         retry_interval = max(min(self.polling_interval, 1.0), 0.01)
         attempts = 0

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import threading
 from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
@@ -154,9 +155,9 @@ class _SharedFlowRunSuspensionObserver:
         self._polling_interval = polling_interval
         self._context = context
         self._logger = get_logger("flow_run_suspension")
+        self._pid = os.getpid()
         self._watches: set[_SuspensionWatchEntry] = set()
         self._pending_ready: set[_SuspensionWatchEntry] = set()
-        self._suspended_states: dict[UUID, State] = {}
         self._stopping = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._run_task: asyncio.Task[None] | None = None
@@ -171,7 +172,7 @@ class _SharedFlowRunSuspensionObserver:
             return self._stopping
 
     def accepts_watches_locked(self) -> bool:
-        return not self._stopping
+        return not self._stopping and self._pid == os.getpid()
 
     def notify_pending_watches(self, loop: asyncio.AbstractEventLoop) -> None:
         try:
@@ -181,10 +182,10 @@ class _SharedFlowRunSuspensionObserver:
 
     def add_watch_locked(
         self, watch: _SuspensionWatchEntry
-    ) -> tuple[asyncio.AbstractEventLoop | None, State | None]:
+    ) -> asyncio.AbstractEventLoop | None:
         self._watches.add(watch)
         self._pending_ready.add(watch)
-        return self._loop, self._suspended_states.get(watch.flow_run_id)
+        return self._loop
 
     def stop_watch(self, watch: _SuspensionWatchEntry) -> None:
         with _shared_observers_lock:
@@ -192,12 +193,6 @@ class _SharedFlowRunSuspensionObserver:
                 return
             watch.stopped = True
             self._watches.discard(watch)
-
-            remaining_for_run = any(
-                w.flow_run_id == watch.flow_run_id for w in self._watches
-            )
-            if not remaining_for_run:
-                self._suspended_states.pop(watch.flow_run_id, None)
 
             should_shutdown = not self._watches
             if should_shutdown:
@@ -225,8 +220,6 @@ class _SharedFlowRunSuspensionObserver:
     def _mark_suspended(self, flow_run_id: UUID, state: State) -> None:
         with _shared_observers_lock:
             watches = [w for w in self._watches if w.flow_run_id == flow_run_id]
-            if watches:
-                self._suspended_states[flow_run_id] = state
 
         if not mark_flow_run_suspension_requested(flow_run_id, state):
             for watch in watches:
@@ -369,7 +362,6 @@ class _SharedFlowRunSuspensionObserver:
                 if _shared_observers.get(self._key) is self:
                     _shared_observers.pop(self._key, None)
                 self._watches.clear()
-                self._suspended_states.clear()
                 pending_ready = list(self._pending_ready)
                 self._pending_ready.clear()
             for watch in pending_ready:
@@ -395,6 +387,16 @@ class _StopWatch:
 
 _shared_observers: dict[_SharedObserverKey, _SharedFlowRunSuspensionObserver] = {}
 _shared_observers_lock = threading.Lock()
+
+
+def _reset_shared_observers_after_fork() -> None:
+    global _shared_observers_lock
+    _shared_observers_lock = threading.Lock()
+    _shared_observers.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_shared_observers_after_fork)
 
 
 def _get_shared_observer_key(
@@ -451,10 +453,7 @@ def _start_flow_run_suspension_observer(
         else:
             start_thread = False
 
-        loop, suspended_state = shared.add_watch_locked(watch)
-
-    if suspended_state is not None:
-        suspension_request.mark_requested(suspended_state)
+        loop = shared.add_watch_locked(watch)
 
     if start_thread:
         shared.thread.start()
