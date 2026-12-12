@@ -114,7 +114,10 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
 
     A pipe read can stop partway through a line. Holding the unfinished line
     back until the rest of it arrives keeps callers that split each piece into
-    lines from cutting that line in two (GH #13080).
+    lines from cutting that line in two (GH #13080). Each piece except a final
+    unterminated line ends with a line break; callers drop only that break,
+    since stripping more would remove blank lines and trailing spaces from the
+    middle of the output.
     """
     unfinished: list[str] = []
     async for text in TextReceiveStream(stream):
@@ -225,7 +228,7 @@ async def shell_run_command(
             try:
                 async for text in _read_complete_lines(process.stdout):
                     logger.log(level=stream_level, msg=text)
-                    lines.extend(text.rstrip().split("\n"))
+                    lines.extend(text.removesuffix("\n").split("\n"))
 
                 await process.wait()
                 if process.returncode:
@@ -322,7 +325,7 @@ class ShellProcess(JobRun[list[str]]):
         Capture output from source (async version for anyio Process).
         """
         async for output in _read_complete_lines(source):
-            text = output.rstrip()
+            text = output.removesuffix("\n").removesuffix("\r")
             if self._shell_operation.stream_output:
                 self.logger.info(self._format_output_log(output_label, text))
             self._output.extend(text.split(os.linesep))
