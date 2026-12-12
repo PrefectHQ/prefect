@@ -85,6 +85,23 @@ def _decode_output(data: bytes, fallback: str) -> str:
     return "".join(lines)
 
 
+def _decode_stderr(data: bytes, fallback: str, complete: bool) -> str:
+    """Decode the stderr of a command with `_decode_output`.
+
+    Unless `complete`, reading stopped early, and an incomplete character at
+    the end is left out.
+    """
+    if complete:
+        return _decode_output(data, fallback)
+    lines = data.splitlines(keepends=True)
+    last = lines.pop() if lines else b""
+    try:
+        end = codecs.getincrementaldecoder("utf-8")().decode(last)
+    except UnicodeDecodeError:
+        end = codecs.getincrementaldecoder(fallback)(errors="replace").decode(last)
+    return _decode_output(b"".join(lines), fallback) + end
+
+
 async def _next_chunk(chunks: AsyncIterator[bytes]) -> Optional[bytes]:
     try:
         return await anext(chunks)
@@ -405,12 +422,8 @@ async def shell_run_command(
                     # Don't start inside a multi-byte UTF-8 character.
                     data = data.lstrip(bytes(range(0x80, 0xC0)))
                 # Reading can stop at the drain deadline inside a multi-byte
-                # UTF-8 character; leave that partial character out. Invalid
-                # bytes, including a command's output ending inside a
-                # character, become U+FFFD.
-                stderr = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(
-                    data, final=stderr_complete
-                )
+                # character; leave that partial character out.
+                stderr = _decode_stderr(data, _console_encoding(), stderr_complete)
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"

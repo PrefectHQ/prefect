@@ -6,6 +6,7 @@ from prefect_shell import commands
 from prefect_shell.commands import (
     ShellOperation,
     _decode_output,
+    _decode_stderr,
     _is_windows_powershell,
     _receive_lines,
     shell_run_command,
@@ -53,6 +54,32 @@ def test_decode_output_falls_back_for_invalid_utf8(fallback: str, text: str):
 def test_decode_output_decides_line_by_line():
     data = "café\r\n".encode() + "café\r\n".encode("cp437") + b"plain\r\n"
     assert _decode_output(data, "cp437") == "café\r\ncafé\r\nplain\r\n"
+
+
+@pytest.mark.parametrize(
+    "data",
+    ["café: not found".encode(), "café: not found".encode("cp437")],
+)
+def test_decode_stderr_keeps_an_unterminated_line_whole(data: bytes):
+    assert _decode_stderr(data, "cp437", complete=True) == "café: not found"
+
+
+def test_decode_stderr_decides_line_by_line():
+    data = "café\r\n".encode("cp437") + "あ\r\n".encode() + "é".encode("cp437")
+    assert _decode_stderr(data, "cp437", complete=True) == "café\r\nあ\r\né"
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        ("x\r\ncafé".encode()[:-1], "x\r\ncaf"),
+        ("x\r\ncafé".encode("cp437"), "x\r\ncafé"),
+    ],
+)
+def test_decode_stderr_leaves_out_a_character_cut_by_the_deadline(
+    data: bytes, expected: str
+):
+    assert _decode_stderr(data, "cp437", complete=False) == expected
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "cp932"])

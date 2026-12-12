@@ -272,6 +272,37 @@ async def test_shell_run_command_utf8_output_windows(shell):
     assert [line.rstrip() for line in await test_flow()] == UTF8_OUTPUT
 
 
+# Stderr in the console code page, and in UTF-8, with no newline at the end:
+# the error message holds it as one line.
+NON_ASCII_STDERR_COMMANDS = [
+    pytest.param(
+        '[Console]::Error.Write("café"); exit 1',
+        marks=requires_encodable_e_acute,
+        id="console-code-page",
+    ),
+    pytest.param(
+        "$previous = [Console]::OutputEncoding; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        '[Console]::Error.Write("café"); '
+        "[Console]::OutputEncoding = $previous; exit 1",
+        id="utf-8",
+    ),
+]
+
+
+@pytest.mark.parametrize("command", NON_ASCII_STDERR_COMMANDS)
+async def test_shell_run_command_non_ascii_stderr_windows(command):
+    @flow
+    async def test_flow():
+        return await shell_run_command(
+            command=command, shell="powershell", extension=".ps1"
+        )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await test_flow()
+    assert str(exc_info.value).endswith(":\ncafé")
+
+
 class AsyncIter:
     def __init__(self, items):
         self.items = items
