@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import AsyncExitStack
 from datetime import timedelta
-from typing import cast
+from typing import Any, cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -19,6 +19,7 @@ from prefect import flow
 from prefect._flow_run_suspension import (
     FlowRunSuspensionRequest,
     ObserverReadyEvent,
+    _active_flow_run_suspension_requests,
     _start_flow_run_suspension_observer,
     adopt_prestarted_flow_run_suspension_observer,
     is_suspended_flow_run_state,
@@ -36,7 +37,8 @@ from prefect.client.schemas.objects import State, StateType
 from prefect.events import Event, Resource
 from prefect.events.filters import EventAnyResourceFilter, EventFilter, EventNameFilter
 from prefect.events.utilities import emit_event
-from prefect.exceptions import ObjectNotFound, TerminationSignal
+from prefect.exceptions import ObjectNotFound, Pause, TerminationSignal
+from prefect.flow_engine import run_flow_async
 from prefect.settings import PREFECT_API_URL, temporary_settings
 from prefect.states import Running, Scheduled, Suspended
 from prefect.types._datetime import DateTime, now
@@ -1404,6 +1406,399 @@ class TestStartFlowRunSuspensionObserver:
         assert not thread.is_alive()
         assert not first_check_entered.is_set()
         assert ready_event.is_set()
+
+
+class TestSharedFlowRunSuspensionObserver:
+    async def test_concurrent_runs_share_single_observer_and_dispatch_independently(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        instances: list[Any] = []
+        threads: set[threading.Thread] = set()
+        exited = threading.Event()
+
+        class FakeSharedObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+                self.watched: list[uuid.UUID] = []
+                self.removed: list[uuid.UUID] = []
+                instances.append(self)
+
+            async def __aenter__(self):
+                threads.add(threading.current_thread())
+                return self
+
+            async def __aexit__(self, *exc_info):
+                exited.set()
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                self.watched.append(flow_run_id)
+
+            def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
+                self.removed.append(flow_run_id)
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeSharedObserver,
+        )
+
+        flow_run_1 = uuid.uuid4()
+        flow_run_2 = uuid.uuid4()
+        request_1 = FlowRunSuspensionRequest()
+        request_2 = FlowRunSuspensionRequest()
+        suspended_state = Suspended()
+
+        async with observe_flow_run_suspension_async(flow_run_1, request_1):
+            async with observe_flow_run_suspension_async(flow_run_2, request_2):
+                assert len(instances) == 1
+                assert len(threads) == 1
+                assert set(instances[0].watched) == {flow_run_1, flow_run_2}
+
+                instances[0].on_suspended(flow_run_1, suspended_state)
+                assert request_1.get_state() is suspended_state
+                assert request_2.get_state() is None
+
+            async for attempt in retry_asserts():
+                with attempt:
+                    assert flow_run_2 in instances[0].removed
+            assert not exited.is_set()
+
+        assert await asyncio.to_thread(exited.wait, 5)
+        assert flow_run_1 in instances[0].removed
+
+    def test_idle_shutdown_and_restart_for_subsequent_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        instances: list[object] = []
+        threads: list[threading.Thread] = []
+        exits = 0
+
+        class FakeSharedObserver:
+            def __init__(self, on_suspended, **kwargs):
+                instances.append(self)
+
+            async def __aenter__(self):
+                threads.append(threading.current_thread())
+                return self
+
+            async def __aexit__(self, *exc_info):
+                nonlocal exits
+                exits += 1
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeSharedObserver,
+        )
+
+        with observe_flow_run_suspension(uuid.uuid4(), FlowRunSuspensionRequest()):
+            pass
+
+        assert len(instances) == 1
+        assert exits == 1
+        assert not threads[0].is_alive()
+
+        with observe_flow_run_suspension(uuid.uuid4(), FlowRunSuspensionRequest()):
+            pass
+
+        assert len(instances) == 2
+        assert len(threads) == 2
+        assert threads[0] is not threads[1]
+        assert exits == 2
+        assert not threads[1].is_alive()
+
+    async def test_sync_exit_does_not_block_joining_while_sibling_is_active(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        exited = threading.Event()
+
+        class FakeSharedObserver:
+            def __init__(self, on_suspended, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                exited.set()
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeSharedObserver,
+        )
+
+        def run_sync_watch() -> float:
+            with observe_flow_run_suspension(uuid.uuid4(), FlowRunSuspensionRequest()):
+                started = time.monotonic()
+            return time.monotonic() - started
+
+        async with observe_flow_run_suspension_async(
+            uuid.uuid4(), FlowRunSuspensionRequest()
+        ):
+            elapsed = await asyncio.to_thread(run_sync_watch)
+            assert elapsed < 1.0
+            assert not exited.is_set()
+
+        assert await asyncio.to_thread(exited.wait, 5)
+
+    async def test_different_connection_settings_use_separate_observers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        instances: list[object] = []
+
+        class FakeSharedObserver:
+            def __init__(self, on_suspended, **kwargs):
+                instances.append(self)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeSharedObserver,
+        )
+
+        async with AsyncExitStack() as stack:
+            with temporary_settings({"api.url": "http://api-a.local/api"}):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 1
+
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=5
+                    )
+                )
+                assert len(instances) == 2
+
+            with temporary_settings({"api.url": "http://api-b.local/api"}):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 3
+
+    async def test_failure_during_startup_sets_ready_and_allows_recovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        attempts = 0
+        suspended_state = Suspended()
+
+        class FlakyObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+
+            async def __aenter__(self):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("startup failure")
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                self.on_suspended(flow_run_id, suspended_state)
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FlakyObserver,
+        )
+
+        # First run encounters startup failure: must not hang and must degrade cleanly.
+        request_1 = FlowRunSuspensionRequest()
+        async with observe_flow_run_suspension_async(uuid.uuid4(), request_1):
+            assert request_1.get_state() is None
+
+        # Next run starts a fresh observer that succeeds.
+        request_2 = FlowRunSuspensionRequest()
+        async with observe_flow_run_suspension_async(uuid.uuid4(), request_2):
+            assert request_2.get_state() is suspended_state
+
+        assert attempts == 2
+
+    async def test_on_failure_callback_detaches_observer_and_allows_recovery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        instances: list[Any] = []
+        first_exited = threading.Event()
+
+        class FailingObserver:
+            def __init__(self, on_suspended, on_failure=None, **kwargs):
+                self.on_suspended = on_suspended
+                self.on_failure = on_failure
+                self.index = len(instances)
+                instances.append(self)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                if self.index == 0:
+                    first_exited.set()
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FailingObserver,
+        )
+
+        flow_run_1 = uuid.uuid4()
+        flow_run_2 = uuid.uuid4()
+        request_2 = FlowRunSuspensionRequest()
+        suspended_state = Suspended()
+
+        async with observe_flow_run_suspension_async(
+            flow_run_1, FlowRunSuspensionRequest()
+        ):
+            assert len(instances) == 1
+            assert instances[0].on_failure is not None
+            instances[0].on_failure({flow_run_1})
+            assert await asyncio.to_thread(first_exited.wait, 5)
+
+            # Even while flow_run_1 is still inside its context, a new flow run
+            # starts a fresh observer instead of attaching to the failed one.
+            async with observe_flow_run_suspension_async(flow_run_2, request_2):
+                assert len(instances) == 2
+                instances[1].on_suspended(flow_run_2, suspended_state)
+                assert request_2.get_state() is suspended_state
+
+    async def test_concurrent_initial_checks_do_not_block_each_other(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        blocked_run_id = uuid.uuid4()
+        fast_run_id = uuid.uuid4()
+        blocked_started = threading.Event()
+        release_blocked = threading.Event()
+
+        class BlockingInitialCheckObserver:
+            def __init__(self, on_suspended, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                if flow_run_id == blocked_run_id:
+                    blocked_started.set()
+                    await asyncio.to_thread(release_blocked.wait)
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            BlockingInitialCheckObserver,
+        )
+
+        async def watch_blocked():
+            async with observe_flow_run_suspension_async(
+                blocked_run_id, FlowRunSuspensionRequest()
+            ):
+                pass
+
+        blocked_task = asyncio.create_task(watch_blocked())
+        try:
+            assert await asyncio.to_thread(blocked_started.wait, 5)
+
+            async with observe_flow_run_suspension_async(
+                fast_run_id, FlowRunSuspensionRequest()
+            ):
+                assert not blocked_task.done()
+        finally:
+            release_blocked.set()
+            await asyncio.wait_for(blocked_task, timeout=5)
+
+    async def test_concurrent_deployment_flow_runs_share_real_observer_and_suspend_only_target(
+        self, prefect_client
+    ):
+        both_started = asyncio.Event()
+        started_count = 0
+        release_runs = asyncio.Event()
+        observer_threads_seen: list[int] = []
+
+        @flow(name=f"shared-observer-target-{uuid.uuid4()}")
+        async def wait_flow() -> str:
+            nonlocal started_count
+            started_count += 1
+            if started_count == 2:
+                observer_threads_seen.append(
+                    sum(
+                        1
+                        for t in threading.enumerate()
+                        if getattr(getattr(t, "_target", None), "__name__", None)
+                        == "_observer_thread"
+                    )
+                )
+                both_started.set()
+            await release_runs.wait()
+            return "done"
+
+        flow_id = await prefect_client.create_flow(wait_flow)
+        deployment_id = await prefect_client.create_deployment(
+            flow_id=flow_id, name=f"shared-observer-{uuid.uuid4()}"
+        )
+        run_1 = await prefect_client.create_flow_run_from_deployment(deployment_id)
+        run_2 = await prefect_client.create_flow_run_from_deployment(deployment_id)
+
+        task_1 = asyncio.create_task(
+            run_flow_async(wait_flow, flow_run=run_1, return_type="state")
+        )
+        task_2 = asyncio.create_task(
+            run_flow_async(wait_flow, flow_run=run_2, return_type="state")
+        )
+
+        try:
+            await asyncio.wait_for(both_started.wait(), timeout=15)
+            assert observer_threads_seen == [1]
+
+            await prefect_client.set_flow_run_state(run_1.id, Suspended(), force=True)
+            # Wait briefly for the suspension event/poll to mark run_1's request
+            # before releasing both runs to reach their completion boundary.
+            async for attempt in retry_asserts(max_attempts=20, delay=0.1):
+                with attempt:
+                    req = _active_flow_run_suspension_requests.get(run_1.id)
+                    assert req is not None and req.is_requested()
+
+            release_runs.set()
+            state_1, state_2 = await asyncio.wait_for(
+                asyncio.gather(task_1, task_2, return_exceptions=True),
+                timeout=15,
+            )
+        finally:
+            release_runs.set()
+            for task in (task_1, task_2):
+                if not task.done():
+                    task.cancel()
+
+        assert isinstance(state_1, Pause) or (
+            isinstance(state_1, State)
+            and state_1.is_paused()
+            and state_1.name == "Suspended"
+        )
+        assert isinstance(state_2, State) and state_2.is_completed()
 
 
 CLOSE = object()
