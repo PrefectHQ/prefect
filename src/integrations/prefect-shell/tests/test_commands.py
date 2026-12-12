@@ -106,6 +106,45 @@ async def test_shell_run_command_return_all():
     assert (await test_flow()) == ["work!", "yes!"]
 
 
+async def test_shell_run_command_return_all_keeps_lines_whole():
+    line = "A" * 12 + "B" * 14 + "C" * 15 + "D" * 45
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # 139 KB of output arrives in several reads that end mid-line
+        return await shell_run_command(
+            command=f"yes {line} | head -1600", return_all=True
+        )
+
+    assert (await test_flow()) == [line] * 1600
+
+
+async def test_shell_run_command_return_all_keeps_blank_lines_and_spaces():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="printf 'first  \\n\\nlast'", return_all=True
+        )
+
+    assert (await test_flow()) == ["first  ", "", "last"]
+
+
+async def test_shell_run_command_drops_blank_lines_at_end():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'a\\n\\n'")
+
+    assert (await test_flow()) == "a"
+
+
+async def test_shell_run_command_strips_trailing_spaces_of_last_line():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'hi  \\n'")
+
+    assert (await test_flow()) == "hi"
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
@@ -352,6 +391,41 @@ class TestShellOperation:
         assert any("the output" in m for m in stream_messages)
         assert any("good" in m for m in stream_messages)
         assert any("completed with return code 0" in m for m in log_messages)
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_lines_whole(self, method: str):
+        line = "A" * 12 + "B" * 14 + "C" * 15 + "D" * 45
+        # 139 KB of output arrives in several reads that end mid-line
+        op = ShellOperation(commands=[f"yes {line} | head -1600"], stream_output=False)
+        assert await self.execute(op, method) == [line] * 1600
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_blank_lines_and_spaces(self, method: str):
+        op = ShellOperation(
+            commands=["printf 'first  \\n\\nlast'"], stream_output=False
+        )
+        assert await self.execute(op, method) == ["first  ", "", "last"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_drops_blank_lines_at_end(self, method: str):
+        op = ShellOperation(commands=["printf 'a\\n\\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["a"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_trailing_spaces_of_last_line(self, method: str):
+        op = ShellOperation(commands=["printf 'hi  \\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["hi"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_each_streams_last_line_in_order(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a  \\n'; sleep 0.3; printf 'b\\n' >&2; sleep 0.3;"
+                " printf 'c  \\n' >&2"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "b", "c"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
