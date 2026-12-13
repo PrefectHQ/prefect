@@ -428,6 +428,17 @@ class TestShellOperation:
         assert await self.execute(op, method) == ["a", "b", "c"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_blank_lines_in_order(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a\\n\\n'; sleep 0.3; printf 'b\\n' >&2; sleep 0.3;"
+                " printf 'c\\n\\n'; sleep 0.3; printf 'd  \\n' >&2"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "", "b", "c", "d"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
         self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
     ):
