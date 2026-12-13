@@ -1,4 +1,5 @@
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -28,6 +29,7 @@ from prefect.client.base import (
     PrefectHttpxSyncClient,
     PrefectResponse,
     ServerType,
+    _normalize_no_proxy_value,
     determine_server_type,
 )
 from prefect.client.schemas.objects import CsrfToken
@@ -1788,3 +1790,59 @@ class TestDetermineServerType:
     def test_with_settings_variations(self, temp_settings, expected_type):
         with temporary_settings(temp_settings):
             assert determine_server_type() == expected_type
+
+
+class TestNoProxyWildcard:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("*.internal.domain", ".internal.domain"),
+            ("*.internal.domain, example.com", ".internal.domain,example.com"),
+            (".internal.domain", ".internal.domain"),
+            ("prefect-api.internal.domain", "prefect-api.internal.domain"),
+            ("*", "*"),
+            ("localhost,127.0.0.1", "localhost,127.0.0.1"),
+        ],
+    )
+    def test_normalize_no_proxy_value(self, value: str, expected: str):
+        assert _normalize_no_proxy_value(value) == expected
+
+    def test_sync_client_bypasses_proxy_for_wildcard_no_proxy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+        monkeypatch.setenv("NO_PROXY", "*.internal.domain")
+        monkeypatch.delenv("no_proxy", raising=False)
+
+        client = PrefectHttpxSyncClient(base_url="https://prefect-api.internal.domain")
+        try:
+            internal = client._transport_for_url(
+                httpx.URL("https://prefect-api.internal.domain/api/health")
+            )
+            assert internal is client._transport
+
+            external = client._transport_for_url(
+                httpx.URL("https://example.com/api/health")
+            )
+            assert external is not client._transport
+        finally:
+            client.close()
+
+        # The environment is restored after construction
+        assert os.environ["NO_PROXY"] == "*.internal.domain"
+
+    async def test_async_client_bypasses_proxy_for_wildcard_no_proxy(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:8080")
+        monkeypatch.setenv("NO_PROXY", "*.internal.domain")
+        monkeypatch.delenv("no_proxy", raising=False)
+
+        client = PrefectHttpxAsyncClient(base_url="https://prefect-api.internal.domain")
+        try:
+            internal = client._transport_for_url(
+                httpx.URL("https://prefect-api.internal.domain/api/health")
+            )
+            assert internal is client._transport
+        finally:
+            await client.aclose()
