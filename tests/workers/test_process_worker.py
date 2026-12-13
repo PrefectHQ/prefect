@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import prefect
 import prefect.bundles as bundles_module
+import prefect.workers.base as base_worker_module
 import prefect.workers.process as process_module
 from prefect import flow
 from prefect.client import schemas as client_schemas
@@ -1716,6 +1717,76 @@ async def test_process_worker_drains_active_runs_on_sigterm(
     assert run_started.is_set()
     assert run_finished.is_set()
     assert signal.SIGTERM in removed_signals
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
+@pytest.mark.parametrize("ordering", ["signal-first", "child-first", "api-finishes"])
+async def test_pid_retry_waits_for_active_run_without_blocking_drain(
+    monkeypatch, ordering
+):
+    worker = ProcessWorker(work_pool_name="test-pool")
+    flow_run = FlowRun(flow_id=uuid.uuid4())
+    pid_started = anyio.Event()
+    pid_finished = anyio.Event()
+    release_pid = anyio.Event()
+    release_child = anyio.Event()
+    child_finished = anyio.Event()
+    handlers = {}
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "add_signal_handler", handlers.__setitem__)
+    startup = anyio.CancelScope()
+    entry = base_worker_module._register_worker_sigterm(loop, startup, worker._logger)
+    assert entry is not None
+    monkeypatch.setitem(base_worker_module._worker_sigterm_handlers, loop, entry)
+
+    async def update_pid(**_kwargs):
+        pid_started.set()
+        try:
+            await release_pid.wait()
+        finally:
+            pid_finished.set()
+
+    async def run_child(_flow_run, *, task_status):
+        task_status.started(1234)
+        await release_child.wait()
+        child_finished.set()
+
+    monkeypatch.setattr(worker, "_client", MagicMock(update_flow_run=update_pid))
+    monkeypatch.setattr(
+        worker, "_check_deployment_before_submission", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(worker, "_propose_pending_state", AsyncMock(return_value=True))
+    monkeypatch.setattr(worker, "_submit_run_and_capture_errors", run_child)
+    observer = MagicMock()
+    monkeypatch.setattr(worker, "_cancelling_observer", observer)
+    worker._submitting_flow_run_ids.add(flow_run.id)
+
+    with anyio.fail_after(2):
+        async with anyio.create_task_group() as tg:
+            monkeypatch.setattr(worker, "_runs_task_group", tg)
+            tg.start_soon(worker._submit_run, flow_run)
+            await pid_started.wait()
+            if ordering == "child-first":
+                release_child.set()
+                await child_finished.wait()
+                await anyio.wait_all_tasks_blocked()
+                assert not pid_finished.is_set()
+                handlers[signal.SIGTERM]()
+            else:
+                handlers[signal.SIGTERM]()
+                await anyio.wait_all_tasks_blocked()
+                assert not pid_finished.is_set()
+                if ordering == "api-finishes":
+                    release_pid.set()
+                    await pid_finished.wait()
+                    assert not child_finished.is_set()
+                release_child.set()
+                await child_finished.wait()
+
+    assert pid_finished.is_set()
+    assert flow_run.id not in worker._submitting_flow_run_ids
+    observer.remove_in_flight_flow_run_id.assert_called_once_with(flow_run.id)
+    assert entry["scopes"] == {startup}
 
 
 @pytest.mark.parametrize("lookup_released", [True, False])

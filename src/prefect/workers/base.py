@@ -1807,30 +1807,60 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         if ready_to_submit:
             if TYPE_CHECKING:
                 assert self._runs_task_group is not None
-            readiness_result = await self._runs_task_group.start(
-                self._submit_run_and_capture_errors, flow_run
-            )
+            # Preserve PID publication while the supervised run is still active.
+            # Once it has finished, a maintenance retry must not hold up draining.
+            pid_scope = anyio.CancelScope() if sigterm_entry is not None else None
 
-            if readiness_result and not isinstance(readiness_result, Exception):
+            async def run_with_pid_tracking(
+                flow_run: "FlowRun",
+                *,
+                task_status: anyio.abc.TaskStatus[int | Exception],
+            ) -> None:
                 try:
-                    await self.client.update_flow_run(
-                        flow_run_id=flow_run.id,
-                        infrastructure_pid=str(readiness_result),
+                    await self._submit_run_and_capture_errors(
+                        flow_run, task_status=task_status
                     )
-                except Exception:
-                    run_logger.exception(
-                        "An error occurred while setting the `infrastructure_pid` on "
-                        f"flow run {flow_run.id!r}. The flow run will "
-                        "not be cancellable."
-                    )
+                finally:
+                    if pid_scope is not None and sigterm_entry is not None:
+                        if sigterm_entry["signal_count"]:
+                            pid_scope.cancel()
+                        else:
+                            sigterm_entry["scopes"].add(pid_scope)
 
-                run_logger.info(
-                    f"Flow run '{flow_run.name}' submitted to infrastructure"
+            try:
+                readiness_result = await self._runs_task_group.start(
+                    run_with_pid_tracking
+                    if pid_scope is not None
+                    else self._submit_run_and_capture_errors,
+                    flow_run,
                 )
 
-            else:
-                # If the run is not ready to submit, release the concurrency slot
-                self._release_limit_slot(flow_run.id)
+                if readiness_result and not isinstance(readiness_result, Exception):
+                    try:
+                        with ExitStack() as stack:
+                            if pid_scope is not None:
+                                stack.enter_context(pid_scope)
+                            await self.client.update_flow_run(
+                                flow_run_id=flow_run.id,
+                                infrastructure_pid=str(readiness_result),
+                            )
+                    except Exception:
+                        run_logger.exception(
+                            "An error occurred while setting the `infrastructure_pid` on "
+                            f"flow run {flow_run.id!r}. The flow run will "
+                            "not be cancellable."
+                        )
+
+                    run_logger.info(
+                        f"Flow run '{flow_run.name}' submitted to infrastructure"
+                    )
+                else:
+                    # If the run is not ready to submit, release the concurrency slot
+                    self._release_limit_slot(flow_run.id)
+            finally:
+                if pid_scope is not None and sigterm_entry is not None:
+                    sigterm_entry["scopes"].discard(pid_scope)
+                    pid_scope = None
         else:
             self._release_limit_slot(flow_run.id)
         self._submitting_flow_run_ids.remove(flow_run.id)
