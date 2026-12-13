@@ -465,6 +465,25 @@ class TestTaskRunLogs:
             ],
         )
 
+    async def test_without_head_tail_or_num_logs_shows_all_logs(
+        self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
+    ):
+        # Given
+        task_run = await task_run_factory(LOGS_DEFAULT_PAGE_SIZE + 1)
+
+        # When
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=["task-run", "logs", str(task_run.id), "-o", "json"],
+            expected_code=0,
+        )
+
+        # Then
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(LOGS_DEFAULT_PAGE_SIZE + 1)
+        ]
+
     async def test_when_task_run_not_found_then_exit_with_error(self):
         # Given
         bad_id = str(uuid4())

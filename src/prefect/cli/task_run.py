@@ -233,7 +233,7 @@ async def logs(
         ),
     ] = False,
     num_logs: Annotated[
-        int,
+        Optional[int],
         cyclopts.Parameter(
             "--num-logs",
             alias="-n",
@@ -242,7 +242,7 @@ async def logs(
                 f" defaults to {LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS}."
             ),
         ),
-    ] = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS,
+    ] = None,
     reverse: Annotated[
         bool,
         cyclopts.Parameter(
@@ -283,8 +283,13 @@ async def logs(
 
     output_json = bool(output and output.lower() == "json")
 
-    if num_logs < 1:
+    if num_logs is not None and num_logs < 1:
         exit_with_error("--num-logs must be >= 1.")
+
+    # Only cap the number of logs when --head, --tail, or --num-logs is given
+    limit_num_logs = head or tail or num_logs is not None
+    if num_logs is None:
+        num_logs = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS
 
     offset = 0
     more_logs = True
@@ -306,8 +311,10 @@ async def logs(
             exit_with_error(f"task run {str(id)!r} not found!")
 
         while more_logs:
-            num_logs_to_return_from_page = min(
-                LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned
+            num_logs_to_return_from_page = (
+                min(LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned)
+                if limit_num_logs
+                else LOGS_DEFAULT_PAGE_SIZE
             )
 
             page_logs = await client.read_logs(
