@@ -748,6 +748,51 @@ class TestBuildErrorObject:
         error_obj = build_error_obj(errors)
         assert error_obj == {"valid": False, "errors": ["Root level error!!"]}
 
+    def test_nested_error_under_property_with_its_own_error(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "param": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "nested": {
+                            "type": "object",
+                            "properties": {"x": {"type": "integer"}},
+                            "required": ["x"],
+                        }
+                    },
+                }
+            },
+        }
+        errors = validate(
+            {"param": {"unexpected": 1, "nested": {}}}, schema, preprocess=False
+        )
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "param",
+                    "errors": [
+                        "Additional properties are not allowed"
+                        " ('unexpected' was unexpected)",
+                        {
+                            "property": "nested",
+                            "errors": [
+                                {
+                                    "property": "x",
+                                    "errors": ["'x' is a required property"],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+
 
 class TestBuildErrorObjectWithPlaceholders:
     def test_non_error_placeholder(self):
