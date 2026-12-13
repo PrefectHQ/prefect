@@ -545,11 +545,15 @@ class BaseFlowRunEngine(Generic[P, R]):
             if value_type is bytearray:
                 return ["bytearray", bytes(value).hex()]
             if value_type is datetime.datetime:
-                return ["datetime", value.isoformat()]
+                if value.tzinfo is not None:
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                return ["datetime", value.isoformat(), value.fold]
             if value_type is datetime.date:
                 return ["date", value.isoformat()]
             if value_type is datetime.time:
-                return ["time", value.isoformat()]
+                if value.tzinfo is not None:
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                return ["time", value.isoformat(), value.fold]
             if value_type is datetime.timedelta:
                 return [
                     "timedelta",
@@ -597,6 +601,9 @@ class BaseFlowRunEngine(Generic[P, R]):
                     seen.remove(id(value))
             return _UNENCODABLE_SUBFLOW_PARAM
 
+        # Bound receiver state is not part of the persisted explicit arguments.
+        if self.flow.ismethod or self.flow.isclassmethod:
+            return None
         try:
             comparable = self._comparable_subflow_parameters(parameters)
             encoded_params = _encode(comparable, set())
@@ -683,6 +690,10 @@ class BaseFlowRunEngine(Generic[P, R]):
             else require_completed
         )
         reused_ids = getattr(context, "reused_subflow_run_ids", None)
+        if check_completed and (self.flow.ismethod or self.flow.isclassmethod):
+            # Neither the fingerprint nor the legacy lossless flag can prove
+            # that two bound receivers are interchangeable.
+            return None
         expected_task_key = getattr(parent_task_run, "task_key", None)
         current_fingerprint = self._subflow_parameter_fingerprint()
         for loaded_flow_run in flow_runs:
@@ -736,6 +747,15 @@ class BaseFlowRunEngine(Generic[P, R]):
                 self._return_value = loaded_flow_run.state
             return loaded_flow_run
         return None
+
+    @staticmethod
+    def _reserve_created_subflow_run(
+        run: FlowRun, context: FlowRunContext | None
+    ) -> FlowRun:
+        if context is not None:
+            with _REUSED_SUBFLOW_LOCK:
+                context.reused_subflow_run_ids.add(run.id)
+        return run
 
     def _subflow_run_context_metadata(
         self, parent_task_run: TaskRun | None, serialized_parameters: dict[str, Any]
@@ -1460,7 +1480,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                 return subflow_run
 
         serialized_parameters = self.flow.serialize_parameters(parameters)
-        return client.create_flow_run(
+        run = client.create_flow_run(
             flow=self.flow,
             parameters=serialized_parameters,
             state=Pending(),
@@ -1470,6 +1490,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             ),
             tags=TagsContext.get().current_tags,
         )
+        return self._reserve_created_subflow_run(run, flow_run_ctx)
 
     def call_hooks(self, state: Optional[State] = None) -> None:
         if state is None:
@@ -2289,7 +2310,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                 return subflow_run
 
         serialized_parameters = self.flow.serialize_parameters(parameters)
-        return await client.create_flow_run(
+        run = await client.create_flow_run(
             flow=self.flow,
             parameters=serialized_parameters,
             state=Pending(),
@@ -2299,6 +2320,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             ),
             tags=TagsContext.get().current_tags,
         )
+        return self._reserve_created_subflow_run(run, flow_run_ctx)
 
     async def call_hooks(self, state: Optional[State] = None) -> None:
         if state is None:

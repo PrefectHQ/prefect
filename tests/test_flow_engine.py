@@ -10,13 +10,14 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
 from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import anyio
 import pydantic
@@ -3293,6 +3294,109 @@ class TestSubflowDynamicKeyRace:
 
         assert parent() == ("result-A-1", "result-A-2", "result-C-2")
         assert executions == [(1, "A"), (1, "C"), (2, "A"), (2, "C")]
+
+    def test_new_child_run_is_consumed(self):
+        attempt = 0
+        executions = []
+
+        @flow(persist_result=True)
+        def child(value: str) -> int:
+            executions.append(value)
+            if attempt == 1:
+                raise ValueError("transient")
+            return len(executions)
+
+        @flow(retries=1)
+        def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                for _ in range(2):
+                    try:
+                        child("same")
+                    except ValueError:
+                        pass
+                raise RuntimeError("retry both")
+            return child("same"), child("same")
+
+        assert parent() == (3, 4)
+        assert len(executions) == 4
+
+    @pytest.mark.asyncio
+    async def test_new_async_child_run_is_consumed(self):
+        attempt = 0
+        executions = []
+
+        @flow(persist_result=True)
+        async def child(value: str) -> int:
+            executions.append(value)
+            if attempt == 1:
+                raise ValueError("transient")
+            return len(executions)
+
+        @flow(retries=1)
+        async def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                for _ in range(2):
+                    try:
+                        await child("same")
+                    except ValueError:
+                        pass
+                raise RuntimeError("retry both")
+            return await child("same"), await child("same")
+
+        assert await parent() == (3, 4)
+        assert len(executions) == 4
+
+    def test_bound_receivers_are_not_interchangeable(self):
+        attempt = 0
+
+        class Box:
+            def __init__(self, label: str):
+                self.label = label
+
+            @flow(persist_result=True, validate_parameters=False)
+            def run(self):
+                if attempt == 1 and self.label == "C":
+                    raise ValueError("transient")
+                return self.label
+
+        a, c = Box("A"), Box("C")
+
+        @flow(retries=1)
+        def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                return a.run(), c.run()
+            res_c = c.run()
+            return a.run(), res_c
+
+        assert parent() == ("A", "C")
+
+    def test_timezone_provenance_is_not_lost(self):
+        attempt = 0
+        summer = datetime(2026, 7, 1, 12, tzinfo=ZoneInfo("Europe/Paris"))
+        fixed = summer.replace(tzinfo=timezone(timedelta(hours=2)))
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: datetime):
+            if attempt == 1 and type(value.tzinfo) is timezone:
+                raise ValueError("transient")
+            return int(value.replace(month=1).utcoffset().total_seconds())
+
+        @flow(retries=1)
+        def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                return child(summer), child(fixed)
+            second = child(fixed)
+            return child(summer), second
+
+        assert parent() == (3600, 7200)
 
     def test_direct_subflow_reordered_distinct_flows_same_name_do_not_cross_reuse(
         self,
