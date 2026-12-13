@@ -13,7 +13,7 @@ bytes to an object respectively.
 
 import base64
 import io
-import json
+import math
 from typing import Any, ClassVar, Generic, Optional, Union, overload
 
 from pydantic import (
@@ -58,6 +58,36 @@ def _get_importable_class(cls: type) -> type:
     return cls
 
 
+_UNSERIALIZABLE_ARG = object()
+
+
+def _json_safe_exc_arg(value: Any, seen: set[int], depth: int = 0) -> Any:
+    """Convert an exception arg into JSON-safe plain primitives without recursion blowup."""
+    val_type = type(value)
+    if val_type is type(None) or val_type is bool or val_type is int or val_type is str:
+        return value
+    if val_type is float:
+        return value if math.isfinite(value) else _UNSERIALIZABLE_ARG
+    if depth >= 16:
+        return _UNSERIALIZABLE_ARG
+    if val_type is list or val_type is tuple:
+        obj_id = id(value)
+        if obj_id in seen:
+            return _UNSERIALIZABLE_ARG
+        seen.add(obj_id)
+        try:
+            out = []
+            for item in value:
+                converted = _json_safe_exc_arg(item, seen, depth + 1)
+                if converted is _UNSERIALIZABLE_ARG:
+                    return _UNSERIALIZABLE_ARG
+                out.append(converted)
+            return out
+        finally:
+            seen.remove(obj_id)
+    return _UNSERIALIZABLE_ARG
+
+
 def prefect_json_object_encoder(obj: Any) -> Any:
     """
     `JSONEncoder.default` for encoding objects into JSON with extended type support.
@@ -65,17 +95,17 @@ def prefect_json_object_encoder(obj: Any) -> Any:
     Raises a `TypeError` to fallback on other encoders on failure.
     """
     if isinstance(obj, BaseException):
+        message = str(obj)
         encoded: dict[str, Any] = {
             "__exc_type__": to_qualified_name(obj.__class__),
-            "message": str(obj),
+            "message": message,
         }
-        if obj.args:
-            try:
-                args_list = list(obj.args)
-                json.dumps(args_list, default=prefect_json_object_encoder)
-                encoded["args"] = args_list
-            except (TypeError, ValueError):
-                pass
+        if obj.args and not (
+            len(obj.args) == 1 and type(obj.args[0]) is str and obj.args[0] == message
+        ):
+            safe_args = _json_safe_exc_arg(obj.args, set())
+            if safe_args is not _UNSERIALIZABLE_ARG:
+                encoded["args"] = safe_args
         return encoded
     elif isinstance(obj, io.IOBase):
         return {
@@ -116,19 +146,22 @@ def prefect_json_object_decoder(result: dict[str, Any]) -> Any:
             raise ValueError(f"Invalid exception type: {result['__exc_type__']!r}")
         if isinstance(result.get("args"), list):
             try:
-                return exc_cls(*result["args"])
+                exc = exc_cls(*result["args"])
+                if str(exc) == result["message"]:
+                    return exc
             except Exception:
                 pass
         try:
             return exc_cls(result["message"])
         except Exception:
-            exc = BaseException.__new__(exc_cls)
-            exc.args = (result["message"],)
-            try:
-                str(exc)
-            except Exception:
-                return Exception(f"{exc_cls.__name__}: {result['message']}")
-            return exc
+            pass
+        exc = BaseException.__new__(exc_cls)
+        exc.args = (result["message"],)
+        try:
+            str(exc)
+        except Exception:
+            return Exception(f"{exc_cls.__name__}: {result['message']}")
+        return exc
     else:
         return result
 
