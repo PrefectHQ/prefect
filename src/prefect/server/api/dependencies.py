@@ -113,6 +113,12 @@ class EnforceMinimumAPIVersion:
         )
 
 
+# Largest offset the database can accept (signed 64-bit integer)
+MAX_OFFSET: int = 2**63 - 1
+# Keeps `(page - 1) * limit` well within `MAX_OFFSET`
+MAX_PAGE: int = 2**31 - 1
+
+
 def LimitBody() -> Any:
     """
     A `fastapi.Depends` factory for pulling a `limit: int` parameter from the

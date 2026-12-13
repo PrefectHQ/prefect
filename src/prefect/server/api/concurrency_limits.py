@@ -190,7 +190,7 @@ async def read_concurrency_limit_by_tag(
 @router.post("/filter")
 async def read_concurrency_limits(
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> Sequence[schemas.core.ConcurrencyLimit]:
     """

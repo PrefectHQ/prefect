@@ -233,7 +233,7 @@ async def read_work_queue_runs(
 @router.post("/filter")
 async def read_work_queues(
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     work_queues: schemas.filters.WorkQueueFilter | None = None,
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.responses.WorkQueueResponse]:
@@ -292,7 +292,7 @@ async def delete_work_queue(
 @router.post("/{id:uuid}/concurrency_status")
 async def read_work_queue_concurrency_status(
     work_queue_id: UUID = Path(..., description="The work queue id", alias="id"),
-    page: int = Body(1, ge=1),
+    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
     limit: int = dependencies.LimitBody(),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> schemas.responses.WorkQueueConcurrencyStatus:

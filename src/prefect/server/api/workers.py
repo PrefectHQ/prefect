@@ -592,7 +592,7 @@ async def read_work_pool(
 async def read_work_pools(
     work_pools: Optional[schemas.filters.WorkPoolFilter] = None,
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
     prefect_client_version: Optional[str] = Depends(
         dependencies.aget_prefect_client_version
@@ -735,7 +735,7 @@ async def delete_work_pool(
 @router.post("/{name}/concurrency_status")
 async def read_work_pool_concurrency_status(
     work_pool_name: str = Path(..., description="The work pool name", alias="name"),
-    page: int = Body(1, ge=1),
+    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
     limit: int = dependencies.LimitBody(),
     flow_run_limit: int = Body(10, ge=0, le=200, description="Max flow runs per queue"),
     worker_lookups: WorkerLookups = Depends(provide_worker_lookups),
@@ -1043,7 +1043,7 @@ async def read_work_queues(
     work_pool_name: str = Path(..., description="The work pool name"),
     work_queues: schemas.filters.WorkQueueFilter | None = None,
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     worker_lookups: WorkerLookups = Depends(provide_worker_lookups),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.responses.WorkQueueResponse]:
@@ -1334,7 +1334,7 @@ async def read_workers(
     work_pool_name: str = Path(..., description="The work pool name"),
     workers: schemas.filters.WorkerFilter | None = None,
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     worker_lookups: WorkerLookups = Depends(provide_worker_lookups),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.responses.WorkerResponse]:

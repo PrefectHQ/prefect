@@ -603,7 +603,7 @@ async def read_deployment(
 @router.post("/filter")
 async def read_deployments(
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     flows: schemas.filters.FlowFilter | None = None,
     flow_runs: schemas.filters.FlowRunFilter | None = None,
     task_runs: schemas.filters.TaskRunFilter | None = None,
@@ -642,7 +642,7 @@ async def read_deployments(
 @router.post("/paginate")
 async def paginate_deployments(
     limit: int = dependencies.LimitBody(),
-    page: int = Body(1, ge=1),
+    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
     flows: Optional[schemas.filters.FlowFilter] = None,
     flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
     task_runs: Optional[schemas.filters.TaskRunFilter] = None,
