@@ -13,6 +13,7 @@ bytes to an object respectively.
 
 import base64
 import io
+import json
 from typing import Any, ClassVar, Generic, Optional, Union, overload
 
 from pydantic import (
@@ -64,7 +65,18 @@ def prefect_json_object_encoder(obj: Any) -> Any:
     Raises a `TypeError` to fallback on other encoders on failure.
     """
     if isinstance(obj, BaseException):
-        return {"__exc_type__": to_qualified_name(obj.__class__), "message": str(obj)}
+        encoded: dict[str, Any] = {
+            "__exc_type__": to_qualified_name(obj.__class__),
+            "message": str(obj),
+        }
+        if obj.args:
+            try:
+                args_list = list(obj.args)
+                json.dumps(args_list, default=prefect_json_object_encoder)
+                encoded["args"] = args_list
+            except (TypeError, ValueError):
+                pass
+        return encoded
     elif isinstance(obj, io.IOBase):
         return {
             "__class__": to_qualified_name(obj.__class__),
@@ -102,7 +114,21 @@ def prefect_json_object_decoder(result: dict[str, Any]) -> Any:
             raise ValueError(f"Invalid exception type: {result['__exc_type__']!r}")
         if not (isinstance(exc_cls, type) and issubclass(exc_cls, BaseException)):
             raise ValueError(f"Invalid exception type: {result['__exc_type__']!r}")
-        return exc_cls(result["message"])
+        if isinstance(result.get("args"), list):
+            try:
+                return exc_cls(*result["args"])
+            except Exception:
+                pass
+        try:
+            return exc_cls(result["message"])
+        except Exception:
+            exc = BaseException.__new__(exc_cls)
+            exc.args = (result["message"],)
+            try:
+                str(exc)
+            except Exception:
+                return Exception(f"{exc_cls.__name__}: {result['message']}")
+            return exc
     else:
         return result
 

@@ -77,6 +77,20 @@ SERIALIZER_TEST_CASES = [
 # Exceptions are a little trickier to compare, so we test them separately
 EXCEPTION_TEST_CASES = [Exception("foo"), ValueError("bar")]
 
+
+class _CustomMultiArgError(Exception):
+    def __init__(self, code: int, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+class _CustomKwOnlyError(Exception):
+    def __init__(self, message: str, *, context: Any) -> None:
+        super().__init__(message)
+        self.context = context
+
+
 complex_str = """
 def dog(some_param: str) -> int:
     print('woof!' + some_param)
@@ -468,6 +482,42 @@ class TestJSONObjectDecoderSecurity:
         )
         assert isinstance(result, ValueError)
         assert str(result) == "test error"
+
+    def test_exception_with_multiple_args_roundtrip(self):
+        import subprocess
+
+        serializer = JSONSerializer()
+
+        called_proc_err = subprocess.CalledProcessError(1, ["echo", "hi"])
+        decoded_proc = serializer.loads(serializer.dumps(called_proc_err))
+        assert isinstance(decoded_proc, subprocess.CalledProcessError)
+        assert decoded_proc.returncode == 1
+        assert decoded_proc.cmd == ["echo", "hi"]
+
+        multi_val_err = ValueError("first", "second")
+        decoded_val = serializer.loads(serializer.dumps(multi_val_err))
+        assert isinstance(decoded_val, ValueError)
+        assert decoded_val.args == ("first", "second")
+
+    def test_exception_with_custom_required_params_roundtrip(self):
+        serializer = JSONSerializer()
+
+        multi_err = _CustomMultiArgError(404, "not found")
+        decoded_multi = serializer.loads(serializer.dumps(multi_err))
+        assert isinstance(decoded_multi, _CustomMultiArgError)
+        assert str(decoded_multi) == "404: not found"
+
+        kw_err = _CustomKwOnlyError("failed", context={"step": 1})
+        decoded_kw = serializer.loads(serializer.dumps(kw_err))
+        assert isinstance(decoded_kw, _CustomKwOnlyError)
+        assert str(decoded_kw) == "failed"
+
+    def test_exception_with_unserializable_args_falls_back_cleanly(self):
+        serializer = JSONSerializer()
+        err = ValueError("boom", object())
+        decoded = serializer.loads(serializer.dumps(err))
+        assert isinstance(decoded, ValueError)
+        assert "boom" in str(decoded)
 
     def test_exc_type_raises_on_unimportable_class(self):
         with pytest.raises(ValueError, match="Invalid exception type"):
