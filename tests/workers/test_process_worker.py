@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -28,6 +29,7 @@ from prefect.client import schemas as client_schemas
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas import State
 from prefect.client.schemas.objects import Deployment, FlowRun, StateType, WorkPool
+from prefect.exceptions import TerminationSignal
 from prefect.flows import bind_flow_to_infrastructure
 from prefect.logging.loggers import flow_run_logger
 from prefect.runner import _workspace_starter
@@ -1861,20 +1863,24 @@ async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_
 
 
 @pytest.mark.parametrize(
-    ("signal_count", "prefect_forwarder"), [(1, False), (2, False), (1, True)]
+    ("signal_count", "prefect_forwarder", "raises"),
+    [(1, False, False), (2, False, False), (1, True, False), (1, False, True)],
 )
 async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
     signal_count: int,
     prefect_forwarder: bool,
+    raises: bool,
 ) -> None:
     """Replay raw host notifications but not Prefect's own CLI forwarding."""
     loop = asyncio.get_running_loop()
     registered_handlers: dict[int, Any] = {}
     restored_posix_handlers: list[Any] = []
     removed_signals: list[int] = []
-    previous_handler = MagicMock()
+    previous_handler = MagicMock(
+        side_effect=TerminationSignal(signal=signal.SIGTERM) if raises else None
+    )
     if prefect_forwarder:
         previous_handler._prefect_forwards_signal = True
 
@@ -1928,7 +1934,8 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     monkeypatch.setattr(worker, "get_and_submit_flow_runs", fake_poll)
     monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
 
-    await worker.start(run_once=False, printer=lambda _: worker_started.set())
+    with pytest.raises(TerminationSignal) if raises else nullcontext():
+        await worker.start(run_once=False, printer=lambda _: worker_started.set())
 
     assert removed_signals == [signal.SIGTERM]
     assert restored_posix_handlers == [(signal.SIGTERM, previous_handler)]

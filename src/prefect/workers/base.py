@@ -1093,8 +1093,11 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         else None
                     ),
                 )
-            elif loop is not None and host_posix_handler is not None:
-                loop.call_soon(host_posix_handler, signal.SIGTERM, None)
+            elif host_posix_handler is not None:
+                # Run raw signal handlers in the worker task after teardown.
+                # asyncio would otherwise log any shutdown exception and let
+                # the enclosing application continue as if no signal arrived.
+                host_posix_handler(signal.SIGTERM, None)
 
         printer(f"Worker {worker.name!r} stopped!")
 
