@@ -294,6 +294,7 @@ async def logs(
     offset = 0
     more_logs = True
     num_logs_returned = 0
+    page_size: Optional[int] = None
     collected_logs: list[dict[str, Any]] = []
 
     if head and tail:
@@ -311,10 +312,12 @@ async def logs(
             exit_with_error(f"task run {str(id)!r} not found!")
 
         while more_logs:
+            # Without a limit, let the server pick the page size so a lowered
+            # `PREFECT_SERVER_API_DEFAULT_LIMIT` is respected
             num_logs_to_return_from_page = (
                 min(LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned)
                 if limit_num_logs
-                else LOGS_DEFAULT_PAGE_SIZE
+                else None
             )
 
             page_logs = await client.read_logs(
@@ -344,6 +347,17 @@ async def logs(
                         ),
                         soft_wrap=True,
                     )
+
+            if not limit_num_logs:
+                # The first page tells us the server's page size; a shorter page
+                # (or an empty one) means there are no more logs
+                if page_size is None:
+                    page_size = len(page_logs)
+                if page_logs and len(page_logs) == page_size:
+                    offset += len(page_logs)
+                else:
+                    more_logs = False
+                continue
 
             num_logs_returned += num_logs_to_return_from_page
 
