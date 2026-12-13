@@ -1,4 +1,5 @@
 import dis
+import hashlib
 import inspect
 import sys
 from copy import deepcopy
@@ -319,108 +320,134 @@ def _is_plain_scalar_type(val_type: type) -> bool:
     )
 
 
+def _feed_canonical(hasher: Any, value: Any) -> None:
+    """Feed a shallow canonical encoding atom into `hasher`."""
+    val_type = type(value)
+    if val_type is tuple:
+        hasher.update(b"T")
+        hasher.update(len(value).to_bytes(4, "little"))
+        for item in value:
+            _feed_canonical(hasher, item)
+    elif val_type is str:
+        encoded = value.encode("utf-8")
+        hasher.update(b"s")
+        hasher.update(len(encoded).to_bytes(4, "little"))
+        hasher.update(encoded)
+    elif val_type is bytes:
+        hasher.update(b"b")
+        hasher.update(len(value).to_bytes(4, "little"))
+        hasher.update(value)
+    elif val_type is bool:
+        hasher.update(b"B\x01" if value else b"B\x00")
+    elif val_type is int:
+        encoded = str(value).encode("ascii")
+        hasher.update(b"i")
+        hasher.update(len(encoded).to_bytes(4, "little"))
+        hasher.update(encoded)
+
+
+def _digest_container_node(tag: str, items: tuple[Any, ...]) -> tuple[str, str]:
+    """Collapse a container's encoded children into a fixed-size canonical digest."""
+    hasher = hashlib.sha256()
+    _feed_canonical(hasher, (tag, items))
+    return ("node", hasher.hexdigest())
+
+
 def _encode_plain_value(
     value: Any,
-    seen: set[int],
+    seen: dict[int, int],
     memo: dict[int, Any],
     kept_refs: list[Any],
     budget: list[int],
     depth: int = 0,
-) -> Any:
-    """Encode plain built-in data into a deterministic hashable tuple without invoking methods."""
+) -> tuple[Any, int]:
+    """Encode plain built-in data into a bounded canonical representation without invoking methods."""
+    no_back = _MAX_SNAPSHOT_DEPTH + 1
     val_type = type(value)
     if val_type is type(None):
-        return ("none",)
+        return ("none",), no_back
     if val_type is bool:
-        return ("bool", value)
+        return ("bool", value), no_back
     if val_type is int:
-        return ("int", value)
+        return ("int", value), no_back
     if val_type is float:
-        return ("float", repr(value))
+        return ("float", repr(value)), no_back
     if val_type is str:
-        return ("str", value)
+        return ("str", value), no_back
     if val_type is bytes:
-        return ("bytes", value)
+        return ("bytes", value), no_back
 
     if depth >= _MAX_SNAPSHOT_DEPTH:
-        return _UNSUPPORTED
+        return _UNSUPPORTED, no_back
 
     obj_id = id(value)
     if obj_id in seen:
-        return ("cycle",)
+        back_depth = seen[obj_id]
+        return ("cycle", depth - back_depth), back_depth
     if obj_id in memo:
-        return memo[obj_id]
+        return memo[obj_id], no_back
     if budget[0] <= 0:
-        return ("truncated",)
+        return ("truncated",), no_back
 
-    if val_type is tuple or val_type is list:
+    if (
+        val_type is tuple
+        or val_type is list
+        or val_type is set
+        or val_type is frozenset
+    ):
         budget[0] -= 1
         kept_refs.append(value)
-        seen.add(obj_id)
+        seen[obj_id] = depth
+        min_back = no_back
         try:
-            items = tuple(
-                encoded
-                if (
-                    encoded := _encode_plain_value(
-                        item, seen, memo, kept_refs, budget, depth + 1
-                    )
+            encoded_items: list[Any] = []
+            for item in value:
+                encoded, child_back = _encode_plain_value(
+                    item, seen, memo, kept_refs, budget, depth + 1
                 )
-                is not _UNSUPPORTED
-                else ("unsupported",)
-                for item in value
-            )
+                if child_back < min_back:
+                    min_back = child_back
+                encoded_items.append(
+                    encoded if encoded is not _UNSUPPORTED else ("unsupported",)
+                )
+            if val_type is set or val_type is frozenset:
+                encoded_items.sort(key=repr)
         finally:
-            seen.remove(obj_id)
-        result = (val_type.__name__, items)
-        memo[obj_id] = result
-        return result
+            del seen[obj_id]
+        result = _digest_container_node(val_type.__name__, tuple(encoded_items))
+        if min_back >= depth:
+            memo[obj_id] = result
+        return result, min_back
 
     if val_type is dict:
         budget[0] -= 1
         kept_refs.append(value)
-        seen.add(obj_id)
+        seen[obj_id] = depth
+        min_back = no_back
         try:
-            entries = []
+            entries: list[tuple[Any, Any]] = []
             for k, v in value.items():
                 if not _is_plain_scalar_type(type(k)):
                     continue
-                k_enc = _encode_plain_value(k, seen, memo, kept_refs, budget, depth + 1)
-                v_enc = _encode_plain_value(v, seen, memo, kept_refs, budget, depth + 1)
+                k_enc, _ = _encode_plain_value(
+                    k, seen, memo, kept_refs, budget, depth + 1
+                )
+                v_enc, child_back = _encode_plain_value(
+                    v, seen, memo, kept_refs, budget, depth + 1
+                )
+                if child_back < min_back:
+                    min_back = child_back
                 if v_enc is _UNSUPPORTED:
                     v_enc = ("unsupported",)
                 entries.append((k_enc, v_enc))
         finally:
-            seen.remove(obj_id)
-        result = ("dict", tuple(entries))
-        memo[obj_id] = result
-        return result
+            del seen[obj_id]
+        result = _digest_container_node("dict", tuple(entries))
+        if min_back >= depth:
+            memo[obj_id] = result
+        return result, min_back
 
-    if val_type is set or val_type is frozenset:
-        budget[0] -= 1
-        kept_refs.append(value)
-        seen.add(obj_id)
-        try:
-            items = sorted(
-                (
-                    encoded
-                    if (
-                        encoded := _encode_plain_value(
-                            item, seen, memo, kept_refs, budget, depth + 1
-                        )
-                    )
-                    is not _UNSUPPORTED
-                    else ("unsupported",)
-                    for item in value
-                ),
-                key=repr,
-            )
-        finally:
-            seen.remove(obj_id)
-        result = (val_type.__name__, tuple(items))
-        memo[obj_id] = result
-        return result
-
-    return _UNSUPPORTED
+    return _UNSUPPORTED, no_back
 
 
 def _collect_load_global_names(code: CodeType) -> list[str]:
@@ -482,7 +509,7 @@ def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
                     cell_val = cell.cell_contents
                 except ValueError:
                     continue
-                encoded = _encode_plain_value(cell_val, set(), memo, kept_refs, budget)
+                encoded, _ = _encode_plain_value(cell_val, {}, memo, kept_refs, budget)
                 if encoded is not _UNSUPPORTED:
                     closure_entries.append((name, encoded))
 
@@ -491,8 +518,8 @@ def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
         if type(func_globals) is dict:
             for gname in _collect_load_global_names(code):
                 if gname in func_globals:
-                    encoded = _encode_plain_value(
-                        func_globals[gname], set(), memo, kept_refs, budget
+                    encoded, _ = _encode_plain_value(
+                        func_globals[gname], {}, memo, kept_refs, budget
                     )
                     if encoded is not _UNSUPPORTED:
                         global_entries.append((gname, encoded))

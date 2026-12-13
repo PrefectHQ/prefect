@@ -2,6 +2,7 @@ import functools
 import itertools
 import subprocess
 import sys
+import tracemalloc
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -734,19 +735,29 @@ class TestTaskSourcePolicy:
     def test_closure_snapshot_bounds_shared_container_dag(self):
         policy = TaskSource()
         node: list[Any] = [1]
-        for _ in range(10):
+        for _ in range(14):
             node = [node, node, node, node]
 
         @task(cache_policy=policy)
         def uses_dag() -> int:
             return len(node)
 
-        key = policy.compute_key(
-            TaskRunContext.model_construct(task=uses_dag),
-            inputs=None,
-            flow_parameters=None,
-        )
+        assert uses_dag._source_context is not None
+        assert len(repr(uses_dag._source_context)) < 512
+
+        tracemalloc.start()
+        try:
+            key = policy.compute_key(
+                TaskRunContext.model_construct(task=uses_dag),
+                inputs=None,
+                flow_parameters=None,
+            )
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
         assert key is not None
+        assert peak < 1_000_000
 
     def test_wrapped_function_closure_is_captured(self):
         policy = TaskSource()
