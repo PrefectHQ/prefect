@@ -142,36 +142,48 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
 
 
 class _OutputLines:
-    """Adds one stream's output lines to a list other streams may share.
+    """Adds the output lines of one or more streams to `output` as they arrive.
 
-    Ends up with what one `rstrip()` of the stream's whole output would give:
-    blank lines wait until a non-blank line follows them, and `finish` strips
-    the stream's last line in place, so lines keep their arrival order.
+    Each stream ends up with what one `rstrip()` of its whole output would
+    give: once the stream is complete, `finish` strips its last non-blank line
+    in place and removes the blank lines after it.
     """
 
     def __init__(self, output: list[str], sep: str) -> None:
         self._output = output
         self._sep = sep
-        self._blank_lines: list[str] = []
-        self._last_index: Optional[int] = None
+        # Per stream: the index of its last non-blank line and the indices of
+        # the blank lines after it.
+        self._last_index: dict[str, int] = {}
+        self._blank_indices: dict[str, list[int]] = {}
 
-    def add(self, piece: str) -> None:
-        """Add the lines of a `_read_complete_lines` piece."""
+    def add(self, stream: str, piece: str) -> None:
+        """Add the lines of a `_read_complete_lines` piece from `stream`."""
+        blank_indices = self._blank_indices.setdefault(stream, [])
         for line in piece.removesuffix("\n").removesuffix("\r").split(self._sep):
             if line.strip():
-                self._output.extend(self._blank_lines)
-                self._blank_lines.clear()
-                self._last_index = len(self._output)
-                self._output.append(line)
+                self._last_index[stream] = len(self._output)
+                blank_indices.clear()
             else:
-                self._blank_lines.append(line)
+                blank_indices.append(len(self._output))
+            self._output.append(line)
 
-    def finish(self) -> None:
-        """Strip the end of the stream's output once it is complete."""
-        if self._last_index is not None:
-            self._output[self._last_index] = self._output[self._last_index].rstrip()
-        elif self._blank_lines:
-            self._output.append("")
+    def finish(self, stream: str) -> None:
+        """Strip the end of `stream`'s output once it is complete."""
+        last_index = self._last_index.pop(stream, None)
+        blank_indices = self._blank_indices.pop(stream, [])
+        if last_index is not None:
+            self._output[last_index] = self._output[last_index].rstrip()
+        elif blank_indices:
+            # Output of only blank lines strips to one empty line.
+            self._output[blank_indices.pop(0)] = ""
+        for removed in reversed(blank_indices):
+            del self._output[removed]
+            for other, index in self._last_index.items():
+                if index > removed:
+                    self._last_index[other] = index - 1
+            for indices in self._blank_indices.values():
+                indices[:] = [i - 1 if i > removed else i for i in indices]
 
 
 @task
@@ -248,7 +260,7 @@ async def shell_run_command(
         shell_command = _script_command(shell, tmp.name)
 
         lines: list[str] = []
-        stdout_lines = _OutputLines(lines, "\n")
+        output_lines = _OutputLines(lines, "\n")
         stderr_tail = bytearray()
         stderr_truncated = False
         stderr_complete = False
@@ -273,8 +285,8 @@ async def shell_run_command(
             try:
                 async for text in _read_complete_lines(process.stdout):
                     logger.log(level=stream_level, msg=text)
-                    stdout_lines.add(text)
-                stdout_lines.finish()
+                    output_lines.add("stdout", text)
+                output_lines.finish("stdout")
 
                 await process.wait()
                 if process.returncode:
@@ -366,17 +378,18 @@ class ShellProcess(JobRun[list[str]]):
         )
         return prefix + text
 
-    async def _capture_output(self, source: Any, output_label: str):
+    async def _capture_output(
+        self, source: Any, output_label: str, output_lines: _OutputLines
+    ):
         """
         Capture output from source (async version for anyio Process).
         """
-        output_lines = _OutputLines(self._output, os.linesep)
         async for output in _read_complete_lines(source):
             if self._shell_operation.stream_output:
                 text = output.removesuffix("\n").removesuffix("\r")
                 self.logger.info(self._format_output_log(output_label, text))
-            output_lines.add(output)
-        output_lines.finish()
+            output_lines.add(output_label, output)
+        output_lines.finish(output_label)
 
     def _capture_output_sync(
         self,
@@ -408,9 +421,10 @@ class ShellProcess(JobRun[list[str]]):
 
         self.logger.debug(f"Waiting for PID {self.pid} to complete.")
 
+        output_lines = _OutputLines(self._output, os.linesep)
         await asyncio.gather(
-            self._capture_output(self._process.stdout, "stream output"),
-            self._capture_output(self._process.stderr, "stderr"),
+            self._capture_output(self._process.stdout, "stream output", output_lines),
+            self._capture_output(self._process.stderr, "stderr", output_lines),
         )
         await self._process.wait()
 
