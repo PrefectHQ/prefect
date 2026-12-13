@@ -237,6 +237,29 @@ class DataclassWithInitVarCopyFails:
         raise RuntimeError("no copies")
 
 
+class _WriteOnceField:
+    """Descriptor that rejects a second write, like a read-only field."""
+
+    def __set_name__(self, owner: type, name: str):
+        self.attr = f"_{name}"
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        if obj is None:
+            raise AttributeError(self.attr)
+        return obj.__dict__[self.attr]
+
+    def __set__(self, obj: Any, value: Any):
+        if self.attr in obj.__dict__:
+            raise AttributeError("field is read-only")
+        obj.__dict__[self.attr] = value
+
+
+@dataclass
+class DataclassWithInitVarReadOnlyField:
+    x: Any = _WriteOnceField()
+    seed: InitVar[int] = dataclasses.field(kw_only=True)
+
+
 class SimplePydantic(pydantic.BaseModel):
     x: int
     y: int
@@ -502,6 +525,7 @@ class TestVisitCollection:
             (FrozenInitVarCopyReturnsSelf, "separate instance of the same type"),
             (FrozenInitVarCopyReturnsOtherType, "separate instance of the same type"),
             (DataclassWithInitVarCopyFails, "Could not copy"),
+            (DataclassWithInitVarReadOnlyField, "Could not set field 'x'"),
         ],
     )
     def test_visit_collection_init_var_rejects_unusable_copy_before_mutation(
