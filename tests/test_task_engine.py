@@ -2668,20 +2668,17 @@ class TestPersistence:
     async def test_standalone_task_returning_unserializable_state_preserves_run_ids(
         self,
     ):
-        import threading
-
         @task(persist_result=True)
         def my_task():
             return Completed(data=threading.Lock())
 
-        state = my_task(return_state=True)
+        state = my_task()
         assert state.state_details.task_run_id is not None
 
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_task_clears_return_value_when_terminal_state_publication_fails(
         self, is_async: bool
     ):
-        from prefect.task_engine import AsyncTaskRunEngine, SyncTaskRunEngine
 
         @task(persist_result=False)
         def sync_task():
