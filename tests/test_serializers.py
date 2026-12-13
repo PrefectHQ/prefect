@@ -554,6 +554,13 @@ class TestJSONObjectDecoderSecurity:
         assert isinstance(decoded_nan, ValueError)
         assert str(decoded_nan) == "nan"
 
+        # C-backed exceptions whose __new__ + .args yields an empty str() preserve the message
+        with pytest.raises(UnicodeDecodeError) as exc_info:
+            b"\xff".decode("utf-8")
+        decoded_unicode_err = serializer.loads(serializer.dumps(exc_info.value))
+        assert "UnicodeDecodeError" in str(decoded_unicode_err)
+        assert "invalid start byte" in str(decoded_unicode_err)
+
     def test_exc_type_raises_on_unimportable_class(self):
         with pytest.raises(ValueError, match="Invalid exception type"):
             prefect_json_object_decoder(
