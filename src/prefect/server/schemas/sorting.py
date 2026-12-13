@@ -14,6 +14,14 @@ from prefect.utilities.collections import AutoEnum
 #       present in the schemas module
 
 
+def _nulls_last(
+    column: sa.ColumnElement[Any], descending: bool = False
+) -> tuple[sa.ColumnElement[bool], sa.ColumnElement[Any]]:
+    """Order NULL values last on both PostgreSQL and SQLite 3.25+."""
+    ordered = column.desc() if descending else column.asc()
+    return (column.is_(None), ordered)
+
+
 class FlowRunSort(AutoEnum):
     """Defines flow run sorting options."""
 
@@ -35,33 +43,38 @@ class FlowRunSort(AutoEnum):
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.FlowRun.id.desc()],
             "START_TIME_ASC": [
-                sa.func.coalesce(db.FlowRun.start_time, db.FlowRun.expected_start_time)
-                .asc()
-                .nulls_last(),
+                *_nulls_last(
+                    sa.func.coalesce(
+                        db.FlowRun.start_time, db.FlowRun.expected_start_time
+                    )
+                ),
                 db.FlowRun.id.desc(),
             ],
             "START_TIME_DESC": [
-                sa.func.coalesce(db.FlowRun.start_time, db.FlowRun.expected_start_time)
-                .desc()
-                .nulls_last(),
+                *_nulls_last(
+                    sa.func.coalesce(
+                        db.FlowRun.start_time, db.FlowRun.expected_start_time
+                    ),
+                    descending=True,
+                ),
                 db.FlowRun.id.desc(),
             ],
             "EXPECTED_START_TIME_ASC": [
-                db.FlowRun.expected_start_time.asc().nulls_last(),
+                *_nulls_last(db.FlowRun.expected_start_time),
                 db.FlowRun.id.desc(),
             ],
             "EXPECTED_START_TIME_DESC": [
-                db.FlowRun.expected_start_time.desc().nulls_last(),
+                *_nulls_last(db.FlowRun.expected_start_time, descending=True),
                 db.FlowRun.id.desc(),
             ],
             "NAME_ASC": [db.FlowRun.name.asc(), db.FlowRun.id.desc()],
             "NAME_DESC": [db.FlowRun.name.desc(), db.FlowRun.id.desc()],
             "NEXT_SCHEDULED_START_TIME_ASC": [
-                db.FlowRun.next_scheduled_start_time.asc().nulls_last(),
+                *_nulls_last(db.FlowRun.next_scheduled_start_time),
                 db.FlowRun.id.desc(),
             ],
             "END_TIME_DESC": [
-                db.FlowRun.end_time.desc().nulls_last(),
+                *_nulls_last(db.FlowRun.end_time, descending=True),
                 db.FlowRun.id.desc(),
             ],
         }
@@ -89,33 +102,33 @@ class TaskRunSort(AutoEnum):
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
             "ID_DESC": [db.TaskRun.id.desc()],
             "EXPECTED_START_TIME_ASC": [
-                db.TaskRun.expected_start_time.asc().nulls_last(),
+                *_nulls_last(db.TaskRun.expected_start_time),
                 db.TaskRun.id.desc(),
             ],
             "EXPECTED_START_TIME_DESC": [
-                db.TaskRun.expected_start_time.desc().nulls_last(),
+                *_nulls_last(db.TaskRun.expected_start_time, descending=True),
                 db.TaskRun.id.desc(),
             ],
             "NAME_ASC": [db.TaskRun.name.asc(), db.TaskRun.id.desc()],
             "NAME_DESC": [db.TaskRun.name.desc(), db.TaskRun.id.desc()],
             "NEXT_SCHEDULED_START_TIME_ASC": [
-                db.TaskRun.next_scheduled_start_time.asc().nulls_last(),
+                *_nulls_last(db.TaskRun.next_scheduled_start_time),
                 db.TaskRun.id.desc(),
             ],
             "END_TIME_DESC": [
-                db.TaskRun.end_time.desc().nulls_last(),
+                *_nulls_last(db.TaskRun.end_time, descending=True),
                 db.TaskRun.id.desc(),
             ],
             # break ties (e.g. task runs that haven't started yet) so that
             # paginated results are stable
             "DURATION_DESC": [
                 db.TaskRun.estimated_run_time.desc(),
-                db.TaskRun.expected_start_time.desc(),
+                *_nulls_last(db.TaskRun.expected_start_time, descending=True),
                 db.TaskRun.id.desc(),
             ],
             "DURATION_ASC": [
                 db.TaskRun.estimated_run_time.asc(),
-                db.TaskRun.expected_start_time.desc(),
+                *_nulls_last(db.TaskRun.expected_start_time, descending=True),
                 db.TaskRun.id.desc(),
             ],
         }
@@ -207,11 +220,11 @@ class ArtifactSort(AutoEnum):
             "UPDATED_DESC": [db.Artifact.updated.desc(), db.Artifact.id.desc()],
             "ID_DESC": [db.Artifact.id.desc()],
             "KEY_DESC": [
-                db.Artifact.key.desc().nulls_last(),
+                *_nulls_last(db.Artifact.key, descending=True),
                 db.Artifact.id.desc(),
             ],
             "KEY_ASC": [
-                db.Artifact.key.asc().nulls_last(),
+                *_nulls_last(db.Artifact.key),
                 db.Artifact.id.desc(),
             ],
         }
@@ -292,7 +305,7 @@ class BlockDocumentSort(AutoEnum):
             "NAME_DESC": [db.BlockDocument.name.desc(), db.BlockDocument.id.desc()],
             "NAME_ASC": [db.BlockDocument.name.asc(), db.BlockDocument.id.desc()],
             "BLOCK_TYPE_AND_NAME_ASC": [
-                db.BlockDocument.block_type_name.asc().nulls_last(),
+                *_nulls_last(db.BlockDocument.block_type_name),
                 db.BlockDocument.name.asc(),
                 db.BlockDocument.id.desc(),
             ],

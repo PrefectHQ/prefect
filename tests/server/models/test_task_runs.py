@@ -3,8 +3,10 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models, schemas
+from prefect.server.database import orm_models
 from prefect.server.models import concurrency_limits, task_runs
 from prefect.server.orchestration.core_policy import CoreTaskPolicy
 from prefect.server.schemas.core import TaskRunResult
@@ -809,7 +811,10 @@ class TestReadTaskRuns:
         ],
     )
     async def test_read_task_runs_sorts_nulls_last_and_breaks_ties(
-        self, flow_run, session, sort: schemas.sorting.TaskRunSort
+        self,
+        flow_run: orm_models.FlowRun,
+        session: AsyncSession,
+        sort: schemas.sorting.TaskRunSort,
     ):
         now_dt = now("UTC")
         null_a = await models.task_runs.create_task_run(
@@ -855,6 +860,56 @@ class TestReadTaskRuns:
             assert len(page) == 1
             paged_ids.append(page[0].id)
         assert paged_ids == expected
+
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            schemas.sorting.TaskRunSort.DURATION_DESC,
+            schemas.sorting.TaskRunSort.DURATION_ASC,
+        ],
+    )
+    async def test_read_task_runs_duration_sorts_null_expected_start_time_last(
+        self,
+        flow_run: orm_models.FlowRun,
+        session: AsyncSession,
+        sort: schemas.sorting.TaskRunSort,
+    ):
+        now_dt = now("UTC")
+        null_expected_start = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="null-expected-start",
+                expected_start_time=None,
+            ),
+        )
+        earlier = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="earlier",
+                expected_start_time=now_dt - timedelta(minutes=5),
+            ),
+        )
+        later = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=flow_run.id,
+                task_key="my-key",
+                dynamic_key="later",
+                expected_start_time=now_dt,
+            ),
+        )
+        await session.commit()
+
+        result = await models.task_runs.read_task_runs(session=session, sort=sort)
+        assert [task_run.id for task_run in result] == [
+            later.id,
+            earlier.id,
+            null_expected_start.id,
+        ]
 
 
 class TestDeleteTaskRun:

@@ -1381,8 +1381,12 @@ class TestReadFlowRuns:
     @pytest.mark.parametrize(
         "sort",
         [
-            schemas.sorting.FlowRunSort.END_TIME_DESC,
+            schemas.sorting.FlowRunSort.START_TIME_ASC,
+            schemas.sorting.FlowRunSort.START_TIME_DESC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
             schemas.sorting.FlowRunSort.NEXT_SCHEDULED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
         ],
     )
     async def test_read_flow_runs_sorts_nulls_last(
@@ -1397,6 +1401,8 @@ class TestReadFlowRuns:
             flow_run=schemas.core.FlowRun(
                 flow_id=flow.id,
                 name="null-run",
+                start_time=None,
+                expected_start_time=None,
                 end_time=None,
                 next_scheduled_start_time=None,
             ),
@@ -1406,6 +1412,8 @@ class TestReadFlowRuns:
             flow_run=schemas.core.FlowRun(
                 flow_id=flow.id,
                 name="early-run",
+                start_time=now_dt - datetime.timedelta(minutes=10),
+                expected_start_time=now_dt - datetime.timedelta(minutes=10),
                 end_time=now_dt - datetime.timedelta(minutes=5),
                 next_scheduled_start_time=now_dt + datetime.timedelta(minutes=5),
             ),
@@ -1415,6 +1423,8 @@ class TestReadFlowRuns:
             flow_run=schemas.core.FlowRun(
                 flow_id=flow.id,
                 name="late-run",
+                start_time=now_dt - datetime.timedelta(minutes=2),
+                expected_start_time=now_dt - datetime.timedelta(minutes=2),
                 end_time=now_dt,
                 next_scheduled_start_time=now_dt + datetime.timedelta(minutes=10),
             ),
@@ -1424,7 +1434,11 @@ class TestReadFlowRuns:
         result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
         result_ids = [r.id for r in result]
 
-        if sort == schemas.sorting.FlowRunSort.END_TIME_DESC:
+        if sort in {
+            schemas.sorting.FlowRunSort.START_TIME_DESC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        }:
             assert result_ids == [late_run.id, early_run.id, null_run.id]
         else:
             assert result_ids == [early_run.id, late_run.id, null_run.id]
@@ -1458,29 +1472,6 @@ class TestReadFlowRuns:
                 assert len(page) == 1
                 paged_ids.append(page[0].id)
             assert paged_ids == expected_ids
-
-    async def test_flow_run_sort_compiled_sql_parity(self, db: PrefectDBInterface):
-        from sqlalchemy.dialects import postgresql, sqlite
-
-        nullable_sorts = {
-            schemas.sorting.FlowRunSort.START_TIME_ASC,
-            schemas.sorting.FlowRunSort.START_TIME_DESC,
-            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_ASC,
-            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
-            schemas.sorting.FlowRunSort.NEXT_SCHEDULED_START_TIME_ASC,
-            schemas.sorting.FlowRunSort.END_TIME_DESC,
-        }
-        for sort in schemas.sorting.FlowRunSort:
-            query = sa.select(db.FlowRun.id).order_by(*sort.as_sql_sort())
-            sqlite_sql = str(query.compile(dialect=sqlite.dialect()))
-            pg_sql = str(query.compile(dialect=postgresql.dialect()))
-            sqlite_order = sqlite_sql.split("ORDER BY ", 1)[1]
-            pg_order = pg_sql.split("ORDER BY ", 1)[1]
-
-            assert sqlite_order == pg_order
-            assert "flow_run.id DESC" in sqlite_order
-            if sort in nullable_sorts:
-                assert "NULLS LAST" in sqlite_order
 
 
 class TestReadFlowRunTaskRunDependencies:
