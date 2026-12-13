@@ -1,3 +1,4 @@
+import dis
 import inspect
 import sys
 from copy import deepcopy
@@ -302,6 +303,150 @@ def _normalize_code_location(code: CodeType) -> CodeType:
     )
 
 
+_PLAIN_SCALAR_TYPES = (type(None), bool, int, float, str, bytes)
+_MAX_SNAPSHOT_DEPTH = 16
+_UNSUPPORTED = object()
+
+
+def _encode_plain_value(value: Any, seen: set[int], depth: int = 0) -> Any:
+    """Encode plain built-in data into a deterministic hashable tuple without invoking methods."""
+    val_type = type(value)
+    if val_type is type(None):
+        return ("none",)
+    if val_type is bool:
+        return ("bool", value)
+    if val_type is int:
+        return ("int", value)
+    if val_type is float:
+        return ("float", repr(value))
+    if val_type is str:
+        return ("str", value)
+    if val_type is bytes:
+        return ("bytes", value)
+
+    if depth >= _MAX_SNAPSHOT_DEPTH:
+        return _UNSUPPORTED
+
+    obj_id = id(value)
+    if obj_id in seen:
+        return ("cycle",)
+
+    if val_type in (tuple, list):
+        seen.add(obj_id)
+        try:
+            items = tuple(
+                encoded
+                if (encoded := _encode_plain_value(item, seen, depth + 1))
+                is not _UNSUPPORTED
+                else ("unsupported",)
+                for item in value
+            )
+        finally:
+            seen.remove(obj_id)
+        return (val_type.__name__, items)
+
+    if val_type is dict:
+        seen.add(obj_id)
+        try:
+            entries = []
+            for k, v in value.items():
+                if type(k) not in _PLAIN_SCALAR_TYPES:
+                    continue
+                k_enc = _encode_plain_value(k, seen, depth + 1)
+                v_enc = _encode_plain_value(v, seen, depth + 1)
+                if v_enc is _UNSUPPORTED:
+                    v_enc = ("unsupported",)
+                entries.append((k_enc, v_enc))
+        finally:
+            seen.remove(obj_id)
+        return ("dict", tuple(entries))
+
+    if val_type in (set, frozenset):
+        seen.add(obj_id)
+        try:
+            items = sorted(
+                (
+                    encoded
+                    if (encoded := _encode_plain_value(item, seen, depth + 1))
+                    is not _UNSUPPORTED
+                    else ("unsupported",)
+                    for item in value
+                ),
+                key=repr,
+            )
+        finally:
+            seen.remove(obj_id)
+        return (val_type.__name__, tuple(items))
+
+    return _UNSUPPORTED
+
+
+def _collect_load_global_names(code: CodeType) -> list[str]:
+    """Collect sorted LOAD_GLOBAL names from a code object and its nested code constants."""
+    names: set[str] = set()
+    stack: list[CodeType] = [code]
+    visited: set[int] = set()
+    while stack:
+        current = stack.pop()
+        cid = id(current)
+        if cid in visited:
+            continue
+        visited.add(cid)
+        for instr in dis.get_instructions(current):
+            if instr.opname == "LOAD_GLOBAL" and isinstance(instr.argval, str):
+                names.add(instr.argval)
+        for const in current.co_consts:
+            if isinstance(const, CodeType):
+                stack.append(const)
+    return sorted(names)
+
+
+def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
+    """
+    Snapshot plain-data closure cells and referenced module globals for `fn`
+    (and any `__wrapped__` targets) at task definition time.
+
+    Returns `None` when no plain-data closure or global values are found.
+    """
+    layers: list[tuple[Any, ...]] = []
+    current = fn
+    visited: set[int] = set()
+
+    while current is not None and id(current) not in visited and len(visited) < 16:
+        visited.add(id(current))
+        code = getattr(current, "__code__", None)
+        if not isinstance(code, CodeType):
+            break
+
+        closure_entries: list[tuple[str, Any]] = []
+        closure = getattr(current, "__closure__", None)
+        if closure and len(closure) == len(code.co_freevars):
+            for name, cell in zip(code.co_freevars, closure):
+                try:
+                    cell_val = cell.cell_contents
+                except ValueError:
+                    continue
+                encoded = _encode_plain_value(cell_val, set())
+                if encoded is not _UNSUPPORTED:
+                    closure_entries.append((name, encoded))
+
+        global_entries: list[tuple[str, Any]] = []
+        func_globals = getattr(current, "__globals__", None)
+        if isinstance(func_globals, dict):
+            for gname in _collect_load_global_names(code):
+                if gname in func_globals:
+                    encoded = _encode_plain_value(func_globals[gname], set())
+                    if encoded is not _UNSUPPORTED:
+                        global_entries.append((gname, encoded))
+
+        if closure_entries or global_entries:
+            layers.append((tuple(closure_entries), tuple(global_entries)))
+
+        current = getattr(current, "__wrapped__", None)
+
+    return tuple(layers) if layers else None
+
+
 @dataclass
 class TaskSource(CachePolicy):
     """
@@ -322,7 +467,13 @@ class TaskSource(CachePolicy):
 
         # Use stored source code if available (works after cloudpickle serialization)
         lines = getattr(task_ctx.task, "source_code", None)
+        source_context = getattr(task_ctx.task, "_source_context", None)
+        if not isinstance(source_context, tuple):
+            source_context = None
+
         if lines is not None:
+            if source_context is not None:
+                return hash_objects((lines, source_context), raise_on_failure=True)
             return hash_objects(lines, raise_on_failure=True)
 
         # Fall back to inspect.getsource for local execution
@@ -332,13 +483,17 @@ class TaskSource(CachePolicy):
             lines = inspect.getsource(task_ctx.task.fn.__class__)
         except OSError as exc:
             if "source code" in str(exc):
-                return hash_objects(
-                    _normalize_code_location(task_ctx.task.fn.__code__),
-                    raise_on_failure=True,
-                )
+                normalized_code = _normalize_code_location(task_ctx.task.fn.__code__)
+                if source_context is not None:
+                    return hash_objects(
+                        (normalized_code, source_context), raise_on_failure=True
+                    )
+                return hash_objects(normalized_code, raise_on_failure=True)
             else:
                 raise
 
+        if source_context is not None:
+            return hash_objects((lines, source_context), raise_on_failure=True)
         return hash_objects(lines, raise_on_failure=True)
 
 

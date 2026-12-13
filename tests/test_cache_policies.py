@@ -589,6 +589,164 @@ class TestTaskSourcePolicy:
         assert key_b is not None
         assert key_a != key_b
 
+    def test_distinguishes_identical_source_with_different_closures(self):
+        policy = TaskSource()
+
+        def make_scaler(factor: int):
+            @task(cache_policy=policy)
+            def scale(x: int) -> int:
+                return x * factor
+
+            return scale
+
+        double_a = make_scaler(2)
+        double_b = make_scaler(2)
+        triple = make_scaler(3)
+
+        key_double_a = policy.compute_key(
+            TaskRunContext.model_construct(task=double_a),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_double_b = policy.compute_key(
+            TaskRunContext.model_construct(task=double_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_triple = policy.compute_key(
+            TaskRunContext.model_construct(task=triple),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_double_a is not None
+        assert key_double_a == key_double_b
+        assert key_double_a != key_triple
+
+    def test_distinguishes_identical_source_with_different_globals(self):
+        policy = TaskSource()
+        src = "def compute(x):\n    return x + FACTOR\n"
+
+        ns_a1: dict[str, Any] = {"FACTOR": 2}
+        ns_a2: dict[str, Any] = {"FACTOR": 2}
+        ns_b: dict[str, Any] = {"FACTOR": 1001}
+
+        exec(src, ns_a1)  # noqa: S102
+        exec(src, ns_a2)  # noqa: S102
+        exec(src, ns_b)  # noqa: S102
+
+        task_a1 = task(ns_a1["compute"])
+        task_a2 = task(ns_a2["compute"])
+        task_b = task(ns_b["compute"])
+
+        # Simulate stored source_code as in file-backed modules
+        task_a1.source_code = src
+        task_a2.source_code = src
+        task_b.source_code = src
+
+        key_a1 = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a1),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_a2 = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a2),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_b = policy.compute_key(
+            TaskRunContext.model_construct(task=task_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_a1 is not None
+        assert key_a1 == key_a2
+        assert key_a1 != key_b
+
+    def test_closure_snapshot_is_taken_at_definition_time(self):
+        policy = TaskSource()
+        captured = [1, 2]
+
+        @task(cache_policy=policy)
+        def read_captured() -> list[int]:
+            return list(captured)
+
+        copied_task = read_captured.with_options(name="copy")
+
+        key_before = policy.compute_key(
+            TaskRunContext.model_construct(task=read_captured),
+            inputs=None,
+            flow_parameters=None,
+        )
+        captured.append(3)
+        key_after = policy.compute_key(
+            TaskRunContext.model_construct(task=read_captured),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_with_options = policy.compute_key(
+            TaskRunContext.model_construct(task=copied_task),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_before is not None
+        assert key_before == key_after
+        assert key_before == key_with_options
+
+    def test_closure_snapshot_skips_non_plain_objects(self):
+        policy = TaskSource()
+
+        class ExplodingRepr:
+            def __repr__(self) -> str:
+                raise AssertionError("should not be called")
+
+        sentinel = ExplodingRepr()
+
+        @task(cache_policy=policy)
+        def uses_sentinel() -> str:
+            return type(sentinel).__name__
+
+        key = policy.compute_key(
+            TaskRunContext.model_construct(task=uses_sentinel),
+            inputs=None,
+            flow_parameters=None,
+        )
+        assert key is not None
+
+    def test_wrapped_function_closure_is_captured(self):
+        import functools
+
+        policy = TaskSource()
+
+        def make_wrapped(factor: int):
+            def inner(x: int) -> int:
+                return x * factor
+
+            @functools.wraps(inner)
+            def wrapper(x: int) -> int:
+                return inner(x)
+
+            return task(wrapper, cache_policy=policy)
+
+        t1 = make_wrapped(2)
+        t2 = make_wrapped(5)
+
+        key_1 = policy.compute_key(
+            TaskRunContext.model_construct(task=t1),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_2 = policy.compute_key(
+            TaskRunContext.model_construct(task=t2),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_1 is not None
+        assert key_1 != key_2
+
 
 class TestDefaultPolicy:
     def test_changing_the_inputs_busts_the_cache(self):
