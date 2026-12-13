@@ -2774,7 +2774,11 @@ class TestSubflowDynamicKeyRace:
             async def run_item(item: str, wait_first: bool) -> str:
                 if wait_first:
                     await first_entered.wait()
-                return await child(item)
+                try:
+                    return await child(item)
+                finally:
+                    if not wait_first:
+                        first_entered.set()
 
             if attempt == 1:
                 # Attempt 1: C acquires key "0" (fails), A acquires key "1" (completes).
@@ -2800,8 +2804,8 @@ class TestSubflowDynamicKeyRace:
 
         assert attempt == 2
         assert result == {"A": "result-A", "C": "result-C"}
-        assert (2, "C") in executions, (
-            "child('C') was skipped and reused child('A')'s result"
+        assert sorted(executions) == [(1, "A"), (1, "C"), (2, "C")], (
+            f"Expected only child('C') to execute on retry, got: {executions}"
         )
 
     async def test_direct_async_subflow_always_failing_not_masked_by_reordered_retry(
@@ -2829,7 +2833,11 @@ class TestSubflowDynamicKeyRace:
             async def run_item(item: str, wait_first: bool) -> str:
                 if wait_first:
                     await first_entered.wait()
-                return await child(item)
+                try:
+                    return await child(item)
+                finally:
+                    if not wait_first:
+                        first_entered.set()
 
             if attempt == 1:
                 res_c, res_a = await asyncio.gather(
@@ -2887,7 +2895,7 @@ class TestSubflowDynamicKeyRace:
 
         assert attempt == 2
         assert result == {"A": "result-A", "C": "result-C"}
-        assert (2, "C") in executions
+        assert executions == [(1, "A"), (1, "C"), (2, "C")]
 
     @pytest.mark.parametrize(
         ("first", "second", "expected"),
@@ -2944,19 +2952,22 @@ class TestSubflowDynamicKeyRace:
         assert parent() == "missing"
         assert executions == ["A", "missing"]
 
-    def test_direct_subflow_retry_with_non_string_dict_keys_reruns(self):
-        """Stored JSON cannot distinguish integer and string mapping keys."""
+    def test_direct_subflow_retry_with_non_string_dict_keys_distinguishes_key_types(
+        self,
+    ):
+        """Non-string mapping keys still match identical retries and reject coerced types."""
         executions = 0
         attempt = 0
 
-        @flow(persist_result=True)
-        def child(mapping: dict[int, str]) -> str:
+        @flow(persist_result=True, validate_parameters=False)
+        def child(mapping: dict[Any, str]) -> tuple[str, str]:
             nonlocal executions
             executions += 1
-            return mapping[1]
+            key = next(iter(mapping))
+            return type(key).__name__, mapping[key]
 
         @flow(retries=1, persist_result=True)
-        def parent() -> str:
+        def parent() -> tuple[str, str]:
             nonlocal attempt
             attempt += 1
             value = child({1: "x"})
@@ -2964,9 +2975,30 @@ class TestSubflowDynamicKeyRace:
                 raise ValueError("fail after child")
             return value
 
-        assert parent() == "x"
+        assert parent() == ("int", "x")
         assert attempt == 2
-        assert executions == 2
+        assert executions == 1
+
+        mismatched_executions: list[str] = []
+        mismatched_attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def typed_child(mapping: dict[Any, str]) -> str:
+            key = next(iter(mapping))
+            mismatched_executions.append(type(key).__name__)
+            return type(key).__name__
+
+        @flow(retries=1, persist_result=True)
+        def mismatched_parent() -> str:
+            nonlocal mismatched_attempt
+            mismatched_attempt += 1
+            value = typed_child({1: "x"} if mismatched_attempt == 1 else {"1": "x"})
+            if mismatched_attempt == 1:
+                raise ValueError("retry")
+            return value
+
+        assert mismatched_parent() == "str"
+        assert mismatched_executions == ["int", "str"]
 
     @pytest.mark.parametrize(
         ("first", "second", "expected"),
@@ -3208,6 +3240,92 @@ class TestSubflowDynamicKeyRace:
         assert attempt == 2
         assert result == {"A": "result-A", "C": "result-C"}
         assert (2, "C") in executions
+
+    @pytest.mark.parametrize("value", [1.0, (1, 2)])
+    def test_direct_subflow_retry_reuses_unchanged_integral_float_and_tuple(
+        self, value: Any
+    ):
+        executions = 0
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(arg: Any) -> str:
+            nonlocal executions
+            executions += 1
+            return f"{type(arg).__name__}:{arg}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            result = child(value)
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() == f"{type(value).__name__}:{value}"
+        assert attempt == 2
+        assert executions == 1
+
+    def test_direct_subflow_repeated_identical_calls_consume_distinct_runs(self):
+        executions: list[tuple[int, str]] = []
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(item: str) -> str:
+            executions.append((attempt, item))
+            if attempt == 1 and item == "C":
+                raise ValueError("transient failure for C")
+            return f"result-{item}-{attempt}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> tuple[str, str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                first_a = child("A")
+                child("C")
+                return first_a, "", ""
+            first_a = child("A")
+            second_a = child("A")
+            res_c = child("C")
+            return first_a, second_a, res_c
+
+        assert parent() == ("result-A-1", "result-A-2", "result-C-2")
+        assert executions == [(1, "A"), (1, "C"), (2, "A"), (2, "C")]
+
+    def test_direct_subflow_reordered_distinct_flows_same_name_do_not_cross_reuse(
+        self,
+    ):
+        executions: list[tuple[int, str, str]] = []
+        attempt = 0
+
+        @flow(name="shared-reordered-child", persist_result=True)
+        def child_one(item: str) -> str:
+            executions.append((attempt, "one", item))
+            return f"one-{item}"
+
+        @flow(name="shared-reordered-child", persist_result=True)
+        def child_two(item: str) -> str:
+            executions.append((attempt, "two", item))
+            if attempt == 1:
+                raise ValueError("fail child_two")
+            return f"two-{item}"
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> tuple[str, str]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                r1 = child_one("A")
+                r2 = child_two("A")
+                return r1, r2
+            r2 = child_two("A")
+            r1 = child_one("A")
+            return r1, r2
+
+        assert parent() == ("one-A", "two-A")
+        assert executions == [(1, "one", "A"), (1, "two", "A"), (2, "two", "A")]
 
 
 class TestFlowCrashDetection:

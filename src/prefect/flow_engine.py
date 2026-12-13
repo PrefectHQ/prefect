@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import datetime
+import hashlib
 import json
 import logging
 import math
@@ -74,7 +75,7 @@ from prefect._internal.engine import (
 from prefect._internal.metrics import RunMetrics
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient, get_client
 from prefect.client.schemas import FlowRun, TaskRun
-from prefect.client.schemas.filters import FlowRunFilter
+from prefect.client.schemas.filters import FlowFilter, FlowRunFilter
 from prefect.client.schemas.sorting import FlowRunSort
 from prefect.concurrency._leases import (
     amaintain_concurrency_lease,
@@ -433,6 +434,10 @@ async def send_heartbeats_async(
         yield
 
 
+_UNENCODABLE_SUBFLOW_PARAM = object()
+_REUSED_SUBFLOW_LOCK = threading.Lock()
+
+
 @dataclass
 class BaseFlowRunEngine(Generic[P, R]):
     flow: Union[Flow[P, R], Flow[P, Coroutine[Any, Any, R]]]
@@ -498,6 +503,110 @@ class BaseFlowRunEngine(Generic[P, R]):
         if hasattr(self.flow.task_runner, "cancel_all"):
             self.flow.task_runner.cancel_all()  # type: ignore
 
+    def _comparable_subflow_parameters(
+        self, parameters: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        comparable = {}
+        for key, value in (
+            self.parameters if parameters is None else parameters
+        ).items():
+            if self.flow.ismethod and value is getattr(
+                self.flow.fn, "__prefect_self__", None
+            ):
+                continue
+            if self.flow.isclassmethod and value is getattr(
+                self.flow.fn, "__prefect_cls__", None
+            ):
+                continue
+            comparable[key] = value
+        return comparable
+
+    def _subflow_parameter_fingerprint(
+        self, parameters: dict[str, Any] | None = None
+    ) -> str | None:
+        """Build a type-preserving fingerprint of subflow arguments before JSON coercion."""
+
+        def _encode(value: Any, seen: set[int]) -> Any:
+            if value is None:
+                return ["none"]
+            value_type = type(value)
+            if value_type is bool:
+                return ["bool", value]
+            if value_type is int:
+                return ["int", str(value)]
+            if value_type is float:
+                if not math.isfinite(value):
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                return ["float", value.hex()]
+            if value_type is str:
+                return ["str", value]
+            if value_type is bytes:
+                return ["bytes", value.hex()]
+            if value_type is bytearray:
+                return ["bytearray", bytes(value).hex()]
+            if value_type is datetime.datetime:
+                return ["datetime", value.isoformat()]
+            if value_type is datetime.date:
+                return ["date", value.isoformat()]
+            if value_type is datetime.time:
+                return ["time", value.isoformat()]
+            if value_type is datetime.timedelta:
+                return [
+                    "timedelta",
+                    value.days,
+                    value.seconds,
+                    value.microseconds,
+                ]
+            if value_type is UUID:
+                return ["uuid", str(value)]
+            if value_type in (list, tuple, set, frozenset):
+                if id(value) in seen:
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                seen.add(id(value))
+                try:
+                    encoded_items = []
+                    for item in value:
+                        encoded = _encode(item, seen)
+                        if encoded is _UNENCODABLE_SUBFLOW_PARAM:
+                            return _UNENCODABLE_SUBFLOW_PARAM
+                        encoded_items.append(encoded)
+                    if value_type in (set, frozenset):
+                        encoded_items.sort(key=lambda item: json.dumps(item))
+                    return [value_type.__name__, encoded_items]
+                finally:
+                    seen.remove(id(value))
+            if value_type is dict:
+                if id(value) in seen:
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                seen.add(id(value))
+                try:
+                    encoded_entries: list[tuple[str, list[Any]]] = []
+                    for key, item in value.items():
+                        encoded_key = _encode(key, seen)
+                        if encoded_key is _UNENCODABLE_SUBFLOW_PARAM:
+                            return _UNENCODABLE_SUBFLOW_PARAM
+                        encoded_item = _encode(item, seen)
+                        if encoded_item is _UNENCODABLE_SUBFLOW_PARAM:
+                            return _UNENCODABLE_SUBFLOW_PARAM
+                        encoded_entries.append(
+                            (json.dumps(encoded_key), [encoded_key, encoded_item])
+                        )
+                    encoded_entries.sort(key=lambda entry: entry[0])
+                    return ["dict", [entry[1] for entry in encoded_entries]]
+                finally:
+                    seen.remove(id(value))
+            return _UNENCODABLE_SUBFLOW_PARAM
+
+        try:
+            comparable = self._comparable_subflow_parameters(parameters)
+            encoded_params = _encode(comparable, set())
+            if encoded_params is _UNENCODABLE_SUBFLOW_PARAM:
+                return None
+            payload = json.dumps(encoded_params, separators=(",", ":"))
+            return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        except Exception:
+            return None
+
     def _subflow_parameters_match(self, loaded_parameters: dict[str, Any]) -> bool:
         """Compare retry parameters only when their stored JSON is unambiguous.
 
@@ -541,17 +650,7 @@ class BaseFlowRunEngine(Generic[P, R]):
             return True
 
         try:
-            comparable = {}
-            for key, value in (self.parameters or {}).items():
-                if self.flow.ismethod and value is getattr(
-                    self.flow.fn, "__prefect_self__", None
-                ):
-                    continue
-                if self.flow.isclassmethod and value is getattr(
-                    self.flow.fn, "__prefect_cls__", None
-                ):
-                    continue
-                comparable[key] = value
+            comparable = self._comparable_subflow_parameters()
             # Parameter names come from signature binding; only keys inside
             # argument values can have lost their type in JSON transport.
             if not all(
@@ -574,10 +673,21 @@ class BaseFlowRunEngine(Generic[P, R]):
         flow_runs: Sequence[FlowRun],
         parent_task_run: TaskRun,
         rerunning: bool,
+        context: Any = None,
+        require_completed: bool | None = None,
     ) -> FlowRun | None:
         assert isinstance(parent_task_run.state, State)
+        check_completed = (
+            rerunning and parent_task_run.state.is_completed()
+            if require_completed is None
+            else require_completed
+        )
+        reused_ids = getattr(context, "reused_subflow_run_ids", None)
+        expected_task_key = getattr(parent_task_run, "task_key", None)
+        current_fingerprint = self._subflow_parameter_fingerprint()
         for loaded_flow_run in flow_runs:
-            if rerunning and parent_task_run.state.is_completed():
+            run_id = getattr(loaded_flow_run, "id", None)
+            if check_completed:
                 if (
                     loaded_flow_run.state is None
                     or not loaded_flow_run.state.is_completed()
@@ -588,23 +698,57 @@ class BaseFlowRunEngine(Generic[P, R]):
                     # fresh run preserves its history and restores its retry budget.
                     continue
 
-                # Historical runs have no evidence that serialization preserved
-                # their original types or keys. Retry them conservatively.
-                if (getattr(loaded_flow_run, "context", None) or {}).get(
-                    "_prefect_subflow_retry_parameters_lossless"
-                ) is not True:
+                loaded_context = getattr(loaded_flow_run, "context", None) or {}
+                if isinstance(expected_task_key, str) and loaded_context.get(
+                    "_prefect_subflow_task_key"
+                ) not in (None, expected_task_key):
                     continue
-                if not self._subflow_parameters_match(loaded_flow_run.parameters):
-                    # When concurrent or reordered direct subflow calls collide on
-                    # a positional tracking key during a retry, inspect earlier
-                    # attached runs before creating a fresh child (#18601).
+
+                if "_prefect_subflow_retry_parameter_fingerprint" in loaded_context:
+                    stored_fingerprint = loaded_context.get(
+                        "_prefect_subflow_retry_parameter_fingerprint"
+                    )
+                    if (
+                        stored_fingerprint is None
+                        or current_fingerprint is None
+                        or stored_fingerprint != current_fingerprint
+                    ):
+                        continue
+                elif (
+                    loaded_context.get("_prefect_subflow_retry_parameters_lossless")
+                    is True
+                ):
+                    if not self._subflow_parameters_match(loaded_flow_run.parameters):
+                        continue
+                else:
+                    # Historical runs have no evidence that serialization preserved
+                    # their original types or keys. Retry them conservatively.
                     continue
+
+            if reused_ids is not None and run_id is not None:
+                with _REUSED_SUBFLOW_LOCK:
+                    if run_id in reused_ids:
+                        continue
+                    reused_ids.add(run_id)
 
             # Keep the previous state available when reusing a finished run.
             if parent_task_run.state.is_final():
                 self._return_value = loaded_flow_run.state
             return loaded_flow_run
         return None
+
+    def _subflow_run_context_metadata(
+        self, parent_task_run: TaskRun | None, serialized_parameters: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        if parent_task_run is None:
+            return None
+        return {
+            "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
+                serialized_parameters
+            ),
+            "_prefect_subflow_retry_parameter_fingerprint": self._subflow_parameter_fingerprint(),
+            "_prefect_subflow_task_key": parent_task_run.task_key,
+        }
 
     def _build_refreshed_tracking_task_state(
         self,
@@ -615,14 +759,16 @@ class BaseFlowRunEngine(Generic[P, R]):
         if (
             not rerunning
             or parent_task_run.state is None
-            or not parent_task_run.state.is_completed()
+            or not parent_task_run.state.is_final()
             or match.state is None
         ):
             return None
         current_child_id = getattr(
             parent_task_run.state.state_details, "child_flow_run_id", None
         )
-        if current_child_id is None or current_child_id == match.id:
+        if parent_task_run.state.is_completed() and (
+            current_child_id is None or current_child_id == match.id
+        ):
             return None
         refreshed_state = match.state.fresh_copy(deep=True)
         refreshed_state.state_details.child_flow_run_id = match.id
@@ -1204,44 +1350,84 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
 
         assert isinstance(parent_task_run.state, State)
 
-        # If the user explicitly triggered a re-run and the subflow did not
-        # complete, allow a fresh subflow to be created.
-        if (
+        # Look for an existing subflow run attached to this parent task run first
+        # unless this positional slot already holds a non-completed attempt.
+        if not (
             parent_task_run.state.is_final()
             and rerunning
             and not parent_task_run.state.is_completed()
         ):
-            return None
-
-        # A completed match can be older than the API's default page size.
-        # Inspect every page before creating a new child with duplicate effects.
-        search_all = rerunning and parent_task_run.state.is_completed()
-        page_size = None if search_all else 1
-        offset = 0
-        while True:
-            flow_runs = client.read_flow_runs(
-                flow_run_filter=FlowRunFilter(
-                    parent_task_run_id={"any_": [parent_task_run.id]}
-                ),
-                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-                limit=page_size,
-                offset=offset,
-            )
-            if match := self._select_reusable_subflow_run(
-                flow_runs, parent_task_run, rerunning=rerunning
-            ):
-                if refreshed_state := self._build_refreshed_tracking_task_state(
-                    match, parent_task_run, rerunning=rerunning
+            # A completed match can be older than the API's default page size.
+            # Inspect every page before creating a new child with duplicate effects.
+            search_all = rerunning and parent_task_run.state.is_completed()
+            page_size = None if search_all else 1
+            offset = 0
+            while True:
+                flow_runs = client.read_flow_runs(
+                    flow_run_filter=FlowRunFilter(
+                        parent_task_run_id={"any_": [parent_task_run.id]}
+                    ),
+                    sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                    limit=page_size,
+                    offset=offset,
+                )
+                if match := self._select_reusable_subflow_run(
+                    flow_runs, parent_task_run, rerunning=rerunning, context=context
                 ):
-                    client.set_task_run_state(
-                        task_run_id=parent_task_run.id,
-                        state=refreshed_state,
-                        force=True,
-                    )
-                return match
-            if not search_all or not flow_runs:
-                return None
-            offset += len(flow_runs)
+                    if refreshed_state := self._build_refreshed_tracking_task_state(
+                        match, parent_task_run, rerunning=rerunning
+                    ):
+                        client.set_task_run_state(
+                            task_run_id=parent_task_run.id,
+                            state=refreshed_state,
+                            force=True,
+                        )
+                    return match
+                if not search_all or not flow_runs:
+                    break
+                offset += len(flow_runs)
+
+        # If subflow call order changed across parent retries, a completed child run
+        # with matching arguments may be attached to a sibling tracking task.
+        parent_flow_run_id = getattr(getattr(context, "flow_run", None), "id", None)
+        if (
+            rerunning
+            and parent_task_run.state.is_final()
+            and isinstance(parent_flow_run_id, UUID)
+            and isinstance(getattr(parent_task_run, "task_key", None), str)
+        ):
+            offset = 0
+            while True:
+                flow_runs = client.read_flow_runs(
+                    flow_filter=FlowFilter(name={"any_": [self.flow.name]}),
+                    flow_run_filter=FlowRunFilter(
+                        parent_flow_run_id={"any_": [parent_flow_run_id]}
+                    ),
+                    sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                    limit=None,
+                    offset=offset,
+                )
+                if match := self._select_reusable_subflow_run(
+                    flow_runs,
+                    parent_task_run,
+                    rerunning=rerunning,
+                    context=context,
+                    require_completed=True,
+                ):
+                    if refreshed_state := self._build_refreshed_tracking_task_state(
+                        match, parent_task_run, rerunning=rerunning
+                    ):
+                        client.set_task_run_state(
+                            task_run_id=parent_task_run.id,
+                            state=refreshed_state,
+                            force=True,
+                        )
+                    return match
+                if not flow_runs:
+                    break
+                offset += len(flow_runs)
+
+        return None
 
     def create_flow_run(self, client: SyncPrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -1279,14 +1465,8 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
-            context=(
-                {
-                    "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
-                        serialized_parameters
-                    )
-                }
-                if parent_task_run is not None
-                else None
+            context=self._subflow_run_context_metadata(
+                parent_task_run, serialized_parameters
             ),
             tags=TagsContext.get().current_tags,
         )
@@ -2001,44 +2181,84 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
 
         assert isinstance(parent_task_run.state, State)
 
-        # If the user explicitly triggered a re-run and the subflow did not
-        # complete, allow a fresh subflow to be created.
-        if (
+        # Look for an existing subflow run attached to this parent task run first
+        # unless this positional slot already holds a non-completed attempt.
+        if not (
             parent_task_run.state.is_final()
             and rerunning
             and not parent_task_run.state.is_completed()
         ):
-            return None
-
-        # A completed match can be older than the API's default page size.
-        # Inspect every page before creating a new child with duplicate effects.
-        search_all = rerunning and parent_task_run.state.is_completed()
-        page_size = None if search_all else 1
-        offset = 0
-        while True:
-            flow_runs = await client.read_flow_runs(
-                flow_run_filter=FlowRunFilter(
-                    parent_task_run_id={"any_": [parent_task_run.id]}
-                ),
-                sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-                limit=page_size,
-                offset=offset,
-            )
-            if match := self._select_reusable_subflow_run(
-                flow_runs, parent_task_run, rerunning=rerunning
-            ):
-                if refreshed_state := self._build_refreshed_tracking_task_state(
-                    match, parent_task_run, rerunning=rerunning
+            # A completed match can be older than the API's default page size.
+            # Inspect every page before creating a new child with duplicate effects.
+            search_all = rerunning and parent_task_run.state.is_completed()
+            page_size = None if search_all else 1
+            offset = 0
+            while True:
+                flow_runs = await client.read_flow_runs(
+                    flow_run_filter=FlowRunFilter(
+                        parent_task_run_id={"any_": [parent_task_run.id]}
+                    ),
+                    sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                    limit=page_size,
+                    offset=offset,
+                )
+                if match := self._select_reusable_subflow_run(
+                    flow_runs, parent_task_run, rerunning=rerunning, context=context
                 ):
-                    await client.set_task_run_state(
-                        task_run_id=parent_task_run.id,
-                        state=refreshed_state,
-                        force=True,
-                    )
-                return match
-            if not search_all or not flow_runs:
-                return None
-            offset += len(flow_runs)
+                    if refreshed_state := self._build_refreshed_tracking_task_state(
+                        match, parent_task_run, rerunning=rerunning
+                    ):
+                        await client.set_task_run_state(
+                            task_run_id=parent_task_run.id,
+                            state=refreshed_state,
+                            force=True,
+                        )
+                    return match
+                if not search_all or not flow_runs:
+                    break
+                offset += len(flow_runs)
+
+        # If subflow call order changed across parent retries, a completed child run
+        # with matching arguments may be attached to a sibling tracking task.
+        parent_flow_run_id = getattr(getattr(context, "flow_run", None), "id", None)
+        if (
+            rerunning
+            and parent_task_run.state.is_final()
+            and isinstance(parent_flow_run_id, UUID)
+            and isinstance(getattr(parent_task_run, "task_key", None), str)
+        ):
+            offset = 0
+            while True:
+                flow_runs = await client.read_flow_runs(
+                    flow_filter=FlowFilter(name={"any_": [self.flow.name]}),
+                    flow_run_filter=FlowRunFilter(
+                        parent_flow_run_id={"any_": [parent_flow_run_id]}
+                    ),
+                    sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+                    limit=None,
+                    offset=offset,
+                )
+                if match := self._select_reusable_subflow_run(
+                    flow_runs,
+                    parent_task_run,
+                    rerunning=rerunning,
+                    context=context,
+                    require_completed=True,
+                ):
+                    if refreshed_state := self._build_refreshed_tracking_task_state(
+                        match, parent_task_run, rerunning=rerunning
+                    ):
+                        await client.set_task_run_state(
+                            task_run_id=parent_task_run.id,
+                            state=refreshed_state,
+                            force=True,
+                        )
+                    return match
+                if not flow_runs:
+                    break
+                offset += len(flow_runs)
+
+        return None
 
     async def create_flow_run(self, client: PrefectClient) -> FlowRun:
         flow_run_ctx = FlowRunContext.get()
@@ -2074,14 +2294,8 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             parameters=serialized_parameters,
             state=Pending(),
             parent_task_run_id=getattr(parent_task_run, "id", None),
-            context=(
-                {
-                    "_prefect_subflow_retry_parameters_lossless": self._subflow_parameters_match(
-                        serialized_parameters
-                    )
-                }
-                if parent_task_run is not None
-                else None
+            context=self._subflow_run_context_metadata(
+                parent_task_run, serialized_parameters
             ),
             tags=TagsContext.get().current_tags,
         )
