@@ -584,7 +584,7 @@ class BaseFlowRunEngine(Generic[P, R]):
                     return _UNENCODABLE_SUBFLOW_PARAM
                 seen.add(id(value))
                 try:
-                    encoded_entries: list[tuple[str, list[Any]]] = []
+                    encoded_entries: list[list[Any]] = []
                     for key, item in value.items():
                         encoded_key = _encode(key, seen)
                         if encoded_key is _UNENCODABLE_SUBFLOW_PARAM:
@@ -592,11 +592,9 @@ class BaseFlowRunEngine(Generic[P, R]):
                         encoded_item = _encode(item, seen)
                         if encoded_item is _UNENCODABLE_SUBFLOW_PARAM:
                             return _UNENCODABLE_SUBFLOW_PARAM
-                        encoded_entries.append(
-                            (json.dumps(encoded_key), [encoded_key, encoded_item])
-                        )
-                    encoded_entries.sort(key=lambda entry: entry[0])
-                    return ["dict", [entry[1] for entry in encoded_entries]]
+                        # Argument mappings can expose their iteration order.
+                        encoded_entries.append([encoded_key, encoded_item])
+                    return ["dict", encoded_entries]
                 finally:
                     seen.remove(id(value))
             return _UNENCODABLE_SUBFLOW_PARAM
@@ -609,7 +607,11 @@ class BaseFlowRunEngine(Generic[P, R]):
             encoded_params = _encode(comparable, set())
             if encoded_params is _UNENCODABLE_SUBFLOW_PARAM:
                 return None
-            payload = json.dumps(encoded_params, separators=(",", ":"))
+            # Validation can coerce the same raw argument to a different value.
+            payload = json.dumps(
+                [self.flow.should_validate_parameters, encoded_params],
+                separators=(",", ":"),
+            )
             return hashlib.sha256(payload.encode("utf-8")).hexdigest()
         except Exception:
             return None
@@ -715,25 +717,15 @@ class BaseFlowRunEngine(Generic[P, R]):
                 ) not in (None, expected_task_key):
                     continue
 
-                if "_prefect_subflow_retry_parameter_fingerprint" in loaded_context:
-                    stored_fingerprint = loaded_context.get(
-                        "_prefect_subflow_retry_parameter_fingerprint"
-                    )
-                    if (
-                        stored_fingerprint is None
-                        or current_fingerprint is None
-                        or stored_fingerprint != current_fingerprint
-                    ):
-                        continue
-                elif (
-                    loaded_context.get("_prefect_subflow_retry_parameters_lossless")
-                    is True
+                stored_fingerprint = loaded_context.get(
+                    "_prefect_subflow_retry_parameter_fingerprint"
+                )
+                if (
+                    current_fingerprint is None
+                    or stored_fingerprint != current_fingerprint
                 ):
-                    if not self._subflow_parameters_match(loaded_flow_run.parameters):
-                        continue
-                else:
-                    # Historical runs have no evidence that serialization preserved
-                    # their original types or keys. Retry them conservatively.
+                    # Historical runs lack a fingerprint that includes validation
+                    # mode and retains argument order. Re-execute them safely.
                     continue
 
             if reused_ids is not None and run_id is not None:

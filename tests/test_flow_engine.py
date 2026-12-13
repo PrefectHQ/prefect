@@ -3095,7 +3095,11 @@ class TestSubflowDynamicKeyRace:
         def attached(value: str) -> FlowRun:
             return FlowRun.model_construct(
                 parameters={"value": value},
-                context={"_prefect_subflow_retry_parameters_lossless": True},
+                context={
+                    "_prefect_subflow_retry_parameter_fingerprint": (
+                        engine._subflow_parameter_fingerprint({"value": value})
+                    )
+                },
                 state=states.Completed(data=42),
             )
 
@@ -3294,6 +3298,53 @@ class TestSubflowDynamicKeyRace:
 
         assert parent() == ("result-A-1", "result-A-2", "result-C-2")
         assert executions == [(1, "A"), (1, "C"), (2, "A"), (2, "C")]
+
+    def test_retry_distinguishes_mapping_order(self):
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: dict[str, int]) -> list[str]:
+            keys = list(value)
+            if attempt == 1 and keys == ["b", "a"]:
+                raise ValueError("transient")
+            return keys
+
+        @flow(retries=1)
+        def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                return child({"a": 1, "b": 2}), child({"b": 2, "a": 1})
+            reverse = child({"b": 2, "a": 1})
+            return child({"a": 1, "b": 2}), reverse
+
+        assert parent() == (["a", "b"], ["b", "a"])
+
+    def test_retry_distinguishes_validation_mode(self):
+        attempt = 0
+
+        @flow(persist_result=True)
+        def child(value: int) -> str:
+            if attempt == 1 and isinstance(value, str):
+                raise ValueError("transient")
+            return type(value).__name__
+
+        raw = child.with_options(validate_parameters=False)
+        raw_value: Any = "1"
+
+        @flow(retries=1)
+        def parent():
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                try:
+                    raw(raw_value)
+                except ValueError:
+                    child(raw_value)
+                    raise
+            return raw(raw_value), child(raw_value)
+
+        assert parent() == ("str", "int")
 
     def test_new_child_run_is_consumed(self):
         attempt = 0
