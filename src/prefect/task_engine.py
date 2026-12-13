@@ -483,12 +483,9 @@ class BaseTaskRunEngine(Generic[P, R]):
 
     def _finalize_rolled_back_commit(self, pending_state: State[R]) -> None:
         assert self.task_run is not None
-        rolled_back_state = Completed(
-            name="RolledBack",
-            message="Task rolled back as part of transaction",
-            data=pending_state.data,
-        )
-        last_state, new_state = self._record_local_state(rolled_back_state)
+        pending_state.name = "RolledBack"
+        pending_state.message = "Task rolled back as part of transaction"
+        last_state, new_state = self._record_local_state(pending_state)
         self._last_event = emit_task_run_state_change_event(
             task_run=self.task_run,
             initial_state=last_state,
@@ -732,12 +729,13 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
-        self._return_value = result
         if terminal_state.is_completed() and self._commits_on_exit(transaction):
+            self._return_value = result
             self._pending_terminal_state = terminal_state
             return None
 
         self.set_state(terminal_state)
+        self._return_value = result
 
         if terminal_state.is_failed():
             self._telemetry.end_span_on_failure(terminal_state.message)
@@ -759,7 +757,11 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn.is_rolled_back():
                     self._finalize_rolled_back_commit(pending_state)
                 else:
-                    self.set_state(pending_state)
+                    try:
+                        self.set_state(pending_state)
+                    except Exception:
+                        self._return_value = NotSet
+                        raise
                     self._telemetry.end_span_on_success()
         finally:
             self._suppress_commit_retry = False
@@ -1393,12 +1395,13 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
-        self._return_value = result
         if terminal_state.is_completed() and self._commits_on_exit(transaction):
+            self._return_value = result
             self._pending_terminal_state = terminal_state
             return result
 
         await self.set_state(terminal_state)
+        self._return_value = result
         if terminal_state.is_failed():
             self._telemetry.end_span_on_failure(terminal_state.message)
         else:
@@ -1421,7 +1424,11 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn.is_rolled_back():
                     self._finalize_rolled_back_commit(pending_state)
                 else:
-                    await self.set_state(pending_state)
+                    try:
+                        await self.set_state(pending_state)
+                    except Exception:
+                        self._return_value = NotSet
+                        raise
                     self._telemetry.end_span_on_success()
         finally:
             self._suppress_commit_retry = False

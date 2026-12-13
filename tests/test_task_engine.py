@@ -2665,6 +2665,48 @@ class TestPersistence:
 
         assert calls == 1
 
+    async def test_standalone_task_returning_unserializable_state_preserves_run_ids(
+        self,
+    ):
+        import threading
+
+        @task(persist_result=True)
+        def my_task():
+            return Completed(data=threading.Lock())
+
+        state = my_task(return_state=True)
+        assert state.state_details.task_run_id is not None
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_task_clears_return_value_when_terminal_state_publication_fails(
+        self, is_async: bool
+    ):
+        from prefect.task_engine import AsyncTaskRunEngine, SyncTaskRunEngine
+
+        @task(persist_result=False)
+        def sync_task():
+            return "ok"
+
+        @task(persist_result=False)
+        async def async_task():
+            return "ok"
+
+        engine_cls = AsyncTaskRunEngine if is_async else SyncTaskRunEngine
+        orig_set_state = engine_cls.set_state
+
+        def fail_on_completed(self, state, *args, **kwargs):
+            if state.is_completed():
+                raise RuntimeError("event size limit exceeded")
+            return orig_set_state(self, state, *args, **kwargs)
+
+        with patch.object(engine_cls, "set_state", fail_on_completed):
+            if is_async:
+                with pytest.raises(RuntimeError, match="event size limit exceeded"):
+                    await async_task()
+            else:
+                with pytest.raises(RuntimeError, match="event size limit exceeded"):
+                    sync_task()
+
     async def test_task_can_return_result_record(self):
         @task
         async def async_task():
