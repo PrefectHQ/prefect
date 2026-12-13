@@ -1,6 +1,8 @@
 import pytest
 from httpx import AsyncClient
 
+from prefect.server.database import orm_models
+
 
 @pytest.mark.parametrize(
     "body",
@@ -11,7 +13,9 @@ from httpx import AsyncClient
     ],
 )
 async def test_schedule_deployment_rejects_out_of_range_dates(
-    client: AsyncClient, deployment, body: dict
+    client: AsyncClient,
+    deployment: orm_models.Deployment,
+    body: dict[str, float | str],
 ):
     response = await client.post(f"/deployments/{deployment.id}/schedule", json=body)
 
