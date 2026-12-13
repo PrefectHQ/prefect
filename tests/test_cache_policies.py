@@ -1,3 +1,4 @@
+import functools
 import itertools
 import subprocess
 import sys
@@ -672,7 +673,7 @@ class TestTaskSourcePolicy:
         def read_captured() -> list[int]:
             return list(captured)
 
-        copied_task = read_captured.with_options(name="copy")
+        copied_before = read_captured.with_options(name="copy_before")
 
         key_before = policy.compute_key(
             TaskRunContext.model_construct(task=read_captured),
@@ -680,33 +681,48 @@ class TestTaskSourcePolicy:
             flow_parameters=None,
         )
         captured.append(3)
+        copied_after = read_captured.with_options(name="copy_after")
         key_after = policy.compute_key(
             TaskRunContext.model_construct(task=read_captured),
             inputs=None,
             flow_parameters=None,
         )
-        key_with_options = policy.compute_key(
-            TaskRunContext.model_construct(task=copied_task),
+        key_with_options_before = policy.compute_key(
+            TaskRunContext.model_construct(task=copied_before),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_with_options_after = policy.compute_key(
+            TaskRunContext.model_construct(task=copied_after),
             inputs=None,
             flow_parameters=None,
         )
 
         assert key_before is not None
         assert key_before == key_after
-        assert key_before == key_with_options
+        assert key_before == key_with_options_before
+        assert key_before == key_with_options_after
 
-    def test_closure_snapshot_skips_non_plain_objects(self):
+    def test_closure_snapshot_skips_non_plain_objects_and_eq_metaclasses(self):
         policy = TaskSource()
 
         class ExplodingRepr:
             def __repr__(self) -> str:
                 raise AssertionError("should not be called")
 
+        class ExplodingEqMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                raise AssertionError("metaclass __eq__ should not be called")
+
+        class ExplodingEq(metaclass=ExplodingEqMeta):
+            pass
+
         sentinel = ExplodingRepr()
+        meta_obj = ExplodingEq()
 
         @task(cache_policy=policy)
-        def uses_sentinel() -> str:
-            return type(sentinel).__name__
+        def uses_sentinel() -> tuple[str, str]:
+            return type(sentinel).__name__, type(meta_obj).__name__
 
         key = policy.compute_key(
             TaskRunContext.model_construct(task=uses_sentinel),
@@ -715,9 +731,24 @@ class TestTaskSourcePolicy:
         )
         assert key is not None
 
-    def test_wrapped_function_closure_is_captured(self):
-        import functools
+    def test_closure_snapshot_bounds_shared_container_dag(self):
+        policy = TaskSource()
+        node: list[Any] = [1]
+        for _ in range(10):
+            node = [node, node, node, node]
 
+        @task(cache_policy=policy)
+        def uses_dag() -> int:
+            return len(node)
+
+        key = policy.compute_key(
+            TaskRunContext.model_construct(task=uses_dag),
+            inputs=None,
+            flow_parameters=None,
+        )
+        assert key is not None
+
+    def test_wrapped_function_closure_is_captured(self):
         policy = TaskSource()
 
         def make_wrapped(factor: int):

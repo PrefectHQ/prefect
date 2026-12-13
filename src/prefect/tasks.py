@@ -805,7 +805,7 @@ class Task(Generic[P, R]):
             ```
 
         """
-        return Task(
+        copied = Task(
             fn=self.fn,
             name=name or self.name,
             description=description or self.description,
@@ -869,6 +869,8 @@ class Task(Generic[P, R]):
             viz_return_value=viz_return_value or self.viz_return_value,
             asset_deps=asset_deps or self.asset_deps,
         )
+        copied._source_context = self._source_context
+        return copied
 
     def on_completion(self, fn: StateHookCallable) -> StateHookCallable:
         self.on_completion_hooks.append(fn)

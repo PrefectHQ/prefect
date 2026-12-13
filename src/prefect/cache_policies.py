@@ -303,12 +303,30 @@ def _normalize_code_location(code: CodeType) -> CodeType:
     )
 
 
-_PLAIN_SCALAR_TYPES = (type(None), bool, int, float, str, bytes)
 _MAX_SNAPSHOT_DEPTH = 16
+_MAX_SNAPSHOT_NODES = 1024
 _UNSUPPORTED = object()
 
 
-def _encode_plain_value(value: Any, seen: set[int], depth: int = 0) -> Any:
+def _is_plain_scalar_type(val_type: type) -> bool:
+    return (
+        val_type is type(None)
+        or val_type is bool
+        or val_type is int
+        or val_type is float
+        or val_type is str
+        or val_type is bytes
+    )
+
+
+def _encode_plain_value(
+    value: Any,
+    seen: set[int],
+    memo: dict[int, Any],
+    kept_refs: list[Any],
+    budget: list[int],
+    depth: int = 0,
+) -> Any:
     """Encode plain built-in data into a deterministic hashable tuple without invoking methods."""
     val_type = type(value)
     if val_type is type(None):
@@ -330,44 +348,66 @@ def _encode_plain_value(value: Any, seen: set[int], depth: int = 0) -> Any:
     obj_id = id(value)
     if obj_id in seen:
         return ("cycle",)
+    if obj_id in memo:
+        return memo[obj_id]
+    if budget[0] <= 0:
+        return ("truncated",)
 
-    if val_type in (tuple, list):
+    if val_type is tuple or val_type is list:
+        budget[0] -= 1
+        kept_refs.append(value)
         seen.add(obj_id)
         try:
             items = tuple(
                 encoded
-                if (encoded := _encode_plain_value(item, seen, depth + 1))
+                if (
+                    encoded := _encode_plain_value(
+                        item, seen, memo, kept_refs, budget, depth + 1
+                    )
+                )
                 is not _UNSUPPORTED
                 else ("unsupported",)
                 for item in value
             )
         finally:
             seen.remove(obj_id)
-        return (val_type.__name__, items)
+        result = (val_type.__name__, items)
+        memo[obj_id] = result
+        return result
 
     if val_type is dict:
+        budget[0] -= 1
+        kept_refs.append(value)
         seen.add(obj_id)
         try:
             entries = []
             for k, v in value.items():
-                if type(k) not in _PLAIN_SCALAR_TYPES:
+                if not _is_plain_scalar_type(type(k)):
                     continue
-                k_enc = _encode_plain_value(k, seen, depth + 1)
-                v_enc = _encode_plain_value(v, seen, depth + 1)
+                k_enc = _encode_plain_value(k, seen, memo, kept_refs, budget, depth + 1)
+                v_enc = _encode_plain_value(v, seen, memo, kept_refs, budget, depth + 1)
                 if v_enc is _UNSUPPORTED:
                     v_enc = ("unsupported",)
                 entries.append((k_enc, v_enc))
         finally:
             seen.remove(obj_id)
-        return ("dict", tuple(entries))
+        result = ("dict", tuple(entries))
+        memo[obj_id] = result
+        return result
 
-    if val_type in (set, frozenset):
+    if val_type is set or val_type is frozenset:
+        budget[0] -= 1
+        kept_refs.append(value)
         seen.add(obj_id)
         try:
             items = sorted(
                 (
                     encoded
-                    if (encoded := _encode_plain_value(item, seen, depth + 1))
+                    if (
+                        encoded := _encode_plain_value(
+                            item, seen, memo, kept_refs, budget, depth + 1
+                        )
+                    )
                     is not _UNSUPPORTED
                     else ("unsupported",)
                     for item in value
@@ -376,7 +416,9 @@ def _encode_plain_value(value: Any, seen: set[int], depth: int = 0) -> Any:
             )
         finally:
             seen.remove(obj_id)
-        return (val_type.__name__, tuple(items))
+        result = (val_type.__name__, tuple(items))
+        memo[obj_id] = result
+        return result
 
     return _UNSUPPORTED
 
@@ -392,11 +434,12 @@ def _collect_load_global_names(code: CodeType) -> list[str]:
         if cid in visited:
             continue
         visited.add(cid)
-        for instr in dis.get_instructions(current):
-            if instr.opname == "LOAD_GLOBAL" and isinstance(instr.argval, str):
-                names.add(instr.argval)
+        if current.co_names:
+            for instr in dis.get_instructions(current):
+                if instr.opname == "LOAD_GLOBAL" and type(instr.argval) is str:
+                    names.add(instr.argval)
         for const in current.co_consts:
-            if isinstance(const, CodeType):
+            if type(const) is CodeType:
                 stack.append(const)
     return sorted(names)
 
@@ -408,14 +451,27 @@ def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
 
     Returns `None` when no plain-data closure or global values are found.
     """
+    if (
+        getattr(fn, "__closure__", None) is None
+        and getattr(fn, "__wrapped__", None) is None
+    ):
+        code = getattr(fn, "__code__", None)
+        if type(code) is not CodeType or (
+            not code.co_names and not any(type(c) is CodeType for c in code.co_consts)
+        ):
+            return None
+
     layers: list[tuple[Any, ...]] = []
     current = fn
     visited: set[int] = set()
+    memo: dict[int, Any] = {}
+    kept_refs: list[Any] = []
+    budget = [_MAX_SNAPSHOT_NODES]
 
     while current is not None and id(current) not in visited and len(visited) < 16:
         visited.add(id(current))
         code = getattr(current, "__code__", None)
-        if not isinstance(code, CodeType):
+        if type(code) is not CodeType:
             break
 
         closure_entries: list[tuple[str, Any]] = []
@@ -426,16 +482,18 @@ def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
                     cell_val = cell.cell_contents
                 except ValueError:
                     continue
-                encoded = _encode_plain_value(cell_val, set())
+                encoded = _encode_plain_value(cell_val, set(), memo, kept_refs, budget)
                 if encoded is not _UNSUPPORTED:
                     closure_entries.append((name, encoded))
 
         global_entries: list[tuple[str, Any]] = []
         func_globals = getattr(current, "__globals__", None)
-        if isinstance(func_globals, dict):
+        if type(func_globals) is dict:
             for gname in _collect_load_global_names(code):
                 if gname in func_globals:
-                    encoded = _encode_plain_value(func_globals[gname], set())
+                    encoded = _encode_plain_value(
+                        func_globals[gname], set(), memo, kept_refs, budget
+                    )
                     if encoded is not _UNSUPPORTED:
                         global_entries.append((gname, encoded))
 
