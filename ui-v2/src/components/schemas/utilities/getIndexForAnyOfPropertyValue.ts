@@ -192,6 +192,22 @@ function getRecordDefinitionIndex(
 		return definitions.findIndex((definition) => definition.type === "object");
 	}
 
+	const discriminatedIndex = definitions.findIndex(
+		(definition) =>
+			"properties" in definition &&
+			isRecord(definition.properties) &&
+			Object.entries(definition.properties).some(
+				([key, property]) =>
+					isRecord(property) &&
+					"const" in property &&
+					isEqual(property.const, value[key]),
+			),
+	);
+
+	if (discriminatedIndex >= 0) {
+		return discriminatedIndex;
+	}
+
 	const valueKeys = Object.keys(value);
 
 	const [index, keysInCommon] = definitions.reduce<[number, number]>(
