@@ -681,6 +681,8 @@ def _register_worker_sigterm(
         "previous_loop_handler": previous_loop_handler,
         "previous_handler": previous_handler,
         "signal_count": 0,
+        "active_run_scopes": set(),
+        "raw_handler_error": None,
     }
 
     def _on_sigterm() -> None:
@@ -696,7 +698,18 @@ def _register_worker_sigterm(
             elif previous_loop_handler is not None:
                 previous_loop_handler._callback(*previous_loop_handler._args)
             elif callable(previous_handler):
-                previous_handler(signal.SIGTERM, None)
+                if entry["raw_handler_error"] is not None:
+                    return
+                try:
+                    previous_handler(signal.SIGTERM, None)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except BaseException as exc:
+                    # asyncio logs and suppresses other exceptions from signal
+                    # callbacks. Unwind the drain and raise in start() instead.
+                    entry["raw_handler_error"] = exc
+                    for scope in tuple(entry["active_run_scopes"]):
+                        scope.cancel()
             else:
                 signal.signal(signal.SIGTERM, previous_handler)
                 os.kill(os.getpid(), signal.SIGTERM)
@@ -956,6 +969,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         sigterm_entry = None
         startup_scope = None
         polling_scope = None
+        active_run_scope = None
         loop = (
             asyncio.get_running_loop()
             if self._drain_on_sigterm and sys.platform != "win32"
@@ -999,6 +1013,11 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 self._startup_sigterm_scope = None
                 if sigterm_entry is not None:
                     sigterm_entry["scopes"].discard(startup_scope)
+                    if self._runs_task_group is not None:
+                        active_run_scope = self._runs_task_group.cancel_scope
+                        sigterm_entry["active_run_scopes"].add(active_run_scope)
+                        if sigterm_entry["raw_handler_error"] is not None:
+                            active_run_scope.cancel()
                 polling_service = partial(
                     critical_service_loop,
                     workload=self.get_and_submit_flow_runs,
@@ -1056,10 +1075,13 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             self._startup_sigterm_scope = None
             host_handler = None
             host_posix_handler = None
+            host_posix_error = None
             if loop is not None and sigterm_entry is not None:
                 sigterm_entry["scopes"].discard(startup_scope)
                 if polling_scope is not None:
                     sigterm_entry["scopes"].discard(polling_scope)
+                if active_run_scope is not None:
+                    sigterm_entry["active_run_scopes"].discard(active_run_scope)
                 _worker_sigterm_users[loop] -= 1
                 if not _worker_sigterm_users[loop]:
                     del _worker_sigterm_users[loop]
@@ -1069,6 +1091,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         sigterm_entry["previous_loop_handler"],
                         sigterm_entry["previous_handler"],
                     )
+                    host_posix_error = sigterm_entry["raw_handler_error"]
                     if sigterm_entry["signal_count"] == 1:
                         host_handler = sigterm_entry["previous_loop_handler"]
                         previous_handler = sigterm_entry["previous_handler"]
@@ -1083,6 +1106,8 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
 
             # A host handler may be waiting for this shutdown notification.
             # Repeated signals already reached it via the escalation path.
+            if host_posix_error is not None:
+                raise host_posix_error
             if loop is not None and host_handler is not None:
                 loop.call_soon(
                     host_handler._callback,

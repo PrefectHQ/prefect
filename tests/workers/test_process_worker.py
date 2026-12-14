@@ -1864,7 +1864,13 @@ async def test_process_worker_leaves_run_unclaimed_on_sigterm_during_deployment_
 
 @pytest.mark.parametrize(
     ("signal_count", "prefect_forwarder", "raises"),
-    [(1, False, False), (2, False, False), (1, True, False), (1, False, True)],
+    [
+        (1, False, False),
+        (2, False, False),
+        (1, True, False),
+        (1, False, True),
+        (2, False, True),
+    ],
 )
 async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     process_work_pool: WorkPool,
@@ -1925,17 +1931,23 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
             assert removed_signals == []
             assert restored_posix_handlers == []
             previous_handler.assert_not_called()
-            if signal_count == 2:
-                registered_handlers[signal.SIGTERM]()
-                previous_handler.assert_called_once_with(signal.SIGTERM, None)
-            run_can_finish.set()
+            if signal_count == 2 and raises:
+                # asyncio delivers signals from a Handle, not from the worker
+                # task. A second signal must interrupt a drain that cannot end.
+                loop.call_soon(registered_handlers[signal.SIGTERM])
+            else:
+                if signal_count == 2:
+                    registered_handlers[signal.SIGTERM]()
+                    previous_handler.assert_called_once_with(signal.SIGTERM, None)
+                run_can_finish.set()
         await anyio.sleep(10)
 
     monkeypatch.setattr(worker, "get_and_submit_flow_runs", fake_poll)
     monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
 
-    with pytest.raises(TerminationSignal) if raises else nullcontext():
-        await worker.start(run_once=False, printer=lambda _: worker_started.set())
+    with anyio.fail_after(5):
+        with pytest.raises(TerminationSignal) if raises else nullcontext():
+            await worker.start(run_once=False, printer=lambda _: worker_started.set())
 
     assert removed_signals == [signal.SIGTERM]
     assert restored_posix_handlers == [(signal.SIGTERM, previous_handler)]
