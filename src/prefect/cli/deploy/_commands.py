@@ -31,9 +31,16 @@ deploy_app: cyclopts.App = cyclopts.App(
     version_flags=[],
     help_flags=["--help"],
 )
+init_app: cyclopts.App = cyclopts.App(
+    name="init",
+    help="Initialize a Prefect project.",
+    version_flags=[],
+    help_flags=["--help"],
+)
 
 
 @deploy_app.command(name="init")
+@init_app.default
 @with_cli_exception_handling
 async def init(
     *,
