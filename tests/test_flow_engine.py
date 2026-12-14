@@ -3482,6 +3482,67 @@ class TestSubflowDynamicKeyRace:
         assert parent() == ("one-A", "two-A")
         assert executions == [(1, "one", "A"), (1, "two", "A"), (2, "two", "A")]
 
+    def test_direct_subflow_retry_does_not_reuse_another_flow_version(self) -> None:
+        attempt = 0
+        executions: list[tuple[int, str | None]] = []
+
+        @flow(persist_result=True)
+        def child() -> str | None:
+            ctx = FlowRunContext.get()
+            assert ctx is not None and ctx.flow_run is not None
+            version = ctx.flow_run.flow_version
+            executions.append((attempt, version))
+            if attempt == 1 and version == "C":
+                raise ValueError("transient C failure")
+            return version
+
+        a = child.with_options(version="A")
+        c = child.with_options(version="C")
+
+        @flow(retries=1)
+        def parent() -> tuple[str | None, str | None]:
+            nonlocal attempt
+            attempt += 1
+            if attempt == 1:
+                try:
+                    c()
+                except ValueError:
+                    assert a() == "A"
+                    raise
+            return c(), a()
+
+        assert parent() == ("C", "A")
+        assert executions == [(1, "C"), (1, "A"), (2, "C")]
+
+    def test_direct_subflow_retry_does_not_reuse_a_task_context_child(self) -> None:
+        attempt = 0
+        executions: list[tuple[int, bool]] = []
+
+        @flow(persist_result=True)
+        def child() -> str:
+            from_task = TaskRunContext.get() is not None
+            executions.append((attempt, from_task))
+            if attempt == 1 and not from_task:
+                raise ValueError("transient direct failure")
+            return "task" if from_task else "direct"
+
+        @task(persist_result=True)
+        def run_child() -> str:
+            return child()
+
+        @flow(retries=1)
+        def parent() -> str:
+            nonlocal attempt
+            attempt += 1
+            try:
+                return child()
+            except ValueError:
+                assert run_child() == "task"
+                raise
+
+        assert parent() == "direct"
+        assert executions == [(1, False), (1, True), (2, False)]
+
 
 class TestFlowCrashDetection:
     @pytest.mark.parametrize("interrupt_type", [KeyboardInterrupt, SystemExit])

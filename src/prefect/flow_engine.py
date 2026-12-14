@@ -684,6 +684,7 @@ class BaseFlowRunEngine(Generic[P, R]):
         rerunning: bool,
         context: Any = None,
         require_completed: bool | None = None,
+        direct_siblings_only: bool = False,
     ) -> FlowRun | None:
         assert isinstance(parent_task_run.state, State)
         check_completed = (
@@ -711,7 +712,14 @@ class BaseFlowRunEngine(Generic[P, R]):
                     # fresh run preserves its history and restores its retry budget.
                     continue
 
+                if loaded_flow_run.flow_version != self.flow.version:
+                    continue
+
                 loaded_context = getattr(loaded_flow_run, "context", None) or {}
+                if direct_siblings_only and not loaded_context.get(
+                    "_prefect_subflow_direct_tracking"
+                ):
+                    continue
                 if isinstance(expected_task_key, str) and loaded_context.get(
                     "_prefect_subflow_task_key"
                 ) not in (None, expected_task_key):
@@ -760,6 +768,8 @@ class BaseFlowRunEngine(Generic[P, R]):
             ),
             "_prefect_subflow_retry_parameter_fingerprint": self._subflow_parameter_fingerprint(),
             "_prefect_subflow_task_key": parent_task_run.task_key,
+            # Submitted-task and detached tracking keys are UUIDs, not slots.
+            "_prefect_subflow_direct_tracking": parent_task_run.dynamic_key.isdecimal(),
         }
 
     def _build_refreshed_tracking_task_state(
@@ -1407,6 +1417,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             and parent_task_run.state.is_final()
             and isinstance(parent_flow_run_id, UUID)
             and isinstance(getattr(parent_task_run, "task_key", None), str)
+            and parent_task_run.dynamic_key.isdecimal()
         ):
             offset = 0
             while True:
@@ -1425,6 +1436,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                     rerunning=rerunning,
                     context=context,
                     require_completed=True,
+                    direct_siblings_only=True,
                 ):
                     if refreshed_state := self._build_refreshed_tracking_task_state(
                         match, parent_task_run, rerunning=rerunning
@@ -2239,6 +2251,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             and parent_task_run.state.is_final()
             and isinstance(parent_flow_run_id, UUID)
             and isinstance(getattr(parent_task_run, "task_key", None), str)
+            and parent_task_run.dynamic_key.isdecimal()
         ):
             offset = 0
             while True:
@@ -2257,6 +2270,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                     rerunning=rerunning,
                     context=context,
                     require_completed=True,
+                    direct_siblings_only=True,
                 ):
                     if refreshed_state := self._build_refreshed_tracking_task_state(
                         match, parent_task_run, rerunning=rerunning
