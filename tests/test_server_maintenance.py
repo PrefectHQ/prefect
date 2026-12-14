@@ -4,7 +4,7 @@ import pytest
 
 import prefect.types._datetime
 from prefect._internal.server_maintenance import (
-    _maintenance_backoff_seconds,
+    maintenance_backoff_seconds,
     record_maintenance_backoff,
     reset_maintenance_backoff,
 )
@@ -25,7 +25,7 @@ def test_backoff_allowance_counts_overlapping_and_separate_waits_once(
             prefect.types._datetime, "now", lambda *_, instant=instant: instant
         )
         record_maintenance_backoff(retry_seconds)
-        assert _maintenance_backoff_seconds() == expected
+        assert maintenance_backoff_seconds() == expected
 
     reset_maintenance_backoff()
-    assert _maintenance_backoff_seconds() == 0
+    assert maintenance_backoff_seconds() == 0

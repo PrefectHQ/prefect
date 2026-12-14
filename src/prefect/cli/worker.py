@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
@@ -165,7 +166,7 @@ async def start(
         )
 
     # Resolve settings-backed defaults
-    if prefetch_seconds is None:
+    if prefetch_seconds is None and not background:
         prefetch_seconds = PREFECT_WORKER_PREFETCH_SECONDS.value()
 
     healthcheck = None
@@ -277,11 +278,11 @@ async def start(
                 worker_name,
                 "--type",
                 worker_type,
-                "--prefetch-seconds",
-                str(prefetch_seconds),
                 "--install-policy",
                 InstallPolicy.NEVER.value,
             ]
+            if prefetch_seconds is not None:
+                arguments.extend(["--prefetch-seconds", str(prefetch_seconds)])
             for queue in work_queues or []:
                 arguments.extend(["--work-queue", queue])
             if run_once:
@@ -344,20 +345,19 @@ async def start(
                 _watch_stop_request(managed_directory, worker._stop_event)
             )
 
-        def print_worker_message(message: str) -> None:
-            _cli.console.print(message)
-            if (
-                managed_directory is not None
-                and message == f"Worker {worker.name!r} started!"
-            ):
-                (managed_directory / "ready").touch(mode=0o600)
-
         try:
-            await worker.start(
+            start_worker = partial(
+                worker.start,
                 run_once=run_once,
                 with_healthcheck=False,
-                printer=print_worker_message,
+                printer=_cli.console.print,
             )
+            if managed_directory is None:
+                await start_worker()
+            else:
+                async with anyio.create_task_group() as task_group:
+                    await task_group.start(start_worker)
+                    (managed_directory / "ready").touch(mode=0o600)
         except asyncio.CancelledError:
             _cli.console.print(f"Worker {worker.name!r} stopped!", style="yellow")
         finally:

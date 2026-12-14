@@ -36,7 +36,7 @@ def record_maintenance_backoff(retry_seconds: float) -> None:
             _backoff_ends_at = ends_at
 
 
-def _maintenance_backoff_seconds() -> float:
+def maintenance_backoff_seconds() -> float:
     """Total maintenance backoff allowance, counting overlapping waits only once."""
     with _backoff_lock:
         return _backoff_seconds

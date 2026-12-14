@@ -15,7 +15,7 @@ from uuid import UUID
 
 import anyio
 
-from prefect._internal.server_maintenance import _maintenance_backoff_seconds
+from prefect._internal.server_maintenance import maintenance_backoff_seconds
 from prefect.settings import PREFECT_HOME
 
 if sys.platform == "win32":
@@ -85,7 +85,7 @@ async def _report_startup_maintenance(directory: Path | None) -> AsyncIterator[N
     async def report() -> None:
         allowance = 0.0
         while not (directory / "ready").exists():
-            total = _maintenance_backoff_seconds()
+            total = maintenance_backoff_seconds()
             if total > allowance:
                 allowance = total
                 # Replace atomically so the parent never reads a partial number.

@@ -844,6 +844,8 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         run_once: bool = False,
         with_healthcheck: bool = False,
         printer: Callable[..., None] = print,
+        *,
+        task_status: anyio.abc.TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
     ) -> None:
         """
         Starts the worker and runs the main worker loops.
@@ -861,6 +863,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             run_once: If set, the worker will only run each loop once then return.
             with_healthcheck: If set, the worker will start a healthcheck server.
             printer: A `print`-like function where logs will be reported.
+            task_status: Signals when worker startup has completed.
         """
         healthcheck_stack = ExitStack()
         try:
@@ -929,6 +932,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
 
                     start_client_metrics_server()
 
+                    task_status.started()
                     printer(f"Worker {worker.name!r} started!")
 
                 # If running once, wait for active runs to finish before teardown

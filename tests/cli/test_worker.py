@@ -17,6 +17,7 @@ import uv
 import uvicorn
 
 from prefect._internal.server_maintenance import reset_maintenance_backoff
+from prefect.cli import worker as worker_cli
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import WorkPoolCreate
 from prefect.settings import (
@@ -561,6 +562,88 @@ def test_start_worker_with_prefetch_seconds_from_setting_by_default(mock_worker)
     mock_worker.return_value.start.assert_awaited_once_with(
         run_once=True, with_healthcheck=False, printer=ANY
     )
+
+
+@pytest.mark.usefixtures("use_hosted_api_server")
+@pytest.mark.parametrize("override", [None, 0, 3])
+def test_background_worker_preserves_prefetch_setting_and_override(
+    mock_worker: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    override: int | None,
+):
+    async def start_child(
+        local_id: str, arguments: list[str], env: dict[str, str]
+    ) -> Path:
+        assert env["PREFECT_WORKER_PREFETCH_SECONDS"] == "1.9"
+        if override is None:
+            assert "--prefetch-seconds" not in arguments
+        else:
+            assert arguments[arguments.index("--prefetch-seconds") + 1] == str(override)
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=["worker", "start", *arguments],
+            expected_code=0,
+        )
+        return tmp_path
+
+    monkeypatch.setattr(worker_cli, "_start_worker", start_child)
+    command = [
+        "worker",
+        "start",
+        "--background",
+        "--run-once",
+        "-p",
+        "test",
+        "-t",
+        "process",
+    ]
+    if override is not None:
+        command.extend(["--prefetch-seconds", str(override)])
+    with temporary_settings({PREFECT_WORKER_PREFETCH_SECONDS: 1.9}):
+        invoke_and_assert(command=command, expected_code=0)
+    assert mock_worker.call_args.kwargs["prefetch_seconds"] == (
+        1.9 if override is None else override
+    )
+
+
+@pytest.mark.usefixtures("use_hosted_api_server")
+def test_managed_worker_readiness_does_not_depend_on_console_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(worker_cli, "_claim_worker", lambda: tmp_path)
+    # Changing the output of the real worker must not affect readiness.
+    real_start = BaseWorker.start
+
+    async def start_with_changed_output(self: BaseWorker, **kwargs: Any) -> None:
+        kwargs["printer"] = lambda message: None
+        await real_start(self, **kwargs)
+
+    monkeypatch.setattr(BaseWorker, "start", start_with_changed_output)
+    invoke_and_assert(
+        command=["worker", "start", "--run-once", "-p", "test", "-t", "process"],
+        expected_code=0,
+    )
+    assert (tmp_path / "ready").is_file()
+
+
+@pytest.mark.usefixtures("use_hosted_api_server")
+def test_managed_worker_setup_failure_does_not_signal_readiness(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr(worker_cli, "_claim_worker", lambda: tmp_path)
+
+    async def fail_setup(self: BaseWorker) -> None:
+        raise RuntimeError("Worker setup failed")
+
+    monkeypatch.setattr(BaseWorker, "setup", fail_setup)
+    with pytest.raises(ExceptionGroup) as exc_info:
+        invoke_and_assert(
+            command=["worker", "start", "--run-once", "-p", "test", "-t", "process"],
+        )
+    assert isinstance(exc_info.value.exceptions[0], RuntimeError)
+    assert str(exc_info.value.exceptions[0]) == "Worker setup failed"
+    assert not (tmp_path / "ready").exists()
 
 
 @pytest.mark.usefixtures("use_hosted_api_server")
