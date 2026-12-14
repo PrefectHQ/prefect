@@ -457,6 +457,17 @@ class TestShellOperation:
         assert await self.execute(op, method) == ["a", "", "b", "c", "d"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_a_stream_that_ends_first(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a\\n\\n'; sleep 0.3; printf 'b  \\n\\n' >&2; sleep 0.3;"
+                " exec 1>&-; sleep 0.3"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "b"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
         self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
     ):
