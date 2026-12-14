@@ -114,18 +114,27 @@ async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
 
     A pipe read can stop partway through a line. Holding the unfinished line
     back until the rest of it arrives keeps callers that split each piece into
-    lines from cutting that line in two (GH #13080). Each piece except a final
-    unterminated line ends with a line break.
+    lines from cutting that line in two (GH #13080). A held line is yielded on
+    its own, so a long line never shares a piece, or the log record made from
+    it, with the lines after it. Each piece except a final unterminated line
+    ends with a line break.
     """
     unfinished: list[str] = []
     async for text in TextReceiveStream(stream):
+        if unfinished:
+            end, newline, text = text.partition("\n")
+            unfinished.append(end)
+            if not newline:
+                continue
+            yield "".join([*unfinished, newline])
+            unfinished.clear()
         complete, newline, rest = text.rpartition("\n")
         if newline:
-            yield "".join([*unfinished, complete, newline])
-            unfinished.clear()
-        unfinished.append(rest)
-    if remainder := "".join(unfinished):
-        yield remainder
+            yield complete + newline
+        if rest:
+            unfinished.append(rest)
+    if unfinished:
+        yield "".join(unfinished)
 
 
 class _OutputLines:
