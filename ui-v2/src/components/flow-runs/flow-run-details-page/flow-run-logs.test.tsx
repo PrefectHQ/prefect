@@ -513,7 +513,7 @@ describe("FlowRunLogs", () => {
 				requestedIdBatches.push(ids);
 				if (ids.includes(taskRunB.id)) {
 					await taskRunBGate;
-					return HttpResponse.json([taskRunB]);
+					return HttpResponse.json([taskRunA, taskRunB]);
 				}
 				return HttpResponse.json([taskRunA]);
 			}),
@@ -528,18 +528,21 @@ describe("FlowRunLogs", () => {
 			0,
 		);
 
-		// Allow page 2 logs to arrive while taskRunB's lookup is still pending
+		// Allow page 2 logs to arrive while the updated batch lookup is still pending
 		releasePage2Logs?.();
 		expect(await screen.findByText("page-2-log-0")).toBeVisible();
 
-		// Already-resolved task-page-1 remains visible while taskRunB is in flight
+		// Already-resolved task-page-1 remains visible while the new batch is in flight
 		expect(screen.getAllByText("task-page-1").length).toBeGreaterThan(0);
 		expect(screen.queryByText("task-page-2")).not.toBeInTheDocument();
 
-		// Resolve taskRunB and verify both names are shown without re-fetching taskRunA
+		// Resolve the updated batch and verify both names are shown
 		releaseTaskRunB?.();
 		expect(await screen.findByText("task-page-2")).toBeVisible();
 		expect(screen.getAllByText("task-page-1").length).toBeGreaterThan(0);
-		expect(requestedIdBatches).toEqual([[taskRunA.id], [taskRunB.id]]);
+		expect(requestedIdBatches).toEqual([
+			[taskRunA.id],
+			[taskRunB.id, taskRunA.id],
+		]);
 	});
 });

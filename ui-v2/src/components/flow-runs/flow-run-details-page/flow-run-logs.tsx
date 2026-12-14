@@ -60,16 +60,13 @@ export const FlowRunLogs = ({
 
 	const flatLogs = useMemo(() => logs.pages.flat(), [logs.pages]);
 
-	const unresolvedTaskRunIdChunks = useMemo(() => {
+	const taskRunIdChunks = useMemo(() => {
 		const uniqueIds = Array.from(
 			new Set(
 				flatLogs
 					.map((log) => log.task_run_id)
 					.filter(
-						(id): id is string =>
-							typeof id === "string" &&
-							id.length > 0 &&
-							!(id in resolvedTaskRunNames),
+						(id): id is string => typeof id === "string" && id.length > 0,
 					),
 			),
 		).sort();
@@ -79,10 +76,10 @@ export const FlowRunLogs = ({
 			chunks.push(uniqueIds.slice(i, i + TASK_RUNS_BATCH_SIZE));
 		}
 		return chunks;
-	}, [flatLogs, resolvedTaskRunNames]);
+	}, [flatLogs]);
 
 	const { names: fetchedTaskRunNames } = useQueries({
-		queries: unresolvedTaskRunIdChunks.map((chunk) => ({
+		queries: taskRunIdChunks.map((chunk) => ({
 			...buildListTaskRunsQuery({
 				task_runs: {
 					operator: "and_",
