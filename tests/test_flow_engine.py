@@ -3084,7 +3084,7 @@ class TestSubflowDynamicKeyRace:
     async def test_subflow_retry_checks_later_server_pages(
         self, engine_type: type[FlowRunEngine] | type[AsyncFlowRunEngine]
     ):
-        @flow
+        @flow(version="v1")
         def child(value: str) -> str:
             return value
 
@@ -3094,6 +3094,7 @@ class TestSubflowDynamicKeyRace:
 
         def attached(value: str) -> FlowRun:
             return FlowRun.model_construct(
+                flow_version=child.version,
                 parameters={"value": value},
                 context={
                     "_prefect_subflow_retry_parameter_fingerprint": (
@@ -3124,16 +3125,22 @@ class TestSubflowDynamicKeyRace:
         )
 
     def test_subflow_retry_skips_old_failed_run_after_unusable_completion(self):
-        @flow
+        @flow(version="v1")
         def child(value: str) -> str:
             return value
 
         engine = FlowRunEngine(flow=child, parameters={"value": "new"})
         parent_task_run = SimpleNamespace(state=states.Completed())
-        recent = SimpleNamespace(
-            state=states.Completed(data=42), parameters={"value": "different"}
+        recent = FlowRun.model_construct(
+            flow_version=child.version,
+            state=states.Completed(data=42),
+            parameters={"value": "different"},
         )
-        older = SimpleNamespace(state=states.Failed(), parameters={"value": "new"})
+        older = FlowRun.model_construct(
+            flow_version=child.version,
+            state=states.Failed(),
+            parameters={"value": "new"},
+        )
         assert (
             engine._select_reusable_subflow_run(
                 [recent, older], parent_task_run, rerunning=True
