@@ -1516,8 +1516,8 @@ class TestCreateWorkQueue:
 
     async def test_create_work_queue_with_duplicate_name_reports_work_pool(
         self,
-        client,
-        work_pool,
+        client: AsyncClient,
+        work_pool: prefect.server.database.orm_models.WorkPool,
     ):
         response = await client.post(
             f"/work_pools/{work_pool.name}/queues", json=dict(name="wpq-1")
