@@ -32,7 +32,7 @@ from typing import Any, AsyncGenerator, Awaitable, Callable, Optional
 
 import anyio
 import asyncpg
-import httpx
+import httpx2
 import sqlalchemy as sa
 import sqlalchemy.exc
 import sqlalchemy.orm.exc
@@ -1276,7 +1276,7 @@ class SubprocessASGIServer:
                 self.running = True
                 self.server_process = self._run_uvicorn_command()
                 atexit.register(self.stop)
-                with httpx.Client() as client:
+                with httpx2.Client() as client:
                     response = None
                     elapsed_time = 0
                     max_wait_time = (
@@ -1295,9 +1295,9 @@ class SubprocessASGIServer:
                         # accept and drop the connection. Keep polling; if the port
                         # is taken, uvicorn exits with code 3 and we pick a new one.
                         except (
-                            httpx.ConnectError,
-                            httpx.RemoteProtocolError,
-                            httpx.ReadError,
+                            httpx2.ConnectError,
+                            httpx2.RemoteProtocolError,
+                            httpx2.ReadError,
                         ):
                             pass
                         else:

@@ -6,7 +6,7 @@ import time
 from json import JSONDecodeError
 from typing import Any, Awaitable, Callable, cast
 
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 from pydantic import Field
 from typing_extensions import Literal
 

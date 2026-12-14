@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import anyio
-import httpx
+import httpx2
 import pytest
 
 import prefect.exceptions
@@ -1946,7 +1946,7 @@ class TestFlowRunExecute:
 
         monkeypatch.setattr(
             "prefect.runner._state_proposer.propose_state",
-            AsyncMock(side_effect=httpx.ConnectError("API unreachable")),
+            AsyncMock(side_effect=httpx2.ConnectError("API unreachable")),
         )
 
         await run_sync_in_worker_thread(
@@ -1973,7 +1973,7 @@ class TestFlowRunExecute:
         )
         monkeypatch.setattr(
             "prefect.runner._state_proposer.propose_state",
-            AsyncMock(side_effect=httpx.ConnectError("API unreachable")),
+            AsyncMock(side_effect=httpx2.ConnectError("API unreachable")),
         )
 
         await run_sync_in_worker_thread(
@@ -2323,7 +2323,7 @@ class TestSignalHandling:
             self: PrefectClient, flow_run_id: UUID
         ) -> FlowRun:
             if reads_fail:
-                raise httpx.ConnectError("connection refused")
+                raise httpx2.ConnectError("connection refused")
             return await read_flow_run(self, flow_run_id)
 
         async def fake_submit(*_: Any, **__: Any) -> None:

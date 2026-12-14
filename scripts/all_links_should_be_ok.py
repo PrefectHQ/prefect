@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script --quiet
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["httpx"]
+# dependencies = ["httpx2"]
 # ///
 import argparse
 import glob
@@ -13,7 +13,7 @@ from typing import Iterable
 
 import anyio
 import anyio.to_thread
-import httpx
+import httpx2
 
 GREY = "\033[90m"
 GREEN = "\033[92m"
@@ -39,7 +39,7 @@ async def extract_links(path: Path) -> set[str]:
         return set()
 
 
-async def _probe(client: httpx.AsyncClient, url: str) -> LinkResult:
+async def _probe(client: httpx2.AsyncClient, url: str) -> LinkResult:
     try:
         r = await client.head(url, follow_redirects=True)
         if r.status_code in {405, 403}:
@@ -53,7 +53,7 @@ async def check_links(urls: Iterable[str], concurrency: int) -> list[LinkResult]
     sem = anyio.Semaphore(concurrency)
     results: list[LinkResult] = []
 
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx2.AsyncClient(timeout=10) as client:
 
         async def bound(u: str) -> None:
             async with sem:

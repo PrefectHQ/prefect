@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from httpx import AsyncClient, Response
+from httpx2 import AsyncClient, Response
 from sgqlc.endpoint.http import HTTPEndpoint
 from typing_extensions import Literal
 

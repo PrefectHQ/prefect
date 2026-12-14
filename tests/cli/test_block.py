@@ -2,9 +2,9 @@ import json
 import re
 import uuid
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 
 from prefect.blocks import system
 from prefect.client.orchestration import PrefectClient
@@ -37,7 +37,7 @@ class TestForFileRegister(Block):
 
 @pytest.fixture
 def mock_cloud_api():
-    with respx.mock(
+    with httpx2_respx.mock(
         base_url="https://api.prefect.cloud/api", assert_all_called=False
     ) as respx_mock:
         # Block type object for 'secret'
@@ -55,23 +55,23 @@ def mock_cloud_api():
         }
         # Mock block type creation with complete response
         respx_mock.post("/block_types/").mock(
-            return_value=httpx.Response(200, json=secret_block_type)
+            return_value=httpx2.Response(200, json=secret_block_type)
         )
         # Mock block type update (PATCH)
         respx_mock.patch(re.compile(r"/block_types/.*")).mock(
-            return_value=httpx.Response(200, json=secret_block_type)
+            return_value=httpx2.Response(200, json=secret_block_type)
         )
         # Mock block type lookup for 'secret'
         respx_mock.get("/block_types/slug/secret").mock(
-            return_value=httpx.Response(200, json=secret_block_type)
+            return_value=httpx2.Response(200, json=secret_block_type)
         )
         # Mock block type lookup (not found for others)
         respx_mock.get(re.compile(r"/block_types/slug/.*")).mock(
-            return_value=httpx.Response(404, json={"detail": "Not found"})
+            return_value=httpx2.Response(404, json={"detail": "Not found"})
         )
         # Mock block schema creation
         respx_mock.post("/block_schemas/").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200,
                 json={
                     "id": str(uuid.uuid4()),
@@ -87,11 +87,11 @@ def mock_cloud_api():
         )
         # Mock block schema lookup (not found)
         respx_mock.get(re.compile(r"/block_schemas/checksum/.*")).mock(
-            return_value=httpx.Response(404, json={"detail": "Not found"})
+            return_value=httpx2.Response(404, json={"detail": "Not found"})
         )
         # Mock block types filter (for block create command) - include secret block type
         respx_mock.post("/block_types/filter").mock(
-            return_value=httpx.Response(200, json=[secret_block_type])
+            return_value=httpx2.Response(200, json=[secret_block_type])
         )
         yield respx_mock
 

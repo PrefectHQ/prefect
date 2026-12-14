@@ -1,6 +1,6 @@
 from typing import List
 
-import httpx
+import httpx2
 import pytest
 from prefect_databricks import DatabricksCredentials
 from prefect_databricks.rest import (
@@ -17,8 +17,8 @@ from pydantic import BaseModel, ConfigDict
 async def test_execute_endpoint(params, http_method, respx_mock):
     url = "https://prefect.io/"
 
-    respx_mock.get(url).mock(return_value=httpx.Response(200))
-    respx_mock.post(url).mock(return_value=httpx.Response(200))
+    respx_mock.get(url).mock(return_value=httpx2.Response(200))
+    respx_mock.post(url).mock(return_value=httpx2.Response(200))
 
     execute_kwargs = dict()
     if http_method == "post":

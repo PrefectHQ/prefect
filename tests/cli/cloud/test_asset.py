@@ -1,9 +1,9 @@
 import uuid
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
 import readchar
-import respx
 from starlette import status
 from tests.cli.cloud.test_cloud import gen_test_workspace
 
@@ -55,11 +55,13 @@ class TestAssetList:
             )
 
     def test_list_assets_empty(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": [], "total": 0}
             )
         )
@@ -72,7 +74,9 @@ class TestAssetList:
             )
 
     def test_list_assets(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         assets = [
@@ -80,7 +84,7 @@ class TestAssetList:
             {"key": "postgres://db/users", "last_seen": "2026-01-21T10:30:00Z"},
         ]
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": assets, "total": 2}
             )
         )
@@ -101,7 +105,7 @@ class TestAssetList:
     )
     def test_list_assets_with_filters(
         self,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         cloud_workspace: tuple[Workspace, str],
         flag: str,
         value: str,
@@ -109,7 +113,7 @@ class TestAssetList:
         workspace, profile_name = cloud_workspace
         asset = {"key": "s3://my-bucket/data.csv", "last_seen": "2026-01-20T18:52:16Z"}
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": [asset], "total": 1}
             )
         )
@@ -122,14 +126,16 @@ class TestAssetList:
             )
 
     def test_list_assets_with_limit(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         assets = [
             {"key": "s3://my-bucket/data.csv", "last_seen": "2026-01-20T18:52:16Z"},
         ]
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": assets, "total": 100}
             )
         )
@@ -153,12 +159,14 @@ class TestAssetList:
             )
 
     def test_list_assets_json_output(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         asset = {"key": "s3://my-bucket/data.csv", "last_seen": "2026-01-20T18:52:16Z"}
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": [asset], "total": 1}
             )
         )
@@ -182,11 +190,13 @@ class TestAssetList:
             )
 
     def test_assets_alias(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         respx_mock.post(f"{workspace.api_url()}/assets/filter").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK, json={"assets": [], "total": 0}
             )
         )
@@ -215,7 +225,7 @@ class TestAssetDelete:
 
     def test_delete_asset_with_confirmation(
         self,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         cloud_workspace: tuple[Workspace, str],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -226,7 +236,7 @@ class TestAssetDelete:
         monkeypatch.setattr(_cli, "is_interactive", lambda: True)
 
         respx_mock.delete(f"{workspace.api_url()}/assets/key").mock(
-            return_value=httpx.Response(status.HTTP_204_NO_CONTENT)
+            return_value=httpx2.Response(status.HTTP_204_NO_CONTENT)
         )
 
         with use_profile(profile_name):
@@ -238,11 +248,13 @@ class TestAssetDelete:
             )
 
     def test_delete_asset_with_force_flag(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         respx_mock.delete(f"{workspace.api_url()}/assets/key").mock(
-            return_value=httpx.Response(status.HTTP_204_NO_CONTENT)
+            return_value=httpx2.Response(status.HTTP_204_NO_CONTENT)
         )
 
         with use_profile(profile_name):
@@ -253,11 +265,13 @@ class TestAssetDelete:
             )
 
     def test_delete_asset_not_found(
-        self, respx_mock: respx.MockRouter, cloud_workspace: tuple[Workspace, str]
+        self,
+        respx_mock: httpx2_respx.MockRouter,
+        cloud_workspace: tuple[Workspace, str],
     ) -> None:
         workspace, profile_name = cloud_workspace
         respx_mock.delete(f"{workspace.api_url()}/assets/key").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_404_NOT_FOUND, json={"detail": "Asset not found"}
             )
         )

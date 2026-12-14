@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import anyio
-import httpx
+import httpx2
 import jsonschema
 import pytest
 import sqlalchemy as sa
@@ -654,19 +654,19 @@ async def test_server_errors_are_redelivered_without_duplicate_runs(
 
     async def create_flow_run(
         self: OrchestrationClient, *args: Any, **kwargs: Any
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         nonlocal calls
         calls += 1
         response = await original_create_flow_run(self, *args, **kwargs)
         if calls == 1:
             # the run is created, but the response is lost to a server error
-            return httpx.Response(503, request=response.request)
+            return httpx2.Response(503, request=response.request)
         return response
 
     monkeypatch.setattr(OrchestrationClient, "create_flow_run", create_flow_run)
 
     async with actions.consumer() as handler:
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             await handler(as_message(triggered_action))
 
         await handler(as_message(triggered_action))

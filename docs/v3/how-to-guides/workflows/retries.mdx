@@ -49,7 +49,7 @@ You can configure retries for individual tasks in a workflow to limit the scope 
 ```python
 import random
 
-import httpx
+import httpx2
 from prefect import flow, task
 
 
@@ -63,7 +63,7 @@ def mercurial_task() -> dict:
     # Will fail half of the time
     url = f"https://httpbin.org/status/{random.choice([200, 500])}"
 
-    response = httpx.get(url)
+    response = httpx2.get(url)
     response.raise_for_status()
     
 
@@ -103,7 +103,7 @@ def melancholic_task():
 Whether or not a task should be retried can be determined dynamically by passing a callable to the `retry_condition_fn` parameter.
 
 ```python
-import httpx
+import httpx2
 from prefect import flow, task
 
 
@@ -113,10 +113,10 @@ def retry_handler(task, task_run, state) -> bool:
     """
     try:
         state.result()
-    except httpx.HTTPStatusError as exc:
+    except httpx2.HTTPStatusError as exc:
         do_not_retry_on_these_codes = [401, 404]
         return exc.response.status_code not in do_not_retry_on_these_codes
-    except httpx.ConnectError:
+    except httpx2.ConnectError:
         return False
     except:
         return True
@@ -124,7 +124,7 @@ def retry_handler(task, task_run, state) -> bool:
 
 @task(retries=1, retry_condition_fn=retry_handler)
 def api_call_task(url):
-    response = httpx.get(url)
+    response = httpx2.get(url)
     response.raise_for_status()
     return response.json()
 

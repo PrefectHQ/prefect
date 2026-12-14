@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 
 import prefect
 from prefect.logging import get_logger
@@ -96,7 +96,7 @@ class DbtCloudExecutor:
         self._threads = threads
         self._defer_to_job_id = defer_to_job_id
         self._manifest_temp_dir: tempfile.TemporaryDirectory[str] | None = None
-        self._client = httpx.Client(
+        self._client = httpx2.Client(
             headers={
                 "Authorization": f"Bearer {credentials.api_key.get_secret_value()}",
                 "user-agent": f"prefect-{prefect.__version__}",

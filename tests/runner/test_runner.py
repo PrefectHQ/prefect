@@ -21,9 +21,9 @@ from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import anyio
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 from packaging.version import Version
 from pydantic import BaseModel
 from pydantic.version import VERSION as PYDANTIC_VERSION
@@ -3330,8 +3330,8 @@ class TestServer:
                 mocked_thread.return_value.start.assert_not_called()
 
 
-def maintenance_response(retry_after: str) -> httpx.Response:
-    return httpx.Response(
+def maintenance_response(retry_after: str) -> httpx2.Response:
+    return httpx2.Response(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         headers={"Prefect-Maintenance": "true", "Retry-After": retry_after},
     )
@@ -3359,7 +3359,7 @@ class TestHealthCheckDuringServerMaintenance:
         return mock_anyio_sleep
 
     def mock_scheduled_flow_runs(
-        self, respx_mock: respx.MockRouter, side_effect: Any
+        self, respx_mock: httpx2_respx.MockRouter, side_effect: Any
     ) -> None:
         respx_mock.post(path__regex=r"/deployments/get_scheduled_flow_runs$").mock(
             side_effect=side_effect
@@ -3367,7 +3367,7 @@ class TestHealthCheckDuringServerMaintenance:
         respx_mock.route().pass_through()
 
     async def test_runner_waiting_out_maintenance_reports_healthy(
-        self, respx_mock: respx.MockRouter, mock_clock: AsyncMock
+        self, respx_mock: httpx2_respx.MockRouter, mock_clock: AsyncMock
     ):
         runner = Runner()
         health_check = perform_health_check(
@@ -3375,11 +3375,13 @@ class TestHealthCheckDuringServerMaintenance:
         )
         health_at_each_attempt: list[int] = []
 
-        def in_maintenance_for_three_attempts(request: httpx.Request) -> httpx.Response:
+        def in_maintenance_for_three_attempts(
+            request: httpx2.Request,
+        ) -> httpx2.Response:
             health_at_each_attempt.append(health_check().status_code)
             if len(health_at_each_attempt) <= 3:
                 return maintenance_response("200")
-            return httpx.Response(status.HTTP_200_OK, json=[])
+            return httpx2.Response(status.HTTP_200_OK, json=[])
 
         self.mock_scheduled_flow_runs(respx_mock, in_maintenance_for_three_attempts)
         async with runner:
@@ -3391,7 +3393,7 @@ class TestHealthCheckDuringServerMaintenance:
         assert health_at_each_attempt == [status.HTTP_200_OK] * 4
 
     async def test_runner_gets_the_polling_window_after_maintenance_ends(
-        self, respx_mock: respx.MockRouter, mock_clock: AsyncMock
+        self, respx_mock: httpx2_respx.MockRouter, mock_clock: AsyncMock
     ):
         runner = Runner()
         health_check = perform_health_check(
@@ -3399,14 +3401,14 @@ class TestHealthCheckDuringServerMaintenance:
         )
         attempts: list[tuple[datetime.datetime, int]] = []
 
-        def unavailable_after_maintenance(request: httpx.Request) -> httpx.Response:
+        def unavailable_after_maintenance(request: httpx2.Request) -> httpx2.Response:
             attempts.append(
                 (prefect.types._datetime.now("UTC"), health_check().status_code)
             )
             if len(attempts) <= 3:
                 return maintenance_response("200")
             # Maintenance is over, but the API is not answering yet.
-            return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE)
+            return httpx2.Response(status.HTTP_503_SERVICE_UNAVAILABLE)
 
         self.mock_scheduled_flow_runs(respx_mock, unavailable_after_maintenance)
         async with runner:
@@ -3432,7 +3434,7 @@ class TestHealthCheckDuringServerMaintenance:
             assert health_check().status_code == status.HTTP_503_SERVICE_UNAVAILABLE
 
     async def test_ordinary_retries_do_not_extend_the_polling_window(
-        self, respx_mock: respx.MockRouter, mock_clock: AsyncMock
+        self, respx_mock: httpx2_respx.MockRouter, mock_clock: AsyncMock
     ):
         runner = Runner()
         health_check = perform_health_check(
@@ -3440,13 +3442,13 @@ class TestHealthCheckDuringServerMaintenance:
         )
         health_at_each_attempt: list[int] = []
 
-        def unavailable_without_maintenance(request: httpx.Request) -> httpx.Response:
+        def unavailable_without_maintenance(request: httpx2.Request) -> httpx2.Response:
             health_at_each_attempt.append(health_check().status_code)
             if len(health_at_each_attempt) <= 3:
-                return httpx.Response(
+                return httpx2.Response(
                     status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "200"}
                 )
-            return httpx.Response(status.HTTP_200_OK, json=[])
+            return httpx2.Response(status.HTTP_200_OK, json=[])
 
         self.mock_scheduled_flow_runs(respx_mock, unavailable_without_maintenance)
         async with runner:

@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from prefect.server.api.dependencies import (
     aget_prefect_client_version,

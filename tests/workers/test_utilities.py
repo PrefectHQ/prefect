@@ -1,6 +1,6 @@
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 
 from prefect.workers.base import BaseWorker
 from prefect.workers.process import ProcessWorker
@@ -29,11 +29,11 @@ FAKE_DEFAULT_BASE_JOB_TEMPLATE = {
 
 @pytest.fixture
 async def mock_collection_registry_not_available():
-    with respx.mock as respx_mock:
+    with httpx2_respx.mock as respx_mock:
         respx_mock.get(
             "https://raw.githubusercontent.com/PrefectHQ/"
             "prefect-collection-registry/main/views/aggregate-worker-metadata.json"
-        ).mock(return_value=httpx.Response(503))
+        ).mock(return_value=httpx2.Response(503))
         yield
 
 
@@ -59,7 +59,7 @@ class TestGetAvailableWorkPoolTypes:
     async def test_get_available_work_pool_types_without_collection_registry(
         self, monkeypatch, in_memory_prefect_client
     ):
-        respx.routes
+        httpx2_respx.routes
 
         def available():
             return ["process"]

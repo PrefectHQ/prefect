@@ -1,6 +1,6 @@
+import httpx2_respx
 import pytest
-import respx
-from httpx import Response
+from httpx2 import Response
 from prefect_dbt.cloud.runs import (
     DbtCloudGetRunArtifactFailed,
     DbtCloudGetRunFailed,
@@ -15,7 +15,7 @@ from prefect import flow
 
 class TestGetDbtCloudRunInfo:
     async def test_get_dbt_cloud_run_info(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/",
                 headers={"Authorization": "Bearer my_api_key"},
@@ -29,7 +29,7 @@ class TestGetDbtCloudRunInfo:
             assert response == {"id": 10000}
 
     async def test_get_nonexistent_run(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/",
                 headers={"Authorization": "Bearer my_api_key"},
@@ -65,7 +65,7 @@ class TestGetDbtCloudRunInfo:
 
         @flow
         async def test_flow():
-            with respx.mock(using="httpx") as respx_mock:
+            with httpx2_respx.mock(using="httpx2") as respx_mock:
                 respx_mock.get(
                     "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/",
                     headers={"Authorization": "Bearer my_api_key"},
@@ -90,7 +90,7 @@ class TestGetDbtCloudRunInfo:
 
 class TestDbtCloudListRunArtifacts:
     async def test_list_artifacts_success(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/",
                 headers={"Authorization": "Bearer my_api_key"},
@@ -104,7 +104,7 @@ class TestDbtCloudListRunArtifacts:
             assert response == ["manifest.json"]
 
     async def test_list_artifacts_with_step(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/?step=1",  # noqa
                 headers={"Authorization": "Bearer my_api_key"},
@@ -117,7 +117,7 @@ class TestDbtCloudListRunArtifacts:
             assert response == ["manifest.json"]
 
     async def test_list_artifacts_failure(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/",
                 headers={"Authorization": "Bearer my_api_key"},
@@ -137,7 +137,7 @@ class TestDbtCloudListRunArtifacts:
 
 class TestDbtCloudGetRunArtifact:
     async def test_get_artifact_success(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/manifest.json",  # noqa
                 headers={"Authorization": "Bearer my_api_key"},
@@ -167,7 +167,7 @@ class TestDbtCloudGetRunArtifact:
             }
 
     async def test_get_non_json_artifact(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/compiled/dbt_artifacts/models/dim_dbt__current_models.sql",  # noqa
                 headers={"Authorization": "Bearer my_api_key"},
@@ -182,7 +182,7 @@ class TestDbtCloudGetRunArtifact:
             assert response == "Hi! I'm some SQL!"
 
     async def test_get_artifact_with_step(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/manifest.json?step=1",  # noqa
                 headers={"Authorization": "Bearer my_api_key"},
@@ -213,7 +213,7 @@ class TestDbtCloudGetRunArtifact:
             }
 
     async def test_get_artifact_failure(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/runs/12/artifacts/manifest.json",  # noqa
                 headers={"Authorization": "Bearer my_api_key"},

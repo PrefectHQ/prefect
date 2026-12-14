@@ -11,7 +11,7 @@ from typing import cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
@@ -1576,10 +1576,10 @@ class HeldReads:
         return self.reads[self.taken - 1]
 
 
-def unavailable() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "http://api/flow_runs/filter")
-    return httpx.HTTPStatusError(
-        "unavailable", request=request, response=httpx.Response(503, request=request)
+def unavailable() -> httpx2.HTTPStatusError:
+    request = httpx2.Request("POST", "http://api/flow_runs/filter")
+    return httpx2.HTTPStatusError(
+        "unavailable", request=request, response=httpx2.Response(503, request=request)
     )
 
 
@@ -1885,7 +1885,7 @@ class TestObserverRecovery:
         api: FakeAPI,
     ):
         flow_run_id = uuid.uuid4()
-        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+        api.failures = [httpx2.ConnectError("down") for _ in range(3)]
 
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)

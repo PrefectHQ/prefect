@@ -25,6 +25,7 @@ classifiers = [
 dependencies = [
   "prefect>=3.6.17",
   "dbt-core>=1.7.0",
+  "httpx2>=2.6.0",
   "prefect_shell>=0.3.2",
   "sgqlc>=16.0.0",
 ]
@@ -64,7 +65,7 @@ dev = [
   "pytest-asyncio",
   "pytest-env",
   "pytest-xdist",
-  "respx",
+  "httpx2-respx>=1.2.1",
 ]
 integration = [
     "dbt-duckdb>=1.7",

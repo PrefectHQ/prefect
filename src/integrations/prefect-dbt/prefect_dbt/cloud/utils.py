@@ -3,7 +3,7 @@
 from json import JSONDecodeError
 from typing import Any
 
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 
 from prefect import task
 from prefect_dbt.cloud.credentials import DbtCloudCredentials
@@ -14,7 +14,7 @@ def extract_user_message(ex: HTTPStatusError) -> str | None:
     Extracts user message from a error response from the dbt Cloud administrative API.
 
     Args:
-        ex: An HTTPStatusError raised by httpx
+        ex: An HTTPStatusError raised by httpx2
 
     Returns:
         user_message from dbt Cloud administrative API response or None if a
@@ -31,7 +31,7 @@ def extract_developer_message(ex: HTTPStatusError) -> str | None:
     administrative API.
 
     Args:
-        ex: An HTTPStatusError raised by httpx
+        ex: An HTTPStatusError raised by httpx2
 
     Returns:
         developer_message from dbt Cloud administrative API response or None if a

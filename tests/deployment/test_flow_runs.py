@@ -5,9 +5,9 @@ from typing import TYPE_CHECKING
 from unittest import mock
 from uuid import uuid4
 
+import httpx2_respx
 import pytest
-import respx
-from httpx import Response
+from httpx2 import Response
 from opentelemetry import trace
 
 from prefect import flow
@@ -160,8 +160,8 @@ class TestRunDeployment:
             "flow_id": str(uuid4()),
         }
 
-        with respx.mock(
-            base_url=PREFECT_API_URL.value(), assert_all_mocked=True, using="httpx"
+        with httpx2_respx.mock(
+            base_url=PREFECT_API_URL.value(), assert_all_mocked=True, using="httpx2"
         ) as router:
             router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
             router.get(
@@ -194,11 +194,11 @@ class TestRunDeployment:
             "flow_id": str(uuid4()),
         }
 
-        with respx.mock(
+        with httpx2_respx.mock(
             base_url=PREFECT_API_URL.value(),
             assert_all_mocked=True,
             assert_all_called=False,
-            using="httpx",
+            using="httpx2",
         ) as router:
             router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
             router.get(
@@ -249,11 +249,11 @@ class TestRunDeployment:
             )
         )
 
-        with respx.mock(
+        with httpx2_respx.mock(
             base_url=PREFECT_API_URL.value(),
             assert_all_mocked=True,
             assert_all_called=False,
-            using="httpx",
+            using="httpx2",
         ) as router:
             router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
             router.get(
@@ -293,11 +293,11 @@ class TestRunDeployment:
             )
         )
 
-        with respx.mock(
+        with httpx2_respx.mock(
             base_url=PREFECT_API_URL.value(),
             assert_all_mocked=True,
             assert_all_called=False,
-            using="httpx",
+            using="httpx2",
         ) as router:
             router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
             router.get(
