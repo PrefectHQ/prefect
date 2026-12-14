@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from bisect import bisect_left
 from contextlib import AsyncExitStack, ExitStack, contextmanager
 from contextvars import copy_context
 from typing import IO, Any, AsyncIterator, Generator, Optional, Union
@@ -173,13 +174,19 @@ class _OutputLines:
         elif blank_indices:
             # Output of only blank lines strips to one empty line.
             self._output[blank_indices.pop(0)] = ""
-        for removed in reversed(blank_indices):
-            del self._output[removed]
-            for other, index in self._last_index.items():
-                if index > removed:
-                    self._last_index[other] = index - 1
-            for indices in self._blank_indices.values():
-                indices[:] = [i - 1 if i > removed else i for i in indices]
+        if not blank_indices:
+            return
+        # Remove the blank lines in one pass, then move the other streams'
+        # indices back by the number of removed lines before them.
+        removed = set(blank_indices)
+        first = blank_indices[0]
+        self._output[first:] = [
+            self._output[i] for i in range(first, len(self._output)) if i not in removed
+        ]
+        for other, index in self._last_index.items():
+            self._last_index[other] = index - bisect_left(blank_indices, index)
+        for indices in self._blank_indices.values():
+            indices[:] = [i - bisect_left(blank_indices, i) for i in indices]
 
 
 @task
