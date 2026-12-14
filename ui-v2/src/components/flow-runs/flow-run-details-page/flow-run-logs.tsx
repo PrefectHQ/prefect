@@ -1,9 +1,5 @@
-import {
-	keepPreviousData,
-	useQueries,
-	useSuspenseInfiniteQuery,
-} from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQueries, useSuspenseInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { buildInfiniteFilterLogsQuery } from "@/api/logs";
 import type { components } from "@/api/prefect";
 import { buildListTaskRunsQuery } from "@/api/task-runs";
@@ -58,14 +54,23 @@ export const FlowRunLogs = ({
 		isFetchingNextPage,
 	} = useSuspenseInfiniteQuery(queryOptions);
 
+	const [resolvedTaskRunNames, setResolvedTaskRunNames] = useState<
+		Record<string, string>
+	>({});
+
 	const flatLogs = useMemo(() => logs.pages.flat(), [logs.pages]);
 
-	const taskRunIdChunks = useMemo(() => {
+	const unresolvedTaskRunIdChunks = useMemo(() => {
 		const uniqueIds = Array.from(
 			new Set(
 				flatLogs
 					.map((log) => log.task_run_id)
-					.filter((id): id is string => Boolean(id)),
+					.filter(
+						(id): id is string =>
+							typeof id === "string" &&
+							id.length > 0 &&
+							!(id in resolvedTaskRunNames),
+					),
 			),
 		).sort();
 
@@ -74,10 +79,10 @@ export const FlowRunLogs = ({
 			chunks.push(uniqueIds.slice(i, i + TASK_RUNS_BATCH_SIZE));
 		}
 		return chunks;
-	}, [flatLogs]);
+	}, [flatLogs, resolvedTaskRunNames]);
 
-	const taskRunNames = useQueries({
-		queries: taskRunIdChunks.map((chunk) => ({
+	const { names: fetchedTaskRunNames } = useQueries({
+		queries: unresolvedTaskRunIdChunks.map((chunk) => ({
 			...buildListTaskRunsQuery({
 				task_runs: {
 					operator: "and_",
@@ -87,7 +92,6 @@ export const FlowRunLogs = ({
 				offset: 0,
 				sort: "ID_DESC",
 			}),
-			placeholderData: keepPreviousData,
 			refetchInterval:
 				flowRun.state_type === "RUNNING" ? 30_000 : (false as const),
 		})),
@@ -100,9 +104,31 @@ export const FlowRunLogs = ({
 					}
 				}
 			}
-			return names;
+			return { names };
 		},
 	});
+
+	useEffect(() => {
+		const entries = Object.entries(fetchedTaskRunNames);
+		if (entries.length === 0) {
+			return;
+		}
+		setResolvedTaskRunNames((previous) => {
+			let changed = false;
+			for (const [id, name] of entries) {
+				if (previous[id] !== name) {
+					changed = true;
+					break;
+				}
+			}
+			return changed ? { ...previous, ...fetchedTaskRunNames } : previous;
+		});
+	}, [fetchedTaskRunNames]);
+
+	const taskRunNames = useMemo(
+		() => ({ ...resolvedTaskRunNames, ...fetchedTaskRunNames }),
+		[resolvedTaskRunNames, fetchedTaskRunNames],
+	);
 
 	const noLogs = logs.pages.length === 1 && logs.pages[0].length === 0;
 	let message = "This run did not produce any logs.";

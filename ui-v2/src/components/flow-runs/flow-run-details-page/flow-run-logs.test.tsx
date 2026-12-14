@@ -427,6 +427,7 @@ describe("FlowRunLogs", () => {
 			flow_run_id: flowRun.id,
 			task_run_id: "missing-task-run-id",
 		});
+		let taskRunsRequested = false;
 
 		server.use(
 			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
@@ -436,9 +437,10 @@ describe("FlowRunLogs", () => {
 					body.offset ? allLogs.slice(body.offset) : allLogs,
 				);
 			}),
-			http.post(buildApiUrl("/task_runs/filter"), () =>
-				HttpResponse.json({ detail: "Server error" }, { status: 500 }),
-			),
+			http.post(buildApiUrl("/task_runs/filter"), () => {
+				taskRunsRequested = true;
+				return HttpResponse.json({ detail: "Server error" }, { status: 500 });
+			}),
 		);
 
 		render(<FlowRunLogs flowRun={flowRun} virtualize={false} />, {
@@ -446,6 +448,98 @@ describe("FlowRunLogs", () => {
 		});
 
 		expect(await screen.findByText("log despite task run error")).toBeVisible();
+		await waitFor(() => {
+			expect(taskRunsRequested).toBe(true);
+		});
 		expect(screen.getByText("prefect.task_runs")).toBeVisible();
+	});
+
+	it("preserves already-resolved task names while fetching names for a new log page", async () => {
+		const flowRun = createFakeFlowRun();
+		const taskRunA = createFakeTaskRun({
+			id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+			name: "task-page-1",
+			flow_run_id: flowRun.id,
+		});
+		const taskRunB = createFakeTaskRun({
+			id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+			name: "task-page-2",
+			flow_run_id: flowRun.id,
+		});
+		const page1Logs = Array.from({ length: 50 }, (_, index) =>
+			createFakeLog({
+				name: "prefect.task_runs",
+				message: `page-1-log-${index}`,
+				flow_run_id: flowRun.id,
+				task_run_id: taskRunA.id,
+				timestamp: new Date(Date.UTC(2024, 0, 1, 0, 0, index)).toISOString(),
+			}),
+		);
+		const page2Log = createFakeLog({
+			name: "prefect.task_runs",
+			message: "page-2-log-0",
+			flow_run_id: flowRun.id,
+			task_run_id: taskRunB.id,
+			timestamp: new Date(Date.UTC(2024, 0, 1, 0, 1, 0)).toISOString(),
+		});
+
+		let releasePage2Logs: (() => void) | undefined;
+		const page2LogsGate = new Promise<void>((resolve) => {
+			releasePage2Logs = resolve;
+		});
+		let releaseTaskRunB: (() => void) | undefined;
+		const taskRunBGate = new Promise<void>((resolve) => {
+			releaseTaskRunB = resolve;
+		});
+		const requestedIdBatches: string[][] = [];
+
+		server.use(
+			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
+				const body = (await request.json()) as LogsFilterBody;
+				const offset = body.offset ?? 0;
+				if (offset === 0) {
+					return HttpResponse.json(page1Logs);
+				}
+				if (offset === 50) {
+					await page2LogsGate;
+					return HttpResponse.json([page2Log]);
+				}
+				return HttpResponse.json([]);
+			}),
+			http.post(buildApiUrl("/task_runs/filter"), async ({ request }) => {
+				const body =
+					(await request.json()) as components["schemas"]["Body_read_task_runs"];
+				const ids = body.task_runs?.id?.any_ ?? [];
+				requestedIdBatches.push(ids);
+				if (ids.includes(taskRunB.id)) {
+					await taskRunBGate;
+					return HttpResponse.json([taskRunB]);
+				}
+				return HttpResponse.json([taskRunA]);
+			}),
+		);
+
+		render(<FlowRunLogs flowRun={flowRun} virtualize={false} />, {
+			wrapper: createWrapper(),
+		});
+
+		// Page 1 resolves and displays task-page-1
+		expect((await screen.findAllByText("task-page-1")).length).toBeGreaterThan(
+			0,
+		);
+
+		// Allow page 2 logs to arrive while taskRunB's lookup is still pending
+		releasePage2Logs?.();
+		expect(await screen.findByText("page-2-log-0")).toBeVisible();
+
+		// Already-resolved task-page-1 remains visible while taskRunB is in flight
+		expect(screen.getAllByText("task-page-1").length).toBeGreaterThan(0);
+		expect(screen.queryByText("task-page-2")).not.toBeInTheDocument();
+
+		// Resolve taskRunB and verify both names are shown without re-fetching taskRunA
+		releaseTaskRunB?.();
+		expect(await screen.findByText("task-page-2")).toBeVisible();
+		expect(screen.getAllByText("task-page-1").length).toBeGreaterThan(0);
+		expect(requestedIdBatches).toEqual([[taskRunA.id], [taskRunB.id]]);
 	});
 });
