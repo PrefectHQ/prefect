@@ -3,15 +3,16 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import subprocess
 import sys
 import threading
 import time
 import uuid
 from collections import ChainMap
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Generator
 from unittest import mock
@@ -68,6 +69,7 @@ from prefect.logging.loggers import (
     task_run_logger,
 )
 from prefect.runtime import deployment as runtime_deployment
+from prefect.serializers import JSONSerializer
 from prefect.settings import (
     PREFECT_API_KEY,
     PREFECT_API_URL,
@@ -239,6 +241,42 @@ def test_setup_logging_uses_env_var_overrides(
         setup_logging()
 
     dictConfigMock.assert_called_once_with(expected_config)
+
+
+def test_default_console_class_override_accepts_existing_handler(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv(
+        "PREFECT_LOGGING_HANDLERS_CONSOLE_CLASS", "__main__.ReplacementConsoleHandler"
+    )
+    monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_RICH_TRACEBACKS", "true")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import logging
+from prefect.logging.configuration import setup_logging
+from prefect.logging.loggers import get_logger
+
+class ReplacementConsoleHandler(logging.StreamHandler):
+    def __init__(self, stream=None, styles=None):
+        super().__init__(stream)
+
+setup_logging()
+assert any(
+    isinstance(handler, ReplacementConsoleHandler)
+    for handler in logging.getLogger().handlers
+)
+get_logger("console-override").warning("Configured console")
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "prefect.console-override - Configured console" in result.stderr
 
 
 def test_setup_logging_preserves_existing_root_logger_configuration(
@@ -1954,8 +1992,141 @@ class TestPrefectConsoleHandler:
         _, stderr = capsys.readouterr()
         assert "Helpful context!" in stderr
         assert "Traceback" in stderr
+        assert "\nTraceback (most recent call last):\n" in stderr
         assert 'raise ValueError("oh my")' in stderr
         assert "ValueError: oh my" in stderr
+
+    def test_rich_traceback_keeps_exception_available_to_other_handlers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        rich_stream, plain_stream = StringIO(), StringIO()
+        rich_handler = PrefectConsoleHandler(
+            stream=rich_stream, rich_tracebacks=True, tracebacks_extra_lines=0
+        )
+        rich_handler.setFormatter(logging.Formatter("%(levelname)s | %(message)s"))
+        plain_handler = logging.StreamHandler(plain_stream)
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(
+            logger, "handlers", [plain_handler, rich_handler, plain_handler]
+        )
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        rich_output = rich_stream.getvalue()
+        assert rich_output.startswith("ERROR | Helpful context!\n")
+        assert "╭" in rich_output
+        assert rich_output.count("Traceback (most recent call last)") == 1
+        assert "ValueError: oh my" in rich_output
+        assert 'logger.exception("Helpful context!")' not in rich_output
+
+        plain_output = plain_stream.getvalue()
+        assert plain_output.count("\nTraceback (most recent call last):\n") == 2
+        assert plain_output.count("ValueError: oh my") == 2
+
+    def test_rich_tracebacks_fall_back_on_ascii_stream(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        buffer = BytesIO()
+        with TextIOWrapper(buffer, encoding="ascii", errors="strict") as stream:
+            handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+            logger = get_logger(uuid.uuid4().hex)
+            monkeypatch.setattr(logger, "handlers", [handler])
+            monkeypatch.setattr(logger, "propagate", False)
+
+            try:
+                raise ValueError("oh my")
+            except ValueError:
+                logger.exception("Helpful context!")
+            logger.warning("This log still works")
+
+            output = buffer.getvalue().decode("ascii")
+
+        assert output.startswith(
+            "Helpful context!\nTraceback (most recent call last):\n"
+        )
+        assert "ValueError: oh my\n" in output
+        assert output.endswith("This log still works\n")
+
+    def test_rich_tracebacks_preserve_json_exceptions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        stream = StringIO()
+        handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+        handler.setFormatter(JsonFormatter("default", None, "%"))
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(logger, "handlers", [handler])
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        record = json.loads(stream.getvalue())
+        assert record["msg"] == "Helpful context!"
+        assert record["exc_info"]["type"] == "ValueError"
+        assert record["exc_info"]["message"] == "oh my"
+        assert 'raise ValueError("oh my")' in record["exc_info"]["traceback"]
+
+    @pytest.mark.parametrize("colors", [True, False])
+    def test_rich_tracebacks_respect_console_colors(
+        self, colors: bool, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "prefect.logging.handlers.Console",
+            partial(
+                Console, force_terminal=True, color_system="standard", no_color=False
+            ),
+        )
+        stream = StringIO()
+        with temporary_settings({PREFECT_LOGGING_COLORS: colors}):
+            handler = PrefectConsoleHandler(stream=stream, rich_tracebacks=True)
+        logger = get_logger(uuid.uuid4().hex)
+        monkeypatch.setattr(logger, "handlers", [handler])
+        monkeypatch.setattr(logger, "propagate", False)
+
+        try:
+            raise ValueError("oh my")
+        except ValueError:
+            logger.exception("Helpful context!")
+
+        output = stream.getvalue()
+        assert "Traceback" in output
+        assert "oh my" in output
+        assert ("\x1b[" in output) is colors
+
+    @pytest.mark.parametrize("enabled", ["true", "false"])
+    def test_rich_tracebacks_can_be_configured_by_env(
+        self, enabled: str, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("PREFECT_LOGGING_HANDLERS_CONSOLE_RICH_TRACEBACKS", enabled)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+from prefect.logging.configuration import setup_logging
+from prefect.logging.loggers import get_logger
+
+setup_logging()
+try:
+    raise ValueError("configuration failure")
+except ValueError:
+    get_logger("traceback-test").exception("Helpful context!")
+""",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+        assert "Helpful context!" in result.stderr
+        assert "ValueError: configuration failure" in result.stderr
+        assert ("╭" in result.stderr) is (enabled == "true")
 
     def test_does_not_word_wrap_or_crop_messages(
         self, capsys: pytest.CaptureFixture[str]
@@ -1997,6 +2168,45 @@ class TestPrefectConsoleHandler:
 
 
 class TestJsonFormatter:
+    @pytest.mark.parametrize(
+        "extra,expected", [("ok", "ok"), (object(), "<non-serializable: object>")]
+    )
+    def test_uses_custom_serializer(self, extra: object, expected: str):
+        formatter = JsonFormatter("default", None, "%")
+        formatter.serializer = JSONSerializer(
+            object_encoder=None, dumps_kwargs={"indent": 4}
+        )
+        record = logging.makeLogRecord({"msg": "custom formatting", "extra": extra})
+
+        formatted = formatter.format(record)
+
+        assert '\n    "msg": "custom formatting"' in formatted
+        assert json.loads(formatted)["extra"] == expected
+
+    @pytest.mark.parametrize("fmt", ["default", "pretty"])
+    def test_serializes_structured_log_fields(self, fmt):
+        record = logging.makeLogRecord(
+            {
+                "msg": "Réussi",
+                "timestamp": datetime(2025, 1, 1, tzinfo=UTC),
+                "reading": float("nan"),
+                "error": ValueError("missing"),
+            }
+        )
+        formatted = JsonFormatter(fmt, None, "%").format(record)
+
+        decoded = json.loads(formatted)
+        assert decoded["timestamp"] == "2025-01-01T00:00:00+00:00"
+        assert decoded["reading"] is None
+        assert decoded["error"] == {
+            "__exc_type__": "builtins.ValueError",
+            "message": "missing",
+        }
+        if fmt == "pretty":
+            assert '\n  "msg": "Réussi"' in formatted
+        else:
+            assert '"msg":"Réussi"' in formatted
+
     def test_json_log_formatter(self):
         formatter = JsonFormatter("default", None, "%")
         record = logging.LogRecord(

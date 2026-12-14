@@ -1,6 +1,6 @@
 """Module for interacting with Kubernetes deployments from Prefect flows."""
 
-from typing import Any, Dict, Optional
+from typing import Any
 
 from kubernetes_asyncio.client.models import (
     V1DeleteOptions,
@@ -9,20 +9,20 @@ from kubernetes_asyncio.client.models import (
 )
 
 from prefect import task
-from prefect_kubernetes.credentials import KubernetesCredentials
+from prefect_kubernetes.credentials import BaseKubernetesCredentials
 
 
 @task
 async def create_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     new_deployment: V1Deployment,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Deployment:
     """Create a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         new_deployment: A Kubernetes `V1Deployment` specification.
         namespace: The Kubernetes namespace to create this deployment in.
@@ -43,7 +43,16 @@ async def create_namespaced_deployment(
         def kubernetes_orchestrator():
             v1_deployment_metadata = create_namespaced_deployment(
                 kubernetes_credentials=KubernetesCredentials.load("k8s-creds"),
-                new_deployment=V1Deployment(metadata={"name": "test-deployment"}),
+                new_deployment=V1Deployment(
+                    metadata={"name": "test-deployment"},
+                    spec={
+                        "selector": {"matchLabels": {"app": "test"}},
+                        "template": {
+                            "metadata": {"labels": {"app": "test"}},
+                            "spec": {"containers": [{"name": "app", "image": "nginx"}]},
+                        },
+                    },
+                ),
             )
         ```
     """
@@ -57,16 +66,16 @@ async def create_namespaced_deployment(
 
 @task
 async def delete_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     deployment_name: str,
-    delete_options: Optional[V1DeleteOptions] = None,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    delete_options: V1DeleteOptions | None = None,
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Deployment:
     """Delete a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to delete.
         delete_options: A Kubernetes `V1DeleteOptions` object.
@@ -104,14 +113,14 @@ async def delete_namespaced_deployment(
 
 @task
 async def list_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    kubernetes_credentials: BaseKubernetesCredentials,
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1DeploymentList:
     """List all deployments in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         namespace: The Kubernetes namespace to list deployments from.
         **kube_kwargs: Optional extra keyword arguments to pass to the Kubernetes API.
@@ -142,19 +151,21 @@ async def list_namespaced_deployment(
 
 @task
 async def patch_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     deployment_name: str,
-    deployment_updates: V1Deployment,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    deployment_updates: V1Deployment | dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Deployment:
     """Patch a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to patch.
-        deployment_updates: A Kubernetes `V1Deployment` object.
+        deployment_updates: A Kubernetes `V1Deployment` object, or a dict with
+            only the fields to change. `V1Deployment` requires a `spec`, so use a
+            dict for a partial update.
         namespace: The Kubernetes namespace to patch this deployment in.
         **kube_kwargs: Optional extra keyword arguments to pass to the Kubernetes API.
 
@@ -167,14 +178,13 @@ async def patch_namespaced_deployment(
         from prefect import flow
         from prefect_kubernetes.credentials import KubernetesCredentials
         from prefect_kubernetes.deployments import patch_namespaced_deployment
-        from kubernetes_asyncio.client.models import V1Deployment
 
         @flow
         def kubernetes_orchestrator():
             v1_deployment_metadata = patch_namespaced_deployment(
                 kubernetes_credentials=KubernetesCredentials.load("k8s-creds"),
                 deployment_name="test-deployment",
-                deployment_updates=V1Deployment(metadata={"labels": {"foo": "bar"}}),
+                deployment_updates={"metadata": {"labels": {"foo": "bar"}}},
             )
         ```
     """
@@ -189,15 +199,15 @@ async def patch_namespaced_deployment(
 
 @task
 async def read_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     deployment_name: str,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Deployment:
     """Read information on a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to read.
         namespace: The Kubernetes namespace to read this deployment from.
@@ -230,16 +240,16 @@ async def read_namespaced_deployment(
 
 @task
 async def replace_namespaced_deployment(
-    kubernetes_credentials: KubernetesCredentials,
+    kubernetes_credentials: BaseKubernetesCredentials,
     deployment_name: str,
     new_deployment: V1Deployment,
-    namespace: Optional[str] = "default",
-    **kube_kwargs: Dict[str, Any],
+    namespace: str | None = "default",
+    **kube_kwargs: dict[str, Any],
 ) -> V1Deployment:
     """Replace a Kubernetes deployment in a given namespace.
 
     Args:
-        kubernetes_credentials: `KubernetesCredentials` block for creating
+        kubernetes_credentials: `BaseKubernetesCredentials` block for creating
             authenticated Kubernetes API clients.
         deployment_name: The name of the deployment to replace.
         new_deployment: A Kubernetes `V1Deployment` object.
@@ -262,7 +272,16 @@ async def replace_namespaced_deployment(
             v1_deployment_metadata = replace_namespaced_deployment(
                 kubernetes_credentials=KubernetesCredentials.load("k8s-creds"),
                 deployment_name="test-deployment",
-                new_deployment=V1Deployment(metadata={"labels": {"foo": "bar"}})
+                new_deployment=V1Deployment(
+                    metadata={"name": "test-deployment"},
+                    spec={
+                        "selector": {"matchLabels": {"app": "test"}},
+                        "template": {
+                            "metadata": {"labels": {"app": "test"}},
+                            "spec": {"containers": [{"name": "app", "image": "nginx"}]},
+                        },
+                    },
+                )
             )
         ```
     """

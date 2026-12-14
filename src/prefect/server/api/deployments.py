@@ -36,6 +36,7 @@ from prefect.server.schemas.responses import (
     FlowRunBulkCreateResponse,
     FlowRunCreateResult,
 )
+from prefect.server.utilities.database import is_unique_violation
 from prefect.server.utilities.server import PrefectRouter
 from prefect.types import DateTime
 from prefect.types._datetime import now
@@ -385,6 +386,11 @@ async def update_deployment(
             work_pool = await models.workers.read_work_pool_by_name(
                 session=session, work_pool_name=deployment.work_pool_name
             )
+            if work_pool is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f'Work pool "{deployment.work_pool_name}" not found.',
+                )
             try:
                 deployment.check_valid_configuration(work_pool.base_job_template)
             except (
@@ -598,13 +604,13 @@ async def read_deployment(
 async def read_deployments(
     limit: int = dependencies.LimitBody(),
     offset: int = Body(0, ge=0),
-    flows: Optional[schemas.filters.FlowFilter] = None,
-    flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
-    task_runs: Optional[schemas.filters.TaskRunFilter] = None,
-    deployments: Optional[schemas.filters.DeploymentFilter] = None,
-    work_pools: Optional[schemas.filters.WorkPoolFilter] = None,
-    work_pool_queues: Optional[schemas.filters.WorkQueueFilter] = None,
-    sort: schemas.sorting.DeploymentSort = Body(
+    flows: schemas.filters.FlowFilter | None = None,
+    flow_runs: schemas.filters.FlowRunFilter | None = None,
+    task_runs: schemas.filters.TaskRunFilter | None = None,
+    deployments: schemas.filters.DeploymentFilter | None = None,
+    work_pools: schemas.filters.WorkPoolFilter | None = None,
+    work_pool_queues: schemas.filters.WorkQueueFilter | None = None,
+    sort: schemas.sorting.DeploymentSort | None = Body(
         schemas.sorting.DeploymentSort.NAME_ASC
     ),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
@@ -616,7 +622,7 @@ async def read_deployments(
         response = await models.deployments.read_deployments(
             session=session,
             offset=offset,
-            sort=sort,
+            sort=sort or schemas.sorting.DeploymentSort.NAME_ASC,
             limit=limit,
             flow_filter=flows,
             flow_run_filter=flow_runs,
@@ -1399,7 +1405,7 @@ async def create_deployment_schedules(
                 schedules=schedules,
             )
         except sa.exc.IntegrityError as e:
-            if "duplicate key value violates unique constraint" in str(e):
+            if is_unique_violation(e):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     detail="Schedule slugs must be unique within a deployment.",
@@ -1431,12 +1437,20 @@ async def update_deployment_schedule(
 
         await _hydrate_schedule_parameters(session, [schedule])
 
-        updated = await models.deployments.update_deployment_schedule(
-            session=session,
-            deployment_id=deployment_id,
-            deployment_schedule_id=schedule_id,
-            schedule=schedule,
-        )
+        try:
+            updated = await models.deployments.update_deployment_schedule(
+                session=session,
+                deployment_id=deployment_id,
+                deployment_schedule_id=schedule_id,
+                schedule=schedule,
+            )
+        except sa.exc.IntegrityError as e:
+            if is_unique_violation(e):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    detail="Schedule slugs must be unique within a deployment.",
+                )
+            raise
 
         if not updated:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Schedule not found.")

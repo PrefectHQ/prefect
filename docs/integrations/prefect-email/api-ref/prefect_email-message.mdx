@@ -1,9 +1,8 @@
 ---
-title: message
+title: prefect_email.message
 sidebarTitle: message
+description: "Tasks for interacting with email message services."
 ---
-
-# `prefect_email.message`
 
 
 
@@ -28,7 +27,8 @@ type is set to the text/html.
 - `msg`: The contents of the email, added as html; can be used in
 combination with msg_plain.
 - `msg_plain`: The contents of the email as plain text,
-can be used in combination with msg.
+can be used in combination with msg. When both are given, they are
+sent as alternatives and email clients show one of them.
 - `email_to`: The email addresses to send the message to, separated by commas.
 If a list is provided, will join the items, separated by commas.
 - `email_to_cc`: Additional email addresses to send the message to as cc,

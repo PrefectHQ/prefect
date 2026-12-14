@@ -1,4 +1,5 @@
 import base64
+from contextlib import suppress
 from typing import TYPE_CHECKING, List, Optional
 
 from fastapi import Response, WebSocket
@@ -7,7 +8,7 @@ from fastapi.param_functions import Depends, Path
 from fastapi.params import Body, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
-from starlette.status import WS_1002_PROTOCOL_ERROR
+from starlette.status import WS_1002_PROTOCOL_ERROR, WS_1013_TRY_AGAIN_LATER
 
 from prefect._internal.compatibility.starlette import status
 from prefect.logging import get_logger
@@ -105,8 +106,10 @@ async def stream_workspace_events_out(
         try:
             filter = EventFilter.model_validate(message["filter"])
         except Exception as e:
+            logger.warning("Events subscription closed: invalid filter: %s", e)
             return await websocket.close(
-                WS_1002_PROTOCOL_ERROR, reason=f"Invalid filter: {e}"
+                WS_1002_PROTOCOL_ERROR,
+                reason=subscriptions._close_reason_within_limit(f"Invalid filter: {e}"),
             )
 
         filter.occurred.clamp(PREFECT_EVENTS_MAXIMUM_WEBSOCKET_BACKFILL.value())
@@ -158,6 +161,12 @@ async def stream_workspace_events_out(
                     {"type": "event", "event": event.model_dump(mode="json")}
                 )
 
+    except stream.StreamGap:
+        with suppress(*subscriptions.NORMAL_DISCONNECT_EXCEPTIONS):
+            await websocket.close(
+                code=WS_1013_TRY_AGAIN_LATER,
+                reason="Event stream gap. Reconnect to replay.",
+            )
     except subscriptions.NORMAL_DISCONNECT_EXCEPTIONS:  # pragma: no cover
         pass  # it's fine if a client disconnects either normally or abnormally
 

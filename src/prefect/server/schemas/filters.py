@@ -94,6 +94,9 @@ class FlowFilterId(PrefectFilterBaseModel):
     not_any_: Optional[list[UUID]] = Field(
         default=None, description="A list of flow ids to exclude"
     )
+    lt_: Optional[UUID] = Field(
+        default=None, description="Only include flow ids less than this id"
+    )
 
     def _get_filter_list(
         self, db: "PrefectDBInterface"
@@ -103,6 +106,8 @@ class FlowFilterId(PrefectFilterBaseModel):
             filters.append(db.Flow.id.in_(self.any_))
         if self.not_any_:
             filters.append(db.Flow.id.not_in(self.not_any_))
+        if self.lt_ is not None:
+            filters.append(db.Flow.id < self.lt_)
         return filters
 
 
@@ -1129,6 +1134,9 @@ class DeploymentFilterId(PrefectFilterBaseModel):
     not_any_: Optional[list[UUID]] = Field(
         default=None, description="A list of deployment ids to exclude"
     )
+    lt_: Optional[UUID] = Field(
+        default=None, description="Only include deployment ids less than this id"
+    )
 
     def _get_filter_list(
         self, db: "PrefectDBInterface"
@@ -1138,6 +1146,8 @@ class DeploymentFilterId(PrefectFilterBaseModel):
             filters.append(db.Deployment.id.in_(self.any_))
         if self.not_any_:
             filters.append(db.Deployment.id.not_in(self.not_any_))
+        if self.lt_ is not None:
+            filters.append(db.Deployment.id < self.lt_)
         return filters
 
 

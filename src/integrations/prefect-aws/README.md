@@ -365,7 +365,7 @@ if __name__ == "__main__":
 ### Documentation
 - **[prefect-aws SDK Reference](https://reference.prefect.io/prefect_aws/)** - Complete API documentation for all blocks and tasks
 - **[ECS Deployment Guide](/integrations/prefect-aws/ecs_guide)** - Step-by-step guide for deploying workflows on ECS
-- **[Prefect Secrets Management](/v3/develop/secrets)** - Using AWS credentials with third-party services
+- **[Prefect Secrets Management](/v3/how-to-guides/configuration/store-secrets)** - Using AWS credentials with third-party services
 
 ### AWS Resources
 - **[AWS Documentation](https://docs.aws.amazon.com/)** - Official AWS service documentation

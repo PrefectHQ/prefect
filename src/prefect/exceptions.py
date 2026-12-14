@@ -330,6 +330,8 @@ class TerminationSignal(ExternalSignal):
     Raised when a flow run receives a termination signal.
     """
 
+    _after_final_state: bool = False
+
     def __init__(self, signal: int):
         self.signal = signal
 

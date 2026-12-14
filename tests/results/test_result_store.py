@@ -176,13 +176,16 @@ def test_root_flow_custom_serializer_by_type_string():
 
 
 def test_root_flow_custom_serializer_by_instance(default_persistence_off):
-    @flow(persist_result=False, result_serializer=JSONSerializer(jsonlib="orjson"))
+    @flow(
+        persist_result=False,
+        result_serializer=JSONSerializer(dumps_kwargs={"sort_keys": True}),
+    )
     def foo():
         return get_run_context().result_store, should_persist_result()
 
     result_store, persist_result = foo()
     assert persist_result is False
-    assert result_store.serializer == JSONSerializer(jsonlib="orjson")
+    assert result_store.serializer == JSONSerializer(dumps_kwargs={"sort_keys": True})
     assert_blocks_equal(result_store.result_storage, DEFAULT_STORAGE())
     assert result_store.result_storage_block_id is None
 

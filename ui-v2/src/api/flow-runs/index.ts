@@ -84,6 +84,7 @@ type SetFlowRunStateParams = {
  * lists  	=>  ['flowRuns', 'list']
  * filter	=>	['flowRuns', 'list', 'filter', {...filters}]
  * paginate	=>	['flowRuns', 'list', 'paginate', {...filters}]
+ * paginateRelative	=>	['flowRuns', 'list', 'paginate', {...filters}, range]
  * counts	=>	['flowRuns', 'count']
  * count	=>	['flowRuns', 'count', {...filters}]
  * lateness	=>	['flowRuns', 'lateness']
@@ -99,6 +100,8 @@ export const queryKeyFactory = {
 		[...queryKeyFactory.lists(), "filter", filter] as const,
 	paginate: (filter: FlowRunsPaginateFilter) =>
 		[...queryKeyFactory.lists(), "paginate", filter] as const,
+	paginateRelative: (filter: FlowRunsPaginateFilter, range?: string) =>
+		[...queryKeyFactory.lists(), "paginate", filter, range] as const,
 	counts: () => [...queryKeyFactory.all(), "count"] as const,
 	count: (filter: FlowRunsCountFilter) =>
 		[...queryKeyFactory.counts(), filter] as const,
@@ -171,19 +174,40 @@ export const buildPaginateFlowRunsQuery = (
 ) => {
 	return queryOptions({
 		queryKey: queryKeyFactory.paginate(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST("/flow_runs/paginate", {
-				body: filter,
-			});
-			if (!res.data) {
-				throw new Error("'data' expected");
-			}
-			return res.data;
-		},
+		queryFn: () => paginateFlowRuns(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+};
+
+/**
+ * Like `buildPaginateFlowRunsQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildPaginateFlowRunsRelativeQuery = (
+	filter: FlowRunsPaginateFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunsPaginateFilter,
+) => {
+	return queryOptions({
+		queryKey: queryKeyFactory.paginateRelative(filter, range),
+		queryFn: () => paginateFlowRuns(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval: 30_000,
+	});
+};
+
+const paginateFlowRuns = async (filter: FlowRunsPaginateFilter) => {
+	const res = await (await getQueryService()).POST("/flow_runs/paginate", {
+		body: filter,
+	});
+	if (!res.data) {
+		throw new Error("'data' expected");
+	}
+	return res.data;
 };
 
 /**

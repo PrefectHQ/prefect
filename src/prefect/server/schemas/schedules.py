@@ -837,6 +837,12 @@ class RRuleSchedule(PrefectBaseModel):
     def validate_rrule_str(cls, v: str) -> str:
         return validate_rrule_string(v)
 
+    @field_validator("timezone")
+    @classmethod
+    def default_timezone_to_utc(cls, v: Optional[str]) -> str:
+        # an explicit null means UTC, as in the client schema
+        return "UTC" if v is None else v
+
     @classmethod
     def from_rrule(
         cls, rrule: dateutil.rrule.rrule | dateutil.rrule.rruleset

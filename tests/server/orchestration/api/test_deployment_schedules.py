@@ -173,6 +173,10 @@ class TestCreateDeploymentSchedules:
         )
 
         assert response.status_code == status.HTTP_409_CONFLICT
+        assert (
+            response.json()["detail"]
+            == "Schedule slugs must be unique within a deployment."
+        )
 
     async def test_create_hydrates_parameters(
         self,
@@ -309,6 +313,49 @@ class TestUpdateDeploymentSchedule:
 
         assert the_schedule.active is False
         assert the_schedule.slug == "new-slug"
+
+    async def test_update_to_duplicate_slug_returns_409(
+        self,
+        get_server_session: AsyncSessionGetter,
+        client: AsyncClient,
+        deployment,
+        schedules_url: Callable[..., str],
+    ):
+        async with get_server_session() as session:
+            await models.deployments.delete_schedules_for_deployment(
+                session=session, deployment_id=deployment.id
+            )
+            schedules = await models.deployments.create_deployment_schedules(
+                session=session,
+                deployment_id=deployment.id,
+                schedules=[
+                    schemas.actions.DeploymentScheduleCreate(
+                        schedule=schemas.schedules.IntervalSchedule(
+                            interval=timedelta(days=1)
+                        ),
+                        slug="test-schedule-1",
+                    ),
+                    schemas.actions.DeploymentScheduleCreate(
+                        schedule=schemas.schedules.IntervalSchedule(
+                            interval=timedelta(days=2)
+                        ),
+                        slug="test-schedule-2",
+                    ),
+                ],
+            )
+            await session.commit()
+
+        schedule_to_rename = next(s for s in schedules if s.slug == "test-schedule-2")
+        response = await client.patch(
+            schedules_url(deployment.id, schedule_id=schedule_to_rename.id),
+            json={"slug": "test-schedule-1"},
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert (
+            response.json()["detail"]
+            == "Schedule slugs must be unique within a deployment."
+        )
 
     @pytest.mark.parametrize(
         "update",

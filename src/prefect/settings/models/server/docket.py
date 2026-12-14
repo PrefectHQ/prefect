@@ -1,6 +1,6 @@
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 
 from prefect.settings.base import PrefectBaseSettings, build_settings_config
@@ -20,7 +20,7 @@ class ServerDocketSettings(PrefectBaseSettings):
         description="The name of the Docket instance.",
     )
 
-    url: str = Field(
+    url: SecretStr = Field(
         default="memory://",
         description=(
             "The URL of the Redis server to use for Docket. Supports the "
@@ -28,6 +28,6 @@ class ServerDocketSettings(PrefectBaseSettings):
             "redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel "
             "schemes discover the current master through the listed Sentinel "
             "daemons and follow failover automatically (requires "
-            "pydocket>=0.23.1)."
+            "pydocket>=0.23.1). Prefect masks this URL in settings output by default."
         ),
     )

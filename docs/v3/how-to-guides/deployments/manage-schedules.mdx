@@ -72,7 +72,7 @@ Similarly, use the `--all` flag with the `resume` command to resume all paused s
 prefect deployment schedule resume --all
 ```
 
-This command resumes all paused schedules across deployments in the current workspace. In interactive mode, you'll be asked to confirm.
+This command resumes every inactive schedule in the current workspace, including schedules that were already inactive before you ran `pause --all`. In interactive mode, you'll be asked to confirm.
 
 Example output:
 ```
@@ -113,17 +113,9 @@ prefect deployment schedule clear my-flow/my-deployment -y
 
 ### Maintenance windows
 
-Pause all schedules during system maintenance:
+Before pausing schedules for maintenance, record the deployment name and schedule ID for each currently active schedule. Use `prefect deployment schedule ls my-flow/my-deployment` to check the status of schedules for a deployment.
 
-```bash
-# Before maintenance
-prefect deployment schedule pause --all
-
-# Perform maintenance tasks...
-
-# After maintenance
-prefect deployment schedule resume --all
-```
+After maintenance, [resume the schedules you recorded](#resume-a-specific-schedule) by ID. Use `resume --all` only if all schedules in the workspace should be active.
 
 ### Development environment management
 

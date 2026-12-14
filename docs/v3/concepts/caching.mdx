@@ -6,7 +6,7 @@ keywords: ["cache", "caching", "cache key", "result caching", "memoization", "ca
 
 Caching refers to the ability of a task run to enter a `Completed` state and return a predetermined 
 value without actually running the code that defines the task. 
-Caching allows you to efficiently reuse [results of tasks](/v3/develop/results/) that may be expensive to compute
+Caching allows you to efficiently reuse [results of tasks](/v3/advanced/results) that may be expensive to compute
 and ensure that your pipelines are idempotent when retrying them due to unexpected failure. 
 
 By default Prefect's caching logic is based on the following attributes of a task invocation:
@@ -17,7 +17,7 @@ By default Prefect's caching logic is based on the following attributes of a tas
 These values are hashed to compute the task's _cache key_. 
 This implies that, by default, calling the same task with the same inputs more than once within a flow 
 will result in cached behavior for all calls after the first.
-This behavior can be configured - see [customizing the cache](/v3/develop/write-tasks#customizing-the-cache) below.
+This behavior can be configured - see [customizing the cache](#customizing-the-cache) below.
 
 <Warning>
 **Caching requires result persistence**
@@ -29,8 +29,8 @@ To turn on result persistence for all of your tasks use the `PREFECT_RESULTS_PER
 prefect config set PREFECT_RESULTS_PERSIST_BY_DEFAULT=true
 ```
 
-See [managing results](/v3/develop/results/) for more details on managing your result configuration, and
-[settings](/v3/develop/settings-and-profiles) for more details on managing Prefect settings.
+See [managing results](/v3/advanced/results) for more details on managing your result configuration, and
+[settings](/v3/how-to-guides/configuration/manage-settings) for more details on managing Prefect settings.
 </Warning>
 
 ## Cache keys
@@ -200,4 +200,4 @@ We recommend using a locking implementation that matches how you are running you
 
 There are some situations in which multiple tasks need to always run together or not at all.
 This can be achieved in Prefect by configuring these tasks to always write to their caches within 
-a single [_transaction_](/v3/develop/transactions).
+a single [_transaction_](/v3/advanced/transactions).

@@ -365,8 +365,9 @@ export function RichDateRangeSelector({
 					</Button>
 				</PopoverTrigger>
 				<PopoverContent
-					className="w-auto p-0"
+					className="w-auto p-0 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto"
 					align="start"
+					collisionPadding={8}
 					onOpenAutoFocus={(e) => e.preventDefault()}
 					onMouseDown={(e) => e.stopPropagation()}
 				>

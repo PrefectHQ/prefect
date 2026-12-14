@@ -83,7 +83,13 @@ const searchParams = z
 		"deployments.nameLike": z.string().optional(),
 		"deployments.tags": z.array(z.string()).optional(),
 		"deployments.sort": z
-			.enum(["CREATED_DESC", "UPDATED_DESC", "NAME_ASC", "NAME_DESC"])
+			.enum([
+				"CREATED_DESC",
+				"UPDATED_DESC",
+				"NAME_ASC",
+				"NAME_DESC",
+				"ID_DESC",
+			])
 			.optional()
 			.default("NAME_ASC"),
 	})

@@ -12,7 +12,6 @@ import textwrap
 from typing import Annotated, Any, Optional
 
 import cyclopts
-import orjson
 from rich.pretty import Pretty
 from rich.table import Table
 
@@ -20,6 +19,7 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
     print_verbatim,
     with_cli_exception_handling,
 )
@@ -566,7 +566,7 @@ async def ls(
 
     if output and output.lower() == "json":
         pools_json = [pool.model_dump(mode="json") for pool in sorted_pools]
-        json_output = orjson.dumps(pools_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(pools_json)
         print_verbatim(json_output)
     else:
         table = Table(
@@ -634,9 +634,7 @@ async def inspect(
             pool = await client.read_work_pool(work_pool_name=name)
             if output and output.lower() == "json":
                 pool_json = pool.model_dump(mode="json")
-                json_output = orjson.dumps(
-                    pool_json, option=orjson.OPT_INDENT_2
-                ).decode()
+                json_output = format_json(pool_json)
                 print_verbatim(json_output)
             else:
                 _cli.console.print(Pretty(pool))
@@ -704,7 +702,7 @@ async def slots(
                     "shown": len(queue_data["flow_runs"]),
                     "total": total,
                 }
-        json_output = orjson.dumps(data, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(data)
         print_verbatim(json_output)
         return
 
@@ -1177,7 +1175,7 @@ async def preview(
 
     if output and output.lower() == "json":
         runs_json = [run.model_dump(mode="json") for run in sorted_runs]
-        json_output = orjson.dumps(runs_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(runs_json)
         print_verbatim(json_output)
         return
 
@@ -1304,9 +1302,7 @@ async def storage_inspect(
                 if execution_config is not None:
                     storage_data["execution"] = execution_config
 
-                json_output = orjson.dumps(
-                    storage_data, option=orjson.OPT_INDENT_2
-                ).decode()
+                json_output = format_json(storage_data)
                 print_verbatim(json_output)
             else:
                 storage_table.add_row("type", storage_type)

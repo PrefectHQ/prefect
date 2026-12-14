@@ -27,7 +27,7 @@ Before deploying your flow using `flow.deploy`, ensure you have the following:
 
 1. **A running Prefect server or Prefect Cloud workspace:** You can either run a Prefect server locally or use a Prefect Cloud workspace.
 To start a local server, run `prefect server start`. To use Prefect Cloud, sign up for an account at [app.prefect.cloud](https://app.prefect.cloud)
-and follow the [Connect to Prefect Cloud](/v3/manage/cloud/connect-to-cloud/) guide.
+and follow the [Connect to Prefect Cloud](/v3/how-to-guides/cloud/connect-to-cloud) guide.
 
 2. **A Prefect flow:** You should have a flow defined in your Python script. If you haven't created a flow yet, refer to the
 [Write Workflows](/v3/how-to-guides/workflows/write-and-run) guide.
@@ -350,7 +350,7 @@ The `source` parameter can accept a variety of remote storage options including:
 
 The `entrypoint` parameter is either the path to the flow function within your repository combined with the name of the flow function (for example, `path/to/flow.py:my_func`), or a Python module path (for example, `my_module.my_flow.my_func`).
 
-Learn more about remote code storage [here](/v3/deploy/infrastructure-concepts/store-flow-code/).
+Learn more about remote code storage [here](/v3/how-to-guides/deployments/store-flow-code).
 
 ## Set default parameters
 
@@ -452,7 +452,7 @@ This approach offers the following benefits:
 ## Further reading
 
 - [Work Pools](/v3/concepts/work-pools/)
-- [Store Flow Code](/v3/deploy/infrastructure-concepts/store-flow-code/)
+- [Store Flow Code](/v3/how-to-guides/deployments/store-flow-code)
 - [Customize Infrastructure](/v3/how-to-guides/deployments/customize-job-variables)
 - [Schedules](/v3/how-to-guides/deployments/create-schedules)
 - [Write Workflows](/v3/how-to-guides/workflows/write-and-run)

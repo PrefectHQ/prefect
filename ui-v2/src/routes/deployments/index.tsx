@@ -36,7 +36,7 @@ const searchParams = z.object({
 	page: z.number().int().positive().optional().default(1).catch(1),
 	limit: z.number().int().positive().optional().catch(undefined),
 	sort: z
-		.enum(["NAME_ASC", "NAME_DESC", "CREATED_DESC", "UPDATED_DESC"])
+		.enum(["NAME_ASC", "NAME_DESC", "CREATED_DESC", "UPDATED_DESC", "ID_DESC"])
 		.optional()
 		.default("NAME_ASC")
 		.catch("NAME_ASC"),

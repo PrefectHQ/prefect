@@ -1,10 +1,10 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional, Sequence, Union
 from uuid import UUID
 
-import orjson
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Literal, TypeAlias
@@ -164,16 +164,10 @@ async def _notify(session: AsyncSession, automation: Automation, event: str):
     if dialect_name == "postgresql":
         # For PostgreSQL, only send NOTIFY - the listener will update the cache
         try:
-            payload_json = (
-                orjson.dumps(
-                    {
-                        "automation_id": str(automation.id),
-                        "event_type": event,
-                    }
-                )
-                .decode()
-                .replace("'", "''")
-            )
+            payload_json = json.dumps(
+                {"automation_id": str(automation.id), "event_type": event},
+                separators=(",", ":"),
+            ).replace("'", "''")
             await session.execute(
                 sa.text(f"NOTIFY {AUTOMATION_CHANGES_CHANNEL}, '{payload_json}'")
             )

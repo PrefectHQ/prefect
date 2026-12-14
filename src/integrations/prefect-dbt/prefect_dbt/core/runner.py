@@ -259,7 +259,7 @@ class PrefectDbtRunner(DbtHookMixin):
             )
 
     def _get_node_prefect_config(
-        self, manifest_node: ManifestNode | SourceDefinition
+        self, manifest_node: ManifestNode | UnitTestDefinition | SourceDefinition
     ) -> dict[str, dict[str, Any]]:
         if isinstance(manifest_node, SourceDefinition):
             return manifest_node.meta.get("prefect", {})
@@ -319,15 +319,18 @@ class PrefectDbtRunner(DbtHookMixin):
         collect(manifest_node)
         return upstream_manifest_nodes
 
-    def _get_compiled_code_path(self, manifest_node: ManifestNode) -> Path:
-        """Get the path to compiled code for a manifest node."""
-        return (
-            Path(self.project_dir)
-            / self.target_path
-            / "compiled"
-            / self.project_name
-            / manifest_node.original_file_path
-        )
+    def _get_compiled_code_path(self, manifest_node: ManifestNode) -> Path | None:
+        """Get the compiled path if it resolves inside the compiled directory."""
+        try:
+            compiled_dir = (self.project_dir / self.target_path / "compiled").resolve()
+            path = (
+                compiled_dir / self.project_name / manifest_node.original_file_path
+            ).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if path != compiled_dir and path.is_relative_to(compiled_dir):
+            return path
+        return None
 
     def _get_compiled_code(self, manifest_node: ManifestNode | SourceDefinition) -> str:
         """Get compiled code for a manifest node if it exists and is enabled."""
@@ -337,12 +340,9 @@ class PrefectDbtRunner(DbtHookMixin):
             return ""
 
         compiled_code_path = self._get_compiled_code_path(manifest_node)
-        if os.path.exists(compiled_code_path):
-            with open(compiled_code_path, "r") as f:
-                code_content = f.read()
-                description = (
-                    f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
-                )
+        if compiled_code_path is not None and compiled_code_path.is_file():
+            code_content = compiled_code_path.read_text()
+            description = f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
 
             if len(description) > MAX_ASSET_DESCRIPTION_LENGTH:
                 warning_msg = (
@@ -407,7 +407,7 @@ class PrefectDbtRunner(DbtHookMixin):
 
     def _create_task_options(
         self,
-        manifest_node: ManifestNode | UnitTestDefinition,
+        manifest_node: ManifestNode | UnitTestDefinition | SourceDefinition,
         upstream_assets: list[Asset] | None = None,
     ) -> TaskOptions:
         """Create TaskOptions for a manifest node."""
@@ -419,17 +419,21 @@ class PrefectDbtRunner(DbtHookMixin):
 
     def _get_manifest_node_and_config(
         self, node_id: str
-    ) -> tuple[ManifestNode | UnitTestDefinition | None, dict[str, Any]]:
+    ) -> tuple[
+        ManifestNode | UnitTestDefinition | SourceDefinition | None, dict[str, Any]
+    ]:
         """Get manifest node and its prefect config."""
-        manifest_node: ManifestNode | UnitTestDefinition | None = (
+        manifest_node: ManifestNode | UnitTestDefinition | SourceDefinition | None = (
             self.manifest.nodes.get(node_id)
         )
         if manifest_node is None:
             unit_tests = getattr(self.manifest, "unit_tests", {})
             manifest_node = unit_tests.get(node_id)
+        if manifest_node is None:
+            # Sources are executed by `dbt source freshness`
+            manifest_node = self.manifest.sources.get(node_id)
         if manifest_node:
-            prefect_config = manifest_node.config.meta.get("prefect", {})
-            return manifest_node, prefect_config
+            return manifest_node, self._get_node_prefect_config(manifest_node)
         return None, {}
 
     @staticmethod
@@ -514,7 +518,7 @@ class PrefectDbtRunner(DbtHookMixin):
     def _call_task(
         self,
         task_state: NodeTaskTracker,
-        manifest_node: ManifestNode | UnitTestDefinition,
+        manifest_node: ManifestNode | UnitTestDefinition | SourceDefinition,
         context: dict[str, Any],
         enable_assets: bool,
     ):
@@ -523,8 +527,12 @@ class PrefectDbtRunner(DbtHookMixin):
         if not adapter_type:
             raise ValueError("Adapter type not found in manifest")
 
-        upstream_manifest_nodes = self._get_upstream_manifest_nodes_and_configs(
-            manifest_node
+        # Sources only run during `dbt source freshness`, where they are
+        # independent of each other, so they have no upstream nodes.
+        upstream_manifest_nodes = (
+            []
+            if manifest_node.resource_type == NodeType.Source
+            else self._get_upstream_manifest_nodes_and_configs(manifest_node)
         )
 
         # Only create assets for materialization nodes that have a relation_name.

@@ -40,7 +40,7 @@ api-ref-all:
     uvx --with-editable . \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \
@@ -48,19 +48,23 @@ api-ref-all:
         --repo-url https://github.com/PrefectHQ/prefect \
         --exclude prefect.agent \
         --exclude prefect.analytics \
-        --include-inheritance
+        --include-inheritance \
+        --full-titles \
+        --descriptions
 
 # Generate API reference for specific modules (e.g., just api-ref prefect.flows prefect.tasks)
 api-ref *MODULES:
     uvx --with-editable . \
         --refresh-package mdxify \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         {{MODULES}} \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \
         --anchor-name "Python SDK Reference" \
         --repo-url https://github.com/PrefectHQ/prefect \
-        --include-inheritance
+        --include-inheritance \
+        --full-titles \
+        --descriptions
 
 # Clean up API reference documentation
 api-ref-clean:

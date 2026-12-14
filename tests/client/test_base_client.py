@@ -406,6 +406,45 @@ class TestPrefectHttpxAsyncClient:
         mock_anyio_sleep.assert_has_awaits([mock.call(2), mock.call(4), mock.call(8)])
 
     @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "max_retries, retry_after, expected_sleeps",
+        [
+            (2, None, [2, 4]),
+            (2, "5", [5, 5]),
+            (0, None, []),
+            (0, "5", []),
+        ],
+    )
+    async def test_prefect_httpx_client_does_not_sleep_after_final_retry(
+        self,
+        mock_anyio_sleep: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        max_retries: int,
+        retry_after: str | None,
+        expected_sleeps: list[float],
+    ):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        retry_response = Response(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            headers=headers,
+            request=Request("POST", "fake.url/fake/route"),
+        )
+        base_client_send = AsyncMock(return_value=retry_response)
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        client = PrefectHttpxAsyncClient()
+
+        with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: max_retries}):
+            with pytest.raises(httpx.HTTPStatusError):
+                async with client:
+                    await client.post(
+                        url="fake.url/fake/route", data={"evenmorefake": "data"}
+                    )
+
+        assert base_client_send.call_count == max_retries + 1
+        assert [c.args[0] for c in mock_anyio_sleep.await_args_list] == expected_sleeps
+
+    @pytest.mark.usefixtures("disable_jitter")
     async def test_prefect_httpx_client_respects_retry_header_per_response(
         self, mock_anyio_sleep, monkeypatch
     ):
@@ -935,6 +974,42 @@ class TestPrefectHttpxSyncClientRetryAfter:
             )
 
         assert response.status_code == status.HTTP_200_OK
+        assert [c.args[0] for c in mock_time_sleep.call_args_list] == expected_sleeps
+
+    @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "max_retries, retry_after, expected_sleeps",
+        [
+            (2, None, [2, 4]),
+            (2, "5", [5, 5]),
+            (0, None, []),
+        ],
+    )
+    def test_sync_client_does_not_sleep_after_final_retry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_time_sleep: mock.MagicMock,
+        max_retries: int,
+        retry_after: str | None,
+        expected_sleeps: list[float],
+    ):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        retry_response = Response(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            headers=headers,
+            request=Request("POST", "fake.url/fake/route"),
+        )
+        base_client_send = mock.MagicMock(return_value=retry_response)
+        monkeypatch.setattr(Client, "send", base_client_send)
+
+        with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: max_retries}):
+            with pytest.raises(httpx.HTTPStatusError):
+                with PrefectHttpxSyncClient() as client:
+                    client.post(
+                        url="fake.url/fake/route", data={"evenmorefake": "data"}
+                    )
+
+        assert base_client_send.call_count == max_retries + 1
         assert [c.args[0] for c in mock_time_sleep.call_args_list] == expected_sleeps
 
 

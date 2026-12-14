@@ -13,7 +13,7 @@ Prefect supports [a large number of common blocks](#pre-registered-blocks) and p
 
 Blocks are useful for sharing configuration across flow runs and between flows.
 
-For configuration that will change between flow runs, we recommend using [parameters](/v3/develop/write-flows/#parameters).
+For configuration that will change between flow runs, we recommend using [parameters](/v3/how-to-guides/workflows/pass-inputs).
 </Tip>
 
 ## How blocks work
@@ -29,7 +29,7 @@ from the CLI or navigate to the **Blocks** page in the UI and click **+**.
 
 ![The block catalogue in the UI](/v3/img/ui/block-library.png)
 
-These types separate blocks from [Prefect variables](/v3/develop/variables/), which are unstructured JSON documents.
+These types separate blocks from [Prefect variables](/v3/how-to-guides/configuration/variables), which are unstructured JSON documents.
 In addition, block schemas allow for fields of `SecretStr` type which are stored with additional encryption and not displayed by default in the UI.
 
 Block types are identified by a _slug_ that is not configurable.

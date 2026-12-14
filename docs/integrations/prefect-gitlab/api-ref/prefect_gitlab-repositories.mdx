@@ -1,9 +1,8 @@
 ---
-title: repositories
+title: prefect_gitlab.repositories
 sidebarTitle: repositories
+description: "Integrations with GitLab."
 ---
-
-# `prefect_gitlab.repositories`
 
 
 
@@ -51,7 +50,7 @@ Examples:
 
 ## Classes
 
-### `GitLabRepository` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L69" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `GitLabRepository` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L68" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 
 Interact with files stored in GitLab repositories.
@@ -62,10 +61,10 @@ properly.
 
 **Methods:**
 
-#### `aget_directory` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L155" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `aget_directory` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L154" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-aget_directory(self, from_path: Optional[str] = None, local_path: Optional[str] = None) -> None
+aget_directory(self, from_path: str | None = None, local_path: str | None = None) -> None
 ```
 
 Clones a GitLab project specified in `from_path` to the provided `local_path`;
@@ -78,10 +77,10 @@ repository that will be copied to the provided local path.
 - `local_path`: A local path to clone to; defaults to present working directory.
 
 
-#### `get_directory` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L209" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+#### `get_directory` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-gitlab/prefect_gitlab/repositories.py#L208" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-get_directory(self, from_path: Optional[str] = None, local_path: Optional[str] = None) -> None
+get_directory(self, from_path: str | None = None, local_path: str | None = None) -> None
 ```
 
 Clones a GitLab project specified in `from_path` to the provided `local_path`;

@@ -71,6 +71,7 @@ from prefect.runner._process_manager import ProcessHandle
 from prefect.runner.runner import Runner
 from prefect.runner.server import perform_health_check, run_count
 from prefect.schedules import Cron, Interval
+from prefect.server.database import orm_models
 from prefect.settings import (
     PREFECT_CLIENT_MAX_RETRIES,
     PREFECT_CLIENT_RETRY_JITTER_FACTOR,
@@ -844,6 +845,44 @@ class TestRunner:
 
         assert "Pausing all deployments" in caplog.text
         assert "All deployments have been paused" in caplog.text
+
+    @pytest.mark.parametrize(
+        "paused, expected_paused",
+        [(None, False), (False, False), (True, True)],
+    )
+    async def test_runner_resumes_deployments_paused_on_stop(
+        self,
+        prefect_client: PrefectClient,
+        paused: bool | None,
+        expected_paused: bool,
+    ):
+        runner = Runner()
+        deployment = await dummy_flow_1.to_deployment(__file__, interval=3600)
+        deployment_id = await runner.add_deployment(deployment)
+        await runner.start(run_once=True)
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
+
+        restarted_runner = Runner()
+        deployment_id = await restarted_runner.add_deployment(
+            await dummy_flow_1.to_deployment(__file__, interval=3600, paused=paused)
+        )
+
+        assert (
+            await prefect_client.read_deployment(deployment_id)
+        ).paused is expected_paused
+
+    async def test_reapplying_runner_deployment_preserves_manual_pause(
+        self, prefect_client: PrefectClient
+    ):
+        deployment = await dummy_flow_1.to_deployment(
+            name="reapply-after-registration", interval=3600
+        )
+        deployment_id = await Runner().aadd_deployment(deployment)
+        await prefect_client.set_deployment_paused_state(deployment_id, True)
+
+        await deployment.aapply()
+
+        assert (await prefect_client.read_deployment(deployment_id)).paused is True
 
     @pytest.mark.usefixtures("use_hosted_api_server")
     async def test_runner_executes_flow_runs(
@@ -2154,6 +2193,78 @@ class TestRunnerDeployment:
 
         (schedule,) = (await prefect_client.read_deployment(deployment_id)).schedules
         assert schedule.active is False
+
+    @pytest.mark.parametrize("sync", [False, True])
+    @pytest.mark.parametrize(
+        "paused_kwargs, expected_paused",
+        [
+            pytest.param({}, True, id="omitted"),
+            pytest.param({"paused": None}, True, id="none"),
+            pytest.param({"paused": True}, True, id="true"),
+            pytest.param({"paused": False}, False, id="false"),
+        ],
+    )
+    async def test_apply_existing_deployment_paused(
+        self,
+        prefect_client: PrefectClient,
+        sync: bool,
+        paused_kwargs: dict[str, Any],
+        expected_paused: bool,
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24189"""
+        deployment_id = await RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment"
+        ).aapply()
+        assert (await prefect_client.read_deployment(deployment_id)).paused is False
+        await prefect_client.pause_deployment(deployment_id)
+
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", **paused_kwargs
+        )
+        if sync:
+            updated_id = await run_sync_in_worker_thread(deployment.apply, _sync=True)
+        else:
+            updated_id = await deployment.aapply()
+
+        assert updated_id == deployment_id
+        updated = await prefect_client.read_deployment(deployment_id)
+        assert updated.paused is expected_paused
+
+    @pytest.mark.parametrize(
+        "paused, expected_paused", [(False, False), (True, True), (None, True)]
+    )
+    async def test_apply_existing_deployment_paused_assigned_after_init(
+        self,
+        prefect_client: PrefectClient,
+        paused: bool | None,
+        expected_paused: bool,
+    ):
+        deployment_id = await RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment"
+        ).aapply()
+        await prefect_client.set_deployment_paused_state(
+            deployment_id, not expected_paused if paused is not None else True
+        )
+
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", paused=False
+        )
+        deployment.paused = paused
+        deployment.description = "updated"
+        await deployment.aapply(schedules=[{"schedule": {"cron": "0 * * * *"}}])
+
+        updated = await prefect_client.read_deployment(deployment_id)
+        assert updated.paused is expected_paused
+
+    def test_paused_none_assigned_after_init_is_unset(self):
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1, name="paused-deployment", paused=True
+        )
+        deployment.paused = None
+        deployment.description = "updated"
+
+        assert deployment.paused is False
+        assert "paused" not in deployment.model_fields_set
 
     @pytest.mark.parametrize("sync", [False, True])
     @pytest.mark.parametrize("clear_schedules", [False, True])
@@ -3655,6 +3766,37 @@ class TestDeploy:
             ValueError, match="both 'test-tag' and 'bad-tag' were provided"
         ):
             DockerImage(name="test-registry/test-image:test-tag", tag="bad-tag")
+
+    @pytest.mark.parametrize(
+        "image",
+        [
+            "test-registry/test-image@sha256:" + "a" * 64,
+            "localhost:5000/test-image@sha256:" + "a" * 64,
+            "test-registry/test-image:test-tag@sha256:" + "a" * 64,
+        ],
+    )
+    async def test_deploy_keeps_image_digest(
+        self,
+        image: str,
+        mock_build_image: MagicMock,
+        mock_docker_client: MagicMock,
+        work_pool_with_image_variable: orm_models.WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        deployment_ids = await deploy(
+            await dummy_flow_1.to_deployment(__file__),
+            work_pool_name=work_pool_with_image_variable.name,
+            image=image,
+            build=False,
+            push=False,
+        )
+
+        deployment = await prefect_client.read_deployment(
+            deployment_id=deployment_ids[0]
+        )
+        assert deployment.job_variables["image"] == image
+        mock_build_image.assert_not_called()
+        mock_docker_client.api.push.assert_not_called()
 
     async def test_deploy_custom_dockerfile(
         self,

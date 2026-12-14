@@ -3386,7 +3386,7 @@ class TestServerDocketUrl:
         # schemes that pydocket>=0.22.0 resolves through Sentinel (see
         # docs/v3/advanced/self-hosted.mdx).
         settings = Settings(server={"docket": {"url": url}})
-        assert settings.server.docket.url == url
+        assert settings.server.docket.url.get_secret_value() == url
 
 
 def test_clear_schedules_on_empty_defaults_to_false():

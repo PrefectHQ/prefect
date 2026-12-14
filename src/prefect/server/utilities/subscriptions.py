@@ -16,6 +16,27 @@ NORMAL_DISCONNECT_EXCEPTIONS = (IOError, ConnectionClosed, WebSocketDisconnect)
 
 logger: Logger = get_logger("prefect.server.utilities.subscriptions")
 
+# RFC 6455 section 5.5: a close frame's payload is at most 125 bytes, two of
+# which carry the status code.
+_MAX_CLOSE_REASON_BYTES = 123
+
+
+def _close_reason_within_limit(reason: str) -> str:  # pyright: ignore[reportUnusedFunction]
+    """
+    Shorten a WebSocket close reason to the longest prefix that fits in a close
+    frame, at most 123 bytes of UTF-8, without splitting a character.
+
+    Args:
+        reason: the close reason to send to the client
+
+    Returns:
+        `reason` unchanged if it fits, otherwise its longest fitting prefix
+    """
+    encoded = reason.encode("utf-8")
+    if len(encoded) <= _MAX_CLOSE_REASON_BYTES:
+        return reason
+    return encoded[:_MAX_CLOSE_REASON_BYTES].decode("utf-8", errors="ignore")
+
 
 async def accept_prefect_socket(
     websocket: WebSocket,

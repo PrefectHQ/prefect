@@ -218,15 +218,6 @@ def remove_old_deployment_fields(values: MM) -> MM:
     return values_copy
 
 
-def reconcile_paused_deployment(values: MM) -> MM:
-    paused = values.get("paused")
-
-    if paused is None:
-        values["paused"] = False
-
-    return values
-
-
 def default_anchor_date(v: DateTime) -> DateTime:
     return create_datetime_instance(v)
 

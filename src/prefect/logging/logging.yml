@@ -44,6 +44,7 @@ handlers:
     class: prefect.logging.handlers.PrefectConsoleHandler
     formatter: standard
     stream: ext://sys.stderr
+    rich_tracebacks: false
     styles:
       log.web_url: bright_blue
       log.local_url: bright_blue

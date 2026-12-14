@@ -50,7 +50,7 @@ You will need the following to successfully complete this guide:
 
 ## Create the Prefect ECS work pool
 
-First, create an ECS [work pool](/v3/deploy/infrastructure-concepts/work-pools/) for your deployments to use. You can do this either from the CLI or the Prefect UI.
+First, create an ECS [work pool](/v3/concepts/work-pools) for your deployments to use. You can do this either from the CLI or the Prefect UI.
 
 If doing so from the CLI, be sure to [authenticate with Prefect Cloud](/v3/how-to-guides/cloud/connect-to-cloud) or run a local Prefect server instance.
 
@@ -1104,4 +1104,4 @@ Now that you are confident your ECS worker is healthy, you can experiment with d
 - Do your flow runs require higher `CPU`?
 - Would an EC2 `Launch Type` speed up your flow run execution?
 
-These infrastructure configuration values can be set on your ECS work pool or they can be overridden on the deployment level through [job_variables](/v3/deploy/infrastructure-concepts/customize/) if desired.
+These infrastructure configuration values can be set on your ECS work pool or they can be overridden on the deployment level through [job_variables](/v3/how-to-guides/deployments/customize-job-variables) if desired.

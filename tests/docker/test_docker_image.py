@@ -12,6 +12,44 @@ import pytest
 from prefect.docker.docker_image import DockerImage
 
 
+class TestDockerImageReference:
+    @pytest.mark.parametrize(
+        "name, expected_name, expected_tag",
+        [
+            (
+                "prefecthq/prefect@sha256:" + "a" * 64,
+                "prefecthq/prefect",
+                "sha256:" + "a" * 64,
+            ),
+            (
+                "localhost:5000/flows@sha256:" + "a" * 64,
+                "localhost:5000/flows",
+                "sha256:" + "a" * 64,
+            ),
+            (
+                "prefecthq/prefect:3-latest@sha256:" + "a" * 64,
+                "prefecthq/prefect:3-latest",
+                "sha256:" + "a" * 64,
+            ),
+        ],
+    )
+    def test_digest_reference_uses_at_sign(
+        self, name: str, expected_name: str, expected_tag: str
+    ):
+        image = DockerImage(name=name)
+        assert image.name == expected_name
+        assert image.tag == expected_tag
+        assert image.reference == name
+
+    def test_digest_passed_as_tag_uses_at_sign(self):
+        image = DockerImage(name="prefecthq/prefect", tag="sha256:" + "a" * 64)
+        assert image.reference == "prefecthq/prefect@sha256:" + "a" * 64
+
+    def test_tag_reference_uses_colon(self):
+        image = DockerImage(name="localhost:5000/flows", tag="v1")
+        assert image.reference == "localhost:5000/flows:v1"
+
+
 class TestDockerImageStreamProgressTo:
     def test_stream_progress_to_defaults_to_stdout(self):
         image = DockerImage(name="test-image", tag="latest")

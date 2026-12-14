@@ -22,6 +22,7 @@ from prefect.server.utilities.database import (
     Pydantic,
     Timestamp,
     bindparams_from_clause,
+    is_unique_violation,
 )
 
 pytestmark = pytest.mark.clear_db
@@ -674,3 +675,34 @@ def test_bind_params_from_clause() -> None:
     bp = sa.bindparam("foo", 42, sa.Integer)
     statement = 17 < bp
     assert bindparams_from_clause(statement) == {"foo": bp}
+
+
+class _FakeDriverError(Exception):
+    def __init__(self, **attrs: Any):
+        super().__init__("driver error")
+        for name, value in attrs.items():
+            setattr(self, name, value)
+
+
+@pytest.mark.parametrize(
+    "orig, expected",
+    [
+        (_FakeDriverError(sqlstate="23505"), True),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_UNIQUE"), True),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_PRIMARYKEY"), True),
+        (_FakeDriverError(sqlstate="23503"), False),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_FOREIGNKEY"), False),
+        (_FakeDriverError(), False),
+    ],
+    ids=[
+        "postgres-unique",
+        "sqlite-unique",
+        "sqlite-primary-key",
+        "postgres-foreign-key",
+        "sqlite-foreign-key",
+        "no-error-code",
+    ],
+)
+def test_is_unique_violation(orig: Exception, expected: bool) -> None:
+    exc = sa.exc.IntegrityError("INSERT ...", {}, orig)
+    assert is_unique_violation(exc) is expected

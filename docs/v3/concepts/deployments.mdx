@@ -14,7 +14,7 @@ In addition to manually triggering and managing flow runs, deploying a flow expo
 
 - trigger new runs, [cancel active runs](/v3/advanced/cancel-workflows), pause scheduled runs, [customize parameters](/v3/concepts/flows#specify-flow-parameters), and more
 - remotely configure [schedules](/v3/concepts/schedules) and [automation rules](/v3/how-to-guides/automations/creating-deployment-triggers)
-- dynamically provision infrastructure with [work pools](/v3/deploy/infrastructure-concepts/work-pools) - optionally with templated guardrails for other users
+- dynamically provision infrastructure with [work pools](/v3/concepts/work-pools) - optionally with templated guardrails for other users
 
 In Prefect Cloud, deployment configuration is versioned, and a new [deployment version](/v3/how-to-guides/deployments/versioning) is created each time a deployment is updated.
 
@@ -353,6 +353,10 @@ the schedule interval should exceed this whole period to avoid cancelling the ne
 
 <Note>
 In-process retries keep the slot during the retry delay.
+
+A blocking pause (`pause_flow_run`) keeps the slot until the run resumes and finishes or the pause times out,
+because the flow run process keeps running while it waits. A suspended run (`suspend_flow_run`) releases its slot,
+because its process exits.
 
 A run must reach `Running` within `grace_period_seconds` of acquiring its slot to keep it reserved; otherwise,
 another run can take the slot.

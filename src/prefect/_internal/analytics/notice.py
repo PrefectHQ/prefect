@@ -14,7 +14,7 @@ from prefect.settings import get_current_settings
 NOTICE_TEXT = """
 Prefect collects anonymous usage data to improve the product.
 To opt out: set PREFECT_SERVER_ANALYTICS_ENABLED=false on the server, or DO_NOT_TRACK=1 in the client.
-Learn more: https://www.prefect.io/docs/concepts/telemetry
+Learn more: https://www.prefect.io/docs/v3/concepts/telemetry
 """
 
 

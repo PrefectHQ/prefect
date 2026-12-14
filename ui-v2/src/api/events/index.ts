@@ -73,7 +73,7 @@ export const queryKeyFactory = {
  */
 export const buildFilterEventsQuery = (
 	filter: EventsFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory["list-filter"](filter),
@@ -116,7 +116,7 @@ export const buildFilterEventsQuery = (
 export const buildEventsCountQuery = (
 	countable: "day" | "time" | "event" | "resource",
 	filter: EventsCountFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.count(countable, filter),
@@ -156,7 +156,7 @@ export const buildEventsCountQuery = (
  */
 export const buildEventsHistoryQuery = (
 	filter: EventsCountFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.historyFilter(filter),
