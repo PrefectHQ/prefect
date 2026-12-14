@@ -3,9 +3,9 @@ Utilities for the Prefect REST API server.
 """
 
 import re
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any, Callable, get_type_hints
+from typing import TYPE_CHECKING, Any, get_type_hints
 
 from fastapi import APIRouter, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -49,28 +49,46 @@ _SURROGATE_PATTERN = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]")
 MAX_JSON_NESTING_DEPTH = 200
 
 
+def _iter_container_items(
+    container: dict[Any, Any] | list[Any],
+) -> Iterator[tuple[Any, Any]]:
+    if isinstance(container, dict):
+        return iter(container.items())
+    return enumerate(container)
+
+
+def _has_unpaired_surrogate(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+
 def _find_excessive_nesting(
     value: Any, loc: tuple[str | int, ...], max_depth: int = MAX_JSON_NESTING_DEPTH
 ) -> tuple[str | int, ...] | None:
     """Return the location of the first container nested deeper than `max_depth`."""
-    stack: list[tuple[Any, tuple[str | int, ...], int]] = [(value, loc, 0)]
+    if not isinstance(value, (dict, list)):
+        return None
+    if max_depth < 0:
+        return loc
+
+    stack: list[Iterator[tuple[Any, Any]]] = [_iter_container_items(value)]
+    path: list[Any] = []
     while stack:
-        current, current_loc, depth = stack.pop()
-        if isinstance(current, dict):
-            if depth > max_depth:
-                return current_loc
-            next_depth = depth + 1
-            for key, item in reversed(list(current.items())):
-                if isinstance(item, (dict, list)):
-                    stack.append((item, (*current_loc, key), next_depth))
-        elif isinstance(current, list):
-            if depth > max_depth:
-                return current_loc
-            next_depth = depth + 1
-            for index in range(len(current) - 1, -1, -1):
-                item = current[index]
-                if isinstance(item, (dict, list)):
-                    stack.append((item, (*current_loc, index), next_depth))
+        try:
+            key, item = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            if path:
+                path.pop()
+            continue
+        if isinstance(item, (dict, list)):
+            if len(stack) > max_depth:
+                return (*loc, *path, key)
+            path.append(key)
+            stack.append(_iter_container_items(item))
     return None
 
 
@@ -78,25 +96,29 @@ def _find_unpaired_surrogate(
     value: Any, loc: tuple[str | int, ...]
 ) -> tuple[str | int, ...] | None:
     """Return the location of the first string that is not encodable as UTF-8."""
-    stack: list[tuple[Any, tuple[str | int, ...]]] = [(value, loc)]
+    if isinstance(value, str):
+        return loc if _has_unpaired_surrogate(value) else None
+    if not isinstance(value, (dict, list)):
+        return None
+
+    stack: list[Iterator[tuple[Any, Any]]] = [_iter_container_items(value)]
+    path: list[Any] = []
     while stack:
-        current, current_loc = stack.pop()
-        if isinstance(current, str):
-            try:
-                current.encode("utf-8")
-            except UnicodeEncodeError:
-                return current_loc
-        elif isinstance(current, dict):
-            for key, item in reversed(list(current.items())):
-                if isinstance(item, (str, dict, list)):
-                    stack.append((item, (*current_loc, key)))
-                if isinstance(key, str):
-                    stack.append((key, current_loc))
-        elif isinstance(current, list):
-            for index in range(len(current) - 1, -1, -1):
-                item = current[index]
-                if isinstance(item, (str, dict, list)):
-                    stack.append((item, (*current_loc, index)))
+        try:
+            key, item = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            if path:
+                path.pop()
+            continue
+        if isinstance(key, str) and _has_unpaired_surrogate(key):
+            return (*loc, *path)
+        if isinstance(item, str):
+            if _has_unpaired_surrogate(item):
+                return (*loc, *path, key)
+        elif isinstance(item, (dict, list)):
+            path.append(key)
+            stack.append(_iter_container_items(item))
     return None
 
 
