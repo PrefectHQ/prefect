@@ -1,7 +1,12 @@
-import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useQueries,
+	useSuspenseInfiniteQuery,
+} from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { buildInfiniteFilterLogsQuery } from "@/api/logs";
 import type { components } from "@/api/prefect";
+import { buildListTaskRunsQuery } from "@/api/task-runs";
 import { RunLogs } from "@/components/ui/run-logs";
 import {
 	Select,
@@ -12,6 +17,8 @@ import {
 } from "@/components/ui/select";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { FlowRunLogsDownloadButton } from "./flow-run-logs-download-button";
+
+const TASK_RUNS_BATCH_SIZE = 200;
 
 type FlowRunLogsProps = {
 	flowRun: components["schemas"]["FlowRunResponse"];
@@ -51,6 +58,52 @@ export const FlowRunLogs = ({
 		isFetchingNextPage,
 	} = useSuspenseInfiniteQuery(queryOptions);
 
+	const flatLogs = useMemo(() => logs.pages.flat(), [logs.pages]);
+
+	const taskRunIdChunks = useMemo(() => {
+		const uniqueIds = Array.from(
+			new Set(
+				flatLogs
+					.map((log) => log.task_run_id)
+					.filter((id): id is string => Boolean(id)),
+			),
+		).sort();
+
+		const chunks: string[][] = [];
+		for (let i = 0; i < uniqueIds.length; i += TASK_RUNS_BATCH_SIZE) {
+			chunks.push(uniqueIds.slice(i, i + TASK_RUNS_BATCH_SIZE));
+		}
+		return chunks;
+	}, [flatLogs]);
+
+	const taskRunNames = useQueries({
+		queries: taskRunIdChunks.map((chunk) => ({
+			...buildListTaskRunsQuery({
+				task_runs: {
+					operator: "and_",
+					id: { any_: chunk },
+				},
+				limit: chunk.length,
+				offset: 0,
+				sort: "ID_DESC",
+			}),
+			placeholderData: keepPreviousData,
+			refetchInterval:
+				flowRun.state_type === "RUNNING" ? 30_000 : (false as const),
+		})),
+		combine: (results) => {
+			const names: Record<string, string> = {};
+			for (const result of results) {
+				for (const taskRun of result.data ?? []) {
+					if (taskRun.name) {
+						names[taskRun.id] = taskRun.name;
+					}
+				}
+			}
+			return names;
+		},
+	});
+
 	const noLogs = logs.pages.length === 1 && logs.pages[0].length === 0;
 	let message = "This run did not produce any logs.";
 	if (noLogs) {
@@ -83,7 +136,8 @@ export const FlowRunLogs = ({
 			) : (
 				<div className="rounded-md">
 					<RunLogs
-						logs={logs.pages.flat()}
+						logs={flatLogs}
+						taskRunNames={taskRunNames}
 						onBottomReached={() => {
 							if (hasNextPage && !isFetchingNextPage) {
 								fetchNextPage().catch((error) => {

@@ -5,7 +5,7 @@ import { mockPointerEvents } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "@/api/prefect";
-import { createFakeFlowRun, createFakeLog } from "@/mocks";
+import { createFakeFlowRun, createFakeLog, createFakeTaskRun } from "@/mocks";
 import { FlowRunLogs } from "./flow-run-logs";
 
 const renderFlowRunLogs = () => {
@@ -315,5 +315,137 @@ describe("FlowRunLogs", () => {
 				screen.getByRole("button", { name: "Download logs" }),
 			).toBeInTheDocument();
 		});
+	});
+
+	it("displays task run names for task logs and omits them for flow logs", async () => {
+		const flowRun = createFakeFlowRun();
+		const taskRun = createFakeTaskRun({
+			name: "my_task-ccc",
+			flow_run_id: flowRun.id,
+		});
+		const taskLog = createFakeLog({
+			name: "prefect.task_runs",
+			message: "hello from task",
+			flow_run_id: flowRun.id,
+			task_run_id: taskRun.id,
+			timestamp: "2024-01-01T00:00:01.000Z",
+		});
+		const flowLog = createFakeLog({
+			name: "prefect.flow_runs",
+			message: "hello from flow",
+			flow_run_id: flowRun.id,
+			task_run_id: null,
+			timestamp: "2024-01-01T00:00:02.000Z",
+		});
+
+		server.use(
+			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
+				const body = (await request.json()) as LogsFilterBody;
+				const allLogs = [taskLog, flowLog];
+				return HttpResponse.json(
+					body.offset ? allLogs.slice(body.offset) : allLogs,
+				);
+			}),
+			http.post(buildApiUrl("/task_runs/filter"), () =>
+				HttpResponse.json([taskRun]),
+			),
+		);
+
+		render(<FlowRunLogs flowRun={flowRun} virtualize={false} />, {
+			wrapper: createWrapper(),
+		});
+
+		expect(await screen.findByText("hello from task")).toBeVisible();
+		expect(await screen.findByText("my_task-ccc")).toBeVisible();
+
+		const items = screen.getAllByRole("listitem");
+		expect(items).toHaveLength(2);
+		expect(items[0]).toHaveTextContent("my_task-ccc");
+		expect(items[0]).toHaveTextContent("prefect.task_runs");
+		expect(items[1]).not.toHaveTextContent("my_task-ccc");
+		expect(items[1]).toHaveTextContent("prefect.flow_runs");
+	});
+
+	it("batches task run lookups to at most 200 IDs per request", async () => {
+		const flowRun = createFakeFlowRun();
+		const taskRuns = Array.from({ length: 205 }, (_, index) =>
+			createFakeTaskRun({
+				id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
+				name: `task-${index}`,
+				flow_run_id: flowRun.id,
+			}),
+		);
+		const logs = taskRuns.map((taskRun, index) =>
+			createFakeLog({
+				name: "prefect.task_runs",
+				message: `log-${index}`,
+				flow_run_id: flowRun.id,
+				task_run_id: taskRun.id,
+				timestamp: new Date(Date.UTC(2024, 0, 1, 0, 0, index)).toISOString(),
+			}),
+		);
+		const taskRunsById = new Map(taskRuns.map((tr) => [tr.id, tr]));
+		const requestBodies: components["schemas"]["Body_read_task_runs"][] = [];
+
+		server.use(
+			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
+				const body = (await request.json()) as LogsFilterBody;
+				return HttpResponse.json(body.offset ? logs.slice(body.offset) : logs);
+			}),
+			http.post(buildApiUrl("/task_runs/filter"), async ({ request }) => {
+				const body =
+					(await request.json()) as components["schemas"]["Body_read_task_runs"];
+				requestBodies.push(body);
+				const ids = body.task_runs?.id?.any_ ?? [];
+				return HttpResponse.json(
+					ids
+						.map((id) => taskRunsById.get(id))
+						.filter((tr): tr is NonNullable<typeof tr> => Boolean(tr)),
+				);
+			}),
+		);
+
+		render(<FlowRunLogs flowRun={flowRun} virtualize={false} />, {
+			wrapper: createWrapper(),
+		});
+
+		expect(await screen.findByText("task-0")).toBeVisible();
+		expect(await screen.findByText("task-204")).toBeVisible();
+
+		expect(requestBodies).toHaveLength(2);
+		for (const body of requestBodies) {
+			expect(body.limit).toBeLessThanOrEqual(200);
+			expect(body.task_runs?.id?.any_?.length).toBeLessThanOrEqual(200);
+		}
+	});
+
+	it("still renders logs when fetching task runs fails", async () => {
+		const flowRun = createFakeFlowRun();
+		const taskLog = createFakeLog({
+			name: "prefect.task_runs",
+			message: "log despite task run error",
+			flow_run_id: flowRun.id,
+			task_run_id: "missing-task-run-id",
+		});
+
+		server.use(
+			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
+				const body = (await request.json()) as LogsFilterBody;
+				const allLogs = [taskLog];
+				return HttpResponse.json(
+					body.offset ? allLogs.slice(body.offset) : allLogs,
+				);
+			}),
+			http.post(buildApiUrl("/task_runs/filter"), () =>
+				HttpResponse.json({ detail: "Server error" }, { status: 500 }),
+			),
+		);
+
+		render(<FlowRunLogs flowRun={flowRun} virtualize={false} />, {
+			wrapper: createWrapper(),
+		});
+
+		expect(await screen.findByText("log despite task run error")).toBeVisible();
+		expect(screen.getByText("prefect.task_runs")).toBeVisible();
 	});
 });
