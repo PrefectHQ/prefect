@@ -4,7 +4,9 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Any, Self, TypedDict
+from typing import Any, TypedDict
+
+from typing_extensions import Self
 
 from prefect.logging.loggers import get_logger
 
@@ -76,28 +78,11 @@ class MemoryLockManager(LockManager):
         acquire_timeout: float | None = None,
         hold_timeout: float | None = None,
     ) -> bool:
-        # the deadline is computed once so stale-entry retries (see below)
-        # share the caller's acquire budget instead of restarting it
         deadline = (
-            time.monotonic() + acquire_timeout if acquire_timeout is not None else None
+            None if acquire_timeout is None else time.monotonic() + acquire_timeout
         )
-        return self._acquire_lock(key, holder, deadline, hold_timeout)
-
-    def _acquire_lock(
-        self,
-        key: str,
-        holder: str,
-        deadline: float | None,
-        hold_timeout: float | None,
-    ) -> bool:
-        # set once a wait turned out to be on a stale lock object
-        is_retry = False
         while True:
             with self._locks_dict_lock:
-                if is_retry and deadline is not None and time.monotonic() >= deadline:
-                    # The stale wait ended and the key is free only now:
-                    # it did not become available within ``acquire_timeout``.
-                    return False
                 if key not in self._locks:
                     lock = threading.Lock()
                     lock.acquire()
@@ -116,18 +101,12 @@ class MemoryLockManager(LockManager):
                 else:
                     existing_lock_info = self._locks[key]
 
-            # wait at most until the caller's deadline (no deadline: forever)
-            remaining: float | None = None
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-            if remaining is None:
-                # acquire() blocks indefinitely; passing timeout=None to
-                # _thread.lock.acquire raises TypeError, so the documented
-                # no-timeout default must keep the argument-free call
+            if deadline is None:
                 existing_lock_acquired = existing_lock_info["lock"].acquire()
             else:
+                remaining = deadline - time.monotonic()
+                if remaining < 0:
+                    return False
                 existing_lock_acquired = existing_lock_info["lock"].acquire(
                     timeout=remaining
                 )
@@ -137,24 +116,10 @@ class MemoryLockManager(LockManager):
 
             with self._locks_dict_lock:
                 current_lock_info = self._locks.get(key)
-                if (
-                    current_lock_info is None
-                    or current_lock_info["lock"] is not existing_lock_info["lock"]
-                ):
-                    # Our acquire() returned True on a stale object: the
-                    # entry we waited on expired (its hold timeout elapsed,
-                    # force-releasing this lock object and dropping the
-                    # entry) and the key was since re-acquired on a fresh
-                    # lock object, or freed. Overwriting the entry would
-                    # silently revoke a new holder, so release the stale
-                    # object below and retry the whole acquisition against
-                    # the current entry (the retry itself must run outside
-                    # `_locks_dict_lock`).
-                    if (
-                        expiration_timer := existing_lock_info["expiration_timer"]
-                    ) is not None:
-                        expiration_timer.cancel()
-                else:
+                is_stale = current_lock_info is not None and (
+                    current_lock_info["lock"] is not existing_lock_info["lock"]
+                )
+                if not is_stale:
                     if (
                         expiration_timer := existing_lock_info["expiration_timer"]
                     ) is not None:
@@ -172,11 +137,12 @@ class MemoryLockManager(LockManager):
                     )
                     return True
 
-            # Retry by iterating rather than recursing, so that a hot
-            # key that keeps replacing its holder cannot exhaust the stack.
-            if existing_lock_info["lock"].locked():
-                existing_lock_info["lock"].release()
-            is_retry = True
+            # The entry we waited on was released while we held a reference to
+            # its lock object, and the key has since been taken on a new one.
+            # Give the stale object back and try again against the new entry.
+            existing_lock_info["lock"].release()
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
     async def aacquire_lock(
         self,
@@ -185,27 +151,11 @@ class MemoryLockManager(LockManager):
         acquire_timeout: float | None = None,
         hold_timeout: float | None = None,
     ) -> bool:
-        # share the caller's acquire budget across stale-entry retries
         deadline = (
-            time.monotonic() + acquire_timeout if acquire_timeout is not None else None
+            None if acquire_timeout is None else time.monotonic() + acquire_timeout
         )
-        return await self._aacquire_lock(key, holder, deadline, hold_timeout)
-
-    async def _aacquire_lock(
-        self,
-        key: str,
-        holder: str,
-        deadline: float | None,
-        hold_timeout: float | None,
-    ) -> bool:
-        # set once a wait turned out to be on a stale lock object
-        is_retry = False
         while True:
             with self._locks_dict_lock:
-                if is_retry and deadline is not None and time.monotonic() >= deadline:
-                    # The stale wait ended and the key is free only now:
-                    # it did not become available within ``acquire_timeout``.
-                    return False
                 if key not in self._locks:
                     lock = threading.Lock()
                     lock.acquire()
@@ -224,19 +174,14 @@ class MemoryLockManager(LockManager):
                 else:
                     existing_lock_info = self._locks[key]
 
-            # wait at most until the caller's deadline (no deadline: forever)
-            remaining: float | None = None
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return False
-            if remaining is None:
-                # same no-timeout caveat as the sync path: to_thread must not
-                # forward timeout=None to _thread.lock.acquire (TypeError)
+            if deadline is None:
                 existing_lock_acquired = await asyncio.to_thread(
                     existing_lock_info["lock"].acquire
                 )
             else:
+                remaining = deadline - time.monotonic()
+                if remaining < 0:
+                    return False
                 existing_lock_acquired = await asyncio.to_thread(
                     existing_lock_info["lock"].acquire, timeout=remaining
                 )
@@ -246,24 +191,10 @@ class MemoryLockManager(LockManager):
 
             with self._locks_dict_lock:
                 current_lock_info = self._locks.get(key)
-                if (
-                    current_lock_info is None
-                    or current_lock_info["lock"] is not existing_lock_info["lock"]
-                ):
-                    # Our acquire() returned True on a stale object: the
-                    # entry we waited on expired (its hold timeout elapsed,
-                    # force-releasing this lock object and dropping the
-                    # entry) and the key was since re-acquired on a fresh
-                    # lock object, or freed. Overwriting the entry would
-                    # silently revoke a new holder, so release the stale
-                    # object below and retry the whole acquisition against
-                    # the current entry (the retry itself must run outside
-                    # `_locks_dict_lock`).
-                    if (
-                        expiration_timer := existing_lock_info["expiration_timer"]
-                    ) is not None:
-                        expiration_timer.cancel()
-                else:
+                is_stale = current_lock_info is not None and (
+                    current_lock_info["lock"] is not existing_lock_info["lock"]
+                )
+                if not is_stale:
                     if (
                         expiration_timer := existing_lock_info["expiration_timer"]
                     ) is not None:
@@ -281,11 +212,10 @@ class MemoryLockManager(LockManager):
                     )
                     return True
 
-            # Retry by iterating rather than recursing, so that a hot
-            # key that keeps replacing its holder cannot exhaust the stack.
-            if existing_lock_info["lock"].locked():
-                existing_lock_info["lock"].release()
-            is_retry = True
+            # Same stale-object case as the sync path.
+            existing_lock_info["lock"].release()
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
     def release_lock(self, key: str, holder: str) -> None:
         with self._locks_dict_lock:
