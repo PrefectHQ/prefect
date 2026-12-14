@@ -307,6 +307,7 @@ def _normalize_code_location(code: CodeType) -> CodeType:
 _MAX_SNAPSHOT_DEPTH = 16
 _MAX_SNAPSHOT_NODES = 1024
 _UNSUPPORTED = object()
+_TRUNCATED = ("truncated",)
 
 
 def _is_plain_scalar_type(val_type: type) -> bool:
@@ -320,36 +321,52 @@ def _is_plain_scalar_type(val_type: type) -> bool:
     )
 
 
-def _feed_canonical(hasher: Any, value: Any) -> None:
-    """Feed a shallow canonical encoding atom into `hasher`."""
+def _feed_canonical(sink: Callable[[bytes], Any], value: Any) -> None:
+    """Feed a shallow canonical encoding atom into `sink`."""
     val_type = type(value)
     if val_type is tuple:
-        hasher.update(b"T")
-        hasher.update(len(value).to_bytes(4, "little"))
+        sink(b"T")
+        sink(len(value).to_bytes(4, "little"))
         for item in value:
-            _feed_canonical(hasher, item)
+            _feed_canonical(sink, item)
     elif val_type is str:
-        encoded = value.encode("utf-8")
-        hasher.update(b"s")
-        hasher.update(len(encoded).to_bytes(4, "little"))
-        hasher.update(encoded)
+        # Preserve lone surrogates (e.g. os.fsdecode on non-UTF-8 paths).
+        encoded = value.encode("utf-8", errors="surrogatepass")
+        sink(b"s")
+        sink(len(encoded).to_bytes(8, "little"))
+        sink(encoded)
     elif val_type is bytes:
-        hasher.update(b"b")
-        hasher.update(len(value).to_bytes(4, "little"))
-        hasher.update(value)
+        sink(b"b")
+        sink(len(value).to_bytes(8, "little"))
+        sink(value)
     elif val_type is bool:
-        hasher.update(b"B\x01" if value else b"B\x00")
+        sink(b"B\x01" if value else b"B\x00")
     elif val_type is int:
-        encoded = str(value).encode("ascii")
-        hasher.update(b"i")
-        hasher.update(len(encoded).to_bytes(4, "little"))
-        hasher.update(encoded)
+        # Encode sign + binary magnitude to avoid the 4,300-digit int->str limit.
+        if value < 0:
+            sign = b"\x01"
+            magnitude = -value
+        else:
+            sign = b"\x00"
+            magnitude = value
+        encoded = magnitude.to_bytes((magnitude.bit_length() + 7) // 8, "little")
+        sink(b"i")
+        sink(sign)
+        sink(len(encoded).to_bytes(8, "little"))
+        sink(encoded)
+
+
+def _canonical_sort_key(item: Any) -> bytes:
+    """Produce a deterministic, repr-free sort key for encoded container items."""
+    buf = bytearray()
+    _feed_canonical(buf.extend, item)
+    return bytes(buf)
 
 
 def _digest_container_node(tag: str, items: tuple[Any, ...]) -> tuple[str, str]:
     """Collapse a container's encoded children into a fixed-size canonical digest."""
     hasher = hashlib.sha256()
-    _feed_canonical(hasher, (tag, items))
+    _feed_canonical(hasher.update, (tag, items))
     return ("node", hasher.hexdigest())
 
 
@@ -387,7 +404,8 @@ def _encode_plain_value(
     if obj_id in memo:
         return memo[obj_id], no_back
     if budget[0] <= 0:
-        return ("truncated",), no_back
+        budget[1] += 1
+        return _TRUNCATED, no_back
 
     if (
         val_type is tuple
@@ -395,6 +413,9 @@ def _encode_plain_value(
         or val_type is set
         or val_type is frozenset
     ):
+        is_unordered = val_type is set or val_type is frozenset
+        truncations_before = budget[1]
+        memo_len_before = len(memo)
         budget[0] -= 1
         kept_refs.append(value)
         seen[obj_id] = depth
@@ -405,15 +426,22 @@ def _encode_plain_value(
                 encoded, child_back = _encode_plain_value(
                     item, seen, memo, kept_refs, budget, depth + 1
                 )
-                if child_back < min_back:
-                    min_back = child_back
+                min_back = min(min_back, child_back)
                 encoded_items.append(
                     encoded if encoded is not _UNSUPPORTED else ("unsupported",)
                 )
-            if val_type is set or val_type is frozenset:
-                encoded_items.sort(key=repr)
+                if is_unordered and budget[1] != truncations_before:
+                    break
+            if is_unordered and budget[1] == truncations_before:
+                encoded_items.sort(key=_canonical_sort_key)
         finally:
             del seen[obj_id]
+        if is_unordered and budget[1] != truncations_before:
+            # Discard incomplete unordered snapshots so set iteration order
+            # cannot affect the resulting digest or memoized sibling nodes.
+            while len(memo) > memo_len_before:
+                memo.popitem()
+            return _TRUNCATED, no_back
         result = _digest_container_node(val_type.__name__, tuple(encoded_items))
         if min_back >= depth:
             memo[obj_id] = result
@@ -493,7 +521,7 @@ def snapshot_source_context(fn: Any) -> Optional[tuple[Any, ...]]:
     visited: set[int] = set()
     memo: dict[int, Any] = {}
     kept_refs: list[Any] = []
-    budget = [_MAX_SNAPSHOT_NODES]
+    budget = [_MAX_SNAPSHOT_NODES, 0]
 
     while current is not None and id(current) not in visited and len(visited) < 16:
         visited.add(id(current))

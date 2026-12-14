@@ -1,5 +1,6 @@
 import functools
 import itertools
+import os
 import subprocess
 import sys
 import tracemalloc
@@ -788,6 +789,98 @@ class TestTaskSourcePolicy:
 
         assert key_1 is not None
         assert key_1 != key_2
+
+    def test_closure_snapshot_supports_surrogate_strings_in_containers(self):
+        policy = TaskSource()
+        src = "def read_path():\n    return PATHS['path']\n"
+        ns_a = {"PATHS": {"path": "/tmp/\udcfe"}}
+        ns_b = {"PATHS": {"path": "/tmp/\udcff"}}
+
+        exec(src, ns_a)  # noqa: S102
+        exec(src, ns_b)  # noqa: S102
+
+        task_a = task(ns_a["read_path"], cache_policy=policy)
+        task_b = task(ns_b["read_path"], cache_policy=policy)
+        task_a.source_code = src
+        task_b.source_code = src
+
+        key_a = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_b = policy.compute_key(
+            TaskRunContext.model_construct(task=task_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_a is not None
+        assert key_b is not None
+        assert key_a != key_b
+
+    def test_closure_snapshot_supports_large_integers_in_containers(self):
+        policy = TaskSource()
+        src = "def read_big():\n    return VALUES\n"
+        ns_a = {"VALUES": [10**5000]}
+        ns_b = {"VALUES": [10**5000 + 1]}
+        ns_neg = {"VALUES": [-(10**5000)]}
+        ns_set = {"VALUES": {10**5000, -(10**5000)}}
+
+        for ns in (ns_a, ns_b, ns_neg, ns_set):
+            exec(src, ns)  # noqa: S102
+
+        tasks = [
+            task(ns["read_big"], cache_policy=policy)
+            for ns in (ns_a, ns_b, ns_neg, ns_set)
+        ]
+        for t in tasks:
+            t.source_code = src
+
+        keys = [
+            policy.compute_key(
+                TaskRunContext.model_construct(task=t),
+                inputs=None,
+                flow_parameters=None,
+            )
+            for t in tasks
+        ]
+
+        assert all(key is not None for key in keys)
+        assert len(set(keys)) == len(keys)
+
+    @pytest.mark.parametrize("container_expr", ["set", "frozenset"])
+    def test_closure_snapshot_bounded_sets_are_stable_across_hash_seeds(
+        self, container_expr: str
+    ):
+        script = (
+            "from prefect import task\n"
+            "from prefect.cache_policies import TaskSource\n"
+            "from prefect.context import TaskRunContext\n"
+            "policy = TaskSource()\n"
+            f"items = {container_expr}((str(i),) for i in range(1024))\n"
+            "shared = (1, 2)\n"
+            "items_with_shared = items | {shared}\n"
+            "@task(cache_policy=policy)\n"
+            "def f():\n"
+            "    return items_with_shared, shared\n"
+            "print(policy.compute_key(TaskRunContext.model_construct(task=f), inputs=None, flow_parameters=None))"
+        )
+        digests = []
+        for seed in ("1", "2"):
+            env = os.environ.copy()
+            env["PYTHONHASHSEED"] = seed
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            digests.append(result.stdout.strip())
+
+        assert digests[0]
+        assert digests[0] == digests[1]
 
 
 class TestDefaultPolicy:
