@@ -1,5 +1,6 @@
 import asyncio
 import random
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any, Callable, List, Union
 from unittest import mock
@@ -17,12 +18,15 @@ from prefect.server.events.schemas.automations import (
     EventTrigger,
     Firing,
     Posture,
+    TriggeredAction,
     TriggerState,
 )
 from prefect.server.events.schemas.events import Event, ReceivedEvent
-from prefect.server.models import work_queues
+from prefect.server.models import deployments, flow_runs, flows, work_queues
 from prefect.server.schemas.actions import WorkQueueCreate
-from prefect.server.schemas.core import WorkQueue
+from prefect.server.schemas.core import Deployment, Flow, WorkQueue
+from prefect.server.schemas.filters import DeploymentFilter, DeploymentFilterId
+from prefect.server.utilities.messaging.memory import MemoryMessage
 from prefect.settings import (
     PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER,
     PREFECT_SERVER_EVENTS_CAUSAL_ORDERING,
@@ -1381,3 +1385,211 @@ async def test_proactive_batch_waits_when_the_events_clock_is_reset(
 
     act.assert_not_awaited()
     assert deferred_trigger.id in triggers.next_proactive_runs
+
+
+async def test_reactive_run_deployment_deduplicates_after_commit_failure_and_redelivery(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression test for https://github.com/PrefectHQ/prefect/issues/24439:
+    if a reactive trigger publishes a RunDeployment action before its DB commit
+    times out, redelivering the same event must produce the same invocation ID
+    and idempotency key so only one flow run is created."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-automation-{uuid4().hex[:8]}",
+            trigger=EventTrigger(
+                expect={"repro.event"},
+                posture=Posture.Reactive,
+                threshold=1,
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    original_automations_session = triggers.automations_session
+    fail_next_commit = True
+
+    @asynccontextmanager
+    async def flaky_automations_session(*args: Any, **kwargs: Any):
+        nonlocal fail_next_commit
+        async with original_automations_session(*args, **kwargs) as tx_session:
+            yield tx_session
+            if fail_next_commit:
+                fail_next_commit = False
+                raise TimeoutError("Simulated Postgres commit timeout")
+
+    monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
+
+    with pytest.raises(TimeoutError, match="Simulated Postgres commit timeout"):
+        await triggers.reactive_evaluation(event)
+
+    assert actions_publish.await_count == 1
+
+    # Redeliver the same event after Postgres recovers.
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 2
+
+    published_payloads = [call.args[0] for call in actions_publish.await_args_list]
+    first_action = TriggeredAction.model_validate_json(published_payloads[0])
+    second_action = TriggeredAction.model_validate_json(published_payloads[1])
+    assert first_action.id == second_action.id
+    assert first_action.idempotency_key() == second_action.idempotency_key()
+
+    # Execute both published actions while clearing the in-memory dedup cache
+    # between deliveries to simulate separate actions-service replicas.
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=published_payloads[0], attributes={}))
+        actions._recent_actions.clear()
+        await action_handler(MemoryMessage(data=published_payloads[1], attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment.id])),
+    )
+    assert len(created_runs) == 1
+    assert created_runs[0].idempotency_key == first_action.idempotency_key()
+
+    # A distinct event must still create a second flow run.
+    second_event = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=1),
+        event="repro.event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=1),
+    )
+    await triggers.reactive_evaluation(second_event)
+    assert actions_publish.await_count == 3
+
+    async with actions.consumer() as action_handler:
+        await action_handler(
+            MemoryMessage(
+                data=actions_publish.await_args_list[2].args[0],
+                attributes={},
+            )
+        )
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment.id])),
+    )
+    assert len(created_runs) == 2
+
+
+async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    act: mock.AsyncMock,
+):
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name="rollback-on-act-failure",
+            trigger=EventTrigger(
+                expect={"repro.event"},
+                posture=Posture.Reactive,
+                threshold=1,
+                within=timedelta(minutes=5),
+            ),
+            actions=[actions.DoNothing()],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    act.side_effect = RuntimeError("broker unavailable")
+    with pytest.raises(RuntimeError, match="broker unavailable"):
+        await triggers.reactive_evaluation(event)
+
+    trigger = triggers.triggers[automation.trigger.id]
+    assert await triggers.read_bucket(automations_session, trigger, ()) is None
+
+    # Redelivery succeeds and fires once the broker recovers.
+    act.side_effect = None
+    await triggers.reactive_evaluation(event)
+    assert act.await_count == 2
+
+
+async def test_reactive_evaluation_commits_bucket_on_after_only_continue(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    act: mock.AsyncMock,
+):
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name="after-only-commit",
+            trigger=EventTrigger(
+                after={"repro.started"},
+                expect={"repro.finished"},
+                posture=Posture.Reactive,
+                threshold=1,
+                within=timedelta(minutes=5),
+            ),
+            actions=[actions.DoNothing()],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    started = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.started",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(started)
+
+    act.assert_not_awaited()
+    trigger = triggers.triggers[automation.trigger.id]
+    bucket = await triggers.read_bucket(automations_session, trigger, ())
+    assert bucket is not None
+    assert bucket.count == 0
