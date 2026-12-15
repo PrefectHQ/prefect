@@ -163,6 +163,26 @@ async def test_shell_run_command_logs_a_long_line_apart_from_the_next_line(
     assert any(message == "after\n" for message in messages)
 
 
+async def test_shell_run_command_does_not_log_blank_lines(
+    prefect_task_runs_caplog: pytest.LogCaptureFixture,
+):
+    prefect_task_runs_caplog.set_level(logging.INFO)
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="printf 'a\\n\\n  \\nb\\n'", return_all=True
+        )
+
+    assert (await test_flow()) == ["a", "", "  ", "b"]
+    messages = [
+        r.getMessage()
+        for r in prefect_task_runs_caplog.records
+        if r.getMessage().strip(" \n") in {"a", "", "b"}
+    ]
+    assert messages == ["a\n", "b\n"]
+
+
 _ONE_WRITE_LONG_LINE_THEN_AFTER = (
     f"{sys.executable} -c \"import os; os.write(1, b'x' * 30000 + b'\\nafter\\n')\""
 )
@@ -523,6 +543,19 @@ class TestShellOperation:
         messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
         assert "after" in messages
         assert line in messages
+
+    async def test_does_not_log_blank_lines(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+        op = ShellOperation(commands=["printf 'a\\n\\n  \\nb\\n'"], log_prefix=None)
+        assert await op.arun() == ["a", "", "  ", "b"]
+        messages = [
+            r.getMessage()
+            for r in prefect_task_runs_caplog.records
+            if r.getMessage() in {"a", "", "  ", "b"}
+        ]
+        assert messages == ["a", "b"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_current_env(self, method: str):
