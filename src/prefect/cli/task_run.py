@@ -233,7 +233,7 @@ async def logs(
         ),
     ] = False,
     num_logs: Annotated[
-        int,
+        Optional[int],
         cyclopts.Parameter(
             "--num-logs",
             alias="-n",
@@ -242,7 +242,7 @@ async def logs(
                 f" defaults to {LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS}."
             ),
         ),
-    ] = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS,
+    ] = None,
     reverse: Annotated[
         bool,
         cyclopts.Parameter(
@@ -283,7 +283,7 @@ async def logs(
 
     output_json = bool(output and output.lower() == "json")
 
-    if num_logs < 1:
+    if num_logs is not None and num_logs < 1:
         exit_with_error("--num-logs must be >= 1.")
 
     offset = 0
@@ -294,8 +294,14 @@ async def logs(
     if head and tail:
         exit_with_error("Please provide either a `head` or `tail` option but not both.")
 
+    user_specified_num_logs = (
+        num_logs or LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS
+        if head or tail or num_logs
+        else None
+    )
+
     if tail:
-        offset = max(0, num_logs - LOGS_DEFAULT_PAGE_SIZE)
+        offset = max(0, cast(int, user_specified_num_logs) - LOGS_DEFAULT_PAGE_SIZE)
 
     log_filter = LogFilter(task_run_id=LogFilterTaskRunId(any_=[id]))
 
@@ -306,9 +312,15 @@ async def logs(
             exit_with_error(f"task run {str(id)!r} not found!")
 
         while more_logs:
-            num_logs_to_return_from_page = min(
-                LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned
-            )
+            if user_specified_num_logs is not None:
+                num_logs_to_return_from_page = min(
+                    LOGS_DEFAULT_PAGE_SIZE,
+                    user_specified_num_logs - num_logs_returned,
+                )
+                if num_logs_to_return_from_page <= 0:
+                    break
+            else:
+                num_logs_to_return_from_page = LOGS_DEFAULT_PAGE_SIZE
 
             page_logs = await client.read_logs(
                 log_filter=log_filter,
@@ -338,7 +350,7 @@ async def logs(
                         soft_wrap=True,
                     )
 
-            num_logs_returned += num_logs_to_return_from_page
+            num_logs_returned += len(page_logs)
 
             if tail:
                 if offset != 0:
@@ -350,9 +362,8 @@ async def logs(
                 else:
                     more_logs = False
             else:
-                if len(page_logs) == LOGS_DEFAULT_PAGE_SIZE:
-                    offset += LOGS_DEFAULT_PAGE_SIZE
-                else:
+                offset += len(page_logs)
+                if len(page_logs) < num_logs_to_return_from_page:
                     more_logs = False
 
     if output_json:

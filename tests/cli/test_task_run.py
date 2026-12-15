@@ -432,6 +432,54 @@ class TestTaskRunLogs:
             f"Log {i} from task_run {task_run.id}." for i in range(10)
         ]
 
+    async def test_logs_without_flags_returns_all_logs(
+        self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
+    ):
+        # Given
+        num_logs = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS + 5
+        task_run = await task_run_factory(num_logs)
+
+        # When/Then
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+            ],
+            expected_code=0,
+            expected_output_contains=[
+                f"Task run '{task_run.name}' - Log {i} from task_run {task_run.id}."
+                for i in range(num_logs)
+            ],
+            expected_line_count=num_logs,
+        )
+
+    async def test_logs_json_output_returns_all_logs_without_flags(
+        self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
+    ):
+        # Given
+        num_logs = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS + 5
+        task_run = await task_run_factory(num_logs)
+
+        # When
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+
+        # Then
+        output_data = json.loads(result.stdout.strip())
+        assert isinstance(output_data, list)
+        assert len(output_data) == num_logs
+
     async def test_logs_invalid_output_format(
         self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
     ):
