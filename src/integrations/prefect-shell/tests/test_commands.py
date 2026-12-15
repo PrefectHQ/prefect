@@ -163,6 +163,11 @@ async def test_shell_run_command_logs_a_long_line_apart_from_the_next_line(
     assert any(message == "after\n" for message in messages)
 
 
+_ONE_WRITE_LONG_LINE_THEN_AFTER = (
+    f"{sys.executable} -c \"import os; os.write(1, b'x' * 30000 + b'\\nafter\\n')\""
+)
+
+
 async def test_shell_run_command_logs_lines_of_one_read_apart(
     prefect_task_runs_caplog: pytest.LogCaptureFixture,
 ):
@@ -173,7 +178,7 @@ async def test_shell_run_command_logs_lines_of_one_read_apart(
     async def test_flow() -> Union[list[str], str]:
         # One write, so the long line and "after" arrive in the same read
         return await shell_run_command(
-            command=f"printf '{line}\\nafter\\n'", return_all=True
+            command=_ONE_WRITE_LONG_LINE_THEN_AFTER, return_all=True
         )
 
     assert (await test_flow()) == [line, "after"]
@@ -507,6 +512,17 @@ class TestShellOperation:
         assert len(records) == 2
         assert any("triggered with 2 commands running" in r.message for r in records)
         assert any("completed with return code 0" in r.message for r in records)
+
+    async def test_logs_lines_of_one_read_apart(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+        line = "x" * 30_000
+        op = ShellOperation(commands=[_ONE_WRITE_LONG_LINE_THEN_AFTER], log_prefix=None)
+        assert await op.arun() == [line, "after"]
+        messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
+        assert "after" in messages
+        assert line in messages
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_current_env(self, method: str):
