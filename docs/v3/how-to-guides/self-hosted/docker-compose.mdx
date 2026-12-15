@@ -2,8 +2,10 @@
 title: How to run the Prefect Server via Docker Compose
 sidebarTitle: Run the Prefect Server via Docker Compose
 description: Deploy a self-hosted Prefect server environment using Docker Compose, including PostgreSQL, Redis, server, background services, and worker.
-keywords: ["Docker Compose", "self-hosted", "PostgreSQL", "Redis", "production"]
+keywords: ["Docker Compose", "self-hosted", "PostgreSQL", "Redis", "production", "TLS", "HTTPS", "troubleshooting"]
 ---
+
+To run Prefect with Docker Compose, define five services in a `compose.yml` file (PostgreSQL, Redis, the Prefect API server, the background services, and a worker) and start them with `docker compose up -d`. The UI and API are then available at `http://localhost:4200`. The file below works for local development and evaluation. Before you expose it to other people, follow [Production hardening](#production-hardening) to add authentication, TLS, pinned image versions and backups.
 
 This guide shows how to run a complete self-hosted Prefect server environment using Docker Compose. This setup includes the following services:
 
@@ -127,16 +129,186 @@ docker compose down
 * Use `docker compose logs -f` to view live logs for all services.
 * This `compose.yml` does not configure authentication. See the [authentication guide](/v3/advanced/security-settings#basic-authentication) for more information.
 
-## Troubleshooting
+## Production hardening
 
-* If the UI does not load, verify that port 4200 is not occupied by another process.
-* Check container logs for errors with:
+The `compose.yml` above trades safety for convenience. Before you run it anywhere other than your own machine, make these changes.
 
-```bash
-docker compose logs -f
+### Pin image versions
+
+`prefecthq/prefect:3-latest` moves whenever a new 3.x release ships, so `docker compose pull` can upgrade your server unannounced. Pin an exact version, and use the same tag for the server, services and worker:
+
+```yaml
+image: prefecthq/prefect:<version>-python3.12
 ```
 
-* Make sure Docker and Docker Compose are installed and up to date.
+Replace `<version>` with the Prefect release you want to run.
+
+Pin `postgres` and `redis` to a specific minor version as well. Check [Docker Hub](https://hub.docker.com/r/prefecthq/prefect/tags) for the tag that matches the release you want, and review the [release notes](/v3/release-notes) before you upgrade.
+
+### Move credentials out of the compose file
+
+Replace the hard-coded `prefect` password with values from a `.env` file that you keep out of version control. Compose reads `.env` from the project directory automatically:
+
+```bash .env
+POSTGRES_PASSWORD=change-me
+PREFECT_AUTH_STRING=admin:change-me-too
+```
+
+Then reference the variables in `compose.yml`, in both the `postgres` service and the connection URL used by `prefect-server` and `prefect-services`:
+
+```yaml
+postgres:
+  environment:
+    POSTGRES_USER: prefect
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    POSTGRES_DB: prefect
+
+prefect-server:
+  environment:
+    PREFECT_SERVER_DATABASE_CONNECTION_URL: postgresql+asyncpg://prefect:${POSTGRES_PASSWORD}@postgres:5432/prefect
+```
+
+If the password contains characters that are special in a URL, such as `@` or `/`, percent-encode them in the connection URL.
+
+### Turn on authentication
+
+Set the same auth string on the server and on every client process, including the worker:
+
+```yaml
+prefect-server:
+  environment:
+    PREFECT_SERVER_API_AUTH_STRING: ${PREFECT_AUTH_STRING}
+
+prefect-worker:
+  environment:
+    PREFECT_API_URL: http://prefect-server:4200/api
+    PREFECT_API_AUTH_STRING: ${PREFECT_AUTH_STRING}
+```
+
+The UI prompts for the full `user:password` string on first load. See the [security settings guide](/v3/advanced/security-settings#basic-authentication) for details. Make sure `PREFECT_API_KEY` is not set on clients, because it takes precedence over the auth string and causes `401` errors against a self-hosted server.
+
+### Add TLS with a reverse proxy
+
+The Prefect server serves plain HTTP. Terminate TLS in a reverse proxy in front of it. This example adds [Caddy](https://caddyserver.com), which obtains and renews certificates from Let's Encrypt automatically. Your DNS record for the hostname must point at the host, and ports 80 and 443 must be reachable from the internet.
+
+Add a `caddy` service and remove the `ports` mapping from `prefect-server`, so the API is reachable only through the proxy. Use `expose` to document the internal port:
+
+```yaml
+  prefect-server:
+    # ...existing configuration...
+    expose:
+      - "4200"
+    environment:
+      # ...existing variables...
+      PREFECT_SERVER_UI_API_URL: https://prefect.example.com/api
+
+  caddy:
+    image: caddy:2
+    depends_on:
+      prefect-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+```
+
+Add the new volumes to the `volumes:` block:
+
+```yaml
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+```
+
+Create a `Caddyfile` next to `compose.yml`:
+
+```text Caddyfile
+prefect.example.com {
+    reverse_proxy prefect-server:4200
+}
+```
+
+`PREFECT_SERVER_UI_API_URL` must be the external URL, ending in `/api`. If it still points at `localhost`, the UI loads but cannot reach the API from anyone else's browser. Clients outside the Compose network then connect with `PREFECT_API_URL=https://prefect.example.com/api`.
+
+If you prefer NGINX, Traefik or a cloud load balancer, see the [reverse proxy configuration](/v3/advanced/self-hosted#reverse-proxy-configuration) for header and WebSocket settings. If you use a certificate from a private certificate authority, set `SSL_CERT_FILE` on every client to a bundle that contains it.
+
+### Isolate the network
+
+Compose puts all services on one default network. For production, use two networks so only the proxy is exposed and the data stores are reachable only by Prefect:
+
+```yaml
+services:
+  postgres:
+    networks: [backend]
+  redis:
+    networks: [backend]
+  prefect-server:
+    networks: [backend, frontend]
+  prefect-services:
+    networks: [backend]
+  prefect-worker:
+    networks: [frontend]
+  caddy:
+    networks: [frontend]
+
+networks:
+  frontend:
+  backend:
+    internal: true
+```
+
+The worker reaches the API over `frontend`. Neither `postgres` nor `redis` publishes a port to the host, and the `internal` network has no outbound internet access. If your flows need Redis or Postgres directly, attach those flow containers to `backend` explicitly.
+
+### Keep services running
+
+Add `restart: unless-stopped` to every long-running service, not only the worker, so the stack comes back after a host reboot or a crashed container. The `depends_on` health checks already order startup but do not restart anything that fails later.
+
+### Back up PostgreSQL
+
+All state lives in PostgreSQL, so back it up on a schedule. For a quick dump from the running stack:
+
+```bash
+docker compose exec -T postgres pg_dump -U prefect prefect | gzip > prefect-$(date +%F).sql.gz
+```
+
+Store backups off the host and test a restore. See the [database maintenance guide](/v3/advanced/database-maintenance) for retention and cleanup of old flow run data.
+
+### Scale the stack
+
+The API servers and the background services can each run as multiple instances, coordinated through PostgreSQL and Redis. Redis is already part of this stack, so you can add background-service replicas without other changes:
+
+```bash
+docker compose up -d --scale prefect-services=2
+```
+
+To run more than one API server, remove any fixed host port mapping from `prefect-server` and put a load balancer in front of the replicas. Configure the proxy to list each replica or to discover them through Compose DNS; the single-upstream Caddyfile above does not balance across replicas by itself. See [how to scale self-hosted Prefect](/v3/advanced/self-hosted) for requirements and sizing guidance.
+
+## Troubleshooting
+
+Start with the state of each service and its recent logs:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 prefect-server prefect-services prefect-worker
+```
+
+* **The UI does not load.** Verify that port 4200 is not occupied by another process (`lsof -i :4200`). If you added a reverse proxy, check that you removed the host port mapping and are visiting the proxy's URL.
+* **The UI loads but shows a blank page, or API requests fail.** `PREFECT_SERVER_UI_API_URL` is wrong for the way you reach the server. Behind a proxy it must be the external URL ending in `/api`.
+* **`prefect-server` is unhealthy or restarts in a loop.** The most common cause is a failed database connection. Check that the password in `PREFECT_SERVER_DATABASE_CONNECTION_URL` matches `POSTGRES_PASSWORD` and that `postgres` reports healthy in `docker compose ps`. The first start can take up to a minute while migrations run, which the `start_period` in the health check allows for.
+* **You changed `POSTGRES_PASSWORD` and Postgres still rejects the new one.** Postgres only reads that variable when it initializes an empty data directory. Change the password with `ALTER USER` inside the running container, or remove the volume with `docker compose down -v`, which **deletes all Prefect data**.
+* **`401 Unauthorized` from the worker or the CLI.** Authentication is on but the client does not have the auth string. Set `PREFECT_API_AUTH_STRING` on the client, and unset `PREFECT_API_KEY`.
+* **Flow runs stay in `Pending` or `Late`.** The worker is not polling, or the work pool name does not match. Confirm `docker compose logs prefect-worker` shows it connected, and that your deployment targets `local-pool`. `prefect-services` must also be running, because the scheduler lives there.
+* **Automations, events or the event feed do not update.** Redis messaging is misconfigured. The server and services must use the same `PREFECT_REDIS_MESSAGING_*` settings and both must be able to reach `redis`.
+* **Port 80 or 443 is already in use.** Another web server on the host is bound to the port. Stop it or change the `ports` mapping for `caddy`, and note that automatic certificates need ports 80 and 443 reachable from the internet.
+* **Certificate errors from clients.** For a private CA, set `SSL_CERT_FILE` on the client. Do not set `PREFECT_API_TLS_INSECURE_SKIP_VERIFY` outside of testing.
+* Make sure Docker and Docker Compose v2 are installed and up to date. Run `docker compose version` to check.
 
 ---
 
