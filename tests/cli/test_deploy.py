@@ -2023,6 +2023,30 @@ class TestProjectDeploy:
         with pytest.raises(ObjectNotFound):
             await prefect_client.read_deployment_by_name("An important name/test-name")
 
+    @pytest.mark.parametrize(
+        "name", ["my-flow/test-name/extra", "my-flow/test-*/extra"]
+    )
+    @pytest.mark.usefixtures("project_dir")
+    async def test_project_deploy_rejects_name_with_extra_slash(
+        self, prefect_client: PrefectClient, work_pool: WorkPool, name: str
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "deploy",
+                "./flows/hello.py:my_flow",
+                "-n",
+                name,
+                "-p",
+                work_pool.name,
+            ],
+            expected_code=1,
+            expected_output_contains=(
+                f"Invalid deployment name {name!r}. Expected format"
+                " '<flow-name>/<deployment-name>' or '<deployment-name>'."
+            ),
+        )
+
     @pytest.mark.usefixtures("project_dir")
     async def test_project_deploy_templates_pull_step_safely(
         self, prefect_client: PrefectClient, work_pool: WorkPool
@@ -4095,6 +4119,44 @@ class TestMultiDeploy:
         with pytest.raises(ObjectNotFound):
             await prefect_client.read_deployment_by_name(
                 "An important name/test-name-3"
+            )
+
+    async def test_deploy_rejects_name_with_extra_slash(
+        self, project_dir: Path, prefect_client: PrefectClient, work_pool: WorkPool
+    ):
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-1",
+                "work_pool": {"name": work_pool.name},
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-2",
+                "work_pool": {"name": work_pool.name},
+            },
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="deploy -n my-flow/test-name-1/extra",
+            expected_code=1,
+            expected_output_contains=(
+                "Invalid deployment name 'my-flow/test-name-1/extra'. Expected"
+                " format '<flow-name>/<deployment-name>' or '<deployment-name>'."
+            ),
+        )
+
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name(
+                "An important name/test-name-1"
             )
 
     async def test_deploy_single_with_cron_schedule(
