@@ -252,6 +252,95 @@ async def test_acting_produces_distinct_ids_for_different_compound_child_trigger
     assert first.id != second.id
 
 
+async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelivery(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    child_a = EventTrigger(
+        expect={"animal.a"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    child_b = EventTrigger(
+        expect={"animal.walked"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    child_c = EventTrigger(
+        expect={"animal.c"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    automation = Automation(
+        name="Compound 2-of-3 automation",
+        trigger=CompoundTrigger(
+            require=2,
+            within=timedelta(seconds=10),
+            triggers=[child_a, child_b, child_c],
+        ),
+        actions=[actions.DoNothing()],
+    )
+    assert isinstance(automation.trigger, CompoundTrigger)
+
+    event_a = daddy_long_legs_walked.model_copy(
+        update={"id": uuid4(), "event": "animal.a"}
+    )
+    event_c = daddy_long_legs_walked.model_copy(
+        update={"id": uuid4(), "event": "animal.c"}
+    )
+
+    firing_a = Firing(
+        trigger=automation.trigger.triggers[0],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=event_a,
+    )
+    firing_b = Firing(
+        trigger=automation.trigger.triggers[1],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time + timedelta(seconds=1),
+        triggering_event=daddy_long_legs_walked,
+    )
+    firing_c = Firing(
+        trigger=automation.trigger.triggers[2],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time + timedelta(seconds=2),
+        triggering_event=event_c,
+    )
+
+    # First delivery completes with siblings [A, B]; replay completes with [C, B]
+    # after A expires and C arrives. Both must produce the same action ID.
+    await triggers.act(
+        Firing(
+            trigger=automation.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time + timedelta(seconds=1),
+            triggering_firings=[firing_a, firing_b],
+            triggering_event=daddy_long_legs_walked,
+        )
+    )
+    await triggers.act(
+        Firing(
+            trigger=automation.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time + timedelta(seconds=5),
+            triggering_firings=[firing_c, firing_b],
+            triggering_event=daddy_long_legs_walked,
+        )
+    )
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id == second.id
+    assert first.idempotency_key() == second.idempotency_key()
+
+
 async def test_acting_produces_distinct_ids_for_proactive_firings_without_event(
     frozen_time: DateTime,
     arachnophobia: Automation,

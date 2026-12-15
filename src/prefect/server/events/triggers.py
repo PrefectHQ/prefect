@@ -457,12 +457,20 @@ def _triggered_action_id(firing: Firing, action_index: int) -> UUID:
     if firing.triggering_event is None:
         return uuid7()
 
-    trigger_ids = ",".join(sorted(str(f.trigger.id) for f in firing.all_firings()))
+    triggering_event_id = firing.triggering_event.id
+    trigger_ids = ",".join(
+        sorted(
+            str(f.trigger.id)
+            for f in firing.all_firings()
+            if f.triggering_event is not None
+            and f.triggering_event.id == triggering_event_id
+        )
+    )
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
     return uuid5(
         NAMESPACE_URL,
         f"prefect:triggered-action:{firing.trigger.automation.id}:"
-        f"{trigger_ids}:{trigger_states}:{firing.triggering_event.id}:{action_index}",
+        f"{trigger_ids}:{trigger_states}:{triggering_event_id}:{action_index}",
     )
 
 
