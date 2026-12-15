@@ -264,7 +264,7 @@ networks:
     internal: true
 ```
 
-The worker reaches the API over `frontend`. Neither `postgres` nor `redis` publishes a port to the host, and the `internal` network has no outbound internet access. If your flows need Redis or Postgres directly, attach those flow containers to `backend` explicitly.
+The worker reaches the API over `frontend`. Neither `postgres` nor `redis` publishes a port to the host, and the `internal` network has no outbound internet access, so `prefect-services` logs a harmless `Failed to send telemetry` error (set `PREFECT_SERVER_ANALYTICS_ENABLED: "false"` on it to silence the message). If your flows need Redis or Postgres directly, attach those flow containers to `backend` explicitly.
 
 ### Keep services running
 
@@ -288,7 +288,27 @@ The API servers and the background services can each run as multiple instances, 
 docker compose up -d --scale prefect-services=2
 ```
 
-To run more than one API server, remove any fixed host port mapping from `prefect-server` and put a load balancer in front of the replicas. Configure the proxy to list each replica or to discover them through Compose DNS; the single-upstream Caddyfile above does not balance across replicas by itself. See [how to scale self-hosted Prefect](/v3/advanced/self-hosted) for requirements and sizing guidance.
+To run more than one API server, keep `prefect-server` on `expose` (a fixed host port mapping would conflict between replicas) and scale it the same way:
+
+```bash
+docker compose up -d --scale prefect-server=2
+```
+
+Compose DNS returns every replica's address for the name `prefect-server`. Have Caddy discover them with a dynamic upstream, so requests are spread across replicas and new ones are picked up automatically:
+
+```text Caddyfile
+prefect.example.com {
+    reverse_proxy {
+        dynamic a {
+            name prefect-server
+            port 4200
+            refresh 5s
+        }
+    }
+}
+```
+
+With a plain `reverse_proxy prefect-server:4200` the proxy resolves the name once and does not spread traffic across replicas, so use the dynamic form when you run more than one. See [how to scale self-hosted Prefect](/v3/advanced/self-hosted) for requirements and sizing guidance.
 
 ## Troubleshooting
 
@@ -301,12 +321,12 @@ docker compose logs --tail=100 prefect-server prefect-services prefect-worker
 
 * **The UI does not load.** Verify that port 4200 is not occupied by another process (`lsof -i :4200`). If you added a reverse proxy, check that you removed the host port mapping and are visiting the proxy's URL.
 * **The UI loads but shows a blank page, or API requests fail.** `PREFECT_SERVER_UI_API_URL` is wrong for the way you reach the server. Behind a proxy it must be the external URL ending in `/api`.
-* **`prefect-server` is unhealthy or restarts in a loop.** The most common cause is a failed database connection. Check that the password in `PREFECT_SERVER_DATABASE_CONNECTION_URL` matches `POSTGRES_PASSWORD` and that `postgres` reports healthy in `docker compose ps`. The first start can take up to a minute while migrations run, which the `start_period` in the health check allows for.
+* **`prefect-server` exits or stays unhealthy.** The most common cause is a failed database connection, which shows up in the logs as `password authentication failed for user "prefect"` and exits with code 3. Check that the password in `PREFECT_SERVER_DATABASE_CONNECTION_URL` matches `POSTGRES_PASSWORD` and that `postgres` reports healthy in `docker compose ps`. The first start can take up to a minute while migrations run, which the `start_period` in the health check allows for.
 * **You changed `POSTGRES_PASSWORD` and Postgres still rejects the new one.** Postgres only reads that variable when it initializes an empty data directory. Change the password with `ALTER USER` inside the running container, or remove the volume with `docker compose down -v`, which **deletes all Prefect data**.
 * **`401 Unauthorized` from the worker or the CLI.** Authentication is on but the client does not have the auth string. Set `PREFECT_API_AUTH_STRING` on the client, and unset `PREFECT_API_KEY`.
-* **Flow runs stay in `Pending` or `Late`.** The worker is not polling, or the work pool name does not match. Confirm `docker compose logs prefect-worker` shows it connected, and that your deployment targets `local-pool`. `prefect-services` must also be running, because the scheduler lives there.
-* **Automations, events or the event feed do not update.** Redis messaging is misconfigured. The server and services must use the same `PREFECT_REDIS_MESSAGING_*` settings and both must be able to reach `redis`.
-* **Port 80 or 443 is already in use.** Another web server on the host is bound to the port. Stop it or change the `ports` mapping for `caddy`, and note that automatic certificates need ports 80 and 443 reachable from the internet.
+* **Flow runs stay in `Scheduled` or become `Late`.** No worker is picking them up. Confirm `docker compose logs prefect-worker` shows the worker connected, and that your deployment targets `local-pool`. If runs stay `Scheduled` and never turn `Late`, `prefect-services` is not running; it runs the scheduler and marks overdue runs.
+* **Automations, events or the event feed do not update.** Redis messaging is misconfigured. The server and services must use the same `PREFECT_REDIS_MESSAGING_*` settings and both must be able to reach `redis`. The services log shows `Redis connection error ... reconnecting` while this is broken.
+* **Port 80 or 443 is already in use.** Another process on the host holds the port, and `docker compose up` reports `port is already allocated`. Stop it or change the `ports` mapping for `caddy`, and note that automatic certificates need ports 80 and 443 reachable from the internet.
 * **Certificate errors from clients.** For a private CA, set `SSL_CERT_FILE` on the client. Do not set `PREFECT_API_TLS_INSECURE_SKIP_VERIFY` outside of testing.
 * Make sure Docker and Docker Compose v2 are installed and up to date. Run `docker compose version` to check.
 
