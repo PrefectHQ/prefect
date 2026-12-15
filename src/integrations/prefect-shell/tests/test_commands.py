@@ -163,6 +163,25 @@ async def test_shell_run_command_logs_a_long_line_apart_from_the_next_line(
     assert any(message == "after\n" for message in messages)
 
 
+async def test_shell_run_command_logs_lines_of_one_read_apart(
+    prefect_task_runs_caplog: pytest.LogCaptureFixture,
+):
+    prefect_task_runs_caplog.set_level(logging.INFO)
+    line = "x" * 30_000
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # One write, so the long line and "after" arrive in the same read
+        return await shell_run_command(
+            command=f"printf '{line}\\nafter\\n'", return_all=True
+        )
+
+    assert (await test_flow()) == [line, "after"]
+    messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
+    assert "after\n" in messages
+    assert line + "\n" in messages
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
