@@ -9,6 +9,10 @@ on:
   push:
     branches:
       - main
+    paths:
+      - .github/workflows/ui-v2-checks.yml
+      - ui-v2/**
+      - .nvmrc
 
 permissions:
   contents: read

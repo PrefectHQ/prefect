@@ -235,7 +235,7 @@ async def apause_flow_run(
 
     @flow
     async def my_flow():
-        terminal_state = await task_one.submit(return_state=True)
+        terminal_state = await task_one(return_state=True)
         if terminal_state.type == StateType.COMPLETED:
             print("Task one succeeded! Pausing flow run..")
             await apause_flow_run(timeout=2)
@@ -389,7 +389,7 @@ def pause_flow_run(
 
     @flow
     def my_flow():
-        terminal_state = task_one.submit(return_state=True)
+        terminal_state = task_one(return_state=True)
         if terminal_state.type == StateType.COMPLETED:
             print("Task one succeeded! Pausing flow run..")
             pause_flow_run(timeout=2)

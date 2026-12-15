@@ -10,7 +10,14 @@ from typing import Any
 
 def _write_analytics_config(project_dir: Path) -> None:
     """Write analytics config with Amplitude API key from environment."""
-    config_path = project_dir / "src/prefect/_internal/analytics/_config.py"
+    resolved_project_dir = os.path.realpath(project_dir)
+    config_path = os.path.realpath(
+        os.path.join(resolved_project_dir, "src/prefect/_internal/analytics/_config.py")
+    )
+    if not config_path.startswith(resolved_project_dir + os.sep):
+        raise ValueError(
+            f"Analytics config path must resolve inside {resolved_project_dir}"
+        )
     api_key = os.environ.get("AMPLITUDE_API_KEY", "YOUR_AMPLITUDE_API_KEY_HERE")
 
     config_content = textwrap.dedent(f'''\
@@ -18,7 +25,7 @@ def _write_analytics_config(project_dir: Path) -> None:
         AMPLITUDE_API_KEY = "{api_key}"
     ''')
 
-    config_path.parent.mkdir(parents=True, exist_ok=True)
+    Path(config_path).parent.mkdir(parents=True, exist_ok=True)
     with open(config_path, "w") as f:
         f.write(config_content)
 
@@ -29,7 +36,14 @@ def write_build_info(
     """
     Write the build info to the project directory.
     """
-    path = Path(project_dir) / params.get("path", "src/prefect/_version.py")
+    resolved_project_dir = os.path.realpath(project_dir)
+    path = os.path.realpath(
+        os.path.join(
+            resolved_project_dir, params.get("path", "src/prefect/_version.py")
+        )
+    )
+    if not path.startswith(resolved_project_dir + os.sep):
+        raise ValueError(f"Build info path must resolve inside {resolved_project_dir}")
 
     try:
         git_hash = check_output(["git", "rev-parse", "HEAD"]).decode().strip()

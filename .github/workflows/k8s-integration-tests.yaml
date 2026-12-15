@@ -47,22 +47,16 @@ jobs:
         with:
           version: "latest"
 
-      - name: Install krew
-        run: |
-          (
-            set -x; cd "$(mktemp -d)" &&
-            OS="$(uname | tr '[:upper:]' '[:lower:]')" &&
-            ARCH="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/\(arm\)\(64\)\?.*/\1\2/' -e 's/aarch64$/arm64/')" &&
-            KREW="krew-${OS}_${ARCH}" &&
-            curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/latest/download/${KREW}.tar.gz" &&
-            tar zxvf "${KREW}.tar.gz" &&
-            ./"${KREW}" install krew
-          )
-          echo "${HOME}/.krew/bin" >> $GITHUB_PATH
-
       - name: Install evict-pod
         run: |
-          kubectl krew install evict-pod
+          (
+            cd "$(mktemp -d)" &&
+            curl -fsSLO "https://github.com/kubernetes-sigs/krew/releases/download/v0.5.0/krew-linux_amd64.tar.gz" &&
+            echo "5d5a221fffdf331d1c5c68d9917530ecd102e0def5b5a6d62eeed1c404efb28a  krew-linux_amd64.tar.gz" | sha256sum --check &&
+            tar zxvf krew-linux_amd64.tar.gz &&
+            ./krew-linux_amd64 install evict-pod
+          )
+          echo "${HOME}/.krew/bin" >> "$GITHUB_PATH"
 
       - name: Start Prefect server
         env:

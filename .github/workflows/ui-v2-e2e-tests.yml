@@ -9,6 +9,10 @@ on:
   push:
     branches:
       - main
+    paths:
+      - .github/workflows/ui-v2-e2e-tests.yml
+      - ui-v2/**
+      - src/prefect/server/**
 
 permissions:
   contents: read

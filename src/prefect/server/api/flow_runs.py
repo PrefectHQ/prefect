@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import quote
 from uuid import UUID
 
-import orjson
 import pydantic_core
 import sqlalchemy as sa
 from docket import Depends as DocketDepends
@@ -31,6 +30,7 @@ import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
 import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
+from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
 from prefect.server.api.run_history import run_history
 from prefect.server.api.validation import validate_job_variables_for_deployment_flow_run
@@ -71,18 +71,11 @@ router: PrefectRouter = PrefectRouter(prefix="/flow_runs", tags=["Flow Runs"])
 
 
 def _json_response(content: Any) -> Response:
-    """
-    Serialize already JSON-compatible `content` into a JSON response.
-
-    orjson is much faster than the FastAPI encoder, but it rejects integers
-    outside of the 64-bit range. Flow run parameters are arbitrary user data, so
-    fall back to pydantic-core, which supports arbitrarily large integers.
-    """
-    try:
-        body = orjson.dumps(content)
-    except TypeError:
-        body = pydantic_core.to_json(content)
-    return Response(content=body, media_type="application/json")
+    """Serialize JSON-compatible flow runs, including large integer parameters."""
+    return Response(
+        content=pydantic_core.to_json(content, inf_nan_mode="null"),
+        media_type="application/json",
+    )
 
 
 def _get_request_docket(request: Request) -> Docket | None:
@@ -523,8 +516,8 @@ async def resume_flow_run(
                 )
 
             try:
-                schema = orjson.loads(schema_json.value)
-            except orjson.JSONDecodeError:
+                schema = from_json(schema_json.value)
+            except ValueError:
                 return OrchestrationResult(
                     state=state,
                     status=schemas.responses.SetStateStatus.REJECT,

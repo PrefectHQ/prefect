@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -106,15 +107,17 @@ class TestCommandSerialization:
 
 
 class TestRunProcess:
+    echo_cmd = [sys.executable, "-c", "print('hello world')"]
+
     async def test_run_process_hides_output(self, capsys):
-        process = await run_process(["echo", "hello world"], stream_output=False)
+        process = await run_process(self.echo_cmd, stream_output=False)
         assert process.returncode == 0
         out, err = capsys.readouterr()
         assert out == ""
         assert err == ""
 
     async def test_run_process_captures_stdout(self, capsys):
-        process = await run_process(["echo", "hello world"], stream_output=True)
+        process = await run_process(self.echo_cmd, stream_output=True)
         assert process.returncode == 0
         out, err = capsys.readouterr()
         assert out.strip() == "hello world"
@@ -134,9 +137,7 @@ class TestRunProcess:
 
     async def test_run_process_allows_stdout_fd(self, tmp_path):
         with open(tmp_path / "output.txt", "wt") as fout:
-            process = await run_process(
-                ["echo", "hello world"], stream_output=(fout, None)
-            )
+            process = await run_process(self.echo_cmd, stream_output=(fout, None))
 
         assert process.returncode == 0
         assert (tmp_path / "output.txt").read_text().strip() == "hello world"
@@ -162,7 +163,7 @@ class TestRunProcess:
     async def test_run_process_allows_stdout_wrapper(self, tmp_path):
         with open(tmp_path / "output.txt", "wt") as fout:
             process = await run_process(
-                ["echo", "hello world"], stream_output=(self.DummyWrapper(fout), None)
+                self.echo_cmd, stream_output=(self.DummyWrapper(fout), None)
             )
 
         assert process.returncode == 0
@@ -228,7 +229,7 @@ class TestRunProcess:
 
 class TestOpenProcess:
     str_cmd = "ls -a"
-    list_cmd = ["ls", "-a"]
+    list_cmd = [sys.executable, "-c", "pass"]
 
     async def test_errors_if_cmd_is_not_list(self):
         with pytest.raises(TypeError):
@@ -240,7 +241,7 @@ class TestOpenProcess:
             assert process
 
     @pytest.mark.windows
-    async def test_windows_uses_list2cmdline_for_command_joining(self, monkeypatch):
+    async def test_windows_passes_argv_to_process_launcher(self, monkeypatch):
         command = [r"C:\Program Files\Python\python.exe", "-m", "prefect.engine"]
 
         mock_process = mock.AsyncMock()
@@ -254,7 +255,25 @@ class TestOpenProcess:
         async with open_process(command):
             pass
 
-        mock_open_process.assert_called_once_with(subprocess.list2cmdline(command))
+        mock_open_process.assert_called_once_with(command)
+
+    @pytest.mark.windows
+    async def test_windows_passes_arguments_literally(self, monkeypatch, capsys):
+        monkeypatch.setenv("PREFECT_PROCESS_TEST_VALUE", "expanded")
+        arguments = ["%PREFECT_PROCESS_TEST_VALUE%", "with spaces", '"quoted"', ""]
+        command = [
+            sys.executable,
+            "-c",
+            "import json, sys; print(json.dumps(sys.argv[1:]))",
+            *arguments,
+        ]
+
+        process = await run_process(command, stream_output=True)
+
+        assert process.returncode == 0
+        stdout, stderr = capsys.readouterr()
+        assert json.loads(stdout) == arguments
+        assert stderr == ""
 
     @pytest.mark.skipif(
         sys.platform != "win32",
@@ -289,7 +308,7 @@ class TestOpenProcess:
             self.list_cmd, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
         )
         mock_open_process.assert_called_once_with(
-            subprocess.list2cmdline(self.list_cmd),
+            self.list_cmd,
             stdout=mock.ANY,
             stderr=mock.ANY,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,

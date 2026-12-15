@@ -9,7 +9,7 @@ on:
     branches:
       - main
     paths:
-      - .github/workflows/codeql-analysis.yaml
+      - .github/workflows/codeql-analysis.yml
       - "**/*.py"
       - "**/*.js"
       - "**/*.ts"

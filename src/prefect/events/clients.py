@@ -17,9 +17,9 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
 from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
@@ -30,6 +30,7 @@ from websockets.exceptions import (
 )
 
 import prefect.types._datetime
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
 from prefect._internal.websockets import websocket_connect
 from prefect.events.schemas.events import Event
@@ -405,11 +406,11 @@ class PrefectEventsClient(EventsClient):
 
         logger.debug("Authenticating...")
         await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": self._auth_token}).decode()
+            to_json({"type": "auth", "token": self._auth_token}).decode()
         )
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("Auth result: %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -803,12 +804,10 @@ class PrefectEventSubscriber:
         logger.debug("  authenticating...")
         # Use the API key (for Cloud) OR the auth token (for self-hosted with auth string)
         token = self._api_key or self._auth_token
-        await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": token}).decode()
-        )
+        await self._websocket.send(to_json({"type": "auth", "token": token}).decode())
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -840,7 +839,7 @@ class PrefectEventSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -882,7 +881,7 @@ class PrefectEventSubscriber:
                     consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     event: Event = Event.model_validate(message["event"])
 
                     if event.id in self._seen_events:

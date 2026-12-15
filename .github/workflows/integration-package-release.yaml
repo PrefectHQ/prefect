@@ -145,10 +145,11 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [build-pypi-dists, publish-pypi-dists, get-prefect-version]
     if: needs.build-pypi-dists.outputs.PACKAGE_NAME == 'prefect-aws'
-    uses: ./.github/workflows/prefect-aws-docker-images.yaml
+    uses: ./.github/workflows/integration-docker-images.yaml
     with:
+      integration: aws
       prefect_version: ${{ needs.get-prefect-version.outputs.PREFECT_VERSION }}
-      prefect_aws_version: ${{ needs.build-pypi-dists.outputs.PACKAGE_VERSION }}
+      integration_version: ${{ needs.build-pypi-dists.outputs.PACKAGE_VERSION }}
     secrets: inherit
 
   trigger-microvm-docker-build:

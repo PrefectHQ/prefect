@@ -319,15 +319,18 @@ class PrefectDbtRunner(DbtHookMixin):
         collect(manifest_node)
         return upstream_manifest_nodes
 
-    def _get_compiled_code_path(self, manifest_node: ManifestNode) -> Path:
-        """Get the path to compiled code for a manifest node."""
-        return (
-            Path(self.project_dir)
-            / self.target_path
-            / "compiled"
-            / self.project_name
-            / manifest_node.original_file_path
-        )
+    def _get_compiled_code_path(self, manifest_node: ManifestNode) -> Path | None:
+        """Get the compiled path if it resolves inside the compiled directory."""
+        try:
+            compiled_dir = (self.project_dir / self.target_path / "compiled").resolve()
+            path = (
+                compiled_dir / self.project_name / manifest_node.original_file_path
+            ).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if path != compiled_dir and path.is_relative_to(compiled_dir):
+            return path
+        return None
 
     def _get_compiled_code(self, manifest_node: ManifestNode | SourceDefinition) -> str:
         """Get compiled code for a manifest node if it exists and is enabled."""
@@ -337,12 +340,9 @@ class PrefectDbtRunner(DbtHookMixin):
             return ""
 
         compiled_code_path = self._get_compiled_code_path(manifest_node)
-        if os.path.exists(compiled_code_path):
-            with open(compiled_code_path, "r") as f:
-                code_content = f.read()
-                description = (
-                    f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
-                )
+        if compiled_code_path is not None and compiled_code_path.is_file():
+            code_content = compiled_code_path.read_text()
+            description = f"\n ### Compiled code\n```sql\n{code_content.strip()}\n```"
 
             if len(description) > MAX_ASSET_DESCRIPTION_LENGTH:
                 warning_msg = (

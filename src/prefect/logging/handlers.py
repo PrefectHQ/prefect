@@ -12,8 +12,8 @@ from copy import copy
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Dict, TextIO, Type, cast
 
-import orjson
 from pydantic import TypeAdapter
+from pydantic_core import to_json
 from rich.console import Console
 from rich.highlighter import Highlighter, NullHighlighter
 from rich.segment import Segment, Segments
@@ -99,13 +99,9 @@ class APILogWorker(BatchedQueueService[bytes]):
         sent.
         """
         if isinstance(item, dict):
-            payload = orjson.dumps(
+            item = to_json(
                 {key: value for key, value in item.items() if key != "__payload_size__"}
             )
-            # orjson output can take far more memory than its length, about 1 KiB
-            # for a short log. Copy it so a backlog of queued logs holds only the
-            # JSON.
-            item = memoryview(payload).tobytes()
         super().send(item)
 
     async def _handle_batch(self, items: list[bytes]):
@@ -324,7 +320,7 @@ class APILogHandler(logging.Handler):
         return log
 
     def _get_payload_size(self, log: Dict[str, Any]) -> int:
-        return len(orjson.dumps(log))
+        return len(to_json(log))
 
 
 class WorkerAPILogHandler(APILogHandler):

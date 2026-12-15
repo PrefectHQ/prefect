@@ -18,13 +18,13 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Literal, TypeAlias
 
 import prefect.types._datetime
 from prefect._internal.retries import retry_async_fn
+from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
 from prefect.server.database import PrefectDBInterface, db_injector
 from prefect.server.events import messaging
@@ -1402,7 +1402,7 @@ async def listen_for_automation_changes() -> None:
                 heartbeat_interval=get_current_settings().server.services.triggers.pg_notify_heartbeat_interval_seconds,
             ):
                 try:
-                    data = orjson.loads(payload)
+                    data = from_json(payload)
                     automation_id = UUID(data["automation_id"])
                     event_type = data["event_type"]
 

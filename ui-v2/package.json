@@ -159,7 +159,7 @@
     },
     "eslint": "$eslint",
     "postcss-selector-parser": "^7.0.0",
-    "seroval": "^1.8.2",
+    "seroval": "^1.8.6",
     "seroval-plugins": "^1.8.0"
   },
   "lint-staged": {
