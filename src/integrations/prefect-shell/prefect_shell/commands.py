@@ -299,7 +299,8 @@ async def shell_run_command(
             stderr_reader = asyncio.create_task(read_stderr())
             try:
                 async for text in _read_complete_lines(process.stdout):
-                    logger.log(level=stream_level, msg=text)
+                    if not text.isspace():
+                        logger.log(level=stream_level, msg=text)
                     output_lines.add("stdout", text)
                 output_lines.finish("stdout")
 
@@ -400,7 +401,7 @@ class ShellProcess(JobRun[list[str]]):
         Capture output from source (async version for anyio Process).
         """
         async for output in _read_complete_lines(source):
-            if self._shell_operation.stream_output:
+            if self._shell_operation.stream_output and not output.isspace():
                 text = output.removesuffix("\n").removesuffix("\r")
                 self.logger.info(self._format_output_log(output_label, text))
             output_lines.add(output_label, output)
