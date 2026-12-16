@@ -543,6 +543,9 @@ class BaseFlowRunEngine(Generic[P, R]):
             if value_type is bytes:
                 return ["bytes", value.hex()]
             if value_type is bytearray:
+                if id(value) in seen:
+                    return _UNENCODABLE_SUBFLOW_PARAM
+                seen.add(id(value))
                 return ["bytearray", bytes(value).hex()]
             if value_type is datetime.datetime:
                 if value.tzinfo is not None:
@@ -578,25 +581,24 @@ class BaseFlowRunEngine(Generic[P, R]):
                         encoded_items.sort(key=lambda item: json.dumps(item))
                     return [value_type.__name__, encoded_items]
                 finally:
-                    seen.remove(id(value))
+                    # Mutable objects must stay in seen to flag shared references.
+                    if value_type in (tuple, frozenset):
+                        seen.remove(id(value))
             if value_type is dict:
                 if id(value) in seen:
                     return _UNENCODABLE_SUBFLOW_PARAM
                 seen.add(id(value))
-                try:
-                    encoded_entries: list[list[Any]] = []
-                    for key, item in value.items():
-                        encoded_key = _encode(key, seen)
-                        if encoded_key is _UNENCODABLE_SUBFLOW_PARAM:
-                            return _UNENCODABLE_SUBFLOW_PARAM
-                        encoded_item = _encode(item, seen)
-                        if encoded_item is _UNENCODABLE_SUBFLOW_PARAM:
-                            return _UNENCODABLE_SUBFLOW_PARAM
-                        # Argument mappings can expose their iteration order.
-                        encoded_entries.append([encoded_key, encoded_item])
-                    return ["dict", encoded_entries]
-                finally:
-                    seen.remove(id(value))
+                encoded_entries: list[list[Any]] = []
+                for key, item in value.items():
+                    encoded_key = _encode(key, seen)
+                    if encoded_key is _UNENCODABLE_SUBFLOW_PARAM:
+                        return _UNENCODABLE_SUBFLOW_PARAM
+                    encoded_item = _encode(item, seen)
+                    if encoded_item is _UNENCODABLE_SUBFLOW_PARAM:
+                        return _UNENCODABLE_SUBFLOW_PARAM
+                    # Argument mappings can expose their iteration order.
+                    encoded_entries.append([encoded_key, encoded_item])
+                return ["dict", encoded_entries]
             return _UNENCODABLE_SUBFLOW_PARAM
 
         # Bound receiver state is not part of the persisted explicit arguments.
@@ -607,9 +609,10 @@ class BaseFlowRunEngine(Generic[P, R]):
             encoded_params = _encode(comparable, set())
             if encoded_params is _UNENCODABLE_SUBFLOW_PARAM:
                 return None
-            # Validation can coerce the same raw argument to a different value.
+            # Legacy hashes could not distinguish aliases from independent values.
+            # Include validation mode because it can coerce the same raw argument.
             payload = json.dumps(
-                [self.flow.should_validate_parameters, encoded_params],
+                [2, self.flow.should_validate_parameters, encoded_params],
                 separators=(",", ":"),
             )
             return hashlib.sha256(payload.encode("utf-8")).hexdigest()

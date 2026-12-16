@@ -2929,6 +2929,33 @@ class TestSubflowDynamicKeyRace:
         assert parent() == expected
         assert executions == [type(first).__name__, expected]
 
+    @pytest.mark.parametrize("alias_first", [False, True])
+    def test_direct_subflow_retry_distinguishes_shared_mutable_arguments(
+        self, alias_first: bool
+    ):
+        executions: list[bool] = []
+        attempt = 0
+
+        @flow(persist_result=True, validate_parameters=False)
+        def child(value: dict[str, list[int]]) -> bool:
+            shared = value["left"] is value["right"]
+            executions.append(shared)
+            return shared
+
+        @flow(retries=1, persist_result=True)
+        def parent() -> bool:
+            nonlocal attempt
+            attempt += 1
+            left: list[int] = []
+            right = left if (attempt == 1) == alias_first else []
+            result = child({"left": left, "right": right})
+            if attempt == 1:
+                raise ValueError("retry")
+            return result
+
+        assert parent() is (not alias_first)
+        assert executions == [alias_first, not alias_first]
+
     def test_direct_subflow_retry_rejects_dropped_sa_keys(self):
         executions: list[str] = []
         attempt = 0
