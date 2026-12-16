@@ -13,9 +13,11 @@ Whenever a step is run, the following actions are taken:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import subprocess
+import time
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -51,6 +53,7 @@ _STEP_COMPLETION_OBSERVER: ContextVar[_StepCompletionObserver | None] = ContextV
     "step_completion_observer",
     default=None,
 )
+_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS = 60
 
 _PULL_STEP_SOURCE_CWD: ContextVar[Path | None] = ContextVar(
     "pull_step_source_cwd",
@@ -217,6 +220,7 @@ async def run_steps(
                 if step_completion_observer is not None
                 else None
             )
+            step_started_at = time.perf_counter()
             with warnings.catch_warnings(record=True) as w:
                 warnings.simplefilter(
                     "always",
@@ -226,7 +230,26 @@ async def run_steps(
                     "always",
                     category=DeprecationWarning,
                 )
-                step_output = await run_step(step, upstream_outputs)
+                if logger and flow_run is not None:
+                    step_task = asyncio.create_task(run_step(step, upstream_outputs))
+                    completed, _ = await asyncio.wait(
+                        {step_task},
+                        timeout=_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
+                    )
+                    if not completed:
+                        logger.warning(
+                            "Deployment pull step '%s' has been running for more than %s seconds. "
+                            "If this step retrieves flow code, reduce the amount of data it pulls "
+                            "(for example, use a narrower storage URL or Git sparse checkout). "
+                            "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+                            step_name,
+                            _SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
+                        )
+                    step_output = await step_task
+                else:
+                    step_output = await run_step(step, upstream_outputs)
+            step_duration = time.perf_counter() - step_started_at
+            serialized_step["duration_seconds"] = round(step_duration, 3)
             if w:
                 printed_messages = []
                 for warning in w:
@@ -263,7 +286,11 @@ async def run_steps(
             upstream_outputs.update(step_output)
 
             if logger:
-                logger.info("Deployment step '%s' completed successfully", step_name)
+                logger.info(
+                    "Deployment step '%s' completed successfully in %.2f seconds",
+                    step_name,
+                    step_duration,
+                )
 
             # Emit success event for this step
             await _emit_pull_step_event(
@@ -274,6 +301,9 @@ async def run_steps(
                 logger=logger,
             )
         except Exception as exc:
+            serialized_step["duration_seconds"] = round(
+                time.perf_counter() - step_started_at, 3
+            )
             # Emit failure event for this step
             await _emit_pull_step_event(
                 serialized_step,

@@ -65,6 +65,22 @@ As detailed in the [Deployment overview](/v3/concepts/deployments), you can crea
 
 Whether you use `from_source` or `prefect.yaml` to specify the storage location for your flow code, the resulting deployment will have a set of `pull` steps that your worker will use to retrieve the flow code at runtime.
 
+## Diagnose slow code retrieval
+
+Prefect logs a warning when a deployment pull step runs for more than one minute. When the step finishes, its duration appears in the log and the pull-step event.
+
+To reduce the amount of code a worker retrieves, use a narrow storage location. For a Git repository, set `directories` to include only the directories your flow needs:
+
+```yaml prefect.yaml
+pull:
+  - prefect.deployments.steps.git_clone:
+      repository: https://github.com/org/my-repo.git
+      directories:
+        - flows
+```
+
+For remote storage, set the URL to the smallest prefix that contains your flow and its imports.
+
 
 ## Store code locally
 

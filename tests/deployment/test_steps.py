@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 import warnings
 from pathlib import Path
@@ -362,6 +363,7 @@ class TestRunSteps:
         first_payload = first_event.payload
         assert first_payload["index"] == 0
         assert first_payload["step_name"] == "run_shell_script"
+        assert first_payload["duration_seconds"] >= 0
         assert first_payload["id"] == "step-one"
         # inputs includes reserved keywords like 'requires' and 'id'
         assert first_payload["inputs"] == {
@@ -805,6 +807,70 @@ class TestRunSteps:
         assert all_complete_logged, (
             f"Expected all-complete log, got: {mock_logger.info.call_args_list}"
         )
+        completion_call = next(
+            call
+            for call in mock_logger.info.call_args_list
+            if "completed successfully" in str(call)
+        )
+        assert completion_call.args[0] == (
+            "Deployment step '%s' completed successfully in %.2f seconds"
+        )
+        assert completion_call.args[2] >= 0
+
+    async def test_run_steps_warns_when_a_pull_step_is_slow(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS",
+            0,
+        )
+
+        def slow_step(**kwargs: Any) -> dict[str, Any]:
+            time.sleep(0.02)
+            return {}
+
+        monkeypatch.setattr(
+            "prefect.deployments.steps.run_shell_script",
+            slow_step,
+        )
+        logger = MagicMock()
+
+        await run_steps(
+            [{"prefect.deployments.steps.run_shell_script": {"script": ""}}],
+            logger=logger,
+            flow_run=Mock(id=None),
+        )
+
+        warning_call = logger.warning.call_args
+        assert warning_call is not None
+        assert "Deployment pull step '%s' has been running" in warning_call.args[0]
+        assert warning_call.args[1:] == ("run_shell_script", 0)
+        assert "narrower storage URL" in warning_call.args[0]
+
+    async def test_run_steps_does_not_warn_for_a_non_pull_step(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS",
+            0,
+        )
+
+        def slow_step(**kwargs: Any) -> dict[str, Any]:
+            time.sleep(0.02)
+            return {}
+
+        monkeypatch.setattr(
+            "prefect.deployments.steps.run_shell_script",
+            slow_step,
+        )
+        logger = MagicMock()
+
+        await run_steps(
+            [{"prefect.deployments.steps.run_shell_script": {"script": ""}}],
+            logger=logger,
+        )
+
+        logger.warning.assert_not_called()
 
     async def test_run_steps_no_complete_log_on_failure(self, monkeypatch):
         """Test that the all-complete log is NOT emitted when a step fails."""
