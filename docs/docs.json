@@ -371,6 +371,7 @@
                       "integrations/prefect-aws/api-ref/prefect_aws-s3",
                       "integrations/prefect-aws/api-ref/prefect_aws-secrets_manager",
                       "integrations/prefect-aws/api-ref/prefect_aws-settings",
+                      "integrations/prefect-aws/api-ref/prefect_aws-sns",
                       "integrations/prefect-aws/api-ref/prefect_aws-utilities",
                       {
                         "group": "prefect_aws.bundles",
