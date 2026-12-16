@@ -469,6 +469,13 @@ async def monitor_cancelled_flow_runs(
             db.FlowRun.state_type == states.StateType.CANCELLED,
             db.FlowRun.end_time.is_not(None),
             db.FlowRun.end_time >= (now("UTC") - datetime.timedelta(days=1)),
+            # Only runs with a task run left to cancel: runs cancelled before they
+            # started (e.g. CANCEL_NEW collisions) have none and would otherwise get
+            # a no-op task on every pass.
+            sa.exists().where(
+                db.TaskRun.flow_run_id == db.FlowRun.id,
+                db.TaskRun.state_type.in_(NON_TERMINAL_STATES),
+            ),
         )
         .order_by(db.FlowRun.id)
         .limit(batch_size)
