@@ -93,11 +93,12 @@ def _localize_until(
     until: datetime.datetime, timezone: Optional[datetime.tzinfo]
 ) -> datetime.datetime:
     """
-    Convert an already-aware UNTIL (e.g. `...Z`) to `timezone` so its instant
-    is preserved, while localizing naive UNTIL values as wall-clock time.
+    Keep an already-aware UNTIL (e.g. `...Z`) in UTC so cross-tzinfo
+    comparison checks instants across DST folds, while localizing naive
+    UNTIL values as wall-clock time in `timezone`.
     """
-    if until.tzinfo is not None and timezone is not None:
-        return until.astimezone(timezone)
+    if until.tzinfo is not None:
+        return until
     return until.replace(tzinfo=timezone)
 
 

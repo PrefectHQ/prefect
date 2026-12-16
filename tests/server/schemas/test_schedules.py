@@ -1923,6 +1923,23 @@ class TestRRuleSchedule:
         ] == expected
         assert [dt.astimezone(ZoneInfo("UTC")) for dt in dates] == expected
 
+    async def test_to_rrule_keeps_utc_until_instant_across_dst_fallback(self):
+        schedule = RRuleSchedule(
+            rrule="DTSTART;TZID=America/New_York:20241102T014500\nRRULE:FREQ=DAILY;BYHOUR=1;BYMINUTE=45;UNTIL=20241103T063000Z",
+            timezone="America/New_York",
+        )
+        dates = await schedule.get_dates(
+            n=5, start=datetime(2024, 11, 1, tzinfo=ZoneInfo("UTC"))
+        )
+        expected = [
+            datetime(2024, 11, 2, 5, 45, tzinfo=ZoneInfo("UTC")),
+            datetime(2024, 11, 3, 5, 45, tzinfo=ZoneInfo("UTC")),
+        ]
+        assert [
+            dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()
+        ] == expected
+        assert [dt.astimezone(ZoneInfo("UTC")) for dt in dates] == expected
+
     @pytest.mark.xfail(
         reason="we currently cannot roundtrip RRuleSchedule objects for all timezones"
     )

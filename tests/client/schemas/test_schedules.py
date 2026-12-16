@@ -535,3 +535,13 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
             datetime.datetime(2026, 1, 4, 18, 0, tzinfo=ZoneInfo("UTC")),
         ]
+
+    def test_to_rrule_keeps_utc_until_instant_across_dst_fallback(self) -> None:
+        schedule = RRuleSchedule(
+            rrule="DTSTART;TZID=America/New_York:20241102T014500\nRRULE:FREQ=DAILY;BYHOUR=1;BYMINUTE=45;UNTIL=20241103T063000Z",
+            timezone="America/New_York",
+        )
+        assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2024, 11, 2, 5, 45, tzinfo=ZoneInfo("UTC")),
+            datetime.datetime(2024, 11, 3, 5, 45, tzinfo=ZoneInfo("UTC")),
+        ]
