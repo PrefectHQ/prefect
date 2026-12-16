@@ -113,6 +113,24 @@ def _format_transient_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
+def _reset_client_connections(cr_client: Resource) -> None:
+    """Close pooled httplib2 connections after a transport error.
+
+    httplib2 does not close a connection when `conn.getresponse()` times out,
+    leaving the socket with an unread response that the next request on the
+    same client would consume out of order.
+    """
+    http = getattr(cr_client, "_http", None)
+    connections = getattr(http, "connections", None)
+    if not isinstance(connections, dict):
+        return
+    for conn in list(connections.values()):
+        close = getattr(conn, "close", None)
+        if callable(close):
+            close()
+    connections.clear()
+
+
 _OperationLabel = Literal[
     "creating job",
     "submitting job for execution",
@@ -131,12 +149,15 @@ def _build_transient_retrying(
     max_delay: float,
     operation_label: _OperationLabel,
     logger: PrefectLogAdapter,
+    cr_client: Resource | None = None,
 ) -> Retrying:
     """Build a Retrying that retries transient HTTP and transport errors with exponential jitter."""
 
     def _log_retry(retry_state) -> None:
         exc = retry_state.outcome.exception()
         if exc is not None:
+            if cr_client is not None and not isinstance(exc, HttpError):
+                _reset_client_connections(cr_client)
             delay = retry_state.next_action.sleep
             logger.warning(
                 "Transient error (%s) when %s. Retrying in %.2fs... (Attempt %s/%s)",
@@ -166,6 +187,7 @@ def _read_with_retry(
     operation_label: _OperationLabel,
     logger: PrefectLogAdapter,
     settings: CloudRunV2WorkerSettings | None = None,
+    cr_client: Resource | None = None,
 ) -> _ReadT:
     """Run an idempotent Cloud Run read through the shared transient-retry policy.
 
@@ -186,6 +208,7 @@ def _read_with_retry(
         max_delay=settings.api_read_retry_max_delay_seconds,
         operation_label=operation_label,
         logger=logger,
+        cr_client=cr_client,
     )
     return retrying(fn)
 
@@ -916,6 +939,7 @@ class CloudRunWorkerV2(
             max_delay=settings.create_job_max_delay_seconds,
             operation_label="creating job",
             logger=logger,
+            cr_client=cr_client,
         )
 
         try:
@@ -995,6 +1019,7 @@ class CloudRunWorkerV2(
                 operation_label="polling job readiness",
                 logger=logger,
                 settings=settings,
+                cr_client=cr_client,
             )
 
         job = _get_job()
@@ -1072,6 +1097,7 @@ class CloudRunWorkerV2(
                 ),
                 operation_label="looking up the latest execution",
                 logger=logger,
+                cr_client=cr_client,
             )
         except Exception as exc:
             logger.debug(
@@ -1130,6 +1156,7 @@ class CloudRunWorkerV2(
                 ),
                 operation_label="verifying the submitted execution",
                 logger=logger,
+                cr_client=cr_client,
             )
         except Exception as lookup_exc:
             logger.warning(
@@ -1186,6 +1213,7 @@ class CloudRunWorkerV2(
             max_delay=settings.submit_job_max_delay_seconds,
             operation_label="submitting job for execution",
             logger=logger,
+            cr_client=cr_client,
         )
 
         try:
@@ -1211,6 +1239,8 @@ class CloudRunWorkerV2(
                     except Exception as exc:
                         if not _is_transient_error(exc):
                             raise
+                        if not isinstance(exc, HttpError):
+                            _reset_client_connections(cr_client)
                         recovered = self._recover_after_transient_error(
                             cr_client=cr_client,
                             configuration=configuration,
@@ -1232,6 +1262,7 @@ class CloudRunWorkerV2(
                 ),
                 operation_label="fetching the submitted execution",
                 logger=logger,
+                cr_client=cr_client,
             )
 
             command_list = configuration.job_body["template"]["template"]["containers"][
@@ -1382,6 +1413,7 @@ class CloudRunWorkerV2(
                     operation_label="watching job execution",
                     logger=logger,
                     settings=settings,
+                    cr_client=cr_client,
                 )
             except HttpError as exc:
                 if exc.status_code == 404:

@@ -2321,3 +2321,55 @@ class TestCloudRunWorkerV2TransientTransportErrors:
                 exc=http_404,
                 configuration=cloud_run_worker_v2_job_config,
             )
+
+    def test_submit_job_resets_client_connections_before_recovery_after_timeout(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_conn = MagicMock()
+        mock_client = MagicMock()
+        mock_client._http.connections = {"https:run.googleapis.com": mock_conn}
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        baseline_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-1"
+        )
+        new_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-2"
+        )
+
+        get_calls = 0
+
+        def fake_job_get(*args, **kwargs):
+            nonlocal get_calls
+            get_calls += 1
+            if get_calls == 1:
+                return MagicMock(latestCreatedExecution={"name": baseline_name})
+            # By the time recovery lookup runs after TimeoutError, the wedged
+            # connection must already be closed and evicted from the pool.
+            assert mock_client._http.connections == {}
+            mock_conn.close.assert_called_once()
+            return MagicMock(latestCreatedExecution={"name": new_name})
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=fake_job_get,
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=TimeoutError("timed out"),
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get"
+            ) as mock_exec_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep"),
+        ):
+            result = worker._begin_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+            )
+
+        assert get_calls == 2
+        assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
+        assert result is mock_exec_get.return_value
