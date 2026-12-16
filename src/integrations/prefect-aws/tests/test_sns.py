@@ -93,6 +93,8 @@ def test_notify_raises_notification_error_when_requested(sns_client):
     with (
         stubber,
         block.raise_on_failure(),
-        pytest.raises(NotificationError, match="Failed to send SNS notification"),
+        pytest.raises(NotificationError) as exc_info,
     ):
         block.notify("The flow completed.")
+
+    assert "Failed to send SNS notification" in exc_info.value.log

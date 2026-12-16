@@ -1,6 +1,6 @@
 """Notification blocks for Amazon Simple Notification Service (SNS)."""
 
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import Field
 
 from prefect._internal.compatibility.async_dispatch import async_dispatch
@@ -60,7 +60,7 @@ class SNS(NotificationBlock):
     async def _notify_async(self, body: str, subject: str | None = None) -> None:
         try:
             await run_sync_in_worker_thread(self._publish, body, subject)
-        except BotoCoreError as exc:
+        except (BotoCoreError, ClientError) as exc:
             self._handle_failure(exc)
 
     @async_dispatch(_notify_async)
@@ -73,5 +73,5 @@ class SNS(NotificationBlock):
         """
         try:
             self._publish(body, subject)
-        except BotoCoreError as exc:
+        except (BotoCoreError, ClientError) as exc:
             self._handle_failure(exc)
