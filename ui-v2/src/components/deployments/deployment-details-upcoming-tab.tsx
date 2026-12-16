@@ -16,10 +16,10 @@ import { buildStateFilter } from "@/components/flow-runs/flow-runs-list/flow-run
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icons";
 import {
-	Tooltip,
-	TooltipContent,
-	TooltipTrigger,
-} from "@/components/ui/tooltip";
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "@/components/ui/popover";
 
 const routeApi = getRouteApi("/deployments/deployment/$id");
 
@@ -80,8 +80,8 @@ export const DeploymentDetailsUpcomingTab = ({
 						selectedRows={selectedRows}
 						setSelectedRows={setSelectedRows}
 					/>
-					<Tooltip>
-						<TooltipTrigger asChild>
+					<Popover>
+						<PopoverTrigger asChild>
 							<Button
 								type="button"
 								variant="ghost"
@@ -90,13 +90,13 @@ export const DeploymentDetailsUpcomingTab = ({
 							>
 								<Icon id="Info" className="size-4" />
 							</Button>
-						</TooltipTrigger>
-						<TooltipContent className="max-w-xs">
+						</PopoverTrigger>
+						<PopoverContent align="start" className="max-w-xs">
 							Prefect schedules at least 3 runs and at least 1 hour ahead, up to
 							100 runs or 100 days. The number shown depends on schedule
 							frequency and server settings.
-						</TooltipContent>
-					</Tooltip>
+						</PopoverContent>
+					</Popover>
 				</div>
 				<FlowRunsFilters
 					search={{ value: search, onChange: setSearch }}

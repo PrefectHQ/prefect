@@ -244,7 +244,7 @@ describe("DeploymentDetailsTabs", () => {
 		});
 	});
 
-	it("explains scheduled-run lookahead in a tooltip on the Upcoming tab", async () => {
+	it("explains scheduled-run lookahead in a popover on the Upcoming tab", async () => {
 		mockMatchMedia(true);
 		renderDeploymentDetailsTabs({ initialTab: "Upcoming" });
 
@@ -252,11 +252,14 @@ describe("DeploymentDetailsTabs", () => {
 			name: "Scheduled run lookahead",
 		});
 
-		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
-		await userEvent.setup().hover(trigger);
+		await userEvent.setup().pointer([
+			{ keys: "[TouchA]", target: trigger },
+			{ keys: "[/TouchA]", target: trigger },
+		]);
 
-		expect(await screen.findByRole("tooltip")).toHaveTextContent(
+		expect(await screen.findByRole("dialog")).toHaveTextContent(
 			"Prefect schedules at least 3 runs and at least 1 hour ahead",
 		);
 	});
