@@ -142,7 +142,7 @@ In this example, only one of the tasks will run and the other will use the cache
 
 To manage locks in a distributed setting, you will need to use a storage system for locks that is accessible by all of your execution infrastructure.
 
-We recommend using the `RedisLockManager` provided by `prefect-redis` in conjunction with a shared Redis instance:
+On Python 3.11 or later, install `prefect[redis]` and use `RedisLockManager` with a shared Redis instance.
 
 ```python
 from prefect import task

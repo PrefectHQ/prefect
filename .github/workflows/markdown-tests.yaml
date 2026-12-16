@@ -51,7 +51,8 @@ jobs:
         database:
           - "sqlite"
         python-version:
-          - "3.10"
+          # The distributed caching example uses prefect-redis 0.5+.
+          - "3.11"
 
       fail-fast: true
 
