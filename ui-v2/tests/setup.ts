@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import * as matchers from "@testing-library/jest-dom/matchers";
+import { cleanup } from "@testing-library/react/pure";
 import { HttpNetworkFrame } from "msw/experimental";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
@@ -7,7 +8,59 @@ import "@testing-library/jest-dom";
 import { uiSettings } from "../src/api/ui-settings";
 import { server } from "./utils";
 
+// Capture pristine DOM properties once per worker so helpers like mockPointerEvents()
+// can be cleanly restored between files when isolate: false is enabled.
+const ORIGINAL_DOM_STATE_KEY = Symbol.for("prefect.vitest.originalDomState");
+const RESTORABLE_ELEMENT_METHODS = [
+	"scrollIntoView",
+	"releasePointerCapture",
+	"hasPointerCapture",
+] as const;
+type OriginalDomState = {
+	pointerEvent: typeof window.PointerEvent;
+	elementMethods: Record<
+		(typeof RESTORABLE_ELEMENT_METHODS)[number],
+		PropertyDescriptor | undefined
+	>;
+};
+const globalRecord = globalThis as Record<PropertyKey, unknown>;
+if (!globalRecord[ORIGINAL_DOM_STATE_KEY]) {
+	globalRecord[ORIGINAL_DOM_STATE_KEY] = {
+		pointerEvent: window.PointerEvent,
+		elementMethods: {
+			scrollIntoView: Object.getOwnPropertyDescriptor(
+				window.HTMLElement.prototype,
+				"scrollIntoView",
+			),
+			releasePointerCapture: Object.getOwnPropertyDescriptor(
+				window.HTMLElement.prototype,
+				"releasePointerCapture",
+			),
+			hasPointerCapture: Object.getOwnPropertyDescriptor(
+				window.HTMLElement.prototype,
+				"hasPointerCapture",
+			),
+		},
+	} satisfies OriginalDomState;
+}
+const originalDomState = globalRecord[
+	ORIGINAL_DOM_STATE_KEY
+] as OriginalDomState;
+
+function restoreDomGlobals() {
+	window.PointerEvent = originalDomState.pointerEvent;
+	for (const method of RESTORABLE_ELEMENT_METHODS) {
+		const descriptor = originalDomState.elementMethods[method];
+		if (descriptor) {
+			Object.defineProperty(window.HTMLElement.prototype, method, descriptor);
+		} else {
+			Reflect.deleteProperty(window.HTMLElement.prototype, method);
+		}
+	}
+}
+
 beforeAll(() => {
+	restoreDomGlobals();
 	server.listen({
 		onUnhandledFrame: ({ frame }) => {
 			if (frame instanceof HttpNetworkFrame) {
@@ -20,12 +73,22 @@ beforeAll(() => {
 	});
 });
 afterEach(() => {
+	// Explicit cleanup is required when isolate: false because @testing-library/react
+	// only auto-registers afterEach(cleanup) on its initial module evaluation per worker.
+	cleanup();
 	toast.dismiss();
 	server.resetHandlers();
 	// Reset the UI settings singleton to ensure tests don't share cached state
 	uiSettings.reset();
+	document.body.removeAttribute("data-scroll-locked");
+	document.body.style.pointerEvents = "";
+	window.history.replaceState({}, "", "/");
 });
-afterAll(() => server.close());
+afterAll(() => {
+	server.close();
+	vi.useRealTimers();
+	restoreDomGlobals();
+});
 
 expect.extend(matchers);
 
