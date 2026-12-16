@@ -24,6 +24,16 @@ class SNS(NotificationBlock):
         from prefect_aws import AwsCredentials
         from prefect_aws.sns import SNS
 
+        sns_block = SNS.load("BLOCK_NAME")
+        sns_block.notify("The flow completed.", subject="Flow complete")
+        ```
+
+        Create a block directly:
+
+        ```python
+        from prefect_aws import AwsCredentials
+        from prefect_aws.sns import SNS
+
         sns = SNS(
             topic_arn="arn:aws:sns:us-east-1:123456789012:prefect-notifications",
             aws_credentials=AwsCredentials(region_name="us-east-1"),
@@ -32,7 +42,9 @@ class SNS(NotificationBlock):
         ```
     """
 
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/aws.png"  # noqa
     _block_type_name = "SNS Notification"
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-aws"  # noqa
 
     topic_arn: str = Field(
         default=...,
