@@ -13,6 +13,13 @@ import {
 	useFlowRunsSelectedRows,
 } from "@/components/flow-runs/flow-runs-list";
 import { buildStateFilter } from "@/components/flow-runs/flow-runs-list/flow-runs-filters/state-filter-utils";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 const routeApi = getRouteApi("/deployments/deployment/$id");
 
@@ -66,12 +73,31 @@ export const DeploymentDetailsUpcomingTab = ({
 	return (
 		<div className="flex flex-col gap-2">
 			<div className="flex flex-wrap items-center justify-between gap-2">
-				<FlowRunsRowCount
-					count={dataWithDeployment?.count}
-					results={dataWithDeployment?.results}
-					selectedRows={selectedRows}
-					setSelectedRows={setSelectedRows}
-				/>
+				<div className="flex items-center gap-1">
+					<FlowRunsRowCount
+						count={dataWithDeployment?.count}
+						results={dataWithDeployment?.results}
+						selectedRows={selectedRows}
+						setSelectedRows={setSelectedRows}
+					/>
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<Button
+								type="button"
+								variant="ghost"
+								aria-label="Scheduled run lookahead"
+								className="size-7 p-0 text-muted-foreground"
+							>
+								<Icon id="Info" className="size-4" />
+							</Button>
+						</TooltipTrigger>
+						<TooltipContent className="max-w-xs">
+							Prefect schedules at least 3 runs and at least 1 hour ahead, up to
+							100 runs or 100 days. The number shown depends on schedule
+							frequency and server settings.
+						</TooltipContent>
+					</Tooltip>
+				</div>
 				<FlowRunsFilters
 					search={{ value: search, onChange: setSearch }}
 					sort={{ value: sort, onSelect: setSort }}

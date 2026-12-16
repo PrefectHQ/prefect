@@ -212,8 +212,8 @@ The older `PREFECT_API_SERVICES_SCHEDULER_*` environment variable names are stil
 
 See the [Settings docs](/v3/how-to-guides/configuration/manage-settings) for more information on altering your settings.
 
-These settings mean that if a deployment has an hourly schedule, the default settings will create runs for the next four days (or 100 hours).
-If it has a weekly schedule, the default settings will maintain the next 14 runs (up to 100 days in the future).
+With an hourly schedule, the default settings typically create three upcoming runs rather than filling the 100-hour maximum.
+With a weekly schedule, the default settings typically create three upcoming runs rather than filling the 100-day maximum.
 
 <Tip>
 **`Scheduler` does not affect execution**

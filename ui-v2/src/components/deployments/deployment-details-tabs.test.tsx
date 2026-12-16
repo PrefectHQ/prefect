@@ -7,6 +7,7 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -241,5 +242,22 @@ describe("DeploymentDetailsTabs", () => {
 		await waitFor(() => {
 			expect(router.state.location.search).toEqual({ tab: "Upcoming" });
 		});
+	});
+
+	it("explains scheduled-run lookahead in a tooltip on the Upcoming tab", async () => {
+		mockMatchMedia(true);
+		renderDeploymentDetailsTabs({ initialTab: "Upcoming" });
+
+		const trigger = await screen.findByRole("button", {
+			name: "Scheduled run lookahead",
+		});
+
+		expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+
+		await userEvent.setup().hover(trigger);
+
+		expect(await screen.findByRole("tooltip")).toHaveTextContent(
+			"Prefect schedules at least 3 runs and at least 1 hour ahead",
+		);
 	});
 });
