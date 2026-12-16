@@ -10,7 +10,6 @@ import textwrap
 from typing import Annotated, Optional
 
 import cyclopts
-import orjson
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.prompt import Confirm
 from rich.table import Table
@@ -18,9 +17,12 @@ from rich.table import Table
 import prefect.cli._app as _cli
 import prefect.context
 import prefect.settings
+from prefect._internal.schemas.serializers import to_json_bytes
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 from prefect.context import use_profile
@@ -60,8 +62,8 @@ def ls(
         profile_data = [
             {"name": name, "active": name == current_name} for name in profiles
         ]
-        json_output = orjson.dumps(profile_data, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(profile_data)
+        print_verbatim(json_output)
         return
 
     table = Table(caption="* active profile")
@@ -310,8 +312,8 @@ def inspect(
         profile_data = {
             setting.name: value for setting, value in profiles[name].settings.items()
         }
-        json_output = orjson.dumps(profile_data, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = to_json_bytes(profile_data, indent=2).decode()
+        print_verbatim(json_output)
     else:
         for setting, value in profiles[name].settings.items():
             _cli.console.print(f"{setting.name}='{value}'")

@@ -7,11 +7,12 @@ from typing import Any
 from uuid import UUID
 
 import anyio
-import orjson
 import websockets.asyncio.client
 import websockets.exceptions
 from pydantic import ValidationError
+from pydantic_core import to_json
 
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.uuid7 import uuid7
 from prefect.client.schemas.objects import WorkerMetadata, WorkPool
 from prefect.client.schemas.worker_channel import (
@@ -101,7 +102,7 @@ class WorkerChannelProtocolHandler:
         self, websocket: websockets.asyncio.client.ClientConnection
     ) -> WorkerReadyFrame:
         await websocket.send(
-            orjson.dumps({"type": "auth", "token": self._auth_token()}).decode()
+            to_json({"type": "auth", "token": self._auth_token()}).decode()
         )
         auth = await self._recv_json(websocket)
         try:
@@ -312,11 +313,6 @@ class WorkerChannelProtocolHandler:
         while True:
             try:
                 frame = validate_worker_channel_frame(await self._recv_json(websocket))
-            except orjson.JSONDecodeError as exc:
-                raise WorkerChannelTerminalError(
-                    WorkerChannelCloseReason.PROTOCOL_ERROR.value,
-                    "Worker channel received invalid JSON",
-                ) from exc
             except ValidationError as exc:
                 raise WorkerChannelTerminalError(
                     WorkerChannelCloseReason.PROTOCOL_ERROR.value,
@@ -372,8 +368,8 @@ class WorkerChannelProtocolHandler:
         self, websocket: websockets.asyncio.client.ClientConnection
     ) -> Any:
         try:
-            return orjson.loads(await websocket.recv())
-        except orjson.JSONDecodeError as exc:
+            return from_json(await websocket.recv())
+        except ValueError as exc:
             raise WorkerChannelTerminalError(
                 WorkerChannelCloseReason.PROTOCOL_ERROR.value,
                 "Worker channel received invalid JSON",

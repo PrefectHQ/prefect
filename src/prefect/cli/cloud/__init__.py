@@ -8,7 +8,6 @@ import os
 from typing import TYPE_CHECKING, Annotated
 
 import cyclopts
-import orjson
 
 import prefect.cli._app as _cli
 from prefect.cli._cloud_utils import (
@@ -20,6 +19,8 @@ from prefect.cli._cloud_utils import (
     prompt_select_from_list,
 )
 from prefect.cli._utilities import (
+    format_json,
+    print_verbatim,
     exit_with_error,
     exit_with_success,
     with_cli_exception_handling,
@@ -349,8 +350,8 @@ async def workspace_ls(
         workspaces_json = [
             workspace.model_dump(mode="json") for workspace in sorted_workspaces
         ]
-        json_output = orjson.dumps(workspaces_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(workspaces_json)
+        print_verbatim(json_output)
         return
 
     current_workspace = get_current_workspace(workspaces)

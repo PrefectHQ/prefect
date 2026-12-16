@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import logging
 import shutil
 from typing import Any, AsyncGenerator, Generator, List, Optional
@@ -9,7 +10,6 @@ from unittest import mock
 from uuid import UUID, uuid4
 
 import httpx
-import orjson
 import pytest
 import sqlalchemy as sa
 from fastapi import FastAPI
@@ -720,6 +720,28 @@ class TestReadFlowRuns:
         assert len(response.json()) == 3
         # return type should be correct
         assert parse_obj_as(List[schemas.responses.FlowRunResponse], response.json())
+
+    async def test_read_flow_runs_with_parameter_beyond_64_bit_range(
+        self, flow: Flow, session: AsyncSession, client: AsyncClient
+    ):
+        big_int = 2**64 + 1
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.actions.FlowRunCreate(
+                flow_id=flow.id, name="big-int", parameters={"x": big_int}
+            ),
+        )
+        await session.commit()
+
+        response = await client.post("/flow_runs/filter")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        (result,) = response.json()
+        assert result["id"] == str(flow_run.id)
+        assert result["parameters"] == {"x": big_int}
+
+        response = await client.get(f"/flow_runs/{flow_run.id}")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["parameters"] == {"x": big_int}
 
     async def test_read_flow_runs_work_pool_fields(
         self,
@@ -1489,7 +1511,7 @@ class TestResumeFlowrun:
             flow_run_input=schemas.core.FlowRunInput(
                 flow_run_id=flow_run.id,
                 key="paused-1-schema",
-                value=orjson.dumps(SimpleInput.model_json_schema()).decode(),
+                value=json.dumps(SimpleInput.model_json_schema()),
             ),
         )
 
@@ -1526,7 +1548,7 @@ class TestResumeFlowrun:
             flow_run_input=schemas.core.FlowRunInput(
                 flow_run_id=flow_run.id,
                 key="paused-1-schema",
-                value=orjson.dumps(SimpleInput.model_json_schema()).decode(),
+                value=json.dumps(SimpleInput.model_json_schema()),
             ),
         )
 
@@ -1646,9 +1668,13 @@ class TestResumeFlowrun:
             paused_flow_run_waiting_for_input.state_id
         )
 
+    @pytest.mark.parametrize(
+        "invalid_schema", ["not json", '{"minimum": NaN}', '{"maximum": 1e333}']
+    )
     async def test_cannot_resume_flow_run_waiting_for_input_schema_not_json(
         self,
         client,
+        invalid_schema,
         paused_flow_run_waiting_for_input,
     ):
         response = await client.delete(
@@ -1660,7 +1686,7 @@ class TestResumeFlowrun:
             f"/flow_runs/{paused_flow_run_waiting_for_input.id}/input",
             json=dict(
                 key="paused-1-schema",
-                value="not json",
+                value=invalid_schema,
             ),
         )
         assert response.status_code == 201, response.text
@@ -1720,7 +1746,51 @@ class TestResumeFlowrun:
         )
 
         assert flow_run_input
-        assert orjson.loads(flow_run_input.value) == {"approved": True}
+        assert json.loads(flow_run_input.value) == {"approved": True}
+
+    async def test_resume_flow_run_waiting_for_input_with_integer_beyond_64_bit_range(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        flow: Flow,
+    ):
+        class BigIntInput(RunInput):
+            count: int
+
+        server_state = schemas.states.Paused(pause_key="1")
+        keyset = keyset_from_paused_state(Paused(pause_key="1"))
+        server_state.state_details.run_input_keyset = keyset
+
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(flow_id=flow.id, state=server_state),
+        )
+        await models.flow_run_input.create_flow_run_input(
+            session=session,
+            flow_run_input=schemas.core.FlowRunInput(
+                flow_run_id=flow_run.id,
+                key=keyset["schema"],
+                value=json.dumps(BigIntInput.model_json_schema()),
+            ),
+        )
+        await session.commit()
+
+        response = await client.post(
+            f"/flow_runs/{flow_run.id}/resume",
+            json={"run_input": {"count": 2**64 + 1}},
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["status"] == "ACCEPT"
+
+        flow_run_input = await models.flow_run_input.read_flow_run_input(
+            session=session,
+            flow_run_id=flow_run.id,
+            key=keyset["response"],
+        )
+
+        assert flow_run_input
+        assert json.loads(flow_run_input.value) == {"count": 2**64 + 1}
 
     async def test_resume_flow_run_waiting_for_input_with_json_hydrated_input(
         self,
@@ -1744,7 +1814,7 @@ class TestResumeFlowrun:
         )
 
         assert flow_run_input
-        assert orjson.loads(flow_run_input.value) == {"how_many": "3"}
+        assert json.loads(flow_run_input.value) == {"how_many": "3"}
         assert response.json()["state"]["id"] != str(
             paused_flow_run_waiting_for_input_with_default.state_id
         )
@@ -1773,7 +1843,7 @@ class TestResumeFlowrun:
         )
 
         assert flow_run_input
-        assert orjson.loads(flow_run_input.value) == {"how_many": "4"}
+        assert json.loads(flow_run_input.value) == {"how_many": "4"}
         assert response.json()["state"]["id"] != str(
             paused_flow_run_waiting_for_input_with_default.state_id
         )
@@ -1811,7 +1881,7 @@ class TestResumeFlowrun:
         )
 
         assert flow_run_input
-        assert orjson.loads(flow_run_input.value) == {"how_many": "my_value"}
+        assert json.loads(flow_run_input.value) == {"how_many": "my_value"}
         assert response.json()["state"]["id"] != str(
             paused_flow_run_waiting_for_input_with_default.state_id
         )
@@ -3047,6 +3117,26 @@ class TestPaginateFlowRuns:
 
         # return type should be correct
         assert parse_obj_as(List[schemas.responses.FlowRunResponse], json["results"])
+
+    async def test_read_flow_runs_with_parameter_beyond_64_bit_range(
+        self, flow: Flow, session: AsyncSession, client: AsyncClient
+    ):
+        big_int = 2**64 + 1
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.actions.FlowRunCreate(
+                flow_id=flow.id, name="big-int", parameters={"x": big_int}
+            ),
+        )
+        await session.commit()
+
+        response = await client.post("/flow_runs/paginate")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        json = response.json()
+        assert json["count"] == 1
+        (result,) = json["results"]
+        assert result["id"] == str(flow_run.id)
+        assert result["parameters"] == {"x": big_int}
 
     async def test_read_flow_runs_work_pool_fields(
         self,

@@ -2,11 +2,21 @@
 title: 3.8
 ---
 
+## 3.8.9 - Security update
+
+This patch removes `orjson` from `prefect` and `prefect-client` following the [security disclosure](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/).
+It backports [#24318](https://github.com/PrefectHQ/prefect/pull/24318) to the 3.8 series.
+
+Use the standard `json` backend for new JSON results. Prefect can still read existing results stored with `jsonlib="orjson"` and no custom decoder.
+If your code imports `orjson` directly, migrate those calls as well. Rebuild your environment and check whether another dependency still installs it.
+
+Both packages continue to support Python 3.10. The optional `prefect[redis]` integration requires Python 3.11 or later and `prefect-redis>=0.5.0`. On Python 3.10 the extra does not install the integration.
+
 ## 3.8.8 - I take my wildcards literally
 
 *Released on October 06, 2026*
 
-This is the last release that will support Python 3.10 — future releases will require Python 3.11 or later.
+The 3.8 series is the last to support Python 3.10. Prefect 3.9 requires Python 3.11 or later.
 
 **Bug Fixes 🐞**
 

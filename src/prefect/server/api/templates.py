@@ -1,5 +1,5 @@
-import orjson
 from fastapi import Body, Response
+from fastapi.responses import JSONResponse
 from jinja2.exceptions import TemplateSyntaxError
 
 from prefect.server.utilities.server import PrefectRouter
@@ -26,16 +26,13 @@ def validate_template(template: str = Body(default="")) -> Response:
         validate_user_template(template)
         return Response(content="", status_code=204)
     except (TemplateSyntaxError, TemplateSecurityError) as e:
-        return Response(
+        return JSONResponse(
             status_code=422,
-            media_type="application/json",
-            content=orjson.dumps(
-                {
-                    "error": {
-                        "line": e.lineno,
-                        "message": e.message,
-                        "source": template,
-                    },
-                }
-            ),
+            content={
+                "error": {
+                    "line": e.lineno,
+                    "message": e.message,
+                    "source": template,
+                },
+            },
         )
