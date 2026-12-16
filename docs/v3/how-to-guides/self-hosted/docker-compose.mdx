@@ -252,7 +252,7 @@ services:
   prefect-server:
     networks: [backend, frontend]
   prefect-services:
-    networks: [backend]
+    networks: [backend, frontend]
   prefect-worker:
     networks: [frontend]
   caddy:
@@ -264,7 +264,7 @@ networks:
     internal: true
 ```
 
-The worker reaches the API over `frontend`. Neither `postgres` nor `redis` publishes a port to the host, and the `internal` network has no outbound internet access, so `prefect-services` logs a harmless `Failed to send telemetry` error (set `PREFECT_SERVER_ANALYTICS_ENABLED: "false"` on it to silence the message). If your flows need Redis or Postgres directly, attach those flow containers to `backend` explicitly.
+The worker reaches the API over `frontend`. Neither `postgres` nor `redis` publishes a port to the host, and the `internal` network has no outbound internet access, so they cannot reach out. `prefect-services` joins `frontend` as well because it makes outbound requests for automations, such as calling a webhook or sending a notification. If your flows need Redis or Postgres directly, attach those flow containers to `backend` explicitly.
 
 ### Keep services running
 
@@ -282,13 +282,27 @@ Store backups off the host and test a restore. See the [database maintenance gui
 
 ### Scale the stack
 
-The API servers and the background services can each run as multiple instances, coordinated through PostgreSQL and Redis. Redis is already part of this stack, so you can add background-service replicas without other changes:
+The API servers and the background services can each run as multiple instances, coordinated through PostgreSQL and Redis. Redis messaging is already configured in this stack, but replicas also need two more settings, or they will not coordinate correctly:
+
+- `PREFECT_SERVER_DOCKET_URL` points the background services at shared Redis storage. It defaults to in-memory storage, so each replica would schedule its own work and you would get duplicate scheduled runs and automation actions.
+- `PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE` moves concurrency limit leases to Redis. With the in-memory default, a lease taken on one API replica cannot be renewed or released on another, which can leave concurrency slots occupied.
+
+Add both to `prefect-server` and `prefect-services`:
+
+```yaml
+    environment:
+      # ...existing variables...
+      PREFECT_SERVER_DOCKET_URL: redis://redis:6379/1
+      PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE: prefect_redis.lease_storage
+```
+
+Then add background-service replicas:
 
 ```bash
 docker compose up -d --scale prefect-services=2
 ```
 
-To run more than one API server, keep `prefect-server` on `expose` (a fixed host port mapping would conflict between replicas) and scale it the same way:
+To run more than one API server, keep `prefect-server` on `expose` (a fixed host port mapping would conflict between replicas) and scale it the same way. On a brand-new database, start the stack with a single `prefect-server` first and scale up once it is healthy. Two API servers that start together can both try to create the database schema, and one of them exits with a `duplicate key` error:
 
 ```bash
 docker compose up -d --scale prefect-server=2
@@ -308,7 +322,7 @@ prefect.example.com {
 }
 ```
 
-With a plain `reverse_proxy prefect-server:4200` the proxy resolves the name once and does not spread traffic across replicas, so use the dynamic form when you run more than one. See [how to scale self-hosted Prefect](/v3/advanced/self-hosted) for requirements and sizing guidance.
+With a plain `reverse_proxy prefect-server:4200` the proxy resolves the name once and does not spread traffic across replicas, so use the dynamic form when you run more than one. See [how to scale self-hosted Prefect](/v3/advanced/self-hosted#redis-setup) for the complete Redis setup, requirements and sizing guidance.
 
 ## Troubleshooting
 
