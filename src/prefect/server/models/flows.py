@@ -372,6 +372,14 @@ async def delete_flows(
     for flow in existing_flows:
         await emit_flow_deleted_event(flow)
 
+    # Lock child deployments in id order before deleting them or their flows.
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.flow_id.in_(existing_ids))
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     # Delete associated deployments (hard delete - cascade will handle related data)
     await session.execute(
         delete(db.Deployment).where(db.Deployment.flow_id.in_(existing_ids))

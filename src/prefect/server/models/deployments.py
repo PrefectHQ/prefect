@@ -780,7 +780,7 @@ async def _lock_deployments_for_delete(
     takes those locks first so the two paths cannot deadlock.
 
     Deployments that share a concurrency limit are locked together, in id
-    order, before that limit is deleted. ``ON DELETE SET NULL`` updates every
+    order, before that limit is deleted. `ON DELETE SET NULL` updates every
     deployment referencing the limit. Two deletes that each hold only their
     own row then deadlock on PostgreSQL.
     """
@@ -823,7 +823,7 @@ async def _lock_deployments_for_delete(
 
     # Fall back to one lock per id, still in id order, when the set cannot fit
     # in SQLite's bind limit. Callers that lock a smaller set use one
-    # ``ORDER BY id`` statement, which acquires those rows in the same order.
+    # `ORDER BY id` statement, which acquires those rows in the same order.
     for deployment_id in ordered_ids:
         await session.execute(
             sa.select(db.Deployment.id)
