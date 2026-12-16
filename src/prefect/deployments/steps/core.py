@@ -232,20 +232,25 @@ async def run_steps(
                 )
                 if logger and flow_run is not None:
                     step_task = asyncio.create_task(run_step(step, upstream_outputs))
-                    completed, _ = await asyncio.wait(
-                        {step_task},
-                        timeout=_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
-                    )
-                    if not completed:
-                        logger.warning(
-                            "Deployment pull step '%s' has been running for more than %s seconds. "
-                            "If this step retrieves flow code, reduce the amount of data it pulls "
-                            "(for example, use a narrower storage URL or Git sparse checkout). "
-                            "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
-                            step_name,
-                            _SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
+                    try:
+                        completed, _ = await asyncio.wait(
+                            {step_task},
+                            timeout=_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
                         )
-                    step_output = await step_task
+                        if not completed:
+                            logger.warning(
+                                "Deployment pull step '%s' has been running for more than %s seconds. "
+                                "If this step retrieves flow code, reduce the amount of data it pulls "
+                                "(for example, use a narrower storage URL or Git sparse checkout). "
+                                "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+                                step_name,
+                                _SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
+                            )
+                        step_output = await step_task
+                    except asyncio.CancelledError:
+                        step_task.cancel()
+                        await asyncio.gather(step_task, return_exceptions=True)
+                        raise
                 else:
                     step_output = await run_step(step, upstream_outputs)
             step_duration = time.perf_counter() - step_started_at
