@@ -259,7 +259,11 @@ describe("DeploymentDetailsTabs", () => {
 			{ keys: "[/TouchA]", target: trigger },
 		]);
 
-		expect(await screen.findByRole("dialog")).toHaveTextContent(
+		expect(
+			await screen.findByRole("dialog", {
+				name: "Scheduled run lookahead",
+			}),
+		).toHaveTextContent(
 			"Prefect schedules at least 3 runs and at least 1 hour ahead",
 		);
 	});

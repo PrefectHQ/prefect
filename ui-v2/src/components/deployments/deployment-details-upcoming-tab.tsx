@@ -91,7 +91,11 @@ export const DeploymentDetailsUpcomingTab = ({
 								<Icon id="Info" className="size-4" />
 							</Button>
 						</PopoverTrigger>
-						<PopoverContent align="start" className="max-w-xs">
+						<PopoverContent
+							align="start"
+							aria-label="Scheduled run lookahead"
+							className="max-w-xs"
+						>
 							Prefect schedules at least 3 runs and at least 1 hour ahead, up to
 							100 runs or 100 days. The number shown depends on schedule
 							frequency and server settings.
