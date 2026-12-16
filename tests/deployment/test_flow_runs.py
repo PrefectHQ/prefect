@@ -30,7 +30,8 @@ from prefect.utilities.slugify import slugify
 from tests.telemetry.instrumentation_tester import InstrumentationTester
 
 if TYPE_CHECKING:
-    from prefect.client.orchestration import PrefectClient
+    from prefect.client.orchestration import PrefectClient, SyncPrefectClient
+    from prefect.client.schemas.objects import Deployment
 
 
 class TestRunDeployment:
@@ -316,9 +317,9 @@ class TestRunDeployment:
 
     async def test_jittered_sleeps_between_polls(
         self,
-        test_deployment,
-        use_hosted_api_server,
-        monkeypatch,
+        test_deployment: "tuple[Deployment, str]",
+        use_hosted_api_server: str,
+        monkeypatch: pytest.MonkeyPatch,
     ):
         deployment, flow_name = test_deployment
 
@@ -983,9 +984,9 @@ class TestRunDeploymentSyncContext:
 
     def test_run_deployment_sync_jittered_sleeps_between_polls(
         self,
-        sync_prefect_client,
-        test_deployment_sync,
-        monkeypatch,
+        sync_prefect_client: "SyncPrefectClient",
+        test_deployment_sync: "tuple[Deployment, str]",
+        monkeypatch: pytest.MonkeyPatch,
     ):
         """Test that the sync polling loop jitters its sleeps."""
         deployment, flow_name = test_deployment_sync
