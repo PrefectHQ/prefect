@@ -37,6 +37,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Record image source
+        id: image-source
+        run: |
+          IMAGE_SHA=$(git rev-parse HEAD)
+          echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Image source: $GITHUB_REF at $IMAGE_SHA"
+
       - name: Resolve SQLite build args
         id: args
         env:
@@ -145,6 +153,6 @@ jobs:
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-results.sarif
-          ref: ${{ github.ref }}
-          sha: ${{ github.sha }}
+          ref: ${{ steps.image-source.outputs.ref }}
+          sha: ${{ steps.image-source.outputs.sha }}
           category: trivy-prefect-sqlite-${{ steps.args.outputs.sqlite_version }}-${{ steps.build-image.outputs.digest }}

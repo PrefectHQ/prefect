@@ -79,6 +79,24 @@ jobs:
           filter: blob:none
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Record image source
+        id: image-source
+        env:
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "$TAG_INPUT" ]; then
+            case "$TAG_INPUT" in
+              refs/tags/*) IMAGE_REF="$TAG_INPUT" ;;
+              *) IMAGE_REF="refs/tags/$TAG_INPUT" ;;
+            esac
+          else
+            IMAGE_REF="$GITHUB_REF"
+          fi
+          IMAGE_SHA=$(git rev-parse HEAD)
+          echo "ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Image source: $IMAGE_REF at $IMAGE_SHA"
+
       - name: Generate tags for ${{ matrix.image }} (dev)
         id: metadata-dev
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -170,8 +188,8 @@ jobs:
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-results.sarif
-          ref: ${{ github.ref }}
-          sha: ${{ github.sha }}
+          ref: ${{ steps.image-source.outputs.ref }}
+          sha: ${{ steps.image-source.outputs.sha }}
           category: trivy-${{ matrix.image == 'prefecthq/prefect' && 'prefect' || 'prefect-client' }}-python${{ matrix.python-version }}${{ matrix.flavor }}-${{ steps.build-image.outputs.digest }}
 
   trigger-integration-test-update:
