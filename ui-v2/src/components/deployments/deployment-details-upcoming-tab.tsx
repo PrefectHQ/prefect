@@ -101,9 +101,23 @@ export const DeploymentDetailsUpcomingTab = ({
 							aria-label="Scheduled run lookahead"
 							className="max-w-xs"
 						>
-							{schedulerLookahead
-								? `Prefect's scheduler targets at least ${formatRunCount(schedulerLookahead.minRuns)} and at least ${formatLookaheadDuration(schedulerLookahead.minScheduledTimeSeconds)} ahead, up to ${formatRunCount(schedulerLookahead.maxRuns)} or ${formatLookaheadDuration(schedulerLookahead.maxScheduledTimeSeconds)} ahead.`
-								: "Prefect's scheduler uses the configured lookahead limits."}
+							<div className="space-y-2">
+								<p>
+									{schedulerLookahead
+										? `Prefect schedules the next ${formatRunCount(schedulerLookahead.minRuns)}, adding more if needed to cover the next ${formatLookaheadDuration(schedulerLookahead.minScheduledTimeSeconds)}. It stops at ${formatRunCount(schedulerLookahead.maxRuns)} or ${formatLookaheadDuration(schedulerLookahead.maxScheduledTimeSeconds)} ahead, whichever comes first.`
+										: "Prefect's scheduler uses the configured lookahead limits."}
+								</p>
+								<p>
+									<a
+										href="https://docs.prefect.io/v3/concepts/schedules#how-scheduling-works"
+										target="_blank"
+										rel="noreferrer"
+										className="text-link hover:text-link-hover hover:underline"
+									>
+										How to change scheduling limits
+									</a>
+								</p>
+							</div>
 						</PopoverContent>
 					</Popover>
 				</div>

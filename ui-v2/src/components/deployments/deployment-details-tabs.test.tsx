@@ -6,7 +6,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
@@ -285,12 +285,20 @@ describe("DeploymentDetailsTabs", () => {
 			{ keys: "[/TouchA]", target: trigger },
 		]);
 
+		const dialog = await screen.findByRole("dialog", {
+			name: "Scheduled run lookahead",
+		});
+
+		expect(dialog).toHaveTextContent(
+			"Prefect schedules the next 5 runs, adding more if needed to cover the next 2 hours. It stops at 25 runs or 14 days ahead, whichever comes first.",
+		);
 		expect(
-			await screen.findByRole("dialog", {
-				name: "Scheduled run lookahead",
+			within(dialog).getByRole("link", {
+				name: "How to change scheduling limits",
 			}),
-		).toHaveTextContent(
-			"Prefect's scheduler targets at least 5 runs and at least 2 hours ahead, up to 25 runs or 14 days ahead.",
+		).toHaveAttribute(
+			"href",
+			"https://docs.prefect.io/v3/concepts/schedules#how-scheduling-works",
 		);
 	});
 });
