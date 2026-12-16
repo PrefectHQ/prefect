@@ -42,6 +42,19 @@ Server:
   SQLite version:     3.47.1
 ```
 
+## Enable shell completion
+
+Install shell completion for the Prefect CLI by running:
+
+{/* pmd-metadata: notest */}
+```bash
+prefect --install-completion
+```
+
+The command detects your shell and installs completion for Bash, Zsh, Fish, or
+PowerShell. It updates your shell startup file when needed. Restart your shell or
+source the updated startup file to use Tab completion.
+
 <Note>
 If you self-host a Prefect server, keep your client version compatible with the server (generally, client version less than or equal to server version). Prefect Cloud is compatible with all client versions. See [Versioning and compatibility](/v3/release-notes/versioning) for the rules.
 </Note>
