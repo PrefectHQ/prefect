@@ -14,7 +14,6 @@ import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { FlowRunsFilter } from "@/api/flow-runs";
-import { uiSettings } from "@/api/ui-settings";
 import {
 	createFakeDeployment,
 	createFakeFlow,
@@ -253,18 +252,26 @@ describe("DeploymentDetailsTabs", () => {
 
 	it("explains scheduled-run lookahead in a popover on the Upcoming tab", async () => {
 		mockMatchMedia(true);
-		vi.spyOn(uiSettings, "load").mockResolvedValue({
-			apiUrl: "http://127.0.0.1:4200/api",
-			csrfEnabled: false,
-			auth: null,
-			flags: [],
-			schedulerLookahead: {
-				minRuns: 5,
-				minScheduledTimeSeconds: 7200,
-				maxRuns: 25,
-				maxScheduledTimeSeconds: 1209600,
-			},
-		});
+		server.use(
+			http.get("http://localhost:4200/ui-settings", () => {
+				return HttpResponse.json({
+					api_url: "http://localhost:4200/api",
+					csrf_enabled: false,
+					auth: null,
+					flags: [],
+					scheduler_lookahead: {
+						min_runs: 5,
+						min_scheduled_time_seconds: 7200,
+						max_runs: 25,
+						max_scheduled_time_seconds: 1209600,
+					},
+					default_ui: "v2",
+					available_uis: ["v1", "v2"],
+					v1_base_url: "/",
+					v2_base_url: "/v2",
+				});
+			}),
+		);
 		renderDeploymentDetailsTabs({ initialTab: "Upcoming" });
 
 		const trigger = await screen.findByRole("button", {
