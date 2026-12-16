@@ -1,6 +1,10 @@
+import errno
+import http.client
+import ssl
 from unittest import mock
 from unittest.mock import MagicMock
 
+import httplib2
 import pytest
 from googleapiclient.errors import HttpError
 from prefect_gcp.credentials import GcpCredentials
@@ -1980,3 +1984,340 @@ class TestCloudRunReadRetryEradication:
             "JobV2.get / ExecutionV2.get must be wrapped in _read_with_retry; "
             f"bare reads found at lines {offenders}"
         )
+
+
+class TestCloudRunWorkerV2TransientTransportErrors:
+    @pytest.mark.parametrize(
+        "transport_error",
+        [
+            pytest.param(
+                ssl.SSLError(
+                    "[SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof while reading"
+                ),
+                id="ssl-error",
+            ),
+            pytest.param(
+                ConnectionResetError("Connection reset by peer"),
+                id="connection-reset",
+            ),
+            pytest.param(TimeoutError("timed out"), id="timeout-error"),
+            pytest.param(
+                httplib2.ServerNotFoundError("Unable to find the server"),
+                id="server-not-found",
+            ),
+            pytest.param(
+                http.client.IncompleteRead(b"partial"),
+                id="incomplete-read",
+            ),
+            pytest.param(
+                http.client.BadStatusLine(""),
+                id="bad-status-line",
+            ),
+            pytest.param(
+                http.client.NotConnected(),
+                id="not-connected",
+            ),
+            pytest.param(
+                OSError(errno.ECONNRESET, "Connection reset by peer"),
+                id="oserror-econnreset",
+            ),
+        ],
+    )
+    def test_submit_job_retries_on_transient_transport_error_then_succeeds(
+        self, cloud_run_worker_v2_job_config, mock_credentials, transport_error
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        successful_submission = {"metadata": {"name": "test-execution"}}
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                return_value=MagicMock(latestCreatedExecution={}),
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=[transport_error, successful_submission],
+            ) as mock_run,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get"
+            ) as mock_exec_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            result = worker._begin_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+            )
+
+        assert mock_run.call_count == 2
+        mock_sleep.assert_called_once()
+        mock_logger.warning.assert_called_once()
+        assert type(transport_error).__name__ in mock_logger.warning.call_args.args[1]
+        assert result is mock_exec_get.return_value
+
+    def test_submit_job_exhausted_transport_error_raises_original_exception(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        ssl_error = ssl.SSLError(
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof while reading"
+        )
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                return_value=MagicMock(latestCreatedExecution={}),
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=[ssl_error, ssl_error, ssl_error],
+            ) as mock_run,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            with pytest.raises(ssl.SSLError) as exc_info:
+                worker._begin_job_execution(
+                    cr_client=mock_client,
+                    configuration=cloud_run_worker_v2_job_config,
+                    logger=mock_logger,
+                )
+
+        assert exc_info.value is ssl_error
+        assert mock_run.call_count == 3
+        assert mock_sleep.call_count == 2
+
+    def test_submit_job_recovers_existing_execution_after_transport_error(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        ssl_error = ssl.SSLError(
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof while reading"
+        )
+        baseline_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-1"
+        )
+        new_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-2"
+        )
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=[
+                    MagicMock(latestCreatedExecution={"name": baseline_name}),
+                    MagicMock(latestCreatedExecution={"name": new_name}),
+                ],
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=ssl_error,
+            ) as mock_run,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get"
+            ) as mock_exec_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            result = worker._begin_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+            )
+
+        assert mock_run.call_count == 1
+        mock_sleep.assert_not_called()
+        mock_exec_get.assert_called_once()
+        assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
+        assert result is mock_exec_get.return_value
+        warning_args = [call.args for call in mock_logger.warning.call_args_list]
+        assert any(
+            "duplicate run" in args[0] and "SSLError" in args[2]
+            for args in warning_args
+        )
+
+    def test_submit_job_fails_fast_with_original_transport_error_when_recovery_lookup_fails(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        ssl_error = ssl.SSLError(
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof while reading"
+        )
+        lookup_error = RuntimeError("lookup failed")
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=[
+                    MagicMock(latestCreatedExecution={}),
+                    lookup_error,
+                ],
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=ssl_error,
+            ) as mock_run,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            with pytest.raises(ssl.SSLError) as exc_info:
+                worker._begin_job_execution(
+                    cr_client=mock_client,
+                    configuration=cloud_run_worker_v2_job_config,
+                    logger=mock_logger,
+                )
+
+        assert exc_info.value is ssl_error
+        assert mock_run.call_count == 1
+        mock_sleep.assert_not_called()
+        warning_args = [call.args for call in mock_logger.warning.call_args_list]
+        assert any(
+            "Failing fast to avoid a duplicate run" in args[0] and "SSLError" in args[2]
+            for args in warning_args
+        )
+
+    @pytest.mark.parametrize(
+        "non_transient_error",
+        [
+            pytest.param(
+                ssl.SSLCertVerificationError("certificate verify failed"),
+                id="ssl-cert-verification-error",
+            ),
+            pytest.param(ValueError("bad value"), id="value-error"),
+            pytest.param(
+                OSError(errno.ENOENT, "No such file or directory"),
+                id="oserror-enoent",
+            ),
+            pytest.param(
+                httplib2.MalformedHeader("malformed"),
+                id="httplib2-malformed-header",
+            ),
+        ],
+    )
+    def test_submit_job_does_not_retry_non_transient_non_http_errors_and_preserves_exception(
+        self, cloud_run_worker_v2_job_config, mock_credentials, non_transient_error
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                return_value=MagicMock(latestCreatedExecution={}),
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=non_transient_error,
+            ) as mock_run,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            with pytest.raises(type(non_transient_error)) as exc_info:
+                worker._begin_job_execution(
+                    cr_client=mock_client,
+                    configuration=cloud_run_worker_v2_job_config,
+                    logger=mock_logger,
+                )
+
+        assert exc_info.value is non_transient_error
+        assert mock_run.call_count == 1
+        mock_sleep.assert_not_called()
+
+    def test_create_job_retries_on_transient_transport_error_then_succeeds(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        ssl_error = ssl.SSLError("unexpected eof while reading")
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.create",
+                side_effect=[ssl_error, None],
+            ) as mock_create,
+            mock.patch.object(worker, "_wait_for_job_creation"),
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            worker._create_job_and_wait_for_registration(
+                configuration=cloud_run_worker_v2_job_config,
+                cr_client=mock_client,
+                logger=mock_logger,
+            )
+
+        assert mock_create.call_count == 2
+        mock_sleep.assert_called_once()
+        mock_logger.warning.assert_called_once()
+
+    def test_read_paths_retry_on_transient_transport_error_then_succeed(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        ssl_error = ssl.SSLError("unexpected eof while reading")
+
+        ready_job = MagicMock()
+        ready_job.is_ready.return_value = True
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=[ssl_error, ready_job],
+            ) as mock_job_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            CloudRunWorkerV2._wait_for_job_creation(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+                poll_interval=0,
+            )
+
+        assert mock_job_get.call_count == 2
+        mock_sleep.assert_called_once()
+
+        running_exec = MagicMock()
+        running_exec.is_running.return_value = True
+        running_exec.name = "test-execution"
+        completed_exec = MagicMock()
+        completed_exec.is_running.return_value = False
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get",
+                side_effect=[ssl_error, completed_exec],
+            ) as mock_exec_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            result = CloudRunWorkerV2._watch_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                execution=running_exec,
+                poll_interval=0,
+                logger=mock_logger,
+            )
+
+        assert mock_exec_get.call_count == 2
+        assert result is completed_exec
+        assert mock_sleep.call_count == 2  # 1 retry backoff + 1 poll interval
+
+    def test_job_run_submission_error_preserves_404_runtime_error(
+        self, cloud_run_worker_v2_job_config
+    ):
+        mock_resp = MagicMock()
+        mock_resp.status = 404
+        http_404 = HttpError(
+            resp=mock_resp,
+            content=b"The requested URL /v2/projects/p/locations/r/jobs/j:run was not found on this server",
+            uri="https://run.googleapis.com/v2/projects/p/locations/r/jobs/j:run",
+        )
+
+        with pytest.raises(RuntimeError, match="Failed to find resources at"):
+            CloudRunWorkerV2._job_run_submission_error(
+                exc=http_404,
+                configuration=cloud_run_worker_v2_job_config,
+            )

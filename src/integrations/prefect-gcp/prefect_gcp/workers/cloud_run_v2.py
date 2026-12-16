@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import errno
+import http.client
 import re
 import shlex
+import ssl
 import time
 from typing import (
     TYPE_CHECKING,
@@ -16,6 +19,7 @@ from typing import (
 )
 from uuid import uuid4
 
+import httplib2
 from anyio.abc import TaskStatus
 from google.api_core.client_options import ClientOptions
 from googleapiclient import discovery
@@ -57,27 +61,56 @@ if TYPE_CHECKING:
 _CLOUD_RUN_JOB_NAME_MAX_LENGTH: Final[int] = 63
 _CLOUD_RUN_JOB_NAME_UUID_LENGTH: Final[int] = 7
 _TRANSIENT_HTTP_STATUSES: Final[frozenset[int]] = frozenset({429, 500, 503})
+_TRANSIENT_SOCKET_ERRNO_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "WSAETIMEDOUT",
+        "ETIMEDOUT",
+        "EPIPE",
+        "ECONNABORTED",
+        "ECONNREFUSED",
+        "ECONNRESET",
+    }
+)
+_TRANSIENT_TRANSPORT_ERRORS: Final[tuple[type[Exception], ...]] = (
+    ConnectionError,
+    TimeoutError,
+    httplib2.ServerNotFoundError,
+    http.client.IncompleteRead,
+    http.client.BadStatusLine,
+    http.client.NotConnected,
+)
 
 
 class _RecoveryUnverifiable(Exception):
     """
     Signals that the duplicate-execution check after a transient submission
     error could not be performed because the follow-up `JobV2.get` also
-    failed. Because this exception is not an `HttpError`, the transient
-    retry predicate (`_is_transient_http_error`) does not match it, so
-    tenacity stops retrying and the caller surfaces the carried original
-    transient error.
+    failed. Because this exception is not matched by the transient retry
+    predicate (`_is_transient_error`), tenacity stops retrying and the caller
+    surfaces the carried original transient error.
     """
 
-    def __init__(self, original: HttpError) -> None:
+    def __init__(self, original: Exception) -> None:
         self.original = original
         super().__init__()
 
 
-def _is_transient_http_error(exc: Exception) -> bool:
+def _is_transient_error(exc: Exception) -> bool:
     if isinstance(exc, HttpError):
         return exc.status_code in _TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, ssl.SSLError):
+        return not isinstance(exc, ssl.SSLCertVerificationError)
+    if isinstance(exc, _TRANSIENT_TRANSPORT_ERRORS):
+        return True
+    if isinstance(exc, OSError) and exc.errno is not None:
+        return errno.errorcode.get(exc.errno) in _TRANSIENT_SOCKET_ERRNO_NAMES
     return False
+
+
+def _format_transient_error(exc: Exception) -> str:
+    if isinstance(exc, HttpError):
+        return f"HTTP {exc.status_code}"
+    return f"{type(exc).__name__}: {exc}"
 
 
 _OperationLabel = Literal[
@@ -99,16 +132,15 @@ def _build_transient_retrying(
     operation_label: _OperationLabel,
     logger: PrefectLogAdapter,
 ) -> Retrying:
-    """Build a Retrying that retries transient HTTP errors with exponential jitter."""
+    """Build a Retrying that retries transient HTTP and transport errors with exponential jitter."""
 
     def _log_retry(retry_state) -> None:
         exc = retry_state.outcome.exception()
-        if isinstance(exc, HttpError):
+        if exc is not None:
             delay = retry_state.next_action.sleep
             logger.warning(
-                "Transient error (HTTP %s) when %s. "
-                "Retrying in %.2fs... (Attempt %s/%s)",
-                exc.status_code,
+                "Transient error (%s) when %s. Retrying in %.2fs... (Attempt %s/%s)",
+                _format_transient_error(exc),
                 operation_label,
                 delay,
                 retry_state.attempt_number,
@@ -119,7 +151,7 @@ def _build_transient_retrying(
         reraise=True,
         stop=stop_after_attempt(max_attempts),
         wait=wait_exponential_jitter(initial=initial_delay, max=max_delay),
-        retry=retry_if_exception(_is_transient_http_error),
+        retry=retry_if_exception(_is_transient_error),
         before_sleep=_log_retry,
         sleep=time.sleep,
     )
@@ -1056,7 +1088,7 @@ class CloudRunWorkerV2(
         cr_client: Resource,
         configuration: CloudRunWorkerJobV2Configuration,
         baseline_execution_name: Optional[str],
-        exc: HttpError,
+        exc: Exception,
         logger: PrefectLogAdapter,
     ) -> Optional[str]:
         """
@@ -1101,11 +1133,11 @@ class CloudRunWorkerV2(
             )
         except Exception as lookup_exc:
             logger.warning(
-                "Cloud Run Job V2 %s: submission returned HTTP %s and the "
+                "Cloud Run Job V2 %s: submission returned %s and the "
                 "recovery lookup also failed (%s); cannot verify whether an "
                 "execution was started. Failing fast to avoid a duplicate run.",
                 configuration.job_name,
-                exc.status_code,
+                _format_transient_error(exc),
                 lookup_exc,
             )
             raise _RecoveryUnverifiable(exc) from exc
@@ -1113,12 +1145,12 @@ class CloudRunWorkerV2(
         if current is None or current == baseline_execution_name:
             return None
         logger.warning(
-            "Cloud Run Job V2 %s: submission returned HTTP %s, but a new "
+            "Cloud Run Job V2 %s: submission returned %s, but a new "
             "execution %s was already started on the server (previous latest "
             "execution: %s). Using the existing execution instead of "
             "retrying, to avoid starting a duplicate run.",
             configuration.job_name,
-            exc.status_code,
+            _format_transient_error(exc),
             current,
             baseline_execution_name,
         )
@@ -1176,8 +1208,8 @@ class CloudRunWorkerV2(
                             location=configuration.region,
                             job_name=configuration.job_name,
                         )
-                    except HttpError as exc:
-                        if not _is_transient_http_error(exc):
+                    except Exception as exc:
+                        if not _is_transient_error(exc):
                             raise
                         recovered = self._recover_after_transient_error(
                             cr_client=cr_client,
@@ -1375,7 +1407,7 @@ class CloudRunWorkerV2(
             configuration: The configuration for the job.
         """
         # noinspection PyUnresolvedReferences
-        if exc.status_code == 404:
+        if isinstance(exc, HttpError) and exc.status_code == 404:
             pat1 = r"The requested URL [^ ]+ was not found on this server"
 
             if re.findall(pat1, str(exc)):
