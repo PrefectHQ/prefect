@@ -1,8 +1,10 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import type { Deployment } from "@/api/deployments";
 import type { StateType } from "@/api/flow-runs/constants";
 import { usePaginateFlowRunswithFlows } from "@/api/flow-runs/use-paginate-flow-runs-with-flows";
+import { buildUiSettingsQuery } from "@/api/ui-settings";
 import {
 	FlowRunsFilters,
 	FlowRunsList,
@@ -20,6 +22,7 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import { secondsToString } from "@/utils/seconds";
 
 const routeApi = getRouteApi("/deployments/deployment/$id");
 
@@ -37,6 +40,8 @@ export const DeploymentDetailsUpcomingTab = ({
 	const [sort, setSort] = useSort();
 	const [filter, setFilter, stateTypes, setStateTypes] = useFilter();
 	const resetFilters = useResetFilters();
+	const { data: uiSettings } = useSuspenseQuery(buildUiSettingsQuery());
+	const schedulerLookahead = uiSettings.schedulerLookahead;
 
 	const { data } = usePaginateFlowRunswithFlows({
 		deployments: {
@@ -96,9 +101,9 @@ export const DeploymentDetailsUpcomingTab = ({
 							aria-label="Scheduled run lookahead"
 							className="max-w-xs"
 						>
-							Prefect schedules at least 3 runs and at least 1 hour ahead, up to
-							100 runs or 100 days. The number shown depends on schedule
-							frequency and server settings.
+							{schedulerLookahead
+								? `Prefect's scheduler targets at least ${formatRunCount(schedulerLookahead.minRuns)} and at least ${formatLookaheadDuration(schedulerLookahead.minScheduledTimeSeconds)} ahead, up to ${formatRunCount(schedulerLookahead.maxRuns)} or ${formatLookaheadDuration(schedulerLookahead.maxScheduledTimeSeconds)} ahead.`
+								: "Prefect's scheduler uses the configured lookahead limits."}
 						</PopoverContent>
 					</Popover>
 				</div>
@@ -134,6 +139,16 @@ export const DeploymentDetailsUpcomingTab = ({
 		</div>
 	);
 };
+
+/** Keep singular values grammatical in the scheduler help text. */
+function formatRunCount(count: number) {
+	return `${count} ${count === 1 ? "run" : "runs"}`;
+}
+
+/** Display zero explicitly instead of returning an empty duration. */
+function formatLookaheadDuration(seconds: number) {
+	return secondsToString(seconds) || "0 seconds";
+}
 
 function useResetFilters() {
 	const { upcoming } = routeApi.useSearch();

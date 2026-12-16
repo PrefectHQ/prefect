@@ -10,9 +10,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
+import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { FlowRunsFilter } from "@/api/flow-runs";
+import { uiSettings } from "@/api/ui-settings";
 import {
 	createFakeDeployment,
 	createFakeFlow,
@@ -105,9 +107,14 @@ const renderDeploymentDetailsTabs = ({
 	});
 
 	return {
-		...render(<RouterProvider router={router} />, {
-			wrapper: createWrapper(),
-		}),
+		...render(
+			<Suspense fallback={null}>
+				<RouterProvider router={router} />
+			</Suspense>,
+			{
+				wrapper: createWrapper(),
+			},
+		),
 		router,
 	};
 };
@@ -246,6 +253,18 @@ describe("DeploymentDetailsTabs", () => {
 
 	it("explains scheduled-run lookahead in a popover on the Upcoming tab", async () => {
 		mockMatchMedia(true);
+		vi.spyOn(uiSettings, "load").mockResolvedValue({
+			apiUrl: "http://127.0.0.1:4200/api",
+			csrfEnabled: false,
+			auth: null,
+			flags: [],
+			schedulerLookahead: {
+				minRuns: 5,
+				minScheduledTimeSeconds: 7200,
+				maxRuns: 25,
+				maxScheduledTimeSeconds: 1209600,
+			},
+		});
 		renderDeploymentDetailsTabs({ initialTab: "Upcoming" });
 
 		const trigger = await screen.findByRole("button", {
@@ -264,7 +283,7 @@ describe("DeploymentDetailsTabs", () => {
 				name: "Scheduled run lookahead",
 			}),
 		).toHaveTextContent(
-			"Prefect schedules at least 3 runs and at least 1 hour ahead",
+			"Prefect's scheduler targets at least 5 runs and at least 2 hours ahead, up to 25 runs or 14 days ahead.",
 		);
 	});
 });

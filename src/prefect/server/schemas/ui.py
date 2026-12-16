@@ -13,6 +13,19 @@ class UITaskRun(CoreTaskRun):
     flow_run_name: Optional[str] = None
 
 
+class UISchedulerLookaheadSettings(BaseModel):
+    """Allowlisted scheduler lookahead limits for display in the UI."""
+
+    min_runs: int = Field(description="Minimum scheduled runs to maintain.")
+    min_scheduled_time_seconds: float = Field(
+        description="Minimum scheduled lookahead time, in seconds."
+    )
+    max_runs: int = Field(description="Maximum scheduled runs to create.")
+    max_scheduled_time_seconds: float = Field(
+        description="Maximum scheduled lookahead time, in seconds."
+    )
+
+
 class UISettings(BaseModel):
     """Runtime UI configuration returned by /ui-settings endpoint."""
 
@@ -38,4 +51,7 @@ class UISettings(BaseModel):
     v2_base_url: Optional[str] = Field(
         default=None,
         description="The base URL for the V2 UI, or null when unavailable.",
+    )
+    scheduler_lookahead: UISchedulerLookaheadSettings = Field(
+        description="The scheduler lookahead limits safe to display in the UI."
     )
