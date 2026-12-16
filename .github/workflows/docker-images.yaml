@@ -170,6 +170,8 @@ jobs:
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-results.sarif
+          ref: ${{ github.ref }}
+          sha: ${{ github.sha }}
           category: trivy-${{ matrix.image == 'prefecthq/prefect' && 'prefect' || 'prefect-client' }}-python${{ matrix.python-version }}${{ matrix.flavor }}-${{ steps.build-image.outputs.digest }}
 
   trigger-integration-test-update:
