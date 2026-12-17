@@ -87,6 +87,12 @@ async def _stream_capture_process_output(
         )
 
 
+def _emit_log_line(log_fn: Callable[[str], Any], line: str) -> None:
+    cleaned = line.rstrip("\r")
+    if cleaned.strip():
+        log_fn(cleaned)
+
+
 async def _read_stream(
     stream: asyncio.StreamReader,
     *sinks: IO[str],
@@ -94,7 +100,7 @@ async def _read_stream(
 ) -> None:
     """Read from an asyncio stream, write to sinks, and optionally emit log lines."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-    buffer = ""
+    pending_parts: list[str] = []
     while True:
         data = await stream.read(4096)
         if not data:
@@ -104,13 +110,16 @@ async def _read_stream(
             sink.write(text)
             if hasattr(sink, "flush"):
                 sink.flush()
-        if log_fn is not None:
-            buffer += text
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
-                line = line.rstrip("\r")
-                if line.strip():
-                    log_fn(line)
+        if log_fn is not None and text:
+            if "\n" in text:
+                lines = text.split("\n")
+                pending_parts.append(lines[0])
+                _emit_log_line(log_fn, "".join(pending_parts))
+                for line in lines[1:-1]:
+                    _emit_log_line(log_fn, line)
+                pending_parts = [lines[-1]] if lines[-1] else []
+            else:
+                pending_parts.append(text)
 
     trailing = decoder.decode(b"", final=True)
     if trailing:
@@ -119,12 +128,10 @@ async def _read_stream(
             if hasattr(sink, "flush"):
                 sink.flush()
         if log_fn is not None:
-            buffer += trailing
+            pending_parts.append(trailing)
 
-    if log_fn is not None and buffer:
-        line = buffer.rstrip("\r")
-        if line.strip():
-            log_fn(line)
+    if log_fn is not None and pending_parts:
+        _emit_log_line(log_fn, "".join(pending_parts))
 
 
 async def _stream_capture_shell_process_output(

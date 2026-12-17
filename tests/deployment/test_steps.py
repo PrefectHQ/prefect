@@ -1787,6 +1787,23 @@ class TestRunShellScriptLogging:
         assert sink.getvalue() == "hello world\r\n\r\ncafé\ntrailing without newline"
         assert logged == ["hello world", "café", "trailing without newline"]
 
+    async def test_read_stream_handles_long_newline_free_chunked_output(self):
+        chunk = b"a" * 4096
+        chunk_count = 2048  # 8 MiB of newline-free output across 4 KiB reads
+        chunks = iter([*(chunk for _ in range(chunk_count)), b"\r", b"\nafter", b""])
+
+        class ChunkedStream:
+            async def read(self, _n: int = -1) -> bytes:
+                return next(chunks, b"")
+
+        sink = io.StringIO()
+        logged: list[str] = []
+        await _read_stream(ChunkedStream(), sink, log_fn=logged.append)  # type: ignore[arg-type]
+
+        expected_long_line = "a" * (4096 * chunk_count)
+        assert sink.getvalue() == f"{expected_long_line}\r\nafter"
+        assert logged == [expected_long_line, "after"]
+
     @pytest.mark.parametrize("shell_mode", [True, False])
     async def test_both_shell_and_exec_paths_log_to_run_logger(
         self,
