@@ -10,6 +10,7 @@ from typing import Annotated, Optional
 import cyclopts
 
 import prefect.cli._app as _cli
+from prefect._internal.schemas.serializers import to_json_bytes
 from prefect.cli._utilities import (
     exit_with_error,
     with_cli_exception_handling,
@@ -55,7 +56,6 @@ async def stream(
     import websockets
     from anyio import open_file
 
-    from prefect._internal.schemas.serializers import to_json_bytes
     from prefect.events import Event
     from prefect.events.clients import (
         PrefectCloudAccountEventSubscriber,
