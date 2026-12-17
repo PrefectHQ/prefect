@@ -57,6 +57,11 @@ _PULL_STEP_SOURCE_CWD: ContextVar[Path | None] = ContextVar(
     default=None,
 )
 
+_STEP_LOGGER: ContextVar[Any | None] = ContextVar(
+    "step_logger",
+    default=None,
+)
+
 
 class StepExecutionError(Exception):
     """
@@ -78,6 +83,18 @@ def _observe_step_completion(callback: _StepCompletionObserver) -> Iterator[None
         yield
     finally:
         _STEP_COMPLETION_OBSERVER.reset(token)
+
+
+@contextmanager
+def _use_step_logger(logger: Any | None) -> Iterator[None]:
+    if logger is None:
+        yield
+        return
+    token = _STEP_LOGGER.set(logger)
+    try:
+        yield
+    finally:
+        _STEP_LOGGER.reset(token)
 
 
 def _strip_version(requirement: str) -> str:
@@ -226,7 +243,8 @@ async def run_steps(
                     "always",
                     category=DeprecationWarning,
                 )
-                step_output = await run_step(step, upstream_outputs)
+                with _use_step_logger(logger):
+                    step_output = await run_step(step, upstream_outputs)
             if w:
                 printed_messages = []
                 for warning in w:
