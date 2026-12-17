@@ -1040,7 +1040,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -1095,7 +1095,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
