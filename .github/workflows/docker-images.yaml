@@ -22,6 +22,7 @@ jobs:
   publish-docker-images:
     name: Build and publish to DockerHub
     runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'release' && github.event.release.prerelease && 'pre-release' || github.event_name == 'release' && 'prod' || 'dev' }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,12 +141,20 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
 
+  check-latest-release:
+    # Check after approval and publishing, once for the entire image matrix.
+    needs: publish-docker-images
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/check-latest-release.yaml
+
   trigger-integration-test-update:
     name: Trigger integration test worker image update
-    needs: publish-docker-images
+    needs: check-latest-release
     runs-on: ubuntu-latest
-    # Only trigger on release events (nightly prereleases and official releases)
-    if: github.event_name == 'release'
+    # Nightlies from the default branch also update the testbed and integration images.
+    if: &update-integrations >-
+      needs.check-latest-release.outputs.is_latest == 'true' ||
+      (github.event.release.prerelease && github.event.release.target_commitish == github.event.repository.default_branch)
     steps:
       - name: Generate prefect-ci-bot-bridge token
         id: app_token
@@ -169,10 +178,9 @@ jobs:
 
   get-prefect-aws-version:
     name: Get latest prefect-aws version
-    needs: publish-docker-images
+    needs: check-latest-release
     runs-on: ubuntu-latest
-    # Only trigger on actual releases (not workflow_dispatch)
-    if: github.event_name == 'release'
+    if: *update-integrations
     outputs:
       PREFECT_AWS_VERSION: ${{ steps.get_version.outputs.PREFECT_AWS_VERSION }}
     steps:
@@ -199,10 +207,9 @@ jobs:
 
   get-prefect-azure-version:
     name: Get latest prefect-azure version
-    needs: publish-docker-images
+    needs: check-latest-release
     runs-on: ubuntu-latest
-    # Only trigger on actual releases (not workflow_dispatch)
-    if: github.event_name == 'release'
+    if: *update-integrations
     outputs:
       PREFECT_AZURE_VERSION: ${{ steps.get_version.outputs.PREFECT_AZURE_VERSION }}
     steps:
@@ -229,10 +236,9 @@ jobs:
 
   get-prefect-gcp-version:
     name: Get latest prefect-gcp version
-    needs: publish-docker-images
+    needs: check-latest-release
     runs-on: ubuntu-latest
-    # Only trigger on actual releases (not workflow_dispatch)
-    if: github.event_name == 'release'
+    if: *update-integrations
     outputs:
       PREFECT_GCP_VERSION: ${{ steps.get_version.outputs.PREFECT_GCP_VERSION }}
     steps:
