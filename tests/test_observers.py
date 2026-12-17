@@ -2153,6 +2153,173 @@ class TestObserverRecovery:
         case.callback.assert_not_called()
         case.on_failure.assert_not_called()
 
+    async def test_recovers_after_full_outage_via_events_stream(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        first, second = ScriptedConnection(), ScriptedConnection()
+        stream.script = [first, ConnectionError("still down"), second]
+        in_flight_run_id = uuid.uuid4()
+        later_run_id = uuid.uuid4()
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(in_flight_run_id)
+            await assert_not_polling(api)
+
+            # Full outage: websocket closes and fallback polling exhausts retries.
+            api.failures = [httpx.ConnectError("down") for _ in range(3)]
+            first.send(CLOSE)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+            case.on_failure.assert_called_once_with({in_flight_run_id})
+
+            # Still down on the first UNAVAILABLE retry: stays unavailable without
+            # firing on_failure a second time.
+            api.failures = [unavailable()]
+            await timer.fire()
+            await until(lambda: stream.attempts == 2)
+            await until(lambda: timer.pending == 1)
+            assert case.on_failure.call_count == 1
+
+            # Server recovers; cancellation/suspension requested while unavailable
+            # is observed during reconciliation.
+            case.signal_by_polling(in_flight_run_id)
+            await timer.fire()
+            await until(lambda: case.notified == [in_flight_run_id])
+            await until(lambda: "reconnected to the events stream." in caplog.text)
+            await assert_not_polling(api)
+
+            # Subsequent events continue flowing over the recovered stream.
+            case.observer.add_in_flight_flow_run_id(later_run_id)
+            second.send(case.signal_event(later_run_id))
+            await until(lambda: case.notified == [in_flight_run_id, later_run_id])
+
+        assert stream.exits == 2
+        assert case.on_failure.call_count == 1
+
+    async def test_recovers_after_full_outage_via_http_only(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        stream.script = [ConnectionError("down"), ConnectionError("still down")]
+        flow_run_id = uuid.uuid4()
+        api.failures = [unavailable() for _ in range(3)]
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+            case.on_failure.assert_called_once_with({flow_run_id})
+
+            # HTTP API recovers while the events websocket remains unavailable.
+            case.signal_by_polling(flow_run_id)
+            await timer.fire()
+            await until(lambda: case.notified == [flow_run_id])
+            await until(lambda: "API recovered; resuming polling" in caplog.text)
+            await until(lambda: timer.pending == 1)
+
+        assert case.on_failure.call_count == 1
+
+    async def test_repeated_full_outages_report_failure_once_per_outage(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        connections = [ScriptedConnection() for _ in range(3)]
+        stream.script = list(connections)
+        flow_run_id = uuid.uuid4()
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            for cycle, connection in enumerate(connections[:-1], start=1):
+                api.failures = [httpx.ConnectError("down") for _ in range(3)]
+                connection.send(CLOSE)
+                await until(lambda cycle=cycle: case.on_failure.call_count == cycle)
+                await until(lambda: timer.pending == 1)
+
+                await timer.fire()
+                await until(
+                    lambda cycle=cycle: (
+                        caplog.text.count("reconnected to the events stream.") == cycle
+                    )
+                )
+                await assert_not_polling(api)
+
+        assert case.on_failure.call_count == 2
+        assert stream.exits == 3
+
+    async def test_non_transient_error_during_unavailable_probe_stops_delivery(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        stream.script = [ConnectionError("down"), ConnectionError("still down")]
+        flow_run_id = uuid.uuid4()
+        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            api.failures = [ValueError("not retryable")]
+            await timer.fire()
+            await until(lambda: "event delivery failed permanently." in caplog.text)
+            assert timer.pending == 0
+            attempts = stream.attempts
+            await asyncio.sleep(0.05)
+            assert stream.attempts == attempts
+
+        case.on_failure.assert_called_once_with({flow_run_id})
+        case.callback.assert_not_called()
+
+    @pytest.mark.parametrize("stop_during", ["delay", "probe"])
+    async def test_shutdown_stops_unavailable_recovery(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        stop_during: str,
+    ):
+        stream.script = [ConnectionError("down"), ConnectionError("still down")]
+        flow_run_id = uuid.uuid4()
+        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            if stop_during == "probe":
+                api.gate = asyncio.Event()
+                await timer.fire()
+                await until(lambda: api.waiting == 1)
+
+        attempts = stream.attempts
+        assert timer.pending == 0
+        if api.gate is not None:
+            api.gate.set()
+        case.signal_by_polling(flow_run_id)
+        await asyncio.sleep(0.1)
+        assert stream.attempts == attempts
+        case.callback.assert_not_called()
+        case.on_failure.assert_called_once_with({flow_run_id})
+
 
 @pytest.mark.usefixtures("timer")
 class TestCancellationDispatch:

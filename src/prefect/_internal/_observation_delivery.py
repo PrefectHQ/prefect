@@ -30,19 +30,32 @@ Additional transitions and guards:
 * RECONCILING -> RECONCILING when a state check fails: retain the consumer,
   wait with jittered backoff, then retry the check.
 * RECONCILING -> POLLING when the consumer ends and polling has not failed.
-* POLLING or CONNECTING -> FAILED when polling ends without an established
-  consumer. A completed successful setup wins over simultaneous poll failure.
-* RECONCILING -> FAILED only when its consumer ends and polling has also ended.
+* POLLING or CONNECTING -> UNAVAILABLE when polling exhausts its transient error
+  threshold without an established consumer. Reports unavailability once and
+  retries with backoff until the events stream or API recovers.
+* POLLING or CONNECTING -> FAILED when polling ends with a non-transient error
+  without an established consumer. A completed successful setup wins over
+  simultaneous poll failure.
+* RECONCILING -> UNAVAILABLE when its consumer ends and polling exhausted its
+  transient error threshold (or unavailability was already reported).
+* RECONCILING -> FAILED when its consumer ends and polling ended with a
+  non-transient error.
+* UNAVAILABLE -> RECONCILING when setup succeeds; UNAVAILABLE -> POLLING when
+  setup fails and an API state check succeeds; UNAVAILABLE -> UNAVAILABLE when
+  that check fails with a transient HTTP error; UNAVAILABLE -> FAILED on a
+  non-transient check error.
 * Any active phase -> STOPPING -> STOPPED on deliberate shutdown or cancelled
   entry. Cancel and await owned work, then close the connection.
-* FAILED releases owned work before reporting unavailability once. STOPPED
-  does not report unavailability or schedule further work.
+* FAILED releases owned work before reporting unavailability (if not already
+  reported). STOPPED does not report unavailability or schedule further work.
 
 Phase ownership and invariants:
 
 * STARTING owns bounded setup; callers resuming pending work can request reconciliation.
 * POLLING owns the fallback poller and reconnect delay; CONNECTING keeps that
   same poller while owning a bounded setup attempt.
+* UNAVAILABLE owns a reconnect delay, a bounded setup attempt, or an API probe,
+  with no active poller or consumer.
 * RECONCILING owns a live consumer and a state check or retry delay. The poller
   may be absent, running, or have exhausted its policy; a live consumer keeps
   delivery available in each case.
@@ -63,7 +76,11 @@ from typing import Any, TypeVar
 
 from prefect.events import Event
 from prefect.events.clients import PrefectEventSubscriber
-from prefect.utilities.services import critical_service_loop
+from prefect.utilities.services import (
+    ServiceErrorThresholdExceeded,
+    critical_service_loop,
+    is_transient_http_error,
+)
 
 T = TypeVar("T")
 
@@ -96,6 +113,7 @@ class _DeliveryState(Enum):
     POLLING = auto()
     CONNECTING = auto()
     RECONCILING = auto()
+    UNAVAILABLE = auto()
     STOPPING = auto()
     FAILED = auto()
 
@@ -106,8 +124,10 @@ class ObservationDelivery:
 
     Polling continues while a reconnect attempt is pending. Once a new stream is
     established and a current-state check succeeds, polling stops. If polling
-    exhausts its retry policy while no stream is established, `on_unavailable`
-    is called once and delivery stops.
+    exhausts its transient retry policy while no stream is established,
+    `on_unavailable` is called once and delivery keeps retrying with backoff
+    until connectivity returns. Non-transient polling errors call
+    `on_unavailable` and stop delivery.
     """
 
     def __init__(
@@ -131,6 +151,7 @@ class ObservationDelivery:
         self._polling_interval = polling_interval
         self._state = _DeliveryState.STOPPED
         self._connected = False
+        self._unavailability_reported = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._supervisor: asyncio.Task[None] | None = None
 
@@ -138,6 +159,7 @@ class ObservationDelivery:
         """Connect and begin delivery, optionally checking state after setup."""
         assert self._state is _DeliveryState.STOPPED
         self._state = _DeliveryState.STARTING
+        self._unavailability_reported = False
         consumer: asyncio.Task[None] | None = None
         error = await self._connect()
         if error is None:
@@ -187,10 +209,22 @@ class ObservationDelivery:
         finally:
             await self._shutdown_owned_work()
         self._state = _DeliveryState.FAILED
-        self._on_unavailable(error)
+        if not self._unavailability_reported:
+            self._unavailability_reported = True
+            self._on_unavailable(error)
+        else:
+            self._logger.error(
+                "%s event delivery failed permanently.", self._name, exc_info=error
+            )
+
+    def _enter_unavailable(self, error: BaseException) -> None:
+        self._state = _DeliveryState.UNAVAILABLE
+        if not self._unavailability_reported:
+            self._unavailability_reported = True
+            self._on_unavailable(error)
 
     async def _run(self, consumer: asyncio.Task[None] | None) -> BaseException:
-        """Advance delivery states until neither transport is working."""
+        """Advance delivery states until a non-recoverable error occurs."""
         loop = asyncio.get_running_loop()
         failed_attempts = 0
         failed_checks = 0
@@ -223,7 +257,14 @@ class ObservationDelivery:
                         [delay, poller], return_when=asyncio.FIRST_COMPLETED
                     )
                     if poller.done():
-                        return _polling_error(poller)
+                        delay.cancel()
+                        await asyncio.wait([delay])
+                        error = _polling_error(poller)
+                        poller = None
+                        if isinstance(error, ServiceErrorThresholdExceeded):
+                            self._enter_unavailable(error)
+                            continue
+                        return error
                     self._state = _DeliveryState.CONNECTING
 
                 case _DeliveryState.CONNECTING:
@@ -236,7 +277,13 @@ class ObservationDelivery:
                         # A pending connection is not working monitoring.
                         setup.cancel()
                         await asyncio.wait([setup])
-                        return _polling_error(poller)
+                        await self._disconnect()
+                        error = _polling_error(poller)
+                        poller = None
+                        if isinstance(error, ServiceErrorThresholdExceeded):
+                            self._enter_unavailable(error)
+                            continue
+                        return error
                     if (error := setup.result()) is not None:
                         self._logger.debug(
                             "%s failed to reconnect to the events stream: %r",
@@ -244,7 +291,12 @@ class ObservationDelivery:
                             error,
                         )
                         if poller.done():
-                            return _polling_error(poller)
+                            poll_error = _polling_error(poller)
+                            poller = None
+                            if isinstance(poll_error, ServiceErrorThresholdExceeded):
+                                self._enter_unavailable(poll_error)
+                                continue
+                            return poll_error
                         self._state = _DeliveryState.POLLING
                     else:
                         consumer = self._spawn(self._consume())
@@ -259,17 +311,25 @@ class ObservationDelivery:
                     )
                     if not consumer.done():
                         if (error := reconcile.exception()) is None:
+                            had_poller = poller is not None
                             if poller is not None:
                                 if poller.done():
                                     _polling_error(poller)
                                 else:
                                     poller.cancel()
                                     await asyncio.wait([poller])
-                            self._logger.info(
-                                "%s reconnected to the events stream and stopped"
-                                " polling.",
-                                self._name,
-                            )
+                            self._unavailability_reported = False
+                            if had_poller:
+                                self._logger.info(
+                                    "%s reconnected to the events stream and stopped"
+                                    " polling.",
+                                    self._name,
+                                )
+                            else:
+                                self._logger.info(
+                                    "%s reconnected to the events stream.",
+                                    self._name,
+                                )
                             poller = None
                             self._state = _DeliveryState.STREAMING
                             continue
@@ -302,7 +362,51 @@ class ObservationDelivery:
                     await self._disconnect()
                     consumer = None
                     if poller is not None and poller.done():
-                        return _polling_error(poller)
+                        poll_error = _polling_error(poller)
+                        poller = None
+                        if isinstance(poll_error, ServiceErrorThresholdExceeded):
+                            self._enter_unavailable(poll_error)
+                            continue
+                        return poll_error
+                    if self._unavailability_reported:
+                        self._state = _DeliveryState.UNAVAILABLE
+                    else:
+                        self._state = _DeliveryState.POLLING
+
+                case _DeliveryState.UNAVAILABLE:
+                    await self._spawn(_sleep(reconnect_delay(failed_attempts)))
+                    failed_attempts += 1
+                    error = await self._spawn(self._connect())
+                    if error is None:
+                        consumer = self._spawn(self._consume())
+                        failed_checks = 0
+                        self._state = _DeliveryState.RECONCILING
+                        continue
+
+                    self._logger.debug(
+                        "%s failed to reconnect to the events stream while"
+                        " unavailable: %r",
+                        self._name,
+                        error,
+                    )
+                    try:
+                        await self._spawn(self._check_current_state())
+                    except Exception as probe_error:
+                        if is_transient_http_error(probe_error):
+                            self._logger.debug(
+                                "%s API probe failed while unavailable: %r",
+                                self._name,
+                                probe_error,
+                            )
+                            continue
+                        return probe_error
+
+                    self._unavailability_reported = False
+                    self._logger.info(
+                        "%s API recovered; resuming polling until the events stream"
+                        " reconnects.",
+                        self._name,
+                    )
                     self._state = _DeliveryState.POLLING
 
                 case _:
