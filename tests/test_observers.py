@@ -2162,7 +2162,7 @@ class TestObserverRecovery:
         caplog: pytest.LogCaptureFixture,
     ):
         first, second = ScriptedConnection(), ScriptedConnection()
-        stream.script = [first, second]
+        stream.script = [first, ConnectionError("still down"), second]
         in_flight_run_id = uuid.uuid4()
         later_run_id = uuid.uuid4()
 
@@ -2177,14 +2177,14 @@ class TestObserverRecovery:
             await until(lambda: timer.pending == 1)
             case.on_failure.assert_called_once_with({in_flight_run_id})
 
-            # Still down on the first UNAVAILABLE retry: API probe fails before
-            # attempting websocket setup and does not fire on_failure again.
+            # Still down on the first UNAVAILABLE retry: websocket and API probe
+            # both fail transiently without firing on_failure again.
             reads_before_retry = api.reads
             api.failures = [unavailable()]
             await timer.fire()
             await until(lambda: api.reads > reads_before_retry)
             await until(lambda: timer.pending == 1)
-            assert stream.attempts == 1
+            assert stream.attempts == 2
             assert case.on_failure.call_count == 1
 
             # Server recovers; cancellation/suspension requested while unavailable
@@ -2350,6 +2350,48 @@ class TestObserverRecovery:
 
             case.signal_by_polling(flow_run_id)
             await until(lambda: case.notified == [flow_run_id])
+
+        case.on_failure.assert_called_once_with({flow_run_id})
+
+    async def test_recovers_after_full_outage_via_events_stream_while_api_remains_down(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        recovered = ScriptedConnection()
+        stream.script = [ConnectionError("down"), recovered]
+        flow_run_id = uuid.uuid4()
+        api.failures = [unavailable() for _ in range(3)]
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Events stream recovers while REST state checks still fail
+            # transiently. Delivery should reconnect and consume events while
+            # RECONCILING retries the state check.
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            reconciliation = await held.next()
+            assert stream.connections == 1
+
+            reconciliation.set_exception(unavailable())
+            await until(lambda: timer.pending == 1)
+
+            recovered.send(case.signal_event(flow_run_id))
+            await until(lambda: case.notified == [flow_run_id])
+
+            # Once REST recovers, reconciliation finishes and transitions to
+            # STREAMING.
+            api.hold = None
+            await timer.fire()
+            await until(lambda: "reconnected to the events stream." in caplog.text)
+            await assert_not_polling(api)
 
         case.on_failure.assert_called_once_with({flow_run_id})
 

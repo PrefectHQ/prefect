@@ -29,7 +29,9 @@ Additional transitions and guards:
 * CONNECTING -> POLLING when setup fails and the poller is still running.
 * RECONCILING -> RECONCILING when a state check fails: retain the consumer,
   wait with jittered backoff, then retry the check.
-* RECONCILING -> POLLING when the consumer ends and polling has not failed.
+* RECONCILING -> POLLING when the consumer ends and polling has not failed, or
+  when the consumer ends after entering from UNAVAILABLE and an API probe
+  succeeds.
 * POLLING or CONNECTING -> UNAVAILABLE when polling exhausts its transient error
   threshold without an established consumer. Reports unavailability once and
   retries with backoff until the events stream or API recovers.
@@ -37,13 +39,15 @@ Additional transitions and guards:
   without an established consumer. A completed successful setup wins over
   simultaneous poll failure.
 * RECONCILING -> UNAVAILABLE when its consumer ends and polling exhausted its
-  transient error threshold (or unavailability was already reported).
+  transient error threshold, or when entering from UNAVAILABLE and a follow-up
+  API probe fails with a transient HTTP error.
 * RECONCILING -> FAILED when its consumer ends and polling ended with a
-  non-transient error.
-* UNAVAILABLE -> RECONCILING when an API state check and setup both succeed;
-  UNAVAILABLE -> POLLING when the API state check succeeds but setup fails;
-  UNAVAILABLE -> UNAVAILABLE when the API state check fails with a transient
-  HTTP error; UNAVAILABLE -> FAILED on a non-transient check error.
+  non-transient error, or when a follow-up API probe fails with a non-transient
+  error.
+* UNAVAILABLE -> RECONCILING when setup succeeds; UNAVAILABLE -> POLLING when
+  setup fails and an API state check succeeds; UNAVAILABLE -> UNAVAILABLE when
+  setup fails and the API check fails with a transient HTTP error;
+  UNAVAILABLE -> FAILED on a non-transient check error.
 * Any active phase -> STOPPING -> STOPPED on deliberate shutdown or cancelled
   entry. Cancel and await owned work, then close the connection.
 * FAILED releases owned work before reporting unavailability (if not already
@@ -223,6 +227,14 @@ class ObservationDelivery:
             self._unavailability_reported = True
             self._on_unavailable(error)
 
+    async def _probe_api(self) -> BaseException | None:
+        """Check whether the REST API has recovered from an outage."""
+        try:
+            await self._spawn(self._check_current_state())
+        except Exception as probe_error:
+            return probe_error
+        return None
+
     async def _run(self, consumer: asyncio.Task[None] | None) -> BaseException:
         """Advance delivery states until a non-recoverable error occurs."""
         loop = asyncio.get_running_loop()
@@ -369,26 +381,30 @@ class ObservationDelivery:
                             continue
                         return poll_error
                     if self._unavailability_reported:
-                        self._state = _DeliveryState.UNAVAILABLE
-                    else:
-                        self._state = _DeliveryState.POLLING
+                        probe_error = await self._probe_api()
+                        if probe_error is None:
+                            self._unavailability_reported = False
+                            self._logger.info(
+                                "%s API recovered; resuming polling until the events"
+                                " stream reconnects.",
+                                self._name,
+                            )
+                            self._state = _DeliveryState.POLLING
+                            continue
+                        if is_transient_http_error(probe_error):
+                            self._logger.debug(
+                                "%s API probe failed after stream ended: %r",
+                                self._name,
+                                probe_error,
+                            )
+                            self._state = _DeliveryState.UNAVAILABLE
+                            continue
+                        return probe_error
+                    self._state = _DeliveryState.POLLING
 
                 case _DeliveryState.UNAVAILABLE:
                     await self._spawn(_sleep(reconnect_delay(failed_attempts)))
                     failed_attempts += 1
-                    try:
-                        await self._spawn(self._check_current_state())
-                    except Exception as probe_error:
-                        if is_transient_http_error(probe_error):
-                            self._logger.debug(
-                                "%s API probe failed while unavailable: %r",
-                                self._name,
-                                probe_error,
-                            )
-                            continue
-                        return probe_error
-
-                    self._unavailability_reported = False
                     error = await self._spawn(self._connect())
                     if error is None:
                         consumer = self._spawn(self._consume())
@@ -397,17 +413,29 @@ class ObservationDelivery:
                         continue
 
                     self._logger.debug(
-                        "%s failed to reconnect to the events stream after API"
-                        " recovery: %r",
+                        "%s failed to reconnect to the events stream while"
+                        " unavailable: %r",
                         self._name,
                         error,
                     )
-                    self._logger.info(
-                        "%s API recovered; resuming polling until the events stream"
-                        " reconnects.",
-                        self._name,
-                    )
-                    self._state = _DeliveryState.POLLING
+                    probe_error = await self._probe_api()
+                    if probe_error is None:
+                        self._unavailability_reported = False
+                        self._logger.info(
+                            "%s API recovered; resuming polling until the events"
+                            " stream reconnects.",
+                            self._name,
+                        )
+                        self._state = _DeliveryState.POLLING
+                        continue
+                    if is_transient_http_error(probe_error):
+                        self._logger.debug(
+                            "%s API probe failed while unavailable: %r",
+                            self._name,
+                            probe_error,
+                        )
+                        continue
+                    return probe_error
 
                 case _:
                     raise RuntimeError(f"Unexpected delivery state: {self._state}")
