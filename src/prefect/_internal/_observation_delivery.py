@@ -40,10 +40,10 @@ Additional transitions and guards:
   transient error threshold (or unavailability was already reported).
 * RECONCILING -> FAILED when its consumer ends and polling ended with a
   non-transient error.
-* UNAVAILABLE -> RECONCILING when setup succeeds; UNAVAILABLE -> POLLING when
-  setup fails and an API state check succeeds; UNAVAILABLE -> UNAVAILABLE when
-  that check fails with a transient HTTP error; UNAVAILABLE -> FAILED on a
-  non-transient check error.
+* UNAVAILABLE -> RECONCILING when an API state check and setup both succeed;
+  UNAVAILABLE -> POLLING when the API state check succeeds but setup fails;
+  UNAVAILABLE -> UNAVAILABLE when the API state check fails with a transient
+  HTTP error; UNAVAILABLE -> FAILED on a non-transient check error.
 * Any active phase -> STOPPING -> STOPPED on deliberate shutdown or cancelled
   entry. Cancel and await owned work, then close the connection.
 * FAILED releases owned work before reporting unavailability (if not already
@@ -376,19 +376,6 @@ class ObservationDelivery:
                 case _DeliveryState.UNAVAILABLE:
                     await self._spawn(_sleep(reconnect_delay(failed_attempts)))
                     failed_attempts += 1
-                    error = await self._spawn(self._connect())
-                    if error is None:
-                        consumer = self._spawn(self._consume())
-                        failed_checks = 0
-                        self._state = _DeliveryState.RECONCILING
-                        continue
-
-                    self._logger.debug(
-                        "%s failed to reconnect to the events stream while"
-                        " unavailable: %r",
-                        self._name,
-                        error,
-                    )
                     try:
                         await self._spawn(self._check_current_state())
                     except Exception as probe_error:
@@ -402,6 +389,19 @@ class ObservationDelivery:
                         return probe_error
 
                     self._unavailability_reported = False
+                    error = await self._spawn(self._connect())
+                    if error is None:
+                        consumer = self._spawn(self._consume())
+                        failed_checks = 0
+                        self._state = _DeliveryState.RECONCILING
+                        continue
+
+                    self._logger.debug(
+                        "%s failed to reconnect to the events stream after API"
+                        " recovery: %r",
+                        self._name,
+                        error,
+                    )
                     self._logger.info(
                         "%s API recovered; resuming polling until the events stream"
                         " reconnects.",

@@ -2162,7 +2162,7 @@ class TestObserverRecovery:
         caplog: pytest.LogCaptureFixture,
     ):
         first, second = ScriptedConnection(), ScriptedConnection()
-        stream.script = [first, ConnectionError("still down"), second]
+        stream.script = [first, second]
         in_flight_run_id = uuid.uuid4()
         later_run_id = uuid.uuid4()
 
@@ -2177,12 +2177,14 @@ class TestObserverRecovery:
             await until(lambda: timer.pending == 1)
             case.on_failure.assert_called_once_with({in_flight_run_id})
 
-            # Still down on the first UNAVAILABLE retry: stays unavailable without
-            # firing on_failure a second time.
+            # Still down on the first UNAVAILABLE retry: API probe fails before
+            # attempting websocket setup and does not fire on_failure again.
+            reads_before_retry = api.reads
             api.failures = [unavailable()]
             await timer.fire()
-            await until(lambda: stream.attempts == 2)
+            await until(lambda: api.reads > reads_before_retry)
             await until(lambda: timer.pending == 1)
+            assert stream.attempts == 1
             assert case.on_failure.call_count == 1
 
             # Server recovers; cancellation/suspension requested while unavailable
@@ -2318,6 +2320,37 @@ class TestObserverRecovery:
         await asyncio.sleep(0.1)
         assert stream.attempts == attempts
         case.callback.assert_not_called()
+        case.on_failure.assert_called_once_with({flow_run_id})
+
+    async def test_flapping_websocket_after_full_outage_resumes_polling(
+        self,
+        case: RecoveryCase,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        stream.script = [
+            ConnectionError("down"),
+            ScriptedConnection(CLOSE),
+            ScriptedConnection(CLOSE),
+        ]
+        flow_run_id = uuid.uuid4()
+        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+
+        async with case.observer:
+            case.observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: case.on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # API recovers while the events websocket connects and closes
+            # immediately; delivery must transition to polling rather than
+            # looping in UNAVAILABLE.
+            await timer.fire()
+            await until(lambda: stream.connections == 1 and stream.exits == 1)
+
+            case.signal_by_polling(flow_run_id)
+            await until(lambda: case.notified == [flow_run_id])
+
         case.on_failure.assert_called_once_with({flow_run_id})
 
 
