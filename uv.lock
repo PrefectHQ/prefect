@@ -4594,7 +4594,7 @@ wheels = [
 
 [[package]]
 name = "prefect-azure"
-version = "0.5.0"
+version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -4604,9 +4604,9 @@ dependencies = [
     { name = "prefect" },
     { name = "prefect-docker" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/67/c1/c2b3621405035d12a9cdc47df7f84a264da2d43336017f1d341547839c83/prefect_azure-0.5.0.tar.gz", hash = "sha256:11bd56850face069ea09d2497b875940b2a54dd9137e869cf41b57ba9be4fda0", size = 71636, upload-time = "2026-11-19T18:14:14.451Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8d/c8/827ad8a2a32a6065f9e8ec64072f82c1a0bfe317b173418013efc16afc7f/prefect_azure-0.5.1.tar.gz", hash = "sha256:477149d72e579008ac0282ec1ac2de3a8e0b3d1038c7736e6c80c791a35a5345", size = 72090, upload-time = "2026-12-17T15:03:29.562Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/21/1d075bdd732fe4525a2e479cd575cba5877486e8f81c37cd4f2df2119f6c/prefect_azure-0.5.0-py3-none-any.whl", hash = "sha256:081f47a291582b9405c3379874cda640f1920dd2fc947b313dd58a001d380b28", size = 47739, upload-time = "2026-11-19T18:14:13.144Z" },
+    { url = "https://files.pythonhosted.org/packages/88/55/ecade08c50b4dbc93f78ed71cd699a4551cbc5e1de23d4b79eb9607f12ba/prefect_azure-0.5.1-py3-none-any.whl", hash = "sha256:27a4ec5016ed306c85eef4ccfdce6624e5118f746a907c2537a1f52a78eadf3e", size = 47809, upload-time = "2026-12-17T15:03:28.45Z" },
 ]
 
 [[package]]
