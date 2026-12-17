@@ -1195,7 +1195,7 @@ async def test_querying_by_event_prefix_treats_like_wildcards_literally(
     like_wildcard_events: list[ReceivedEvent],
     prefix: str,
     expected: str,
-) -> None:
+):
     events, _, _ = await query_events(
         session=session,
         filter=EventFilter(
@@ -1215,7 +1215,7 @@ async def test_excluding_event_prefix_treats_like_wildcards_literally(
     like_wildcard_events: list[ReceivedEvent],
     prefix: str,
     expected: str,
-) -> None:
+):
     events, _, _ = await query_events(
         session=session,
         filter=EventFilter(
@@ -1237,7 +1237,7 @@ async def test_querying_by_resource_id_prefix_treats_like_wildcards_literally(
     like_wildcard_events: list[ReceivedEvent],
     prefix: str,
     expected: str,
-) -> None:
+):
     events, _, _ = await query_events(
         session=session,
         filter=EventFilter(
@@ -1257,7 +1257,7 @@ async def test_querying_by_any_resource_id_prefix_treats_like_wildcards_literall
     like_wildcard_events: list[ReceivedEvent],
     prefix: str,
     expected: str,
-) -> None:
+):
     events, _, _ = await query_events(
         session=session,
         filter=EventFilter(
