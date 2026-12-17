@@ -11,6 +11,7 @@ import textwrap
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -50,6 +51,38 @@ def _format_host_for_url(host: str) -> str:
     except ValueError:
         pass  # not an IP address (e.g., hostname)
     return host
+
+
+def _is_unspecified_host(host: str) -> bool:
+    """Return True if host is an unspecified IPv4 or IPv6 wildcard address."""
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def _resolve_ui_api_url(host: str, base_url: str) -> str | None:
+    """Resolve the UI API URL for a locally started server unless explicitly set."""
+    settings = get_current_settings()
+    if "api_url" in settings.server.ui.model_fields_set:
+        return None
+
+    raw_base_path = (settings.server.api.base_path or "/api").strip("/")
+    api_base_path = f"/{raw_base_path}" if raw_base_path else "/"
+
+    if not _is_unspecified_host(host):
+        return f"{base_url}{api_base_path}"
+
+    # Wildcard binds (e.g. Docker / proxies) keep the non-cloud PREFECT_API_URL
+    # fallback, but must never point the local UI at Prefect Cloud.
+    api_url = settings.api.url
+    if isinstance(api_url, str) and (
+        api_url.startswith(settings.cloud.api_url)
+        or urlsplit(api_url).hostname == "api.prefect.cloud"
+    ):
+        return api_base_path
+
+    return None
 
 
 def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
