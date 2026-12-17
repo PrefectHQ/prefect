@@ -793,6 +793,51 @@ class TestBuildErrorObject:
             ],
         }
 
+    def test_nested_error_under_index_with_its_own_error(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "rows": {
+                    "type": "array",
+                    "minItems": 3,
+                    "items": {"type": "object", "required": ["id"]},
+                }
+            },
+        }
+        errors = validate({"rows": [{}, {}]}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "rows",
+                    "errors": [
+                        "[{}, {}] is too short",
+                        {
+                            "index": 0,
+                            "errors": [
+                                {
+                                    "property": "id",
+                                    "errors": ["'id' is a required property"],
+                                }
+                            ],
+                        },
+                        {
+                            "index": 1,
+                            "errors": [
+                                {
+                                    "property": "id",
+                                    "errors": ["'id' is a required property"],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+
 
 class TestBuildErrorObjectWithPlaceholders:
     def test_non_error_placeholder(self):
