@@ -393,9 +393,7 @@ async def test_monitor_cancelled_flow_runs_skips_runs_without_unfinished_task_ru
         )
         snapshot = await docket.snapshot()
 
-    assert [execution.args[0] for execution in snapshot.future] == [
-        with_open_task.id
-    ]
+    assert [execution.args[0] for execution in snapshot.future] == [with_open_task.id]
 
 
 async def test_monitor_subflow_runs_pages_past_first_batch(
