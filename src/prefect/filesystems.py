@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import os
 import urllib.parse
 from pathlib import Path
 from shutil import copytree
@@ -208,7 +209,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         )
 
     async def _get_ignore_func(self, local_path: str, ignore_file: str):
-        with open(ignore_file) as f:
+        with open(os.fspath(ignore_file)) as f:
             ignore_patterns = f.readlines()
         included_files = filter_files(
             root=local_path, ignore_patterns=ignore_patterns, as_posix=True
@@ -277,7 +278,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
             local_path = Path(".")
 
         if ignore_file:
-            with open(ignore_file) as f:
+            with open(os.fspath(ignore_file)) as f:
                 ignore_patterns = f.readlines()
             included_files = filter_files(
                 root=local_path, ignore_patterns=ignore_patterns, as_posix=True
@@ -587,7 +588,7 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(ignore_file) as f:
+            with open(os.fspath(ignore_file)) as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(
@@ -646,7 +647,7 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(ignore_file) as f:
+            with open(os.fspath(ignore_file)) as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(

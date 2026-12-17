@@ -1,5 +1,6 @@
 """Integrations for interacting with Azure Blob Storage"""
 
+import os
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -538,7 +539,7 @@ class AzureBlobStorageContainer(
                 self.container_name, full_container_path
             ) as blob_client:
                 try:
-                    with open(from_path, "rb") as f:
+                    with open(os.fspath(from_path), "rb") as f:
                         await blob_client.upload_blob(f, **upload_kwargs)
                 except ResourceNotFoundError as exc:
                     raise RuntimeError(
@@ -662,7 +663,7 @@ class AzureBlobStorageContainer(
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
