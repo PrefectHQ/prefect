@@ -1,14 +1,17 @@
 name: Create prefect-helm release
 
 on:
-  # As soon as this repo creates an official release, we will
-  # create a corresponding release in the helm chart repo
   release:
     types: [released]
 
 jobs:
+  check-latest-release:
+    if: startsWith(github.ref, 'refs/tags/3.')
+    uses: ./.github/workflows/check-latest-release.yaml
+
   create_helm_release:
-    if: startsWith(github.ref, 'refs/tags/3.') && !startsWith(github.ref_name, '3.8.')
+    needs: check-latest-release
+    if: needs.check-latest-release.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Generate prefect-ci-bot-public token

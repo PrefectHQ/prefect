@@ -14,6 +14,48 @@ RELEASE_WORKFLOWS = (
 )
 
 
+@pytest.mark.parametrize(
+    ("latest_id", "expected"),
+    [("123", "true"), ("456", "false"), ("null", None), ("", None)],
+)
+def test_latest_release_check(latest_id: str, expected: str | None, tmp_path: Path):
+    workflow = yaml.safe_load(
+        (REPOSITORY_ROOT / ".github/workflows/check-latest-release.yaml").read_text()
+    )
+    step = next(s for s in workflow["jobs"]["check"]["steps"] if s["id"] == "latest")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        '[ "$*" = "api repos/PrefectHQ/prefect/releases/latest --jq .id" ] || exit 1\n'
+        '[ -n "$LATEST_ID" ] || exit 1\n'
+        'echo "$LATEST_ID"\n'
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "PrefectHQ/prefect",
+            "GITHUB_OUTPUT": str(output),
+            "RELEASE_ID": step["env"]["RELEASE_ID"].replace(
+                "${{ github.event.release.id }}", "123"
+            ),
+            "LATEST_ID": latest_id,
+        },
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    if expected is None:
+        assert result.returncode != 0
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text().strip() == f"is_latest={expected}"
+
+
 @pytest.fixture(params=RELEASE_WORKFLOWS)
 def prerelease_tag_validation_step(
     request: pytest.FixtureRequest,
