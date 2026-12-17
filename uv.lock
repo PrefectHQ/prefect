@@ -11,6 +11,12 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 
+[[manifest.dependency-metadata]]
+name = "pytest-markdown-docs"
+version = "0.9.2"
+requires-dist = ["markdown-it-py>=4.1.0,<5", "pytest>=7.0.0"]
+requires-python = ">=3.9"
+
 [[package]]
 name = "agate"
 version = "1.9.1"
@@ -2637,14 +2643,14 @@ wheels = [
 
 [[package]]
 name = "markdown-it-py"
-version = "3.0.0"
+version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mdurl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/38/71/3b932df36c1a044d397a1f92d1cf91ee0a503d91e470cbd670aa66b07ed0/markdown-it-py-3.0.0.tar.gz", hash = "sha256:e3f60a94fa066dc52ec76661e37c851cb232d92f9886b15cb560aaada2df8feb", size = 74596, upload-time = "2023-06-03T06:41:14.443Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/5c/f3aedc83549aae71cd52b9e9687fe896e3dc6e966ba20eba04718605d198/markdown_it_py-4.1.0.tar.gz", hash = "sha256:760e3f87b2787c044c5138a5ba107b7c2be26c03b13cc7f8fe42756b65b1df6c", size = 81613, upload-time = "2026-05-06T16:32:13.649Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/42/d7/1ec15b46af6af88f19b8e5ffea08fa375d433c998b8a7639e76935c14f1f/markdown_it_py-3.0.0-py3-none-any.whl", hash = "sha256:355216845c60bd96232cd8d8c40e8f9765cc86f46880e43a8fd22dc1a1a8cab1", size = 87528, upload-time = "2023-06-03T06:41:11.019Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/88/802c82060c54bc7dde21eb0033e337838b8181a1323254aa9ec41cbfc3d1/markdown_it_py-4.1.0-py3-none-any.whl", hash = "sha256:d4939a62a2dd0cd9cb80a191a711ba1d39bac8ed5ef9e9966895b0171c01c46d", size = 90955, upload-time = "2026-05-06T16:32:12.184Z" },
 ]
 
 [[package]]
@@ -4594,7 +4600,7 @@ wheels = [
 
 [[package]]
 name = "prefect-azure"
-version = "0.5.0"
+version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -4604,9 +4610,9 @@ dependencies = [
     { name = "prefect" },
     { name = "prefect-docker" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/67/c1/c2b3621405035d12a9cdc47df7f84a264da2d43336017f1d341547839c83/prefect_azure-0.5.0.tar.gz", hash = "sha256:11bd56850face069ea09d2497b875940b2a54dd9137e869cf41b57ba9be4fda0", size = 71636, upload-time = "2026-11-19T18:14:14.451Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8d/c8/827ad8a2a32a6065f9e8ec64072f82c1a0bfe317b173418013efc16afc7f/prefect_azure-0.5.1.tar.gz", hash = "sha256:477149d72e579008ac0282ec1ac2de3a8e0b3d1038c7736e6c80c791a35a5345", size = 72090, upload-time = "2026-12-17T15:03:29.562Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/21/1d075bdd732fe4525a2e479cd575cba5877486e8f81c37cd4f2df2119f6c/prefect_azure-0.5.0-py3-none-any.whl", hash = "sha256:081f47a291582b9405c3379874cda640f1920dd2fc947b313dd58a001d380b28", size = 47739, upload-time = "2026-11-19T18:14:13.144Z" },
+    { url = "https://files.pythonhosted.org/packages/88/55/ecade08c50b4dbc93f78ed71cd699a4551cbc5e1de23d4b79eb9607f12ba/prefect_azure-0.5.1-py3-none-any.whl", hash = "sha256:27a4ec5016ed306c85eef4ccfdce6624e5118f746a907c2537a1f52a78eadf3e", size = 47809, upload-time = "2026-12-17T15:03:28.45Z" },
 ]
 
 [[package]]
@@ -4650,7 +4656,7 @@ wheels = [
 
 [[package]]
 name = "prefect-dbt"
-version = "0.8.1"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbt-core" },
@@ -4658,9 +4664,9 @@ dependencies = [
     { name = "prefect-shell" },
     { name = "sgqlc" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/41/5b/c70b75841906fba68718f26528b46caf7527f09f232ff1dff33b03424e5e/prefect_dbt-0.8.1.tar.gz", hash = "sha256:c50433ff226a4595eecea0180d4324c77efd4af697b12a292d20d83fbe695076", size = 249104, upload-time = "2026-11-30T17:01:51.739Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/68/66/8ba6905c34df595fff0baee8afd3b0be09db034cba809cdc8c4e3db00341/prefect_dbt-0.8.2.tar.gz", hash = "sha256:08bd7779d2d5c5141329eccd9ed2b6356e50989dfcd1107ad65b1bfe3fbc8cf7", size = 249309, upload-time = "2026-12-17T15:03:11.138Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/6e/08f38a80599d25d708f83c6a8b69c6cf9386bd707a8f8453ea09374b5e2b/prefect_dbt-0.8.1-py3-none-any.whl", hash = "sha256:a3a23699ffe65ea8928319e47e12a4647ae8acd3568571ce9893bb5269f0db02", size = 124879, upload-time = "2026-11-30T17:01:50.488Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/e2/6d3df64531e237aa9d63f2c05a472ab572be4d090c8c110b6061b20f80f5/prefect_dbt-0.8.2-py3-none-any.whl", hash = "sha256:9adfc7ad171561fceafad96121307dc371003d3a116b121837dcd0dcf18d776b", size = 124963, upload-time = "2026-12-17T15:03:09.848Z" },
 ]
 
 [[package]]
@@ -7144,11 +7150,11 @@ wheels = [
 
 [[package]]
 name = "urllib3"
-version = "2.8.0"
+version = "2.8.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909b5e40b1b90a496d987258916dbbf88e842c729f510e/urllib3-2.8.0.tar.gz", hash = "sha256:63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63", size = 458972, upload-time = "2026-09-15T19:29:36.253Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d4/a4/bbf89623456fed491a6620fb1983795ae40d3bdd29baa3816895f4047240/urllib3-2.8.1.tar.gz", hash = "sha256:e7d3300530d62cdca7358781619e2d9ec169098e948ec0a2c5bef45b652f6b95", size = 538743, upload-time = "2026-12-15T06:58:42.355Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/92/9d/c4e665119135114480843e7ab388fa94d8480650450e6f8e26b70d323a4c/urllib3-2.8.0-py3-none-any.whl", hash = "sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3", size = 135717, upload-time = "2026-09-15T19:29:34.577Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/6c/4df62db7d535c9b55abf7dfc92f86f15234eb82f7f45ce9ffc2be9f70743/urllib3-2.8.1-py3-none-any.whl", hash = "sha256:12e17a1ecf5a4b92c85b50e43c624b039033bf0ffadb98f77cd8e53fa57b0435", size = 137362, upload-time = "2026-12-15T06:58:41.065Z" },
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ import pathlib
 import socket
 import sqlite3
 import sys
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -551,11 +552,15 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
         {
             PREFECT_UI_ENABLED: True,
             PREFECT_UI_STATIC_DIRECTORY: str(static_root),
+            "server.services.scheduler.min_runs": 5,
+            "server.services.scheduler.min_scheduled_time": timedelta(hours=2),
+            "server.services.scheduler.max_runs": 25,
+            "server.services.scheduler.max_scheduled_time": timedelta(days=14),
         }
     ):
         ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
+        client = TestClient(ui_app)
+        settings_response = client.get("/ui-settings")
 
     v1_response = client.get("/dashboard", headers={"accept": "text/html"})
     assert v1_response.status_code == 200
@@ -567,12 +572,17 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
     assert "V2 UI" in v2_response.text
     assert "/v2" in v2_response.text
 
-    settings_response = client.get("/ui-settings")
     settings_response.raise_for_status()
     assert settings_response.json()["default_ui"] == "v2"
     assert settings_response.json()["available_uis"] == ["v1", "v2"]
     assert settings_response.json()["v1_base_url"] == "/"
     assert settings_response.json()["v2_base_url"] == "/v2"
+    assert settings_response.json()["scheduler_lookahead"] == {
+        "min_runs": 5,
+        "min_scheduled_time_seconds": 7200.0,
+        "max_runs": 25,
+        "max_scheduled_time_seconds": 1209600.0,
+    }
 
     assert (static_root / "v1" / "index.html").exists()
     assert (static_root / "v2" / "index.html").exists()

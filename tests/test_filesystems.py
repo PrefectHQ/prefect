@@ -49,6 +49,25 @@ def setup_test_directory(tmp_src: str, sub_dir: str = "puppy") -> Tuple[str, str
 
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("storage", ["local", "remote"])
+async def test_put_directory_requires_ignore_path(
+    tmp_path: Path, storage: str, sync: bool
+):
+    if storage == "local":
+        fs = LocalFileSystem(basepath=str(tmp_path / "destination"))
+    else:
+        fs = RemoteFileSystem(basepath=f"memory://{tmp_path.name}")
+
+    with patch("prefect.filesystems.open") as mock_open:
+        with pytest.raises(TypeError):
+            if sync:
+                fs.put_directory(local_path=str(tmp_path), ignore_file=123, _sync=True)
+            else:
+                await fs.aput_directory(local_path=str(tmp_path), ignore_file=123)
+        mock_open.assert_not_called()
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("storage", ["local", "remote"])
 async def test_nested_ignored_files(tmp_path: Path, storage: str, sync: bool):
     """Copy/upload nested files while honoring POSIX ignore patterns on every OS."""
     source = tmp_path / "source"

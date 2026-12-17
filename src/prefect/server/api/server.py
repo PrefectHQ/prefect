@@ -65,7 +65,7 @@ from prefect.server.database import (
 )
 from prefect.server.exceptions import ObjectNotFoundError
 from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
-from prefect.server.schemas.ui import UISettings
+from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
 from prefect.server.utilities.database import get_dialect
 from prefect.settings import (
@@ -750,6 +750,7 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
 
     @ui_app.get(ui_settings_path)
     def ui_settings() -> UISettings:  # type: ignore[reportUnusedFunction]
+        scheduler_settings = get_current_settings().server.services.scheduler
         return UISettings(
             api_url=prefect.settings.PREFECT_UI_API_URL.value(),
             csrf_enabled=prefect.settings.PREFECT_SERVER_CSRF_PROTECTION_ENABLED.value(),
@@ -761,6 +762,16 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
             available_uis=available_ui_versions(),
             v1_base_url=v1_base_url if "v1" in mounted_bundles else None,
             v2_base_url=v2_base_url if "v2" in mounted_bundles else None,
+            scheduler_lookahead=UISchedulerLookaheadSettings(
+                min_runs=scheduler_settings.min_runs,
+                min_scheduled_time_seconds=(
+                    scheduler_settings.min_scheduled_time.total_seconds()
+                ),
+                max_runs=scheduler_settings.max_runs,
+                max_scheduled_time_seconds=(
+                    scheduler_settings.max_scheduled_time.total_seconds()
+                ),
+            ),
         )
 
     @ui_app.middleware("http")
