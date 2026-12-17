@@ -4650,7 +4650,7 @@ wheels = [
 
 [[package]]
 name = "prefect-dbt"
-version = "0.8.1"
+version = "0.8.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "dbt-core" },
@@ -4658,9 +4658,9 @@ dependencies = [
     { name = "prefect-shell" },
     { name = "sgqlc" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/41/5b/c70b75841906fba68718f26528b46caf7527f09f232ff1dff33b03424e5e/prefect_dbt-0.8.1.tar.gz", hash = "sha256:c50433ff226a4595eecea0180d4324c77efd4af697b12a292d20d83fbe695076", size = 249104, upload-time = "2026-11-30T17:01:51.739Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/68/66/8ba6905c34df595fff0baee8afd3b0be09db034cba809cdc8c4e3db00341/prefect_dbt-0.8.2.tar.gz", hash = "sha256:08bd7779d2d5c5141329eccd9ed2b6356e50989dfcd1107ad65b1bfe3fbc8cf7", size = 249309, upload-time = "2026-12-17T15:03:11.138Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e5/6e/08f38a80599d25d708f83c6a8b69c6cf9386bd707a8f8453ea09374b5e2b/prefect_dbt-0.8.1-py3-none-any.whl", hash = "sha256:a3a23699ffe65ea8928319e47e12a4647ae8acd3568571ce9893bb5269f0db02", size = 124879, upload-time = "2026-11-30T17:01:50.488Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/e2/6d3df64531e237aa9d63f2c05a472ab572be4d090c8c110b6061b20f80f5/prefect_dbt-0.8.2-py3-none-any.whl", hash = "sha256:9adfc7ad171561fceafad96121307dc371003d3a116b121837dcd0dcf18d776b", size = 124963, upload-time = "2026-12-17T15:03:09.848Z" },
 ]
 
 [[package]]
