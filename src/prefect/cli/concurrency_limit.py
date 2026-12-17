@@ -17,6 +17,8 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -73,7 +75,6 @@ async def inspect(
     ] = None,
 ):
     """View details about a concurrency limit."""
-    import orjson
 
     from prefect.client.orchestration import get_client
     from prefect.exceptions import ObjectNotFound
@@ -90,8 +91,8 @@ async def inspect(
 
     if output and output.lower() == "json":
         result_json = result.model_dump(mode="json")
-        json_output = orjson.dumps(result_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(result_json)
+        print_verbatim(json_output)
     else:
         trid_table = Table()
         trid_table.add_column("Active Task Run IDs", style="cyan", no_wrap=True)
@@ -141,7 +142,6 @@ async def ls(
     ] = None,
 ):
     """View all concurrency limits."""
-    import orjson
 
     from prefect.client.orchestration import get_client
 
@@ -165,8 +165,8 @@ async def ls(
 
     if output and output.lower() == "json":
         limits_json = [cl.model_dump(mode="json") for cl in sorted_limits]
-        json_output = orjson.dumps(limits_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(limits_json)
+        print_verbatim(json_output)
     else:
         table = Table(
             title="Concurrency Limits",

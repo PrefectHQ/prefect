@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from urllib.parse import quote
 from uuid import UUID
 
-import orjson
+import pydantic_core
 import sqlalchemy as sa
 from docket import Depends as DocketDepends
 from docket import Docket, Retry
@@ -31,6 +31,7 @@ import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
 import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
+from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
 from prefect.server.api.run_history import run_history
 from prefect.server.api.validation import validate_job_variables_for_deployment_flow_run
@@ -68,6 +69,14 @@ if TYPE_CHECKING:
 logger: "logging.Logger" = get_logger("server.api")
 
 router: PrefectRouter = PrefectRouter(prefix="/flow_runs", tags=["Flow Runs"])
+
+
+def _json_response(content: Any) -> Response:
+    """Serialize JSON-compatible flow runs, including large integer parameters."""
+    return Response(
+        content=pydantic_core.to_json(content, inf_nan_mode="null"),
+        media_type="application/json",
+    )
 
 
 def _get_request_docket(request: Request) -> Docket | None:
@@ -504,8 +513,8 @@ async def resume_flow_run(
                 )
 
             try:
-                schema = orjson.loads(schema_json.value)
-            except orjson.JSONDecodeError:
+                schema = from_json(schema_json.value)
+            except ValueError:
                 return OrchestrationResult(
                     state=state,
                     status=schemas.responses.SetStateStatus.REJECT,
@@ -566,7 +575,9 @@ async def resume_flow_run(
                 flow_run_input=schemas.core.FlowRunInput(
                     flow_run_id=flow_run_id,
                     key=keyset["response"],
-                    value=orjson.dumps(run_input).decode("utf-8"),
+                    value=pydantic_core.to_json(run_input, inf_nan_mode="null").decode(
+                        "utf-8"
+                    ),
                 ),
             )
 
@@ -622,10 +633,7 @@ async def read_flow_runs(
             ).model_dump(mode="json")
             for fr in db_flow_runs
         ]
-        return Response(
-            content=orjson.dumps(encoded),
-            media_type="application/json",
-        )
+        return _json_response(encoded)
 
 
 @router.delete("/{id:uuid}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1048,10 +1056,7 @@ async def paginate_flow_runs(
         page=page,
     ).model_dump(mode="json")
 
-    return Response(
-        content=orjson.dumps(response),
-        media_type="application/json",
-    )
+    return _json_response(response)
 
 
 FLOW_RUN_LOGS_DOWNLOAD_PAGE_LIMIT = 1000

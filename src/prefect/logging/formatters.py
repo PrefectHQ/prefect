@@ -6,8 +6,7 @@ import traceback
 from types import TracebackType
 from typing import Any, Literal, Optional, Tuple, Type, Union
 
-import orjson
-
+from prefect._internal.schemas import serializers
 from prefect.serializers import JSONSerializer
 
 ExceptionInfoType = Union[
@@ -28,7 +27,7 @@ def _make_record_serializable(record_dict: dict[str, Any]) -> dict[str, Any]:
     result = {}
     for key, value in record_dict.items():
         try:
-            orjson.dumps(value)
+            serializers.to_json_bytes(value)
             result[key] = value
         except (TypeError, ValueError):
             result[key] = f"<non-serializable: {type(value).__name__}>"
@@ -70,8 +69,9 @@ class JsonFormatter(logging.Formatter):
             raise ValueError("Format must be either 'pretty' or 'default'.")
 
         self.serializer: JSONSerializer = JSONSerializer(
-            jsonlib="orjson",
-            dumps_kwargs={"option": orjson.OPT_INDENT_2} if fmt == "pretty" else {},
+            jsonlib=serializers.__name__,
+            object_decoder=None,
+            dumps_kwargs={"indent": 2} if fmt == "pretty" else {},
         )
 
     def format(self, record: logging.LogRecord) -> str:
@@ -91,8 +91,6 @@ class JsonFormatter(logging.Formatter):
             record_dict = _make_record_serializable(record_dict)
             log_json_bytes = self.serializer.dumps(record_dict)
 
-        # JSONSerializer returns bytes; decode to string to conform to
-        # the `logging.Formatter.format` interface
         return log_json_bytes.decode()
 
 

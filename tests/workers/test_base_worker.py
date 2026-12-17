@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
+import json
 import logging
 import sys
 import uuid
@@ -16,11 +17,11 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 import anyio.abc
 import cloudpickle
 import httpx
-import orjson
 import pytest
 import respx
 from exceptiongroup import ExceptionGroup
 from pydantic import Field
+from pydantic_core import to_json
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
@@ -2712,7 +2713,7 @@ class FakeWorkerChannelWebSocket:
         self.sent: list[dict[str, Any]] = []
 
     async def send(self, message: str) -> None:
-        self.sent.append(orjson.loads(message))
+        self.sent.append(json.loads(message))
 
     async def recv(self) -> str:
         if not self.messages:
@@ -2722,7 +2723,7 @@ class FakeWorkerChannelWebSocket:
         if isinstance(message, BaseException):
             raise message
 
-        return orjson.dumps(message).decode()
+        return to_json(message).decode()
 
 
 class FakeWorkerChannelConnect:

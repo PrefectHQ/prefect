@@ -11,6 +11,8 @@ import textwrap
 import traceback
 from typing import Any, Callable, NoReturn
 
+from pydantic_core import to_json
+
 import prefect.cli._app as _cli
 
 
@@ -26,6 +28,22 @@ def exit_with_success(message: str, **kwargs: Any) -> NoReturn:
     kwargs.setdefault("style", "green")
     _cli.console.print(message, **kwargs)
     raise SystemExit(0)
+
+
+def format_json(value: Any) -> str:
+    """Format a value as indented JSON for CLI output."""
+    return to_json(value, indent=2, by_alias=False, inf_nan_mode="null").decode()
+
+
+def print_verbatim(output: str) -> None:
+    """
+    Print machine-readable output (e.g. JSON or YAML) exactly as given.
+
+    Rich markup and emoji alias parsing are disabled so user data like
+    `[red]text[/red]` or `:smile:` is not rewritten, and soft wrapping keeps
+    long lines intact.
+    """
+    _cli.console.print(output, soft_wrap=True, markup=False, emoji=False)
 
 
 def with_cli_exception_handling(fn: Callable[..., Any]) -> Callable[..., Any]:

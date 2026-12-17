@@ -20,7 +20,6 @@ from uuid import UUID
 import anyio
 import cyclopts
 import httpx
-import orjson
 from rich.markup import escape
 from rich.pretty import Pretty
 from rich.table import Table
@@ -31,6 +30,8 @@ from prefect._internal.control_listener import Intent
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 from prefect.cli.flow_runs_watching import watch_flow_run
@@ -195,10 +196,8 @@ async def inspect(
     else:
         if output and output.lower() == "json":
             flow_run_json = flow_run.model_dump(mode="json")
-            json_output = orjson.dumps(
-                flow_run_json, option=orjson.OPT_INDENT_2
-            ).decode()
-            _cli.console.print(json_output, soft_wrap=True)
+            json_output = format_json(flow_run_json)
+            print_verbatim(json_output)
         else:
             _cli.console.print(Pretty(flow_run))
 
@@ -311,8 +310,8 @@ async def ls(
 
     if output and output.lower() == "json":
         flow_runs_json = [flow_run.model_dump(mode="json") for flow_run in flow_runs]
-        json_output = orjson.dumps(flow_runs_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(flow_runs_json)
+        print_verbatim(json_output)
     else:
         table = Table(title="Flow Runs")
         table.add_column("ID", justify="right", style="cyan", no_wrap=True)
@@ -726,8 +725,8 @@ async def logs(
             render(tail_buffer)
 
     if output_json:
-        json_output = orjson.dumps(collected_logs, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(collected_logs)
+        print_verbatim(json_output)
 
 
 @flow_run_app.command()
