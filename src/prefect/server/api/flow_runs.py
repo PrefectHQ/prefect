@@ -32,7 +32,10 @@ import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
 from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
-from prefect.server.api.run_history import run_history
+from prefect.server.api.run_history import (
+    _history_interval_from_request,
+    run_history,
+)
 from prefect.server.api.validation import validate_job_variables_for_deployment_flow_run
 from prefect.server.api.workers import WorkerLookups, provide_worker_lookups
 from prefect.server.database import PrefectDBInterface, aprovide_database_interface
@@ -343,6 +346,7 @@ async def flow_run_history(
         description=(
             "The size of each history interval, in seconds. Must be at least 1 second."
         ),
+        allow_inf_nan=False,
         json_schema_extra={"format": "time-delta"},
     ),
     flows: Optional[schemas.filters.FlowFilter] = None,
@@ -356,13 +360,7 @@ async def flow_run_history(
     """
     Query for flow run history data across a given range and interval.
     """
-    history_interval = datetime.timedelta(seconds=history_interval_seconds)
-
-    if history_interval < datetime.timedelta(seconds=1):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="History interval must not be less than 1 second.",
-        )
+    history_interval = _history_interval_from_request(history_interval_seconds)
 
     async with db.session_context() as session:
         return await run_history(
