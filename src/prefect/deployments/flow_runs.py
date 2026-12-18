@@ -19,6 +19,7 @@ from prefect.tasks import Task
 from prefect.telemetry.run_telemetry import LABELS_TRACEPARENT_KEY, RunTelemetry
 from prefect.types._datetime import now
 from prefect.utilities.engine import collect_task_run_inputs_sync
+from prefect.utilities.math import clamped_poisson_interval
 from prefect.utilities.slugify import slugify
 
 
@@ -235,7 +236,9 @@ async def arun_deployment(
             flow_state = flow_run.state
             if flow_state and flow_state.is_final():
                 return flow_run
-            await anyio.sleep(poll_interval)
+            await anyio.sleep(
+                clamped_poisson_interval(poll_interval, clamping_factor=0.3)
+            )
 
     return flow_run
 
@@ -438,6 +441,6 @@ def run_deployment(
                 return flow_run
             if timeout is not None and (time.monotonic() - start_time) >= timeout:
                 return flow_run
-            time.sleep(poll_interval)
+            time.sleep(clamped_poisson_interval(poll_interval, clamping_factor=0.3))
 
     return flow_run
