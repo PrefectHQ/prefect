@@ -855,8 +855,11 @@ class TestWorkspaceResolverProcess:
         messages = [log.message for log in logs]
         assert "Running 1 deployment pull step(s)" in messages
         assert "Executing deployment step: set_working_directory" in messages
-        assert (
-            "Deployment step 'set_working_directory' completed successfully" in messages
+        assert any(
+            message.startswith(
+                "Deployment step 'set_working_directory' completed successfully in "
+            )
+            for message in messages
         )
 
     async def test_pull_step_logs_are_sent_to_the_api_when_a_step_fails(
