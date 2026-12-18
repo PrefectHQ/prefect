@@ -3506,7 +3506,7 @@ def _sanitize_and_load_flow(
 
     # Evaluate each default once, after decorator expressions, as Python does.
     # The temporary callables also handle unavailable defaults.
-    bindings: dict[str, Callable[[], Any]] = {}
+    bindings: dict[str, Callable[..., Any]] = {}
 
     def bind_default(default: ast.expr | None) -> ast.expr:
         if default is None:
@@ -3521,7 +3521,9 @@ def _sanitize_and_load_flow(
     func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
     func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
 
-    if func_def.returns is not None:
+    def check_return_annotation(fn: Callable[..., Any]) -> Callable[..., Any]:
+        if func_def.returns is None:
+            return fn
         try:
             code = compile(
                 ast.Expression(func_def.returns), filename="<ast>", mode="eval"
@@ -3532,7 +3534,17 @@ def _sanitize_and_load_flow(
                 "Failed to evaluate return annotation due to the following error. Ignoring annotation.",
                 exc_info=e,
             )
-            func_def.returns = None
+            fn.__annotations__.pop("return", None)
+        return fn
+
+    # Defaults can define names used by the deferred return annotation.
+    # Check it after defaults run but before the flow decorator sees it.
+    if func_def.returns is not None:
+        name = f"__prefect_check_return_{uuid.uuid4().hex}"
+        bindings[name] = check_return_annotation
+        func_def.decorator_list.append(
+            ast.copy_location(ast.Name(id=name, ctx=ast.Load()), func_def)
+        )
 
     # Attempt to compile the function without annotations and defaults that
     # can't be compiled

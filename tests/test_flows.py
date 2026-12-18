@@ -6563,6 +6563,24 @@ class TestSafeLoadFlowFromEntrypoint:
         assert result is not None
         assert result.parameters.properties["x"]["default"] == "new"
 
+    def test_default_initializes_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x=(Result := str)("value")) -> Result:
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.fn.__annotations__["return"] == "Result"
+
     @pytest.mark.parametrize("prefix", ["", "async "])
     async def test_reuses_computed_defaults_after_missing_import(
         self, tmp_path: Path, prefix: str
