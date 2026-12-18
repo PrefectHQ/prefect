@@ -6543,6 +6543,26 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                version = "old"
+
+                @flow(version=(version := "new"))
+                async def sample(x: str = version):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["default"] == "new"
+
     @pytest.mark.parametrize("prefix", ["", "async "])
     async def test_reuses_computed_defaults_after_missing_import(
         self, tmp_path: Path, prefix: str

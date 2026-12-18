@@ -3504,9 +3504,9 @@ def _sanitize_and_load_flow(
                 )
                 arg.annotation = None
 
-    # Bind computed defaults only while defining the function. Replaying the
-    # original expressions would call default factories a second time.
-    bindings: dict[str, Any] = {}
+    # Evaluate each default once, after decorator expressions, as Python does.
+    # The temporary callables also handle unavailable defaults.
+    bindings: dict[str, Callable[[], Any]] = {}
 
     def bind_default(default: ast.expr | None) -> ast.expr:
         if default is None:
@@ -3514,8 +3514,9 @@ def _sanitize_and_load_flow(
         if isinstance(default, ast.Constant):
             return default
         name = f"__prefect_default_{uuid.uuid4().hex}"
-        bindings[name] = _evaluate_default(default, namespace)
-        return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), default)
+        bindings[name] = partial(_evaluate_default, default, namespace)
+        factory = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), default)
+        return ast.copy_location(ast.Call(func=factory, args=[], keywords=[]), default)
 
     func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
     func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
