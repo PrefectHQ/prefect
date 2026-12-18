@@ -137,6 +137,52 @@ async def test_remote_put_directory_uploads_nothing_when_ignore_file_excludes_ev
 
 
 class TestLocalFileSystem:
+    def test_copy_accepts_another_spelling_of_same_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        destination = tmp_path / "Copy"
+        destination.mkdir()
+        alternate = tmp_path / "copy"
+        if not alternate.exists():
+            alternate.symlink_to(destination, target_is_directory=True)
+        link = destination / "notes"
+        link.symlink_to(alternate / "current")
+
+        # Model a volume that preserves the spelling in the link target.
+        resolve = Path.resolve
+
+        def resolve_preserving_case(path: Path, strict: bool = False) -> Path:
+            if path == link:
+                return alternate / "current"
+            return resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve_preserving_case)
+        fs = LocalFileSystem(basepath=str(source))
+        fs.get_directory(local_path=str(destination))
+        assert (destination / "current").read_text() == "updated"
+
+    def test_copy_respects_volume_case_rules(self, tmp_path: Path):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        destination = tmp_path / "Copy"
+        destination.mkdir()
+        alternate = tmp_path / "copy"
+        alternate.mkdir(exist_ok=True)
+        (destination / "notes").symlink_to(alternate / "current")
+        fs = LocalFileSystem(basepath=str(source))
+
+        if alternate.samefile(destination):
+            fs.get_directory(local_path=str(destination))
+            assert (destination / "current").read_text() == "updated"
+        else:
+            with pytest.raises(ValueError, match="outside of the destination"):
+                fs.get_directory(local_path=str(destination))
+            assert not (alternate / "current").exists()
+
     def test_put_directory_honors_external_ignore_file_and_internal_links(
         self, tmp_path: Path
     ):

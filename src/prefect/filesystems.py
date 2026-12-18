@@ -72,6 +72,17 @@ class WritableDeploymentStorage(Block, abc.ABC):
         pass
 
 
+def _is_copy_destination(target: Path, destination: Path) -> bool:
+    """Compare the resolved root by identity when its spelling differs."""
+    root_parts = target.resolve().parts[: len(destination.parts)]
+    if root_parts == destination.parts:
+        return True
+    try:
+        return Path(*root_parts).samefile(destination)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _copy_directory(
     source: Path,
     destination: Path,
@@ -99,7 +110,7 @@ def _copy_directory(
             # copy2 appends the source filename when its target is a directory.
             if target.is_dir() and not (source / entry).is_dir():
                 target = target / name
-            if not target.resolve().is_relative_to(destination):
+            if not _is_copy_destination(target, destination):
                 raise ValueError(
                     f"{target} resolves outside of the destination directory"
                 )
