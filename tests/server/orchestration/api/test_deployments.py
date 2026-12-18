@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
-from httpx._client import AsyncClient
+from httpx2 import AsyncClient
 from starlette import status
 
 from prefect._internal.testing import retry_asserts

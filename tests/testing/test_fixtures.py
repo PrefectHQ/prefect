@@ -7,7 +7,7 @@ import subprocess
 from contextlib import asynccontextmanager
 from unittest import mock
 
-import httpx
+import httpx2
 import pytest
 
 from prefect.testing import fixtures
@@ -49,7 +49,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -92,7 +92,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -141,7 +141,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -191,7 +191,7 @@ class TestHostedApiServerPortAllocation:
             )
             api_url = await gen.__anext__()
             try:
-                async with httpx.AsyncClient() as client:
+                async with httpx2.AsyncClient() as client:
                     response = await client.get(f"{api_url}/hello")
                 assert response.json() == "👋"
             finally:

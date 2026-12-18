@@ -1,7 +1,7 @@
 import json
 import uuid
 
-import httpx
+import httpx2
 import readchar
 from starlette import status
 from tests.cli.cloud.test_cloud import gen_test_workspace
@@ -66,7 +66,7 @@ def test_get_webhook_by_id(respx_mock):
     }
 
     respx_mock.get(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=webhook,
         )
@@ -113,7 +113,7 @@ def test_get_webhook_by_id_json_output(respx_mock):
     }
 
     respx_mock.get(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(status.HTTP_200_OK, json=webhook)
+        return_value=httpx2.Response(status.HTTP_200_OK, json=webhook)
     )
 
     with use_profile(profile_name):
@@ -153,7 +153,7 @@ def test_get_webhook_by_id_json_output_short_flag(respx_mock):
     }
 
     respx_mock.get(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(status.HTTP_200_OK, json=webhook)
+        return_value=httpx2.Response(status.HTTP_200_OK, json=webhook)
     )
 
     with use_profile(profile_name):
@@ -250,7 +250,7 @@ def test_list_webhooks(respx_mock):
     }
 
     respx_mock.post(f"{foo_workspace.api_url()}/webhooks/filter").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[webhook1, webhook2],
         )
@@ -299,7 +299,7 @@ def test_list_webhooks_json_output(respx_mock):
     }
 
     respx_mock.post(f"{foo_workspace.api_url()}/webhooks/filter").mock(
-        return_value=httpx.Response(status.HTTP_200_OK, json=[webhook1, webhook2])
+        return_value=httpx2.Response(status.HTTP_200_OK, json=[webhook1, webhook2])
     )
 
     with use_profile(profile_name):
@@ -338,7 +338,7 @@ def test_list_webhooks_json_output_short_flag(respx_mock):
     }
 
     respx_mock.post(f"{foo_workspace.api_url()}/webhooks/filter").mock(
-        return_value=httpx.Response(status.HTTP_200_OK, json=[webhook])
+        return_value=httpx2.Response(status.HTTP_200_OK, json=[webhook])
     )
 
     with use_profile(profile_name):
@@ -449,7 +449,7 @@ def test_create_webhook(respx_mock):
         respx_mock.post(
             f"{foo_workspace.api_url()}/webhooks/", json=webhook_to_create
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_201_CREATED,
                 json=webhook_to_create,
             )
@@ -508,7 +508,7 @@ def test_rotate_webhook(respx_mock):
     webhook_slug = "webhook-slug-1234"
 
     respx_mock.post(f"{foo_workspace.api_url()}/webhooks/{webhook_id}/rotate").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"slug": webhook_slug},
         )
@@ -562,7 +562,7 @@ def test_toggle_webhook(respx_mock):
     webhook_id = str(uuid.uuid4())
 
     respx_mock.get(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"enabled": True},
         )
@@ -571,7 +571,7 @@ def test_toggle_webhook(respx_mock):
     respx_mock.patch(
         f"{foo_workspace.api_url()}/webhooks/{webhook_id}", json={"enabled": False}
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_204_NO_CONTENT,
         )
     )
@@ -627,7 +627,7 @@ def test_update_webhook(respx_mock):
         "template": "neither will this",
     }
     respx_mock.get(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=existing_webhook,
         )
@@ -640,7 +640,7 @@ def test_update_webhook(respx_mock):
     respx_mock.put(
         f"{foo_workspace.api_url()}/webhooks/{webhook_id}", json=request_body
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_204_NO_CONTENT,
         )
     )
@@ -690,7 +690,7 @@ def test_delete_webhook(respx_mock):
     webhook_id = str(uuid.uuid4())
 
     respx_mock.delete(f"{foo_workspace.api_url()}/webhooks/{webhook_id}").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_204_NO_CONTENT,
         )
     )

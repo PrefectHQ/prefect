@@ -22,7 +22,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Libraries",
 ]
-dependencies = ["prefect>=3.0.0"]
+dependencies = ["httpx2>=2.6.0", "prefect>=3.0.0"]
 dynamic = ["version"]
 
 [dependency-groups]
@@ -40,7 +40,7 @@ dev = [
   "pytest >= 8.3",
   "pytest-env",
   "pytest-xdist",
-  "respx",
+  "httpx2-respx>=1.2.1",
 ]
 
 [project.urls]

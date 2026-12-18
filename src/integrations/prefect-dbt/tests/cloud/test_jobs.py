@@ -2,9 +2,9 @@ import json
 import os
 from unittest.mock import patch
 
+import httpx2_respx
 import pytest
-import respx
-from httpx import Response
+from httpx2 import Response
 from prefect_dbt.cloud.credentials import DbtCloudCredentials
 from prefect_dbt.cloud.exceptions import (
     DbtCloudCreateJobFailed,
@@ -206,7 +206,7 @@ class TestDbtCloudAssetCreation:
 
 class TestTriggerDbtCloudJobRun:
     async def test_get_dbt_cloud_job_info(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/12/",
@@ -222,7 +222,7 @@ class TestTriggerDbtCloudJobRun:
             assert response == {"id": 10000}
 
     async def test_trigger_job_with_no_options(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
                 headers=HEADERS,
@@ -244,7 +244,7 @@ class TestTriggerDbtCloudJobRun:
             assert "Triggered via Prefect" in request_body["cause"]
 
     async def test_trigger_with_custom_options(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -296,7 +296,7 @@ class TestTriggerDbtCloudJobRun:
             assert result == {"id": 10000, "project_id": 12345}
 
     async def test_trigger_nonexistent_job(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -323,7 +323,7 @@ class TestTriggerDbtCloudJobRun:
     async def test_trigger_nonexistent_run_id_no_logs(
         self, dbt_cloud_credentials, caplog
     ):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -345,7 +345,7 @@ class TestTriggerDbtCloudJobRun:
 
 class TestTriggerDbtCloudJobRunAndWaitForCompletion:
     async def test_run_success(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -395,7 +395,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
             }
 
     async def test_run_success_with_wait(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -432,7 +432,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
             }
 
     async def test_run_failure_with_wait_and_retry(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -464,7 +464,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
                 )
 
     async def test_run_with_unexpected_status(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -498,7 +498,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
                 )
 
     async def test_run_failure_no_run_id(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -513,7 +513,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
                 )
 
     async def test_run_cancelled_with_wait(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -543,7 +543,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
                 )
 
     async def test_run_timed_out(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -579,7 +579,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
     async def test_timeout_seconds_override_extends_max_wait(
         self, dbt_cloud_credentials
     ):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -622,7 +622,7 @@ class TestTriggerDbtCloudJobRunAndWaitForCompletion:
             }
 
     async def test_run_success_failed_artifacts(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/run/",
@@ -695,7 +695,7 @@ class TestRetryDbtCloudRunJobSubsetAndWaitForCompletion:
         exe_command,
         dbt_cloud_credentials,
     ):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/1/",
@@ -855,7 +855,7 @@ class TestGetRunId:
 
 class TestTriggerWaitRetryDbtCloudJobRun:
     async def test_run_success(self, dbt_cloud_job):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -885,7 +885,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
 
     @patch("prefect_dbt.cloud.jobs.emit_event")
     async def test_run_success_with_create_assets(self, emit_event_mock, dbt_cloud_job):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -984,7 +984,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
     async def test_run_success_with_create_assets_uses_asset_steps(
         self, emit_event_mock, dbt_cloud_job
     ):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1082,7 +1082,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
             ]
         }
 
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1240,7 +1240,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
     async def test_run_success_with_create_assets_skips_on_artifact_error(
         self, emit_event_mock, dbt_cloud_job, caplog
     ):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1299,7 +1299,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
             )
 
     async def test_run_timeout(self, dbt_cloud_job):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1325,7 +1325,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
         ["run", "run-operation"],
     )
     async def test_fail(self, dbt_cloud_job, exe_command):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.get(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/",
@@ -1450,7 +1450,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
                 await run_dbt_cloud_job(dbt_cloud_job=dbt_cloud_job)
 
     async def test_cancel(self, dbt_cloud_job):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1471,7 +1471,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
                 await run_dbt_cloud_job(dbt_cloud_job=dbt_cloud_job)
 
     async def test_fetch_result_running(self, dbt_cloud_job):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1493,7 +1493,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
                 await run.fetch_result()
 
     async def test_fail_auth(self, dbt_cloud_job):
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1512,7 +1512,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
         When targeted_retries=0, the function should still wait for job completion
         and return results on success rather than immediately failing.
         """
-        with respx.mock(using="httpx") as respx_mock:
+        with httpx2_respx.mock(using="httpx2") as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1549,7 +1549,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
         When targeted_retries=0 and the job fails, the function should wait for job completion
         before raising the error, rather than failing immediately.
         """
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/run/",
@@ -1576,7 +1576,7 @@ class TestTriggerWaitRetryDbtCloudJobRun:
 
 
 def test_get_job(dbt_cloud_job):
-    with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+    with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
         respx_mock.route(host="127.0.0.1").pass_through()
         respx_mock.get(
             "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/10000/",
@@ -1591,7 +1591,7 @@ def test_get_job(dbt_cloud_job):
 
 class TestCreateDbtCloudJob:
     async def test_create_job_success(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/",
@@ -1629,7 +1629,7 @@ class TestCreateDbtCloudJob:
             assert request_body["execute_steps"] == ["dbt run -s my_model"]
 
     async def test_create_job_with_default_steps(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/",
@@ -1653,7 +1653,7 @@ class TestCreateDbtCloudJob:
             assert request_body["execute_steps"] == ["dbt build"]
 
     async def test_create_job_failure(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.post(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/",
@@ -1682,7 +1682,7 @@ class TestCreateDbtCloudJob:
 
 class TestDeleteDbtCloudJob:
     async def test_delete_job_success(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.delete(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/99999/",
@@ -1696,7 +1696,7 @@ class TestDeleteDbtCloudJob:
                 )
 
     async def test_delete_job_not_found(self, dbt_cloud_credentials):
-        with respx.mock(using="httpx", assert_all_called=False) as respx_mock:
+        with httpx2_respx.mock(using="httpx2", assert_all_called=False) as respx_mock:
             respx_mock.route(host="127.0.0.1").pass_through()
             respx_mock.delete(
                 "https://cloud.getdbt.com/api/v2/accounts/123456789/jobs/99999/",

@@ -18,9 +18,9 @@ from typing import TYPE_CHECKING, Any, Callable, Generator
 from unittest import mock
 from unittest.mock import ANY, MagicMock, patch
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 from rich.color import Color, ColorType
 from rich.console import Console
 from rich.highlighter import NullHighlighter, ReprHighlighter
@@ -984,7 +984,7 @@ class TestAPILogHandler:
         logger: logging.Logger,
         handler: APILogHandler,
         flow_run: "FlowRun",
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         character: str,
     ):
         create_logs = respx_mock.post(path__regex=r"/logs/$").pass_through()
@@ -1280,11 +1280,11 @@ class TestAPILogWorker:
         self,
         log_dict: dict[str, Any],
         capsys: pytest.CaptureFixture[str],
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         worker: APILogWorker,
     ):
         respx_mock.post(path__regex=r"/logs/$").mock(
-            return_value=httpx.Response(400, json={"detail": "Test"})
+            return_value=httpx2.Response(400, json={"detail": "Test"})
         )
         respx_mock.route().pass_through()
 
@@ -1298,7 +1298,7 @@ class TestAPILogWorker:
     async def test_send_logs_batches_by_size(
         self,
         log_dict: dict[str, Any],
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         prefect_client: PrefectClient,
     ):
         create_logs = respx_mock.post(path__regex=r"/logs/$").pass_through()
@@ -1336,10 +1336,10 @@ class TestAPILogWorker:
         ids=["three-max-logs", "two-max-logs", "one-max-log-and-brackets"],
     )
     async def test_batch_ending_in_max_size_log_fits_in_batch_size(
-        self, respx_mock: respx.MockRouter, batch_size: int
+        self, respx_mock: httpx2_respx.MockRouter, batch_size: int
     ):
         create_logs = respx_mock.post(path__regex=r"/logs/$").mock(
-            return_value=httpx.Response(201)
+            return_value=httpx2.Response(201)
         )
         respx_mock.route().pass_through()
         max_log_size = 100

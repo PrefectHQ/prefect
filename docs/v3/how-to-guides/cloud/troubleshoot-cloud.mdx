@@ -10,8 +10,8 @@ keywords: ["troubleshoot", "debug", "error", "Prefect Cloud", "connectivity"]
 Proxies handle network requests between a server and a client.
 
 To communicate with Prefect Cloud, the Prefect client library makes HTTPS requests.
-These requests are made with the [`httpx`](https://www.python-httpx.org/) Python library.
-`httpx` respects accepted proxy environment variables, so the Prefect client can communicate through proxies.
+These requests are made with the [`httpx2`](https://github.com/pydantic/httpx2) Python library.
+`httpx2` respects accepted proxy environment variables, so the Prefect client can communicate through proxies.
 
 To enable communication through proxies, set the `HTTPS_PROXY` and `SSL_CERT_FILE` environment
 variables in your execution environment.

@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-import httpx
+import httpx2
 from typing_extensions import TypeVar
 
 from prefect.client.orchestration.base import BaseAsyncClient, BaseClient
@@ -69,7 +69,7 @@ class FlowRunClient(BaseClient):
             job_variables: The job variables to use when setting up flow run infrastructure.
 
         Raises:
-            httpx.RequestError: if the Prefect API does not successfully create a run for any reason
+            httpx2.RequestError: if the Prefect API does not successfully create a run for any reason
 
         Returns:
             The flow run model
@@ -138,7 +138,7 @@ class FlowRunClient(BaseClient):
         empirical_policy: "FlowRunPolicy | None" = None,
         infrastructure_pid: str | None = None,
         job_variables: dict[str, Any] | None = None,
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         """
         Update a flow run's details.
 
@@ -156,7 +156,7 @@ class FlowRunClient(BaseClient):
                 infrastructure block.
 
         Returns:
-            an `httpx.Response` object from the PATCH request
+            an `httpx2.Response` object from the PATCH request
         """
         params: dict[str, Any] = {}
         if flow_version is not None:
@@ -196,11 +196,11 @@ class FlowRunClient(BaseClient):
             flow_run_id: The flow run UUID of interest.
         Raises:
             ObjectNotFound: If request returns 404
-            httpx.RequestError: If requests fails
+            httpx2.RequestError: If requests fails
         """
         try:
             self.request("DELETE", "/flow_runs/{id}", path_params={"id": flow_run_id})
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -220,7 +220,7 @@ class FlowRunClient(BaseClient):
             response = self.request(
                 "GET", "/flow_runs/{id}", path_params={"id": flow_run_id}
             )
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -249,7 +249,7 @@ class FlowRunClient(BaseClient):
                 path_params={"id": flow_run_id},
                 json={"run_input": run_input},
             )
-        except httpx.HTTPStatusError:
+        except httpx2.HTTPStatusError:
             raise
         from prefect.client.schemas import OrchestrationResult
 
@@ -406,7 +406,7 @@ class FlowRunClient(BaseClient):
                     force=force,
                 ),
             )
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -437,7 +437,7 @@ class FlowRunClient(BaseClient):
                 "/flow_run_states/{id}",
                 path_params={"id": flow_run_state_id},
             )
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 raise ObjectNotFound(http_exc=exc) from exc
             raise
@@ -464,7 +464,7 @@ class FlowRunClient(BaseClient):
 
         return State.model_validate_list(response.json())
 
-    def set_flow_run_name(self, flow_run_id: "UUID", name: str) -> httpx.Response:
+    def set_flow_run_name(self, flow_run_id: "UUID", name: str) -> httpx2.Response:
         from prefect.client.schemas.actions import FlowRunUpdate
 
         flow_run_data = FlowRunUpdate(name=name)
@@ -597,7 +597,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
             job_variables: The job variables to use when setting up flow run infrastructure.
 
         Raises:
-            httpx.RequestError: if the Prefect API does not successfully create a run for any reason
+            httpx2.RequestError: if the Prefect API does not successfully create a run for any reason
 
         Returns:
             The flow run model
@@ -666,7 +666,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
         empirical_policy: "FlowRunPolicy | None" = None,
         infrastructure_pid: str | None = None,
         job_variables: dict[str, Any] | None = None,
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         """
         Update a flow run's details.
 
@@ -684,7 +684,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
                 infrastructure block.
 
         Returns:
-            an `httpx.Response` object from the PATCH request
+            an `httpx2.Response` object from the PATCH request
         """
         params: dict[str, Any] = {}
         if flow_version is not None:
@@ -723,13 +723,13 @@ class FlowRunAsyncClient(BaseAsyncClient):
             flow_run_id: The flow run UUID of interest.
         Raises:
             ObjectNotFound: If request returns 404
-            httpx.RequestError: If requests fails
+            httpx2.RequestError: If requests fails
         """
         try:
             await self.request(
                 "DELETE", "/flow_runs/{id}", path_params={"id": flow_run_id}
             )
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -749,7 +749,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
             response = await self.request(
                 "GET", "/flow_runs/{id}", path_params={"id": flow_run_id}
             )
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -778,7 +778,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
                 path_params={"id": flow_run_id},
                 json={"run_input": run_input},
             )
-        except httpx.HTTPStatusError:
+        except httpx2.HTTPStatusError:
             raise
         from prefect.client.schemas import OrchestrationResult
 
@@ -935,7 +935,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
                     force=force,
                 ),
             )
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 404:
                 raise ObjectNotFound(http_exc=e) from e
             else:
@@ -966,7 +966,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
                 "/flow_run_states/{id}",
                 path_params={"id": flow_run_state_id},
             )
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 raise ObjectNotFound(http_exc=exc) from exc
             raise
@@ -993,7 +993,9 @@ class FlowRunAsyncClient(BaseAsyncClient):
 
         return State.model_validate_list(response.json())
 
-    async def set_flow_run_name(self, flow_run_id: "UUID", name: str) -> httpx.Response:
+    async def set_flow_run_name(
+        self, flow_run_id: "UUID", name: str
+    ) -> httpx2.Response:
         from prefect.client.schemas.actions import FlowRunUpdate
 
         flow_run_data = FlowRunUpdate(name=name)

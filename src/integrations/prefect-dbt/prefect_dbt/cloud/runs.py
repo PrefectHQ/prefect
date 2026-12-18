@@ -4,7 +4,7 @@ import asyncio
 from enum import Enum
 from typing import Any
 
-from httpx import HTTPStatusError
+from httpx2 import HTTPStatusError
 from typing_extensions import Literal
 
 from prefect import flow, task

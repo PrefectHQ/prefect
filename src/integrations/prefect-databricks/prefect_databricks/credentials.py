@@ -4,7 +4,7 @@ import base64
 import time
 from typing import Any, Dict, Optional
 
-from httpx import AsyncClient, Client, Headers
+from httpx2 import AsyncClient, Client, Headers
 from pydantic import Field, PrivateAttr, SecretStr, model_validator
 
 from prefect.blocks.core import Block

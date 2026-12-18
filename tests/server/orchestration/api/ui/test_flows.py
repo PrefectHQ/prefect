@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from prefect.server import models, schemas
 from prefect.server.api.ui.flows import SimpleNextFlowRun

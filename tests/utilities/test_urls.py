@@ -7,8 +7,8 @@ from datetime import timedelta
 from typing import Any, Literal, cast
 from unittest.mock import patch
 
-import httpcore
-import httpx
+import httpcore2
+import httpx2
 import pytest
 
 from prefect.blocks.webhook import Webhook
@@ -576,9 +576,9 @@ class TestSSRFProtectedTransportTOCTOU:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["127.0.0.1"]),
         ):
-            async with httpx.AsyncClient(transport=transport) as client:
+            async with httpx2.AsyncClient(transport=transport) as client:
                 with pytest.raises(
-                    httpx.ConnectError, match="private address 127.0.0.1"
+                    httpx2.ConnectError, match="private address 127.0.0.1"
                 ):
                     await client.get("http://example.com")
 
@@ -588,9 +588,9 @@ class TestSSRFProtectedTransportTOCTOU:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["192.168.1.1"]),
         ):
-            with httpx.Client(transport=transport) as client:
+            with httpx2.Client(transport=transport) as client:
                 with pytest.raises(
-                    httpx.ConnectError, match="private address 192.168.1.1"
+                    httpx2.ConnectError, match="private address 192.168.1.1"
                 ):
                     client.get("http://example.com")
 
@@ -603,9 +603,9 @@ class TestSSRFProtectedTransportTOCTOU:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["8.8.8.8", "10.0.0.1"]),
         ):
-            async with httpx.AsyncClient(transport=transport) as client:
+            async with httpx2.AsyncClient(transport=transport) as client:
                 with pytest.raises(
-                    httpx.ConnectError, match="private address 10.0.0.1"
+                    httpx2.ConnectError, match="private address 10.0.0.1"
                 ):
                     await client.get("http://example.com")
 
@@ -615,14 +615,14 @@ class TestSSRFProtectedTransportTOCTOU:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=socket.gaierror("resolution failed"),
         ):
-            async with httpx.AsyncClient(transport=transport) as client:
-                with pytest.raises(httpx.ConnectError, match="could not be resolved"):
+            async with httpx2.AsyncClient(transport=transport) as client:
+                with pytest.raises(httpx2.ConnectError, match="could not be resolved"):
                     await client.get("http://example.com")
 
     async def test_async_transport_rejects_private_ip_literal(self):
         transport = SSRFProtectedAsyncHTTPTransport()
-        async with httpx.AsyncClient(transport=transport) as client:
-            with pytest.raises(httpx.ConnectError, match="private address"):
+        async with httpx2.AsyncClient(transport=transport) as client:
+            with pytest.raises(httpx2.ConnectError, match="private address"):
                 await client.get("http://127.0.0.1")
 
     def test_transport_wraps_existing_network_backend(self):
@@ -642,7 +642,7 @@ class TestSSRFProtectedBackendPinsIP:
     re-resolve DNS and pick up a different (private) address."""
 
     async def test_async_backend_connects_to_validated_ip(self):
-        class RecordingBackend(httpcore.AsyncNetworkBackend):
+        class RecordingBackend(httpcore2.AsyncNetworkBackend):
             def __init__(self):
                 self.connected_host: str | None = None
 
@@ -651,7 +651,7 @@ class TestSSRFProtectedBackendPinsIP:
             ):
                 self.connected_host = host
                 # Return a mock stream — we don't actually connect.
-                raise httpcore.ConnectError("stop here")
+                raise httpcore2.ConnectError("stop here")
 
             async def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -666,7 +666,7 @@ class TestSSRFProtectedBackendPinsIP:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["8.8.8.8"]),
         ):
-            with pytest.raises(httpcore.ConnectError, match="stop here"):
+            with pytest.raises(httpcore2.ConnectError, match="stop here"):
                 await backend.connect_tcp("example.com", 443)
 
         assert inner.connected_host == "8.8.8.8"
@@ -679,7 +679,7 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
     break dual-stack hostnames in single-stack environments."""
 
     async def test_async_backend_falls_back_to_next_validated_ip(self):
-        class FlakyBackend(httpcore.AsyncNetworkBackend):
+        class FlakyBackend(httpcore2.AsyncNetworkBackend):
             def __init__(self):
                 self.connected_hosts: list[str] = []
 
@@ -689,8 +689,8 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
                 self.connected_hosts.append(host)
                 # First IP is unreachable, second succeeds.
                 if len(self.connected_hosts) == 1:
-                    raise httpcore.ConnectError("network unreachable")
-                return cast(httpcore.AsyncNetworkStream, object())
+                    raise httpcore2.ConnectError("network unreachable")
+                return cast(httpcore2.AsyncNetworkStream, object())
 
             async def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -710,7 +710,7 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
         assert inner.connected_hosts == ["2606:4700:4700::1111", "93.184.216.34"]
 
     async def test_async_backend_raises_last_error_when_all_fail(self):
-        class AlwaysFailingBackend(httpcore.AsyncNetworkBackend):
+        class AlwaysFailingBackend(httpcore2.AsyncNetworkBackend):
             def __init__(self):
                 self.attempts = 0
 
@@ -718,7 +718,7 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
                 self, host, port, timeout=None, local_address=None, socket_options=None
             ):
                 self.attempts += 1
-                raise httpcore.ConnectError(f"attempt {self.attempts} failed")
+                raise httpcore2.ConnectError(f"attempt {self.attempts} failed")
 
             async def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -733,13 +733,13 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["2606:4700:4700::1111", "93.184.216.34"]),
         ):
-            with pytest.raises(httpcore.ConnectError, match="attempt 2 failed"):
+            with pytest.raises(httpcore2.ConnectError, match="attempt 2 failed"):
                 await backend.connect_tcp("example.com", 443)
 
         assert inner.attempts == 2
 
     def test_sync_backend_falls_back_to_next_validated_ip(self):
-        class FlakyBackend(httpcore.NetworkBackend):
+        class FlakyBackend(httpcore2.NetworkBackend):
             def __init__(self):
                 self.connected_hosts: list[str] = []
 
@@ -748,8 +748,8 @@ class TestSSRFProtectedBackendFallbackAcrossIPs:
             ):
                 self.connected_hosts.append(host)
                 if len(self.connected_hosts) == 1:
-                    raise httpcore.ConnectError("network unreachable")
-                return cast(httpcore.NetworkStream, object())
+                    raise httpcore2.ConnectError("network unreachable")
+                return cast(httpcore2.NetworkStream, object())
 
             def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -775,7 +775,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
     resolved addresses could take up to N * timeout to fail."""
 
     async def test_async_backend_shares_timeout_budget_across_retries(self):
-        class SlowFailingBackend(httpcore.AsyncNetworkBackend):
+        class SlowFailingBackend(httpcore2.AsyncNetworkBackend):
             def __init__(self):
                 self.timeouts: list[float | None] = []
 
@@ -783,7 +783,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
                 self, host, port, timeout=None, local_address=None, socket_options=None
             ):
                 self.timeouts.append(timeout)
-                raise httpcore.ConnectError("nope")
+                raise httpcore2.ConnectError("nope")
 
             async def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -798,7 +798,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["2606:4700:4700::1111", "93.184.216.34"]),
         ):
-            with pytest.raises(httpcore.ConnectError):
+            with pytest.raises(httpcore2.ConnectError):
                 await backend.connect_tcp("example.com", 443, timeout=5.0)
 
         # Each attempt receives a timeout no greater than the caller's budget;
@@ -810,7 +810,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
         assert inner.timeouts[1] <= inner.timeouts[0]
 
     def test_sync_backend_shares_timeout_budget_across_retries(self):
-        class SlowFailingBackend(httpcore.NetworkBackend):
+        class SlowFailingBackend(httpcore2.NetworkBackend):
             def __init__(self):
                 self.timeouts: list[float | None] = []
 
@@ -818,7 +818,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
                 self, host, port, timeout=None, local_address=None, socket_options=None
             ):
                 self.timeouts.append(timeout)
-                raise httpcore.ConnectError("nope")
+                raise httpcore2.ConnectError("nope")
 
             def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -833,7 +833,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["2606:4700:4700::1111", "93.184.216.34"]),
         ):
-            with pytest.raises(httpcore.ConnectError):
+            with pytest.raises(httpcore2.ConnectError):
                 backend.connect_tcp("example.com", 443, timeout=5.0)
 
         assert len(inner.timeouts) == 2
@@ -846,7 +846,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
     async def test_async_backend_nonpositive_timeout_raises_connect_timeout(
         self, timeout: float
     ):
-        class UnusedBackend(httpcore.AsyncNetworkBackend):
+        class UnusedBackend(httpcore2.AsyncNetworkBackend):
             def __init__(self) -> None:
                 self.called = False
 
@@ -857,13 +857,13 @@ class TestSSRFProtectedBackendTimeoutBudget:
                 timeout: float | None = None,
                 local_address: str | None = None,
                 socket_options: Any = None,
-            ) -> httpcore.AsyncNetworkStream:
+            ) -> httpcore2.AsyncNetworkStream:
                 self.called = True
-                raise httpcore.ConnectError("should not be called")
+                raise httpcore2.ConnectError("should not be called")
 
             async def connect_unix_socket(
                 self, *args: Any, **kwargs: Any
-            ) -> httpcore.AsyncNetworkStream:
+            ) -> httpcore2.AsyncNetworkStream:
                 raise NotImplementedError
 
             async def sleep(self, seconds: float) -> None:
@@ -876,7 +876,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["93.184.216.34"]),
         ):
-            with pytest.raises(httpcore.ConnectTimeout, match="example.com"):
+            with pytest.raises(httpcore2.ConnectTimeout, match="example.com"):
                 await backend.connect_tcp("example.com", 443, timeout=timeout)
 
         assert inner.called is False
@@ -885,7 +885,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
     def test_sync_backend_nonpositive_timeout_raises_connect_timeout(
         self, timeout: float
     ):
-        class UnusedBackend(httpcore.NetworkBackend):
+        class UnusedBackend(httpcore2.NetworkBackend):
             def __init__(self) -> None:
                 self.called = False
 
@@ -896,13 +896,13 @@ class TestSSRFProtectedBackendTimeoutBudget:
                 timeout: float | None = None,
                 local_address: str | None = None,
                 socket_options: Any = None,
-            ) -> httpcore.NetworkStream:
+            ) -> httpcore2.NetworkStream:
                 self.called = True
-                raise httpcore.ConnectError("should not be called")
+                raise httpcore2.ConnectError("should not be called")
 
             def connect_unix_socket(
                 self, *args: Any, **kwargs: Any
-            ) -> httpcore.NetworkStream:
+            ) -> httpcore2.NetworkStream:
                 raise NotImplementedError
 
             def sleep(self, seconds: float) -> None:
@@ -915,7 +915,7 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["93.184.216.34"]),
         ):
-            with pytest.raises(httpcore.ConnectTimeout, match="example.com"):
+            with pytest.raises(httpcore2.ConnectTimeout, match="example.com"):
                 backend.connect_tcp("example.com", 443, timeout=timeout)
 
         assert inner.called is False
@@ -928,11 +928,11 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["93.184.216.34"]),
         ):
-            async with httpx.AsyncClient(
+            async with httpx2.AsyncClient(
                 transport=transport,
-                timeout=httpx.Timeout(5.0, connect=0.0),
+                timeout=httpx2.Timeout(5.0, connect=0.0),
             ) as client:
-                with pytest.raises(httpx.ConnectTimeout):
+                with pytest.raises(httpx2.ConnectTimeout):
                     await client.get("http://example.com")
 
     def test_sync_transport_zero_connect_timeout_raises_httpx_connect_timeout(self):
@@ -941,11 +941,11 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["93.184.216.34"]),
         ):
-            with httpx.Client(
+            with httpx2.Client(
                 transport=transport,
-                timeout=httpx.Timeout(5.0, connect=0.0),
+                timeout=httpx2.Timeout(5.0, connect=0.0),
             ) as client:
-                with pytest.raises(httpx.ConnectTimeout):
+                with pytest.raises(httpx2.ConnectTimeout):
                     client.get("http://example.com")
 
     async def test_async_transport_zero_connect_timeout_still_rejects_private_ip(
@@ -956,12 +956,12 @@ class TestSSRFProtectedBackendTimeoutBudget:
             "prefect.utilities.urls.socket.getaddrinfo",
             side_effect=_fake_getaddrinfo(["127.0.0.1"]),
         ):
-            async with httpx.AsyncClient(
+            async with httpx2.AsyncClient(
                 transport=transport,
-                timeout=httpx.Timeout(5.0, connect=0.0),
+                timeout=httpx2.Timeout(5.0, connect=0.0),
             ) as client:
                 with pytest.raises(
-                    httpx.ConnectError, match="private address 127.0.0.1"
+                    httpx2.ConnectError, match="private address 127.0.0.1"
                 ):
                     await client.get("http://example.com")
 
@@ -978,9 +978,9 @@ class TestSSRFProtectedAsyncBackendNonBlockingDNS:
             observed_threads.append(threading.get_ident())
             return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", 0))]
 
-        class StopBackend(httpcore.AsyncNetworkBackend):
+        class StopBackend(httpcore2.AsyncNetworkBackend):
             async def connect_tcp(self, *args, **kwargs):
-                raise httpcore.ConnectError("stop")
+                raise httpcore2.ConnectError("stop")
 
             async def connect_unix_socket(self, *args, **kwargs):
                 raise NotImplementedError
@@ -993,7 +993,7 @@ class TestSSRFProtectedAsyncBackendNonBlockingDNS:
         with patch(
             "prefect.utilities.urls.socket.getaddrinfo", side_effect=fake_getaddrinfo
         ):
-            with pytest.raises(httpcore.ConnectError, match="stop"):
+            with pytest.raises(httpcore2.ConnectError, match="stop"):
                 await backend.connect_tcp("example.com", 443)
 
         assert observed_threads, "getaddrinfo should have been invoked"

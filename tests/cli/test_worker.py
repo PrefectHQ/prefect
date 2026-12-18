@@ -9,10 +9,10 @@ from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
 
 import anyio
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
 import readchar
-import respx
 import uv
 import uvicorn
 
@@ -68,13 +68,13 @@ async def kubernetes_work_pool(prefect_client: PrefectClient):
         work_pool=WorkPoolCreate(name="test-k8s-work-pool", type="kubernetes-test")
     )
 
-    with respx.mock(
-        assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx"
+    with httpx2_respx.mock(
+        assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx2"
     ) as respx_mock:
         respx_mock.get("/csrf-token", params={"client": ANY}).pass_through()
         respx_mock.route(path__startswith="/work_pools/").pass_through()
         respx_mock.get("/collections/views/aggregate-worker-metadata").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200,
                 json={
                     "prefect": {
@@ -202,7 +202,7 @@ async def test_start_worker_creates_work_pool_with_base_config(
 @pytest.fixture
 def unreachable_api(monkeypatch: pytest.MonkeyPatch) -> None:
     async def raise_connect_error(*args: object, **kwargs: object) -> None:
-        raise httpx.ConnectError("All connection attempts failed")
+        raise httpx2.ConnectError("All connection attempts failed")
 
     monkeypatch.setattr(PrefectClient, "read_work_pool", raise_connect_error)
     monkeypatch.setattr(PrefectClient, "read_work_queues", raise_connect_error)
@@ -231,7 +231,7 @@ def test_start_worker_when_api_is_unreachable(mock_worker: MagicMock):
 def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance(
     mock_worker: MagicMock,
     process_work_pool,
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     monkeypatch: pytest.MonkeyPatch,
     unused_tcp_port: int,
 ):
@@ -265,15 +265,17 @@ def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance
         if not await anyio.to_thread.run_sync(healthcheck_serving.wait, 30):
             health_during_maintenance.append("healthcheck did not start")
             return
-        async with httpx.AsyncClient() as http:
+        async with httpx2.AsyncClient() as http:
             response = await http.get(f"http://localhost:{unused_tcp_port}/health")
         health_during_maintenance.append(response.status_code)
 
     monkeypatch.setattr("anyio.sleep", sleep)
 
-    def in_maintenance_once(request: httpx.Request) -> httpx.Response | httpx.Request:
+    def in_maintenance_once(
+        request: httpx2.Request,
+    ) -> httpx2.Response | httpx2.Request:
         if work_pool_route.call_count == 0:
-            return httpx.Response(
+            return httpx2.Response(
                 503, headers={"Prefect-Maintenance": "true", "Retry-After": "600"}
             )
         return request
@@ -327,10 +329,10 @@ def test_start_worker_without_type_when_api_request_fails(
     status_code: int | None,
     should_recommend_type: bool,
 ):
-    request = httpx.Request("GET", "https://api.prefect.io/work_pools/test-work-pool")
-    api_error: httpx.HTTPError
+    request = httpx2.Request("GET", "https://api.prefect.io/work_pools/test-work-pool")
+    api_error: httpx2.HTTPError
     if status_code is None:
-        api_error = httpx.ConnectError(
+        api_error = httpx2.ConnectError(
             "All connection attempts failed", request=request
         )
     else:
@@ -339,10 +341,10 @@ def test_start_worker_without_type_when_api_request_fails(
             403: "Forbidden",
             503: "Service unavailable",
         }[status_code]
-        api_error = httpx.HTTPStatusError(
+        api_error = httpx2.HTTPStatusError(
             message,
             request=request,
-            response=httpx.Response(status_code, request=request),
+            response=httpx2.Response(status_code, request=request),
         )
 
     async def raise_api_error(*args: object, **kwargs: object) -> None:
