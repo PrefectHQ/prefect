@@ -336,11 +336,20 @@ async def test_monitor_cancelled_flow_runs_pages_past_first_batch(
 ):
     flow_run_ids = []
     async with session.begin():
-        for _ in range(201):
+        for i in range(201):
             flow_run = await models.flow_runs.create_flow_run(
                 session=session,
                 flow_run=schemas.core.FlowRun(
                     flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+                ),
+            )
+            await models.task_runs.create_task_run(
+                session=session,
+                task_run=schemas.core.TaskRun(
+                    flow_run_id=flow_run.id,
+                    task_key="a task",
+                    dynamic_key=str(i),
+                    state=states.Running(),
                 ),
             )
             flow_run_ids.append(flow_run.id)
@@ -355,6 +364,130 @@ async def test_monitor_cancelled_flow_runs_pages_past_first_batch(
 
     scheduled_ids = [execution.args[0] for execution in snapshot.future]
     assert sorted(scheduled_ids) == sorted(flow_run_ids)
+
+
+async def test_monitor_cancelled_flow_runs_skips_runs_without_non_terminal_tasks(
+    session: AsyncSession,
+    flow: Flow,
+):
+    async with session.begin():
+        run_with_running_task = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+            ),
+        )
+        await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=run_with_running_task.id,
+                task_key="running-task",
+                dynamic_key="0",
+                state=states.Running(),
+            ),
+        )
+
+        run_with_terminal_tasks = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+            ),
+        )
+        for idx, state_constructor in enumerate(TERMINAL_STATE_CONSTRUCTORS.values()):
+            await models.task_runs.create_task_run(
+                session=session,
+                task_run=schemas.core.TaskRun(
+                    flow_run_id=run_with_terminal_tasks.id,
+                    task_key="terminal-task",
+                    dynamic_key=str(idx),
+                    state=state_constructor(),
+                ),
+            )
+
+        run_without_tasks = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+            ),
+        )
+
+        old_cancelled_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, state=states.Cancelled(), end_time=THE_ANCIENT_PAST
+            ),
+        )
+        await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=old_cancelled_run.id,
+                task_key="old-running-task",
+                dynamic_key="0",
+                state=states.Running(),
+            ),
+        )
+
+        running_flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(flow_id=flow.id, state=states.Running()),
+        )
+        await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=running_flow_run.id,
+                task_key="active-task",
+                dynamic_key="0",
+                state=states.Running(),
+            ),
+        )
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        await monitor_cancelled_flow_runs(
+            docket=docket, db=provide_database_interface()
+        )
+        snapshot = await docket.snapshot()
+        scheduled_ids = [execution.args[0] for execution in snapshot.future]
+        assert scheduled_ids == [run_with_running_task.id]
+
+        # A task run created after cancellation is picked up on the next pass
+        async with session.begin():
+            await models.task_runs.create_task_run(
+                session=session,
+                task_run=schemas.core.TaskRun(
+                    flow_run_id=run_without_tasks.id,
+                    task_key="late-task",
+                    dynamic_key="0",
+                    state=states.Running(),
+                ),
+            )
+
+        await monitor_cancelled_flow_runs(
+            docket=docket, db=provide_database_interface()
+        )
+        snapshot = await docket.snapshot()
+
+    scheduled_ids = [execution.args[0] for execution in snapshot.future]
+    assert sorted(scheduled_ids) == sorted(
+        [run_with_running_task.id, run_without_tasks.id]
+    )
+
+
+@pytest.mark.parametrize("state_constructor", NON_TERMINAL_STATE_CONSTRUCTORS.items())
+async def test_monitor_cancelled_flow_runs_queues_all_non_terminal_task_states(
+    cancelled_flow_run: FlowRun,
+    orphaned_task_run_maker: Callable[..., Any],
+    state_constructor: tuple[states.StateType, Any],
+):
+    await orphaned_task_run_maker(cancelled_flow_run, state_constructor[1])
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        await monitor_cancelled_flow_runs(
+            docket=docket, db=provide_database_interface()
+        )
+        snapshot = await docket.snapshot()
+
+    scheduled_ids = [execution.args[0] for execution in snapshot.future]
+    assert scheduled_ids == [cancelled_flow_run.id]
 
 
 async def test_monitor_subflow_runs_pages_past_first_batch(
