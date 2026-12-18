@@ -135,6 +135,7 @@ class ProcessWorker(
     BaseWorker[ProcessJobConfiguration, ProcessVariables, ProcessWorkerResult]
 ):
     type = "process"
+    _drain_on_sigterm = True
     job_configuration: type[ProcessJobConfiguration] = ProcessJobConfiguration
     job_configuration_variables: type[ProcessVariables] | None = ProcessVariables
 

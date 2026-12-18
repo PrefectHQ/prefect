@@ -6,6 +6,8 @@ import copy
 import datetime
 import logging
 import os
+import signal
+import sys
 import uuid
 import warnings
 from contextlib import AsyncExitStack, ExitStack
@@ -90,7 +92,10 @@ from prefect.utilities.annotations import NotSet
 from prefect.utilities.collections import deep_merge, set_in_dict
 from prefect.utilities.dispatch import get_registry_for_type, register_base_type
 from prefect.utilities.engine import propose_state
-from prefect.utilities.processutils import command_to_string
+from prefect.utilities.processutils import (
+    command_to_string,
+    is_prefect_signal_forwarder,
+)
 from prefect.utilities.services import (
     critical_service_loop,
     start_client_metrics_server,
@@ -627,6 +632,103 @@ R = TypeVar("R", bound=BaseWorkerResult)
 FR = TypeVar("FR")  # used to capture the return type of a flow
 
 
+# Workers sharing an event loop must all drain on one SIGTERM registration.
+_worker_sigterm_handlers: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
+_worker_sigterm_users: dict[asyncio.AbstractEventLoop, int] = {}
+
+
+def _restore_sigterm_handler(
+    loop: asyncio.AbstractEventLoop,
+    previous_loop_handler: Any,
+    previous_handler: Any,
+) -> None:
+    try:
+        if previous_loop_handler is not None:
+            if isinstance(previous_loop_handler, asyncio.Handle):
+                # add_signal_handler captures the context active at registration.
+                # Register inside the saved context without wrapping the callback.
+                previous_loop_handler._context.run(
+                    loop.add_signal_handler,
+                    signal.SIGTERM,
+                    previous_loop_handler._callback,
+                    *previous_loop_handler._args,
+                )
+            else:
+                loop.add_signal_handler(
+                    signal.SIGTERM,
+                    previous_loop_handler._callback,
+                    *previous_loop_handler._args,
+                )
+        else:
+            loop.remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, previous_handler)
+    except (NotImplementedError, RuntimeError, ValueError):
+        pass
+
+
+def _register_worker_sigterm(
+    loop: asyncio.AbstractEventLoop,
+    startup_scope: anyio.CancelScope,
+    logger: logging.Logger | logging.LoggerAdapter,
+) -> dict[str, Any] | None:
+    scopes = {startup_scope}
+    # Preserve the original loop callback and POSIX handler
+    # until the last worker on this loop has stopped.
+    previous_loop_handler = getattr(loop, "_signal_handlers", {}).get(signal.SIGTERM)
+    previous_handler = signal.getsignal(signal.SIGTERM)
+    entry: dict[str, Any] = {
+        "scopes": scopes,
+        "previous_loop_handler": previous_loop_handler,
+        "previous_handler": previous_handler,
+        "signal_count": 0,
+        "active_run_scopes": set(),
+        "raw_handler_error": None,
+    }
+
+    def _on_sigterm() -> None:
+        entry["signal_count"] += 1
+        if entry["signal_count"] > 1:
+            # Preserve the CLI's existing repeated-SIGTERM
+            # escalation while the first signal drains runs.
+            if isinstance(previous_loop_handler, asyncio.Handle):
+                previous_loop_handler._context.run(
+                    previous_loop_handler._callback,
+                    *previous_loop_handler._args,
+                )
+            elif previous_loop_handler is not None:
+                previous_loop_handler._callback(*previous_loop_handler._args)
+            elif callable(previous_handler):
+                if entry["raw_handler_error"] is not None:
+                    return
+                try:
+                    previous_handler(signal.SIGTERM, None)
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except BaseException as exc:
+                    # asyncio logs and suppresses other exceptions from signal
+                    # callbacks. Unwind the drain and raise in start() instead.
+                    entry["raw_handler_error"] = exc
+                    for scope in tuple(entry["active_run_scopes"]):
+                        scope.cancel()
+            else:
+                signal.signal(signal.SIGTERM, previous_handler)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return
+
+        logger.info(
+            "SIGTERM received; stopping polling and waiting "
+            "for active flow runs to complete..."
+        )
+        for scope in tuple(scopes):
+            scope.cancel()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+        return entry
+    except (NotImplementedError, RuntimeError, ValueError):
+        return None
+
+
 @register_base_type
 class BaseWorker(abc.ABC, Generic[C, V, R]):
     type: str
@@ -638,6 +740,8 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
     _documentation_url = ""
     _logo_url = ""
     _description = ""
+    _drain_on_sigterm: ClassVar[bool] = False
+    _startup_sigterm_scope: anyio.CancelScope | None = None
 
     def __init__(
         self,
@@ -862,6 +966,31 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             printer: A `print`-like function where logs will be reported.
         """
         healthcheck_stack = ExitStack()
+        sigterm_entry = None
+        startup_scope = None
+        polling_scope = None
+        active_run_scope = None
+        loop = (
+            asyncio.get_running_loop()
+            if self._drain_on_sigterm and sys.platform != "win32"
+            else None
+        )
+        if loop is not None:
+            startup_scope = anyio.CancelScope()
+            sigterm_entry = _worker_sigterm_handlers.get(loop)
+            if sigterm_entry is None:
+                sigterm_entry = _register_worker_sigterm(
+                    loop, startup_scope, self._logger
+                )
+                if sigterm_entry is not None:
+                    _worker_sigterm_handlers[loop] = sigterm_entry
+            else:
+                sigterm_entry["scopes"].add(startup_scope)
+                if sigterm_entry["signal_count"]:
+                    startup_scope.cancel()
+            if sigterm_entry is not None:
+                _worker_sigterm_users[loop] = _worker_sigterm_users.get(loop, 0) + 1
+                self._startup_sigterm_scope = startup_scope
         try:
             if with_healthcheck:
                 from prefect.workers.server import (
@@ -881,6 +1010,14 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
             async with self as worker:
+                self._startup_sigterm_scope = None
+                if sigterm_entry is not None:
+                    sigterm_entry["scopes"].discard(startup_scope)
+                    if self._runs_task_group is not None:
+                        active_run_scope = self._runs_task_group.cancel_scope
+                        sigterm_entry["active_run_scopes"].add(active_run_scope)
+                        if sigterm_entry["raw_handler_error"] is not None:
+                            active_run_scope.cancel()
                 polling_service = partial(
                     critical_service_loop,
                     workload=self.get_and_submit_flow_runs,
@@ -899,25 +1036,32 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
                 async with anyio.create_task_group() as loops_task_group:
-                    if run_once:
+                    start_worker_loops = (
+                        sigterm_entry is None or not sigterm_entry["signal_count"]
+                    )
+                    if sigterm_entry is not None:
+                        polling_scope = loops_task_group.cancel_scope
+                        sigterm_entry["scopes"].add(polling_scope)
 
-                        async def run_once_services() -> None:
-                            # A one-shot poll needs the work-pool configuration
-                            # produced by the one-shot synchronization attempt.
-                            await sync_service()
-                            await polling_service()
+                    if start_worker_loops:
+                        if run_once:
 
-                        loops_task_group.start_soon(run_once_services)
-                    else:
-                        loops_task_group.start_soon(polling_service)
-                        loops_task_group.start_soon(sync_service)
+                            async def run_once_services() -> None:
+                                # A one-shot poll needs the work-pool configuration
+                                # produced by the one-shot synchronization attempt.
+                                await sync_service()
+                                await polling_service()
 
-                    self._started_event = await self._emit_worker_started_event()
+                            loops_task_group.start_soon(run_once_services)
+                        else:
+                            loops_task_group.start_soon(polling_service)
+                            loops_task_group.start_soon(sync_service)
 
-                    start_client_metrics_server()
+                        self._started_event = await self._emit_worker_started_event()
 
-                    printer(f"Worker {worker.name!r} started!")
+                        start_client_metrics_server()
 
+                        printer(f"Worker {worker.name!r} started!")
                 # If running once, wait for active runs to finish before teardown
                 if run_once and self._limiter:
                     # Use the limiter's borrowed token count as the source of truth
@@ -928,8 +1072,57 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                         )
                         await anyio.sleep(0.1)
         finally:
+            self._startup_sigterm_scope = None
+            host_handler = None
+            host_posix_handler = None
+            host_posix_error = None
+            if loop is not None and sigterm_entry is not None:
+                sigterm_entry["scopes"].discard(startup_scope)
+                if polling_scope is not None:
+                    sigterm_entry["scopes"].discard(polling_scope)
+                if active_run_scope is not None:
+                    sigterm_entry["active_run_scopes"].discard(active_run_scope)
+                _worker_sigterm_users[loop] -= 1
+                if not _worker_sigterm_users[loop]:
+                    del _worker_sigterm_users[loop]
+                    del _worker_sigterm_handlers[loop]
+                    _restore_sigterm_handler(
+                        loop,
+                        sigterm_entry["previous_loop_handler"],
+                        sigterm_entry["previous_handler"],
+                    )
+                    host_posix_error = sigterm_entry["raw_handler_error"]
+                    if sigterm_entry["signal_count"] == 1:
+                        host_handler = sigterm_entry["previous_loop_handler"]
+                        previous_handler = sigterm_entry["previous_handler"]
+                        if (
+                            host_handler is None
+                            and callable(previous_handler)
+                            and not is_prefect_signal_forwarder(previous_handler)
+                        ):
+                            host_posix_handler = previous_handler
             stop_client_metrics_server()
             healthcheck_stack.close()
+
+            # A host handler may be waiting for this shutdown notification.
+            # Repeated signals already reached it via the escalation path.
+            if host_posix_error is not None:
+                raise host_posix_error
+            if loop is not None and host_handler is not None:
+                loop.call_soon(
+                    host_handler._callback,
+                    *host_handler._args,
+                    context=(
+                        host_handler._context
+                        if isinstance(host_handler, asyncio.Handle)
+                        else None
+                    ),
+                )
+            elif host_posix_handler is not None:
+                # Run raw signal handlers in the worker task after teardown.
+                # asyncio would otherwise log any shutdown exception and let
+                # the enclosing application continue as if no signal arrived.
+                host_posix_handler(signal.SIGTERM, None)
 
         printer(f"Worker {worker.name!r} stopped!")
 
@@ -1255,7 +1448,15 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         os.environ["PREFECT__WORKER_NAME"] = self.name
 
         try:
-            await self._sync_and_initialize()
+            startup_scope = self._startup_sigterm_scope
+            if startup_scope is None:
+                await self._sync_and_initialize()
+            else:
+                # Keep startup cancellation inside the worker's resource stack
+                # so it never cancels an active run or interrupts teardown.
+                with startup_scope:
+                    if not startup_scope.cancel_called:
+                        await self._sync_and_initialize()
         except httpx.HTTPError as exc:
             if not _is_transient_api_error(exc):
                 raise
@@ -1594,7 +1795,35 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         """
         run_logger = self.get_flow_run_logger(flow_run)
 
-        if not await self._check_deployment_before_submission(flow_run, run_logger):
+        sigterm_entry = (
+            _worker_sigterm_handlers.get(asyncio.get_running_loop())
+            if self._drain_on_sigterm and sys.platform != "win32"
+            else None
+        )
+        if sigterm_entry is None:
+            deployment_available = await self._check_deployment_before_submission(
+                flow_run, run_logger
+            )
+        else:
+            deployment_available = False
+            if not sigterm_entry["signal_count"]:
+                # Only the pre-claim lookup is interruptible. Once we propose
+                # Pending, let the submission drain with the active runs.
+                lookup_scope = anyio.CancelScope()
+                sigterm_entry["scopes"].add(lookup_scope)
+                try:
+                    with lookup_scope:
+                        deployment_available = (
+                            await self._check_deployment_before_submission(
+                                flow_run, run_logger
+                            )
+                        )
+                finally:
+                    sigterm_entry["scopes"].discard(lookup_scope)
+                if lookup_scope.cancel_called:
+                    deployment_available = False
+
+        if not deployment_available:
             self._release_limit_slot(flow_run.id)
             self._submitting_flow_run_ids.remove(flow_run.id)
             if self._cancelling_observer is not None:
@@ -1606,30 +1835,60 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         if ready_to_submit:
             if TYPE_CHECKING:
                 assert self._runs_task_group is not None
-            readiness_result = await self._runs_task_group.start(
-                self._submit_run_and_capture_errors, flow_run
-            )
+            # Preserve PID publication while the supervised run is still active.
+            # Once it has finished, a maintenance retry must not hold up draining.
+            pid_scope = anyio.CancelScope() if sigterm_entry is not None else None
 
-            if readiness_result and not isinstance(readiness_result, Exception):
+            async def run_with_pid_tracking(
+                flow_run: "FlowRun",
+                *,
+                task_status: anyio.abc.TaskStatus[int | Exception],
+            ) -> None:
                 try:
-                    await self.client.update_flow_run(
-                        flow_run_id=flow_run.id,
-                        infrastructure_pid=str(readiness_result),
+                    await self._submit_run_and_capture_errors(
+                        flow_run, task_status=task_status
                     )
-                except Exception:
-                    run_logger.exception(
-                        "An error occurred while setting the `infrastructure_pid` on "
-                        f"flow run {flow_run.id!r}. The flow run will "
-                        "not be cancellable."
-                    )
+                finally:
+                    if pid_scope is not None and sigterm_entry is not None:
+                        if sigterm_entry["signal_count"]:
+                            pid_scope.cancel()
+                        else:
+                            sigterm_entry["scopes"].add(pid_scope)
 
-                run_logger.info(
-                    f"Flow run '{flow_run.name}' submitted to infrastructure"
+            try:
+                readiness_result = await self._runs_task_group.start(
+                    run_with_pid_tracking
+                    if pid_scope is not None
+                    else self._submit_run_and_capture_errors,
+                    flow_run,
                 )
 
-            else:
-                # If the run is not ready to submit, release the concurrency slot
-                self._release_limit_slot(flow_run.id)
+                if readiness_result and not isinstance(readiness_result, Exception):
+                    try:
+                        with ExitStack() as stack:
+                            if pid_scope is not None:
+                                stack.enter_context(pid_scope)
+                            await self.client.update_flow_run(
+                                flow_run_id=flow_run.id,
+                                infrastructure_pid=str(readiness_result),
+                            )
+                    except Exception:
+                        run_logger.exception(
+                            "An error occurred while setting the `infrastructure_pid` on "
+                            f"flow run {flow_run.id!r}. The flow run will "
+                            "not be cancellable."
+                        )
+
+                    run_logger.info(
+                        f"Flow run '{flow_run.name}' submitted to infrastructure"
+                    )
+                else:
+                    # If the run is not ready to submit, release the concurrency slot
+                    self._release_limit_slot(flow_run.id)
+            finally:
+                if pid_scope is not None and sigterm_entry is not None:
+                    sigterm_entry["scopes"].discard(pid_scope)
+                    pid_scope = None
         else:
             self._release_limit_slot(flow_run.id)
         self._submitting_flow_run_ids.remove(flow_run.id)
