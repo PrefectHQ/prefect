@@ -79,9 +79,13 @@ class FlowRunExecutor:
     3. start process via starter — `task_status.started(handle)` signals caller early
     4. add handle to `process_manager`
     5. block until process exits (starter.start blocks after signaling started)
-    6. snapshot terminal attempt evidence, then remove the process registration
+    6. snapshot terminal attempt evidence (registration removal is
+       deferred until after any crashed hooks have run, so callers
+       waiting on registration removal cannot clean up the working
+       directory the hooks need to load the flow)
     7. treat an engine receipt as handled; otherwise interpret a non-zero exit
-    8. run crashed hooks only when the runner proposes Crashed
+    8. run crashed hooks only when the runner proposes Crashed, then
+       remove the process registration
 
     ASYNCEXITSTACK 6-STEP DEPENDENCY ORDER (for Phase 5 `Runner.__aenter__`):
     Entry order (LIFO teardown is exact reverse):
@@ -193,17 +197,22 @@ class FlowRunExecutor:
             handle = started_handle
             process_error = exc
         finally:
-            # Step 6: snapshot terminal evidence before process cleanup unregisters
-            # the attempt control session, then remove the process handle.
+            # Step 6: snapshot terminal evidence before process cleanup
+            # unregisters the attempt control session. The registration
+            # itself is removed later, after any crashed hooks have run:
+            # removing it here would signal completion to callers waiting
+            # on registration removal (e.g. ProcessWorker exiting the
+            # block that owns the working directory) before the hooks
+            # have loaded the flow from that directory.
             if handle is not None:
                 attempt_conclusion = self._get_attempt_conclusion(self._flow_run.id)
-                await self._process_manager.remove(self._flow_run.id)
 
         # Step 7: terminal evidence proves the attempt was handled regardless of
         # process status. Without it, preserve the exit-code fallback.
         assert handle is not None
         exit_code = handle.returncode
         if attempt_conclusion is not None:
+            await self._process_manager.remove(self._flow_run.id)
             return FlowRunExecutionResult(handle=handle, status_code=0)
         if exit_code is not None and exit_code != 0:
             info = get_infrastructure_exit_info(exit_code)
@@ -219,14 +228,19 @@ class FlowRunExecutor:
         elif process_error is not None:
             msg = f"Flow run process failed: {process_error}"
         else:
+            await self._process_manager.remove(self._flow_run.id)
             return FlowRunExecutionResult(handle=handle, status_code=exit_code)
 
         crashed_state = await self._state_proposer.propose_crashed(
             self._flow_run, message=msg
         )
-        # Step 8: run crashed hooks
-        if crashed_state is not None:
-            await self._hook_runner.run_crashed_hooks(self._flow_run, crashed_state)
+        # Step 8: run crashed hooks, then remove the process registration
+        # (in a finally so a failing hook or proposal cannot leak it).
+        try:
+            if crashed_state is not None:
+                await self._hook_runner.run_crashed_hooks(self._flow_run, crashed_state)
+        finally:
+            await self._process_manager.remove(self._flow_run.id)
 
         return FlowRunExecutionResult(
             handle=handle,

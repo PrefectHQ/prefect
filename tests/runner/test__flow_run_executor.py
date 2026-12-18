@@ -244,6 +244,30 @@ class TestFlowRunExecutorSubmit:
         assert m["flow_run"] == call_args[0][0]
         assert "1" in call_args[1]["message"]
 
+    async def test_submit_runs_crashed_hooks_before_removing_process(self):
+        """Crashed hooks must run before the process registration is removed.
+
+        Callers can treat registration removal as "the run is finished"
+        (e.g. ProcessWorker exiting the block that owns the working
+        directory); removing it before the hooks run lets that cleanup
+        delete the directory the hooks need to load the flow (#22766).
+        """
+        executor, m = _make_executor(handle_returncode=1)
+        order: list[str] = []
+
+        async def _record_remove(*args: object, **kwargs: object) -> None:
+            order.append("remove")
+
+        async def _record_hooks(*args: object, **kwargs: object) -> None:
+            order.append("hooks")
+
+        m["process_manager"].remove = AsyncMock(side_effect=_record_remove)
+        m["hook_runner"].run_crashed_hooks = AsyncMock(side_effect=_record_hooks)
+
+        await executor.submit()
+
+        assert order == ["hooks", "remove"]
+
     async def test_submit_treats_engine_receipt_as_handled_despite_nonzero_exit(self):
         receipt = EngineOutcomeReceipt.state_reported(
             state_id=uuid4(),
