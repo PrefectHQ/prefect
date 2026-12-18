@@ -1508,6 +1508,19 @@ class TestEntrypointToSchema:
             "definitions": {},
         }
 
+    def test_function_with_varargs_before_keyword_only_parameter(self, tmp_path: Path):
+        source_code = dedent(
+            """
+        def f(*items, enabled=True):
+            pass
+        """
+        )
+        tmp_path.joinpath("test.py").write_text(source_code)
+        schema = callables.parameter_schema_from_entrypoint(f"{tmp_path}/test.py:f")
+        properties = schema.model_dump_for_openapi()["properties"]
+        assert "items" in properties
+        assert properties["enabled"]["default"] is True
+
     def test_function_with_one_optional_annotated_argument(self, tmp_path: Path):
         source_code = dedent(
             """
