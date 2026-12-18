@@ -1,6 +1,5 @@
 import abc
 import asyncio
-import base64
 from datetime import timedelta
 from types import TracebackType
 from typing import (
@@ -32,7 +31,11 @@ from websockets.exceptions import (
 import prefect.types._datetime
 from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.websockets import (
+    basic_auth_token,
+    subscriber_connect,
+    websocket_connect,
+)
 from prefect.events.schemas.events import Event
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -254,11 +257,6 @@ class AssertingEventsClient(EventsClient):
         return self
 
 
-def _basic_auth_token(auth_string: str) -> str:
-    """Encode an auth string of the form 'user:password' for basic authentication"""
-    return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
-
-
 def _get_api_url_and_key(
     api_url: Optional[str], api_key: Optional[str]
 ) -> Tuple[str, str]:
@@ -317,7 +315,7 @@ class PrefectEventsClient(EventsClient):
             # HTTP upgrade request before the "prefect" subprotocol auth
             # handshake can run, so also send the credentials as a header.
             connect_kwargs["additional_headers"] = {
-                "Authorization": f"Basic {_basic_auth_token(self._auth_token)}"
+                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
             }
         self._connect = websocket_connect(self._events_socket_url, **connect_kwargs)
         self._websocket = None
@@ -694,6 +692,7 @@ class PrefectEventSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "EventFilter"
     _seen_events: MutableMapping[UUID, bool]
@@ -735,13 +734,8 @@ class PrefectEventSubscriber:
         self._backfill_since = None
 
         socket_url = events_out_socket_from_api_url(api_url)
-
         logger.debug("Connecting to %s", socket_url)
-
-        self._connect = websocket_connect(
-            socket_url,
-            subprotocols=[Subprotocol("prefect")],
-        )
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -931,6 +925,8 @@ class PrefectEventSubscriber:
 
 
 class PrefectCloudEventSubscriber(PrefectEventSubscriber):
+    _cloud = True
+
     def __init__(
         self,
         api_url: Optional[str] = None,
