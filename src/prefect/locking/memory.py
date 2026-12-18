@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from typing import Any, TypedDict
 
 from typing_extensions import Self
@@ -77,51 +78,71 @@ class MemoryLockManager(LockManager):
         acquire_timeout: float | None = None,
         hold_timeout: float | None = None,
     ) -> bool:
-        with self._locks_dict_lock:
-            if key not in self._locks:
-                lock = threading.Lock()
-                lock.acquire()
-                expiration_timer = None
-                if hold_timeout is not None:
-                    expiration_timer = threading.Timer(
-                        hold_timeout, self._expire_lock, args=(key,)
-                    )
-                    expiration_timer.start()
-                self._locks[key] = _LockInfo(
-                    holder=holder, lock=lock, expiration_timer=expiration_timer
-                )
-                return True
-            elif self._locks[key]["holder"] == holder:
-                return True
-            else:
-                existing_lock_info = self._locks[key]
-
-        if acquire_timeout is not None:
-            existing_lock_acquired = existing_lock_info["lock"].acquire(
-                timeout=acquire_timeout
-            )
-        else:
-            existing_lock_acquired = existing_lock_info["lock"].acquire()
-
-        if existing_lock_acquired:
+        deadline = (
+            None if acquire_timeout is None else time.monotonic() + acquire_timeout
+        )
+        while True:
             with self._locks_dict_lock:
-                if (
-                    expiration_timer := existing_lock_info["expiration_timer"]
-                ) is not None:
-                    expiration_timer.cancel()
-                expiration_timer = None
-                if hold_timeout is not None:
-                    expiration_timer = threading.Timer(
-                        hold_timeout, self._expire_lock, args=(key,)
+                if key not in self._locks:
+                    lock = threading.Lock()
+                    lock.acquire()
+                    expiration_timer = None
+                    if hold_timeout is not None:
+                        expiration_timer = threading.Timer(
+                            hold_timeout, self._expire_lock, args=(key,)
+                        )
+                        expiration_timer.start()
+                    self._locks[key] = _LockInfo(
+                        holder=holder, lock=lock, expiration_timer=expiration_timer
                     )
-                    expiration_timer.start()
-                self._locks[key] = _LockInfo(
-                    holder=holder,
-                    lock=existing_lock_info["lock"],
-                    expiration_timer=expiration_timer,
+                    return True
+                elif self._locks[key]["holder"] == holder:
+                    return True
+                else:
+                    existing_lock_info = self._locks[key]
+
+            if deadline is None:
+                existing_lock_acquired = existing_lock_info["lock"].acquire()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining < 0:
+                    return False
+                existing_lock_acquired = existing_lock_info["lock"].acquire(
+                    timeout=remaining
                 )
-            return True
-        return False
+
+            if not existing_lock_acquired:
+                return False
+
+            with self._locks_dict_lock:
+                current_lock_info = self._locks.get(key)
+                is_stale = current_lock_info is not None and (
+                    current_lock_info["lock"] is not existing_lock_info["lock"]
+                )
+                if not is_stale:
+                    if (
+                        expiration_timer := existing_lock_info["expiration_timer"]
+                    ) is not None:
+                        expiration_timer.cancel()
+                    expiration_timer = None
+                    if hold_timeout is not None:
+                        expiration_timer = threading.Timer(
+                            hold_timeout, self._expire_lock, args=(key,)
+                        )
+                        expiration_timer.start()
+                    self._locks[key] = _LockInfo(
+                        holder=holder,
+                        lock=existing_lock_info["lock"],
+                        expiration_timer=expiration_timer,
+                    )
+                    return True
+
+            # The entry we waited on was released while we held a reference to
+            # its lock object, and the key has since been taken on a new one.
+            # Give the stale object back and try again against the new entry.
+            existing_lock_info["lock"].release()
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
     async def aacquire_lock(
         self,
@@ -130,53 +151,71 @@ class MemoryLockManager(LockManager):
         acquire_timeout: float | None = None,
         hold_timeout: float | None = None,
     ) -> bool:
-        with self._locks_dict_lock:
-            if key not in self._locks:
-                lock = threading.Lock()
-                lock.acquire()
-                expiration_timer = None
-                if hold_timeout is not None:
-                    expiration_timer = threading.Timer(
-                        hold_timeout, self._expire_lock, args=(key,)
-                    )
-                    expiration_timer.start()
-                self._locks[key] = _LockInfo(
-                    holder=holder, lock=lock, expiration_timer=expiration_timer
-                )
-                return True
-            elif self._locks[key]["holder"] == holder:
-                return True
-            else:
-                existing_lock_info = self._locks[key]
-
-        if acquire_timeout is not None:
-            existing_lock_acquired = await asyncio.to_thread(
-                existing_lock_info["lock"].acquire, timeout=acquire_timeout
-            )
-        else:
-            existing_lock_acquired = await asyncio.to_thread(
-                existing_lock_info["lock"].acquire
-            )
-
-        if existing_lock_acquired:
+        deadline = (
+            None if acquire_timeout is None else time.monotonic() + acquire_timeout
+        )
+        while True:
             with self._locks_dict_lock:
-                if (
-                    expiration_timer := existing_lock_info["expiration_timer"]
-                ) is not None:
-                    expiration_timer.cancel()
-                expiration_timer = None
-                if hold_timeout is not None:
-                    expiration_timer = threading.Timer(
-                        hold_timeout, self._expire_lock, args=(key,)
+                if key not in self._locks:
+                    lock = threading.Lock()
+                    lock.acquire()
+                    expiration_timer = None
+                    if hold_timeout is not None:
+                        expiration_timer = threading.Timer(
+                            hold_timeout, self._expire_lock, args=(key,)
+                        )
+                        expiration_timer.start()
+                    self._locks[key] = _LockInfo(
+                        holder=holder, lock=lock, expiration_timer=expiration_timer
                     )
-                    expiration_timer.start()
-                self._locks[key] = _LockInfo(
-                    holder=holder,
-                    lock=existing_lock_info["lock"],
-                    expiration_timer=expiration_timer,
+                    return True
+                elif self._locks[key]["holder"] == holder:
+                    return True
+                else:
+                    existing_lock_info = self._locks[key]
+
+            if deadline is None:
+                existing_lock_acquired = await asyncio.to_thread(
+                    existing_lock_info["lock"].acquire
                 )
-            return True
-        return False
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining < 0:
+                    return False
+                existing_lock_acquired = await asyncio.to_thread(
+                    existing_lock_info["lock"].acquire, timeout=remaining
+                )
+
+            if not existing_lock_acquired:
+                return False
+
+            with self._locks_dict_lock:
+                current_lock_info = self._locks.get(key)
+                is_stale = current_lock_info is not None and (
+                    current_lock_info["lock"] is not existing_lock_info["lock"]
+                )
+                if not is_stale:
+                    if (
+                        expiration_timer := existing_lock_info["expiration_timer"]
+                    ) is not None:
+                        expiration_timer.cancel()
+                    expiration_timer = None
+                    if hold_timeout is not None:
+                        expiration_timer = threading.Timer(
+                            hold_timeout, self._expire_lock, args=(key,)
+                        )
+                        expiration_timer.start()
+                    self._locks[key] = _LockInfo(
+                        holder=holder,
+                        lock=existing_lock_info["lock"],
+                        expiration_timer=expiration_timer,
+                    )
+                    return True
+
+            # Same stale-object case as the sync path.
+            existing_lock_info["lock"].release()
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
     def release_lock(self, key: str, holder: str) -> None:
         with self._locks_dict_lock:
