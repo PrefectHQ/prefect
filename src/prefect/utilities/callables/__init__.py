@@ -678,6 +678,16 @@ def _evaluate_annotation(arg: ast.arg, namespace: dict[str, Any]) -> Any:
         return inspect.Parameter.empty
 
 
+def _evaluate_default(default: ast.expr, namespace: dict[str, Any]) -> Any:
+    """Resolve a default from trusted source, substituting None if unavailable."""
+    try:
+        def_code = compile(ast.Expression(default), "<string>", "eval")
+        return eval(def_code, namespace)
+    except Exception as e:
+        logger.debug("Failed to evaluate default at line %s: %s", default.lineno, e)
+        return None
+
+
 def _generate_signature_from_source(
     source_code: str, func_name: str, filepath: Optional[str] = None
 ) -> inspect.Signature:
@@ -747,14 +757,7 @@ def _generate_signature_from_source(
     ) + func_def.args.defaults
     for param, default in zip(parameters[:num_positional], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None  # Set to None if evaluation fails
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
 
     # Handle annotations for keyword only args e.g. def func(*, a: int, b: str)
@@ -773,14 +776,7 @@ def _generate_signature_from_source(
     ) + func_def.args.kw_defaults
     for param, default in zip(parameters[-len(func_def.args.kwonlyargs) :], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
 
     # Handle annotations for varargs and kwargs e.g. def func(*args: int, **kwargs: str)

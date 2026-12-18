@@ -6308,6 +6308,25 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from uuid import uuid4
+
+                version = str(uuid4())
+
+                @flow(name=f"report-{version}", version=version)
+                def report():
+                    pass
+                """
+            )
+        )
+        arguments = load_flow_arguments_from_entrypoint(f"{path}:report")
+        assert arguments["name"] == f"report-{arguments['version']}"
+
     def test_load_flow_name_from_entrypoint(self, tmp_path: Path):
         flow_source = dedent(
             """
@@ -6524,6 +6543,36 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    @pytest.mark.parametrize("prefix", ["", "async "])
+    async def test_reuses_computed_defaults_after_missing_import(
+        self, tmp_path: Path, prefix: str
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                from prefect import flow
+                from missing_dependency import missing
+
+                calls = []
+
+                def make_default(label):
+                    calls.append(label)
+                    return [label]
+
+                @flow
+                {prefix}def sample(x=missing, y=make_default("y"), *, z=make_default("z")):
+                    return x, y, z, calls
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        values = result.fn()
+        if prefix:
+            values = await values
+        assert values == (None, ["y"], ["z"], ["y", "z"])
+
     def test_flow_not_found(self, tmp_path: Path):
         source_code = dedent(
             """

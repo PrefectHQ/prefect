@@ -91,6 +91,7 @@ from prefect.utilities.asyncutils import (
 )
 from prefect.utilities.callables import (
     ParameterSchema,
+    _evaluate_default,
     get_call_parameters,
     parameter_schema,
     parameters_to_args_kwargs,
@@ -3503,56 +3504,21 @@ def _sanitize_and_load_flow(
                 )
                 arg.annotation = None
 
-    # Remove defaults that can't be compiled
-    new_defaults: list[Any] = []
-    for default in func_def.args.defaults:
-        try:
-            code = compile(ast.Expression(default), "<ast>", "eval")
-            exec(code, namespace)
-            new_defaults.append(default)
-        except Exception as e:
-            logger.debug(
-                "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                default,
-                exc_info=e,
-            )
-            new_defaults.append(
-                ast.Constant(
-                    value=None, lineno=default.lineno, col_offset=default.col_offset
-                )
-            )
-    func_def.args.defaults = new_defaults
+    # Bind computed defaults only while defining the function. Replaying the
+    # original expressions would call default factories a second time.
+    bindings: dict[str, Any] = {}
 
-    # Remove kw_defaults that can't be compiled
-    new_kw_defaults: list[Any] = []
-    for default in func_def.args.kw_defaults:
-        if default is not None:
-            try:
-                code = compile(ast.Expression(default), "<ast>", "eval")
-                exec(code, namespace)
-                new_kw_defaults.append(default)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                    default,
-                    exc_info=e,
-                )
-                new_kw_defaults.append(
-                    ast.Constant(
-                        value=None,
-                        lineno=default.lineno,
-                        col_offset=default.col_offset,
-                    )
-                )
-        else:
-            new_kw_defaults.append(
-                ast.Constant(
-                    value=None,
-                    lineno=func_def.lineno,
-                    col_offset=func_def.col_offset,
-                )
-            )
-    func_def.args.kw_defaults = new_kw_defaults
+    def bind_default(default: ast.expr | None) -> ast.expr:
+        if default is None:
+            return ast.copy_location(ast.Constant(value=None), func_def)
+        if isinstance(default, ast.Constant):
+            return default
+        name = f"__prefect_default_{uuid.uuid4().hex}"
+        bindings[name] = _evaluate_default(default, namespace)
+        return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), default)
+
+    func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
+    func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
 
     if func_def.returns is not None:
         try:
@@ -3575,11 +3541,15 @@ def _sanitize_and_load_flow(
             filename="<ast>",
             mode="exec",
         )
+        namespace.update(bindings)
         exec(code, namespace)
     except Exception as e:
         logger.debug("Failed to compile: %s", e)
     else:
         return namespace.get(func_def.name)
+    finally:
+        for name in bindings:
+            namespace.pop(name, None)
 
 
 def load_flow_arguments_from_entrypoint(
@@ -3618,6 +3588,7 @@ def load_flow_arguments_from_entrypoint(
         }
 
     result: dict[str, Any] = {}
+    namespace: dict[str, Any] | None = None
 
     for decorator in func_def.decorator_list:
         if (
@@ -3635,7 +3606,8 @@ def load_flow_arguments_from_entrypoint(
 
                 # if the arg value is not a raw str (i.e. a variable or expression),
                 # then attempt to evaluate it
-                namespace = safe_load_namespace(source_code, filepath=path)
+                if namespace is None:
+                    namespace = safe_load_namespace(source_code, filepath=path)
                 literal_arg_value = ast.get_source_segment(source_code, keyword.value)
                 cleaned_value = (
                     literal_arg_value.replace("\n", "") if literal_arg_value else ""
