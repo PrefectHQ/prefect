@@ -210,6 +210,25 @@ def _receive_text(source: Any) -> AsyncIterable[str]:
     return _receive_lines(source, _console_encoding())
 
 
+def _take_lines(held: list[str], text: str, sep: str) -> list[str]:
+    """Add received `text` to the unfinished line in `held`.
+
+    Return the lines that `text` ends. Only `text` is searched for a line end,
+    so a long line received in many parts is not searched again for each part.
+    """
+    end = max(text.rfind("\n"), text.rfind("\r")) + 1
+    if not end:
+        held.append(text)
+        return []
+    ended = "".join(held) + text[:end]
+    held[:] = [text[end:]]
+    # Remove only the last line end, so that empty lines in `ended` stay.
+    ended = ended[:-2] if ended.endswith("\r\n") else ended[:-1]
+    lines = [line.removesuffix("\r") for line in ended.split(sep)]
+    lines[-1] = lines[-1].rstrip()
+    return lines
+
+
 def _process_isolation_kwargs() -> dict[str, Any]:
     """Kwargs that place the spawned shell in its own process group.
 
@@ -388,16 +407,12 @@ async def shell_run_command(
             try:
                 # A line can be streamed in parts; it is added to `lines` once
                 # whole.
-                unfinished = ""
+                unfinished: list[str] = []
                 async for text in _receive_text(process.stdout):
                     logger.log(level=stream_level, msg=text)
-                    unfinished += text
-                    end = max(unfinished.rfind("\n"), unfinished.rfind("\r")) + 1
-                    if end:
-                        lines.extend(unfinished[:end].rstrip().split("\n"))
-                        unfinished = unfinished[end:]
-                if unfinished:
-                    lines.extend(unfinished.rstrip().split("\n"))
+                    lines.extend(_take_lines(unfinished, text, "\n"))
+                if "".join(unfinished):
+                    lines.extend("".join(unfinished).rstrip().split("\n"))
 
                 await process.wait()
                 if process.returncode:
@@ -490,18 +505,14 @@ class ShellProcess(JobRun[list[str]]):
         Capture output from source (async version for anyio Process).
         """
         # A line can be streamed in parts; it is added to `_output` once whole.
-        unfinished = ""
+        unfinished: list[str] = []
         async for output in _receive_text(source):
             text = output.rstrip()
             if self._shell_operation.stream_output:
                 self.logger.info(self._format_output_log(output_label, text))
-            unfinished += output
-            end = max(unfinished.rfind("\n"), unfinished.rfind("\r")) + 1
-            if end:
-                self._output.extend(unfinished[:end].rstrip().split(os.linesep))
-                unfinished = unfinished[end:]
-        if unfinished:
-            self._output.extend(unfinished.rstrip().split(os.linesep))
+            self._output.extend(_take_lines(unfinished, output, os.linesep))
+        if "".join(unfinished):
+            self._output.extend("".join(unfinished).rstrip().split(os.linesep))
 
     def _capture_output_sync(
         self,
