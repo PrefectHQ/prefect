@@ -106,6 +106,107 @@ async def test_shell_run_command_return_all():
     assert (await test_flow()) == ["work!", "yes!"]
 
 
+async def test_shell_run_command_return_all_keeps_lines_whole():
+    line = "A" * 12 + "B" * 14 + "C" * 15 + "D" * 45
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # 139 KB of output arrives in several reads that end mid-line
+        return await shell_run_command(
+            command=f"yes {line} | head -1600", return_all=True
+        )
+
+    assert (await test_flow()) == [line] * 1600
+
+
+async def test_shell_run_command_return_all_keeps_blank_lines_and_spaces():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="printf 'first  \\n\\nlast'", return_all=True
+        )
+
+    assert (await test_flow()) == ["first  ", "", "last"]
+
+
+async def test_shell_run_command_drops_blank_lines_at_end():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'a\\n\\n'")
+
+    assert (await test_flow()) == "a"
+
+
+async def test_shell_run_command_strips_trailing_spaces_of_last_line():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="printf 'hi  \\n'")
+
+    assert (await test_flow()) == "hi"
+
+
+async def test_shell_run_command_logs_a_long_line_apart_from_the_next_line(
+    prefect_task_runs_caplog: pytest.LogCaptureFixture,
+):
+    prefect_task_runs_caplog.set_level(logging.INFO)
+    line = "x" * 200_000
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # The long line takes several reads; the last one also holds "after"
+        return await shell_run_command(
+            command=f"printf '%s\\nafter\\n' {line}", return_all=True
+        )
+
+    assert (await test_flow()) == [line, "after"]
+    messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
+    assert any(message == "after\n" for message in messages)
+
+
+async def test_shell_run_command_does_not_log_blank_lines(
+    prefect_task_runs_caplog: pytest.LogCaptureFixture,
+):
+    prefect_task_runs_caplog.set_level(logging.INFO)
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="printf 'a\\n\\n  \\nb\\n'", return_all=True
+        )
+
+    assert (await test_flow()) == ["a", "", "  ", "b"]
+    messages = [
+        r.getMessage()
+        for r in prefect_task_runs_caplog.records
+        if r.getMessage().strip(" \n") in {"a", "", "b"}
+    ]
+    assert messages == ["a\n", "b\n"]
+
+
+_ONE_WRITE_LONG_LINE_THEN_AFTER = (
+    f"{sys.executable} -c \"import os; os.write(1, b'x' * 30000 + b'\\nafter\\n')\""
+)
+
+
+async def test_shell_run_command_logs_lines_of_one_read_apart(
+    prefect_task_runs_caplog: pytest.LogCaptureFixture,
+):
+    prefect_task_runs_caplog.set_level(logging.INFO)
+    line = "x" * 30_000
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # One write, so the long line and "after" arrive in the same read
+        return await shell_run_command(
+            command=_ONE_WRITE_LONG_LINE_THEN_AFTER, return_all=True
+        )
+
+    assert (await test_flow()) == [line, "after"]
+    messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
+    assert "after\n" in messages
+    assert line + "\n" in messages
+
+
 async def test_shell_run_command_no_output():
     @flow
     async def test_flow() -> Union[list[str], str]:
@@ -354,6 +455,63 @@ class TestShellOperation:
         assert any("completed with return code 0" in m for m in log_messages)
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_lines_whole(self, method: str):
+        line = "A" * 12 + "B" * 14 + "C" * 15 + "D" * 45
+        # 139 KB of output arrives in several reads that end mid-line
+        op = ShellOperation(commands=[f"yes {line} | head -1600"], stream_output=False)
+        assert await self.execute(op, method) == [line] * 1600
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_blank_lines_and_spaces(self, method: str):
+        op = ShellOperation(
+            commands=["printf 'first  \\n\\nlast'"], stream_output=False
+        )
+        assert await self.execute(op, method) == ["first  ", "", "last"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_drops_blank_lines_at_end(self, method: str):
+        op = ShellOperation(commands=["printf 'a\\n\\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["a"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_trailing_spaces_of_last_line(self, method: str):
+        op = ShellOperation(commands=["printf 'hi  \\n'"], stream_output=False)
+        assert await self.execute(op, method) == ["hi"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_each_streams_last_line_in_order(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a  \\n'; sleep 0.3; printf 'b\\n' >&2; sleep 0.3;"
+                " printf 'c  \\n' >&2"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "b", "c"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_keeps_blank_lines_in_order(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a\\n\\n'; sleep 0.3; printf 'b\\n' >&2; sleep 0.3;"
+                " printf 'c\\n\\n'; sleep 0.3; printf 'd  \\n' >&2"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "", "b", "c", "d"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_output_strips_a_stream_that_ends_first(self, method: str):
+        op = ShellOperation(
+            commands=[
+                "printf 'a\\n\\n'; sleep 0.3; printf 'b  \\n\\n' >&2; sleep 0.3;"
+                " exec 1>&-; sleep 0.3"
+            ],
+            stream_output=False,
+        )
+        assert await self.execute(op, method) == ["a", "b"]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_stream_output(
         self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
     ):
@@ -374,6 +532,30 @@ class TestShellOperation:
         assert len(records) == 2
         assert any("triggered with 2 commands running" in r.message for r in records)
         assert any("completed with return code 0" in r.message for r in records)
+
+    async def test_logs_lines_of_one_read_apart(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+        line = "x" * 30_000
+        op = ShellOperation(commands=[_ONE_WRITE_LONG_LINE_THEN_AFTER], log_prefix=None)
+        assert await op.arun() == [line, "after"]
+        messages = [r.getMessage() for r in prefect_task_runs_caplog.records]
+        assert "after" in messages
+        assert line in messages
+
+    async def test_does_not_log_blank_lines(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+        op = ShellOperation(commands=["printf 'a\\n\\n  \\nb\\n'"], log_prefix=None)
+        assert await op.arun() == ["a", "", "  ", "b"]
+        messages = [
+            r.getMessage()
+            for r in prefect_task_runs_caplog.records
+            if r.getMessage() in {"a", "", "  ", "b"}
+        ]
+        assert messages == ["a", "b"]
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_current_env(self, method: str):
