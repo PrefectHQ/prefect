@@ -739,7 +739,7 @@ class TestAPICompatibility:
         assert "authentic_field" in api_block.data
         assert "evil_fake_field" not in api_block.data
 
-    @pytest.mark.parametrize("block_name", ["a_block", "a.block"])
+    @pytest.mark.parametrize("block_name", ["a.block", "A-block", "a block"])
     async def test_create_block_document_create_invalid_characters(self, block_name):
         """This gets raised on instantiation of BlockDocumentCreate"""
 
@@ -3510,3 +3510,26 @@ class TestDefineMetadataOnNestedBlocksRecursionBound:
         outer._define_metadata_on_nested_blocks(refs, _depth=1, _max_depth=0)
         # Inner was not visited; its _block_document_id stays None.
         assert outer.inner._block_document_id is None
+
+
+@pytest.mark.parametrize("block_name", ["a_block", "team_a-block_1", "a-block"])
+def test_block_document_name_allows_underscores(block_name):
+    """Block names may contain underscores, like variable names."""
+    document = BlockDocumentCreate(
+        name=block_name,
+        block_schema_id=uuid4(),
+        block_type_id=uuid4(),
+        data={},
+    )
+    assert document.name == block_name
+
+
+@pytest.mark.parametrize("block_name", ["a.block", "A-block", "a block"])
+def test_block_document_name_rejects_invalid_characters(block_name):
+    with pytest.raises(ValidationError, match="dashes or underscores"):
+        BlockDocumentCreate(
+            name=block_name,
+            block_schema_id=uuid4(),
+            block_type_id=uuid4(),
+            data={},
+        )
