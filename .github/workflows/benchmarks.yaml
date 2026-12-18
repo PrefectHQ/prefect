@@ -13,9 +13,6 @@ on:
       - pyproject.toml
       - uv.lock
       - Dockerfile
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
@@ -25,78 +22,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  run-benchmarks:
-    name: Benchmark
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: "pyproject.toml"
-
-      - name: Install the project
-        run:  uv sync --group benchmark --compile-bytecode --locked
-
-      - name: Prepare benchmark comparisons
-        # Note: We use a "cache" instead of artifacts because artifacts are not available
-        #       across workflow runs.
-        id: bench-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ./.benchmarks
-          # Pushes benchmark results for this branch and sha, this will always be a cache miss
-          # and `restore-keys` will be used to get the benchmarks for comparison
-          key: ${{ runner.os }}-${{ github.head_ref || 'main' }}-${{ github.sha }}
-          # Pulls benchmark results for the base branch
-          restore-keys: |
-            ${{ runner.os }}-${{ github.base_ref }}-
-            ${{ runner.os }}-main-
-
-      - name: Start server
-        run: |
-          PREFECT_HOME=$(pwd) uv run prefect server start&
-          PREFECT_API_URL="http://127.0.0.1:4200/api" uv run ./scripts/wait-for-server.py
-
-          # TODO: Replace `wait-for-server` with dedicated command
-          #       https://github.com/PrefectHQ/prefect/issues/6990
-
-      - name: Run benchmarks
-        env:
-          HEAD_REF: ${{ github.head_ref }}
-          GITHUB_SHA: ${{ github.sha }}
-        # Includes comparison to previous benchmarks if available
-        # Import benchmark is ignored because because we run those
-        # benchmarks via CodSpeed
-        run: |
-          if [[ -z "$HEAD_REF" ]]; then
-            # HEAD_REF is unset or empty, use 'main' with the SHA
-            uniquename="main-$GITHUB_SHA"
-          else
-            # HEAD_REF is set, use the branch name directly
-            uniquename="$HEAD_REF"
-          fi
-
-          # Allow alphanumeric, underscores, and dashes, and replace other
-          # characters with an underscore
-          sanitized_uniquename="${uniquename//[^a-zA-Z0-9_\-]/_}"
-
-          PREFECT_API_URL="http://127.0.0.1:4200/api" \
-          uv run python -m benches \
-          --ignore=benches/bench_import.py \
-          --timeout=180 \
-          --benchmark-save="${sanitized_uniquename}" \
-          ${{ steps.bench-cache.outputs.cache-hit && '--benchmark-compare' || '' }}
-
   detect-cli-benchmark-changes:
     name: Detect CLI benchmark scope
     if: ${{ github.event_name == 'pull_request' }}
