@@ -1,6 +1,6 @@
 # Base image for running Prefect flow runs in AWS Lambda MicroVMs (ARM64).
 # Build your flow image FROM this one and add your code and dependencies.
-FROM public.ecr.aws/lambda/microvms:al2023-minimal@sha256:3e45d46e969eb0d34ea954aff12747e15ca3f4a594788812c7218445777fa4bc
+FROM public.ecr.aws/lambda/microvms:al2023-minimal@sha256:c986f26fcbbd671f3a824a4c8c911f43a9b7f0100b657a8b5eb167ad1ee3af58
 
 ARG PREFECT_VERSION
 ARG PREFECT_AWS_VERSION
