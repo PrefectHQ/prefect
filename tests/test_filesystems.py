@@ -137,6 +137,67 @@ async def test_remote_put_directory_uploads_nothing_when_ignore_file_excludes_ev
 
 
 class TestLocalFileSystem:
+    def test_put_directory_honors_external_ignore_file_and_internal_links(
+        self, tmp_path: Path
+    ):
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        (source / "draft").write_text("ignored")
+        rules = tmp_path / "shared.ignore"
+        rules.write_text("draft\n")
+        destination = tmp_path / "copy"
+        destination.mkdir()
+        (destination / "notes").symlink_to("current")
+        (destination / "draft").symlink_to(tmp_path / "other")
+
+        fs = LocalFileSystem(basepath=str(destination))
+        fs.put_directory(local_path=str(source), ignore_file=str(rules))
+
+        assert (destination / "current").read_text() == "updated"
+        assert not (tmp_path / "other").exists()
+
+    @pytest.mark.parametrize("sync", [False, True])
+    @pytest.mark.parametrize("direction", ["get", "put"])
+    async def test_copy_checks_existing_destination_links(
+        self, tmp_path: Path, direction: str, sync: bool
+    ):
+        source = tmp_path / "project"
+        destination = tmp_path / "copy"
+        (source / "data").mkdir(parents=True)
+        destination.mkdir()
+        (destination / "data").symlink_to(
+            tmp_path / "archive", target_is_directory=True
+        )
+        if direction == "get":
+            fs = LocalFileSystem(basepath=str(source))
+            local_path = str(destination)
+        else:
+            fs = LocalFileSystem(basepath=str(destination))
+            local_path = str(source)
+
+        with pytest.raises(ValueError, match="outside of the destination"):
+            if sync:
+                getattr(fs, f"{direction}_directory")(local_path=local_path, _sync=True)
+            else:
+                await getattr(fs, f"a{direction}_directory")(local_path=local_path)
+
+    @pytest.mark.parametrize("sync", [False, True])
+    async def test_automatic_ignore_file_must_resolve_inside_block(
+        self, tmp_path: Path, sync: bool
+    ):
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / ".prefectignore").symlink_to(tmp_path / "shared.ignore")
+        fs = LocalFileSystem(basepath=str(source))
+        destination = str(tmp_path / "copy")
+
+        with pytest.raises(ValueError, match="outside of the base path"):
+            if sync:
+                fs.get_directory(local_path=destination, _sync=True)
+            else:
+                await fs.aget_directory(local_path=destination)
+
     async def test_read_write_roundtrip(self, tmp_path):
         fs = LocalFileSystem(basepath=str(tmp_path))
         path = await fs.write_path("test.txt", content=b"hello")
