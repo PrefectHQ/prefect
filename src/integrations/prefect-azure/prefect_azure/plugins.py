@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import ssl
-from typing import Any, Mapping
+import time
+from collections.abc import Mapping
+from typing import Any
 
+from azure.core.credentials import AccessToken
 from azure.identity.aio import DefaultAzureCredential
 
 # `register_hook` graduated to `prefect.plugins` once the system reached GA.
@@ -50,18 +54,25 @@ def set_database_connection_params(
 
     connect_args: dict[str, Any] = {}
 
-    # Instantiate the credential once per engine so its internal token cache is
-    # reused across connections; a per-connection credential would have an empty
-    # cache and could throttle the token endpoint.
-    credential = DefaultAzureCredential(
-        managed_identity_client_id=mi_settings.client_id
-    )
+    # Cache the token per engine, but close each credential as soon as its token
+    # is acquired. This releases its async HTTP session even for short-lived CLI
+    # processes and servers terminated without event-loop shutdown callbacks.
+    token: AccessToken | None = None
+    token_lock = asyncio.Lock()
+    refresh_margin_seconds = 300
 
     async def get_token() -> str:
-        # asyncpg awaits this on every new connection; azure-identity returns a
-        # cached token until it is near expiry, then transparently refreshes it.
-        token = await credential.get_token(OSSRDBMS_SCOPE)
-        return token.token
+        nonlocal token
+        async with token_lock:
+            if (
+                token is None
+                or token.expires_on <= time.time() + refresh_margin_seconds
+            ):
+                async with DefaultAzureCredential(
+                    managed_identity_client_id=mi_settings.client_id
+                ) as credential:
+                    token = await credential.get_token(OSSRDBMS_SCOPE)
+            return token.token
 
     # Microsoft Entra authentication requires SSL.
     # Use create_default_context() for secure defaults (cert verification enabled).
