@@ -240,6 +240,15 @@ class TestOpenProcess:
         async with open_process(self.list_cmd) as process:
             assert process
 
+    async def test_terminates_process_on_exception_during_yield(self):
+        with pytest.raises(RuntimeError, match="boom"):
+            async with open_process(
+                [sys.executable, "-c", "import time; time.sleep(60)"]
+            ) as process:
+                raise RuntimeError("boom")
+
+        assert process.returncode is not None
+
     @pytest.mark.windows
     async def test_windows_passes_argv_to_process_launcher(self, monkeypatch):
         command = [r"C:\Program Files\Python\python.exe", "-m", "prefect.engine"]

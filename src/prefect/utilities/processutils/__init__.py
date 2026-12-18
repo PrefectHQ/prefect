@@ -314,17 +314,19 @@ async def open_process(
         windll.kernel32.SetConsoleCtrlHandler(_win32_ctrl_handler, 1)
 
     try:
-        async with process:
-            yield process
-    finally:
+        yield process
+    except BaseException:
+        # Terminate before aclose(), because Process.aclose() waits for the
+        # subprocess to exit and would otherwise hang on long-running processes.
         try:
             process.terminate()
-            if sys.platform == "win32" and win32_process_group:
-                _windows_process_group_pids.remove(process.pid)
-
         except OSError:
             # Occurs if the process is already terminated
             pass
+        raise
+    finally:
+        if sys.platform == "win32" and win32_process_group:
+            _windows_process_group_pids.discard(process.pid)
 
         # Ensure the process resource is closed. If not shielded from cancellation,
         # this resource can be left open and the subprocess output can appear after
