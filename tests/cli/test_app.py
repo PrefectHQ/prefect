@@ -1,10 +1,11 @@
 """Tests for the root CLI app in `prefect.cli._app`."""
 
+import io
 import sys
 
 import pytest
 
-from prefect.cli._app import _normalize_command_names, app
+from prefect.cli._app import _ensure_utf8_stdio, _normalize_command_names, app
 from prefect.testing.cli import invoke_and_assert
 
 
@@ -85,3 +86,46 @@ class TestListCommandsRejectNegativePagination:
             expected_output_contains="Must be >= 0.",
             expected_code=1,
         )
+
+
+class TestEnsureUtf8Stdio:
+    def test_reconfigures_legacy_encoded_stream(self, monkeypatch: pytest.MonkeyPatch):
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding="cp1252", errors="strict")
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "stderr", stream)
+
+        # The braille spinner frame from #16981 cannot be encoded as cp1252
+        with pytest.raises(UnicodeEncodeError):
+            stream.write("\u280b")
+            stream.flush()
+
+        _ensure_utf8_stdio()
+
+        stream.write("\u280b")
+        stream.flush()
+        assert "\u280b" in buffer.getvalue().decode("utf-8")
+
+    def test_utf8_stream_is_left_unchanged(self, monkeypatch: pytest.MonkeyPatch):
+        buffer = io.BytesIO()
+        stream = io.TextIOWrapper(buffer, encoding="utf-8", errors="strict")
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "stderr", stream)
+
+        _ensure_utf8_stdio()
+
+        assert stream.encoding == "utf-8"
+        stream.write("\u280b")
+        stream.flush()
+        assert "\u280b" in buffer.getvalue().decode("utf-8")
+
+    def test_stream_without_reconfigure_does_not_raise(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        class _Stream:
+            encoding = "cp1252"
+
+        monkeypatch.setattr(sys, "stdout", _Stream())
+        monkeypatch.setattr(sys, "stderr", _Stream())
+
+        _ensure_utf8_stdio()

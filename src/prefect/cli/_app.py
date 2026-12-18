@@ -31,6 +31,25 @@ _app.meta.help_flags = []
 console: Console = Console(highlight=False, theme=_THEME)
 
 
+def _ensure_utf8_stdio() -> None:
+    """Make stdout/stderr able to encode the CLI's Unicode output.
+
+    On Windows consoles using a legacy code page (e.g. cp1252), writing
+    characters such as the braille frames of Rich's progress spinners
+    raises `UnicodeEncodeError: 'charmap' codec can't encode ...` and
+    aborts the command. Reconfiguring the standard streams to UTF-8 with
+    `errors="replace"` keeps output readable instead of crashing.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = getattr(stream, "encoding", None)
+        if encoding is None or encoding.lower().replace("-", "") == "utf8":
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (AttributeError, ValueError, OSError):
+            continue
+
+
 def is_interactive() -> bool:
     """Check if the CLI should prompt for input.
 
@@ -190,6 +209,8 @@ def _run_cli(args: list[str]) -> None:
 
 def app() -> None:
     """Entry point that invokes the meta app for global option handling."""
+    _ensure_utf8_stdio()
+
     args = sys.argv[1:]
     if args == ["--help"]:
         args = []
