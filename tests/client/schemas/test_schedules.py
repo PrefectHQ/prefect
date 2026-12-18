@@ -1,4 +1,5 @@
 import datetime
+import time
 from itertools import combinations
 from zoneinfo import ZoneInfo
 
@@ -488,3 +489,41 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == (
             expected
         )
+
+    @pytest.mark.parametrize(
+        "tzinfo",
+        [
+            datetime.timezone(datetime.timedelta(hours=2)),
+            dateutil.tz.tzoffset(None, 7200),
+            dateutil.tz.tzlocal(),
+        ],
+        ids=["stdlib-offset", "dateutil-tzoffset", "dateutil-tzlocal"],
+    )
+    def test_single_rrule_normalizes_non_iana_timezone_to_utc(
+        self, monkeypatch: pytest.MonkeyPatch, tzinfo: datetime.tzinfo
+    ) -> None:
+        monkeypatch.setenv("TZ", "Europe/Berlin")
+        if hasattr(time, "tzset"):
+            time.tzset()
+        start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+        r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2)
+
+        schedule = RRuleSchedule.from_rrule(r)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]
+
+    def test_rruleset_normalizes_fixed_offset_to_utc(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=2))
+        start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2))
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
