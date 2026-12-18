@@ -228,7 +228,21 @@ class TestPrefectDbtRunnerInitialization:
 class TestPrefectDbtRunnerManifestLoading:
     """Test manifest loading functionality."""
 
-    def test_manifest_loading_success(self, tmp_path: Path):
+    def test_manifest_link_outside_selected_target(self, tmp_path: Path):
+        target = tmp_path / "target"
+        target.mkdir()
+        other = tmp_path / "other.json"
+        other.write_text("{}")
+        (target / "manifest.json").symlink_to(other)
+        runner = PrefectDbtRunner(
+            settings=PrefectDbtSettings(project_dir=tmp_path, target_path=target)
+        )
+
+        with pytest.raises(ValueError, match="manifest.json must resolve within"):
+            _ = runner.manifest
+
+    @pytest.mark.parametrize("absolute_target", [False, True])
+    def test_manifest_loading_success(self, tmp_path: Path, absolute_target: bool):
         """Test successful manifest loading from file."""
         # Create a mock manifest file
         manifest_data = {"nodes": {}, "metadata": {"adapter_type": "snowflake"}}
@@ -238,9 +252,11 @@ class TestPrefectDbtRunnerManifestLoading:
         with open(manifest_path, "w") as f:
             json.dump(manifest_data, f)
 
-        runner = PrefectDbtRunner()
-        runner._project_dir = tmp_path
-        runner._target_path = Path("target")
+        settings = PrefectDbtSettings(
+            project_dir=tmp_path / "project" if absolute_target else tmp_path,
+            target_path=manifest_path.parent if absolute_target else Path("target"),
+        )
+        runner = PrefectDbtRunner(settings=settings)
 
         with patch("prefect_dbt.core.runner.Manifest.from_dict") as mock_from_dict:
             mock_manifest = Mock(spec=Manifest)

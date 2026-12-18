@@ -204,9 +204,12 @@ class ManifestParser:
 
         Raises:
             FileNotFoundError: If the manifest file doesn't exist
+            ValueError: If the manifest is not a regular file
         """
         if not manifest_path.exists():
             raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
+        if not manifest_path.is_file():
+            raise ValueError(f"Manifest must be a regular file: {manifest_path}")
 
         self._manifest_path = manifest_path
         self._manifest_data: dict[str, Any] = {}
@@ -233,7 +236,7 @@ class ManifestParser:
 
     def _load_manifest(self) -> None:
         """Load and parse the manifest.json file."""
-        with open(self._manifest_path) as f:
+        with self._manifest_path.open() as f:
             self._manifest_data = json.load(f)
 
         self._parse_nodes()

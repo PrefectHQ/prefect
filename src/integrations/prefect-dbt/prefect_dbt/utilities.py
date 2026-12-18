@@ -14,6 +14,17 @@ from prefect.types.names import (
 )
 
 
+def _resolve_dbt_file(directory: Path, filename: str) -> Path:
+    """Keep a dbt file inside its configured directory, which may itself be linked."""
+    root = directory.resolve()
+    path = (root / filename).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"{filename} must resolve within {directory}")
+    if path.exists() and not path.is_file():
+        raise ValueError(f"{filename} must be a regular file")
+    return path
+
+
 def find_profiles_dir() -> Path:
     """
     Find the directory containing profiles.yml.

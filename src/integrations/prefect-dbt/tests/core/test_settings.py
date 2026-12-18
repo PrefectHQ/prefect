@@ -282,6 +282,33 @@ class TestPrefectDbtSettingsInitialization:
 class TestPrefectDbtSettingsProfilesLoading:
     """Test profiles.yml loading functionality."""
 
+    def test_profiles_must_be_a_regular_file(self, tmp_path: Path):
+        (tmp_path / "profiles.yml").mkdir()
+        settings = PrefectDbtSettings(profiles_dir=tmp_path)
+
+        with pytest.raises(ValueError, match="regular file"):
+            settings.load_profiles_yml()
+
+    def test_profiles_link_outside_selected_directory(self, tmp_path: Path):
+        profiles = tmp_path / "profiles"
+        profiles.mkdir()
+        other = tmp_path / "other.yml"
+        other.write_text("other: {}")
+        (profiles / "profiles.yml").symlink_to(other)
+        settings = PrefectDbtSettings(profiles_dir=profiles)
+
+        with pytest.raises(ValueError, match="profiles.yml must resolve within"):
+            settings.load_profiles_yml()
+
+    def test_profiles_link_within_selected_directory(self, tmp_path: Path):
+        profile = tmp_path / "dev.yml"
+        profile.write_text("dev: {}")
+        (tmp_path / "profiles.yml").symlink_to(profile)
+
+        assert PrefectDbtSettings(profiles_dir=tmp_path).load_profiles_yml() == {
+            "dev": {}
+        }
+
     def test_load_profiles_yml_success(
         self,
         temp_profiles_dir: Path,
