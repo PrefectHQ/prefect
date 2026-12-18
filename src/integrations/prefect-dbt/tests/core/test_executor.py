@@ -877,6 +877,14 @@ class TestExtraCliArgs:
 
 
 class TestDbtCoreExecutorResolveManifestPath:
+    def test_manifest_must_be_a_regular_file(self, tmp_path):
+        (tmp_path / "target" / "manifest.json").mkdir(parents=True)
+        settings = _make_settings(project_dir=tmp_path, target_path=Path("target"))
+        executor = DbtCoreExecutor(settings, run_deps=False)
+
+        with pytest.raises(ValueError, match="regular file"):
+            executor.resolve_manifest_path()
+
     def test_existing_manifest_returned(self, tmp_path):
         """When manifest.json already exists it is returned without running dbt parse."""
         target_dir = tmp_path / "target"
