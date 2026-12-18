@@ -22,6 +22,10 @@ jobs:
   publish-docker-images:
     name: Build and publish to DockerHub
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     environment: ${{ github.event_name == 'release' && github.event.release.prerelease && 'pre-release' || github.event_name == 'release' && 'prod' || 'dev' }}
     strategy:
       fail-fast: false
@@ -75,6 +79,24 @@ jobs:
           filter: blob:none
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Record image source
+        id: image-source
+        env:
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          if [ -n "$TAG_INPUT" ]; then
+            case "$TAG_INPUT" in
+              refs/tags/*) IMAGE_REF="$TAG_INPUT" ;;
+              *) IMAGE_REF="refs/tags/$TAG_INPUT" ;;
+            esac
+          else
+            IMAGE_REF="$GITHUB_REF"
+          fi
+          IMAGE_SHA=$(git rev-parse HEAD)
+          echo "ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Image source: $IMAGE_REF at $IMAGE_SHA"
+
       - name: Generate tags for ${{ matrix.image }} (dev)
         id: metadata-dev
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -125,6 +147,7 @@ jobs:
           echo "NODE_VERSION=$(cat .nvmrc)" >> $GITHUB_OUTPUT
 
       - name: Build and push image
+        id: build-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -143,6 +166,31 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
+
+      - name: Scan published image for vulnerabilities
+        id: scan-image
+        if: steps.build-image.outputs.digest != '' && (steps.metadata-dev.outputs.tags != '' || steps.metadata-prod.outputs.tags != '')
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: ${{ matrix.image }}@${{ steps.build-image.outputs.digest }}
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+
+      - name: Upload image scan results to GitHub Security
+        if: steps.scan-image.outcome == 'success'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-results.sarif
+          ref: ${{ steps.image-source.outputs.ref }}
+          sha: ${{ steps.image-source.outputs.sha }}
+          category: trivy-${{ matrix.image == 'prefecthq/prefect' && 'prefect' || 'prefect-client' }}-python${{ matrix.python-version }}${{ matrix.flavor }}-${{ steps.build-image.outputs.digest }}
 
   check-latest-release:
     # Check after approval and publishing, once for the entire image matrix.
@@ -208,6 +256,10 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [publish-docker-images, get-prefect-aws-version]
     if: github.event_name == 'release' && needs.get-prefect-aws-version.outputs.PREFECT_AWS_VERSION != ''
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: aws
@@ -250,6 +302,10 @@ jobs:
     name: Build prefect-azure Docker images
     needs: [publish-docker-images, get-prefect-azure-version]
     if: github.event_name == 'release' && needs.get-prefect-azure-version.outputs.PREFECT_AZURE_VERSION != ''
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: azure
@@ -281,6 +337,10 @@ jobs:
     name: Build prefect-gcp Docker images
     needs: [publish-docker-images, get-prefect-gcp-version]
     if: github.event_name == 'release' && needs.get-prefect-gcp-version.outputs.PREFECT_GCP_VERSION != ''
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: gcp

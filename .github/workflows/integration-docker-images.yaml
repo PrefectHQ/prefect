@@ -38,6 +38,10 @@ jobs:
   build-and-push:
     name: Build and push prefect-${{ inputs.integration }} Docker images
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
@@ -82,6 +86,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Record image source
+        id: image-source
+        run: |
+          IMAGE_SHA=$(git rev-parse HEAD)
+          echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Image source: $GITHUB_REF at $IMAGE_SHA"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -114,6 +126,7 @@ jobs:
             latest=false
 
       - name: Build and push Docker image
+        id: build-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: src/integrations/prefect-${{ env.INTEGRATION }}
@@ -129,3 +142,28 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=prefect-${{ env.INTEGRATION }}-${{ matrix.python-version }},ignore-error=true
           cache-to: type=gha,mode=max,scope=prefect-${{ env.INTEGRATION }}-${{ matrix.python-version }},ignore-error=true
+
+      - name: Scan published image for vulnerabilities
+        id: scan-image
+        if: steps.build-image.outputs.digest != ''
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: prefecthq/prefect-${{ env.INTEGRATION }}@${{ steps.build-image.outputs.digest }}
+          vuln-type: os,library
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+
+      - name: Upload image scan results to GitHub Security
+        if: steps.scan-image.outcome == 'success'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-results.sarif
+          ref: ${{ steps.image-source.outputs.ref }}
+          sha: ${{ steps.image-source.outputs.sha }}
+          category: trivy-prefect-${{ env.INTEGRATION }}-python${{ matrix.python-version }}-${{ steps.build-image.outputs.digest }}
