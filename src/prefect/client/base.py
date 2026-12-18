@@ -1,12 +1,13 @@
 import copy
 import math
+import os
 import sys
 import threading
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import AsyncGenerator, Awaitable, MutableMapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Generator, MutableMapping
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from logging import Logger
@@ -219,6 +220,49 @@ def _parse_retry_after(value: str) -> float | None:
     return max(0.0, seconds)
 
 
+def _normalize_no_proxy_value(value: str) -> str:
+    """Rewrite `*.domain` NO_PROXY entries to the `.domain` form httpx honors.
+
+    httpx matches NO_PROXY entries as exact hosts or `.`-prefixed
+    suffixes; the widely used `*.domain` wildcard form is silently
+    ignored, so requests to internal hosts are sent through the proxy.
+    Normalizing the leading `*.` to `.` preserves the intended
+    suffix match. All other entries pass through unchanged.
+    """
+    entries = []
+    for entry in value.split(","):
+        entry = entry.strip()
+        if entry.startswith("*."):
+            entry = entry[1:]
+        if entry:
+            entries.append(entry)
+    return ",".join(entries)
+
+
+@contextmanager
+def _normalized_proxy_environment() -> Generator[None, None, None]:
+    """Temporarily normalize NO_PROXY wildcards while httpx reads the environment.
+
+    httpx only consults proxy environment variables at client
+    construction, so the original values are restored before this
+    context exits and no process-global state leaks.
+    """
+    originals: dict[str, str] = {}
+    for name in ("NO_PROXY", "no_proxy"):
+        value = os.environ.get(name)
+        if value is None:
+            continue
+        normalized = _normalize_no_proxy_value(value)
+        if normalized != value:
+            originals[name] = value
+            os.environ[name] = normalized
+    try:
+        yield
+    finally:
+        for name, value in originals.items():
+            os.environ[name] = value
+
+
 class PrefectHttpxAsyncClient(httpx.AsyncClient):
     """
     A Prefect wrapper for the async httpx client with support for retry-after headers
@@ -247,7 +291,8 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
         # Used to determine retry behavior for ConnectError.
         self._has_connected: bool = False
 
-        super().__init__(*args, **kwargs)
+        with _normalized_proxy_environment():
+            super().__init__(*args, **kwargs)
 
         user_agent = (
             f"prefect/{prefect.__version__} (API {constants.SERVER_API_VERSION})"
@@ -559,7 +604,8 @@ class PrefectHttpxSyncClient(httpx.Client):
         # Used to determine retry behavior for ConnectError.
         self._has_connected: bool = False
 
-        super().__init__(*args, **kwargs)
+        with _normalized_proxy_environment():
+            super().__init__(*args, **kwargs)
 
         user_agent = (
             f"prefect/{prefect.__version__} (API {constants.SERVER_API_VERSION})"
