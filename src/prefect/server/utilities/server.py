@@ -3,9 +3,9 @@ Utilities for the Prefect REST API server.
 """
 
 import re
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any, Callable, get_type_hints
+from typing import TYPE_CHECKING, Any, get_type_hints
 
 from fastapi import APIRouter, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -44,56 +44,153 @@ def method_paths_from_routes(routes: Sequence[BaseRoute]) -> set[str]:
 # `json.loads` decodes with `surrogatepass`
 _SURROGATE_PATTERN = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]")
 
+# Keep request nesting below pydantic-core's (255) limit
+# even after response/pagination wrapper objects are added on read.
+MAX_JSON_NESTING_DEPTH = 200
+
+
+def _iter_container_items(
+    container: dict[Any, Any] | list[Any],
+) -> Iterator[tuple[Any, Any]]:
+    if isinstance(container, dict):
+        return iter(container.items())
+    return enumerate(container)
+
+
+def _has_unpaired_surrogate(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+
+def _find_excessive_nesting(
+    value: Any, loc: tuple[str | int, ...], max_depth: int = MAX_JSON_NESTING_DEPTH
+) -> tuple[str | int, ...] | None:
+    """Return the location of the first container nested deeper than `max_depth`."""
+    if not isinstance(value, (dict, list)):
+        return None
+    if max_depth < 0:
+        return loc
+
+    stack: list[Iterator[tuple[Any, Any]]] = [_iter_container_items(value)]
+    path: list[Any] = []
+    while stack:
+        try:
+            key, item = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            if path:
+                path.pop()
+            continue
+        if isinstance(item, (dict, list)):
+            if len(stack) > max_depth:
+                return (*loc, *path, key)
+            path.append(key)
+            stack.append(_iter_container_items(item))
+    return None
+
 
 def _find_unpaired_surrogate(
     value: Any, loc: tuple[str | int, ...]
 ) -> tuple[str | int, ...] | None:
     """Return the location of the first string that is not encodable as UTF-8."""
     if isinstance(value, str):
+        return loc if _has_unpaired_surrogate(value) else None
+    if not isinstance(value, (dict, list)):
+        return None
+
+    stack: list[Iterator[tuple[Any, Any]]] = [_iter_container_items(value)]
+    path: list[Any] = []
+    while stack:
         try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            return loc
-    elif isinstance(value, dict):
-        for key, item in value.items():
-            if _find_unpaired_surrogate(key, loc) is not None:
-                return loc
-            if (found := _find_unpaired_surrogate(item, (*loc, key))) is not None:
-                return found
-    elif isinstance(value, list):
-        for index, item in enumerate(value):
-            if (found := _find_unpaired_surrogate(item, (*loc, index))) is not None:
-                return found
+            key, item = next(stack[-1])
+        except StopIteration:
+            stack.pop()
+            if path:
+                path.pop()
+            continue
+        if isinstance(key, str) and _has_unpaired_surrogate(key):
+            return (*loc, *path)
+        if isinstance(item, str):
+            if _has_unpaired_surrogate(item):
+                return (*loc, *path, key)
+        elif isinstance(item, (dict, list)):
+            path.append(key)
+            stack.append(_iter_container_items(item))
     return None
 
 
-async def _reject_unpaired_surrogates(request: Request) -> None:
+async def _validate_json_body(request: Request) -> None:
     """
-    Reject JSON bodies containing unpaired surrogates (e.g. `"\\ud800"`), which
-    cannot be encoded as UTF-8 and so can neither be stored nor returned.
+    Reject JSON bodies containing excessively nested containers or unpaired
+    surrogates (e.g. `"\\ud800"`), which cannot be serialized cleanly on read.
     """
-    if "json" not in request.headers.get("content-type", "application/json"):
+    if "json" not in request.headers.get("content-type", "application/json").lower():
         return
-    if not _SURROGATE_PATTERN.search(await request.body()):
+    raw_body = await request.body()
+    has_surrogate_bytes = bool(_SURROGATE_PATTERN.search(raw_body))
+    might_exceed_depth = (
+        len(raw_body) > MAX_JSON_NESTING_DEPTH
+        and (raw_body.count(b"[") + raw_body.count(b"{")) > MAX_JSON_NESTING_DEPTH
+    )
+    if not has_surrogate_bytes and not might_exceed_depth:
         return
     try:
         body = await request.json()
     except ValueError:
         # Leave reporting malformed JSON to FastAPI
         return
-    loc = _find_unpaired_surrogate(body, ("body",))
-    if loc is not None:
+    except RecursionError:
         raise RequestValidationError(
             [
                 {
-                    "type": "string_unicode",
-                    "loc": loc,
-                    "msg": "String should not contain unpaired surrogates",
+                    "type": "value_error",
+                    "loc": ("body",),
+                    "msg": (
+                        f"JSON nesting depth exceeds maximum allowed depth of "
+                        f"{MAX_JSON_NESTING_DEPTH}"
+                    ),
                     "input": None,
                 }
             ],
-            body=body,
+            body=None,
         )
+
+    if (
+        might_exceed_depth
+        and (loc := _find_excessive_nesting(body, ("body",))) is not None
+    ):
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": loc,
+                    "msg": (
+                        f"JSON nesting depth exceeds maximum allowed depth of "
+                        f"{MAX_JSON_NESTING_DEPTH}"
+                    ),
+                    "input": None,
+                }
+            ],
+            body=None,
+        )
+
+    if has_surrogate_bytes:
+        loc = _find_unpaired_surrogate(body, ("body",))
+        if loc is not None:
+            raise RequestValidationError(
+                [
+                    {
+                        "type": "string_unicode",
+                        "loc": loc,
+                        "msg": "String should not contain unpaired surrogates",
+                        "input": None,
+                    }
+                ],
+                body=body,
+            )
 
 
 class PrefectAPIRoute(APIRoute):
@@ -114,7 +211,7 @@ class PrefectAPIRoute(APIRoute):
         async def handle_response_scoped_depends(request: Request) -> Response:
             # Create a new stack scoped to exit before the response is returned
             if self.body_field is not None:
-                await _reject_unpaired_surrogates(request)
+                await _validate_json_body(request)
 
             response = None
             async with AsyncExitStack() as stack:
