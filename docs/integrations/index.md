@@ -121,4 +121,10 @@
         Maintained by <a href="https://prefect.io"> Prefect </a>
     </Card>
 
+    <Card title="Xquik">
+        <a href="https://docs.xquik.com/guides/prefect"> <img src="/images/integrations/xquik.png" alt="prefect-xquik"/>
+        </a>
+        Maintained by <a href="https://xquik.com"> Xquik </a>
+    </Card>
+
 </CardGroup>
