@@ -11,6 +11,7 @@ import textwrap
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -18,6 +19,7 @@ import prefect
 import prefect.settings
 from prefect.cli._cloud_utils import prompt_select_from_list
 from prefect.cli._prompts import prompt
+from prefect.context import get_settings_context
 from prefect.logging import get_logger
 from prefect.settings import (
     PREFECT_API_URL,
@@ -50,6 +52,59 @@ def _format_host_for_url(host: str) -> str:
     except ValueError:
         pass  # not an IP address (e.g., hostname)
     return host
+
+
+def _is_unspecified_host(host: str) -> bool:
+    """Return True if host is an unspecified IPv4 or IPv6 wildcard address."""
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def _is_cloud_api_url(api_url: str, cloud_api_url: str) -> bool:
+    """Return True if api_url points to Prefect Cloud."""
+    return (
+        api_url.startswith(cloud_api_url)
+        or urlsplit(api_url).hostname == "api.prefect.cloud"
+    )
+
+
+def _is_api_url_from_profile(api_url: str) -> bool:
+    """Return True if api_url comes from the active profile rather than env/file config."""
+    if (
+        os.getenv("PREFECT_API_URL") is not None
+        or os.getenv("PREFECT_API__URL") is not None
+    ):
+        return False
+    profile = get_settings_context().profile
+    return profile is not None and profile.settings.get(PREFECT_API_URL) == api_url
+
+
+def _resolve_ui_api_url(host: str, base_url: str) -> str | None:
+    """Resolve the UI API URL for a locally started server unless explicitly set."""
+    settings = get_current_settings()
+    if "api_url" in settings.server.ui.model_fields_set:
+        return None
+
+    raw_base_path = (settings.server.api.base_path or "/api").strip("/")
+    api_base_path = f"/{raw_base_path}" if raw_base_path else "/"
+
+    api_url = settings.api.url
+    if not isinstance(api_url, str) or not api_url:
+        return None if _is_unspecified_host(host) else f"{base_url}{api_base_path}"
+
+    if _is_cloud_api_url(api_url, settings.cloud.api_url):
+        return (
+            api_base_path
+            if _is_unspecified_host(host)
+            else f"{base_url}{api_base_path}"
+        )
+
+    if not _is_unspecified_host(host) and _is_api_url_from_profile(api_url):
+        return api_base_path
+
+    return None
 
 
 def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
