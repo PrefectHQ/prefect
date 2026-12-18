@@ -23,29 +23,31 @@ for connecting to Prefect Cloud from the CLI or other environments.
 
 ## Account roles
 
-Users who are part of an account can hold the role of Admin or Member.
-Admins can invite other users to join the account and manage the account's workspaces and teams.
+Users who are part of an account can hold the role of Owner, Admin, or Member.
+Owners and Admins can invite other users to join the account and manage the account's workspaces and teams.
+Owners are the only users who can bypass single sign-on (SSO).
+See [account-level roles](/v3/how-to-guides/cloud/manage-users/manage-roles#account-level-roles) for the full list of permissions.
 
-Admins on Pro and Enterprise tier Prefect Cloud accounts can grant members of the account
+Admins on Enterprise tier Prefect Cloud accounts can grant members of the account
 [roles](/v3/how-to-guides/cloud/manage-users/manage-roles) in a workspace, such as Runner or Viewer.
-Custom roles are available on Enterprise tier accounts.
+They can also create custom roles.
 
 ## API keys
 
 [API keys](/v3/how-to-guides/cloud/manage-users/api-keys) enable you to authenticate an environment to work with Prefect Cloud.
 
-## Service accounts (Pro) (Enterprise)
+## Service accounts (Team) (Enterprise)
 
 [Service accounts](/v3/how-to-guides/cloud/manage-users/service-accounts) enable you to create a
 Prefect Cloud API key that is not associated with a user account.
 
-## Single sign-on (Pro)
+## Single sign-on (Enterprise)
 
 Enterprise tier plans offer [single sign-on (SSO)](/v3/how-to-guides/cloud/manage-users/configure-sso/)
 integration with your team's identity provider, including options for
 [directory sync and SCIM provisioning](/v3/how-to-guides/cloud/manage-users/configure-sso/#directory-sync).
 
-## Audit log (Pro) (Enterprise)
+## Audit log (Team) (Enterprise)
 
 [Audit logs](/v3/how-to-guides/cloud/manage-users/audit-logs/) provide a chronological record of
 activities performed by Prefect Cloud users who are members of an account.
