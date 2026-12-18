@@ -912,17 +912,13 @@ class TestRemoveKeys:
             "anyOf": [{"type": "object", "required": ["a"]}],
             "required": ["x"],
         }
-        assert remove_nested_keys(["required"], obj) == {
-            "anyOf": [{"type": "object"}]
-        }
+        assert remove_nested_keys(["required"], obj) == {"anyOf": [{"type": "object"}]}
         # The input is not mutated.
         assert obj["anyOf"][0]["required"] == ["a"]
 
     def test_remove_keys_from_dicts_nested_in_tuples(self):
         obj = {"allOf": ({"type": "object", "required": ["a"]},)}
-        assert remove_nested_keys(["required"], obj) == {
-            "allOf": ({"type": "object"},)
-        }
+        assert remove_nested_keys(["required"], obj) == {"allOf": ({"type": "object"},)}
 
     def test_passes_through_non_dict(self):
         assert remove_nested_keys(["foo"], 1) == 1
