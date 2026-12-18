@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import stat
 import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union, get_args
@@ -1052,7 +1053,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -1107,7 +1108,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -2166,7 +2167,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)
@@ -2236,7 +2237,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)
