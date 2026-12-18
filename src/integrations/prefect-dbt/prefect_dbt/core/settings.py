@@ -104,7 +104,7 @@ class PrefectDbtSettings(BaseSettings):
         try:
             with _open_dbt_file(profiles_path) as f:
                 return yaml.safe_load(f)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, NotADirectoryError) as exc:
             raise ValueError(f"No profiles.yml found at {profiles_path}") from exc
 
     @contextlib.contextmanager

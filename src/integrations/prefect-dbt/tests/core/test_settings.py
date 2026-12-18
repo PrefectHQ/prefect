@@ -282,6 +282,14 @@ class TestPrefectDbtSettingsInitialization:
 class TestPrefectDbtSettingsProfilesLoading:
     """Test profiles.yml loading functionality."""
 
+    def test_load_profiles_with_file_as_directory(self, tmp_path: Path):
+        profile = tmp_path / "profiles.yml"
+        profile.write_text("dev: {}")
+        settings = PrefectDbtSettings(profiles_dir=profile)
+
+        with pytest.raises(ValueError, match="No profiles.yml found"):
+            settings.load_profiles_yml()
+
     def test_profiles_must_be_a_regular_file(self, tmp_path: Path):
         (tmp_path / "profiles.yml").mkdir()
         settings = PrefectDbtSettings(profiles_dir=tmp_path)
