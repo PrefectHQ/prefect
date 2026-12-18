@@ -4,6 +4,7 @@ import math
 import random
 from collections.abc import Awaitable, Callable
 from datetime import timedelta, timezone
+from pathlib import Path
 from typing import NoReturn, Optional
 from unittest import mock
 from unittest.mock import AsyncMock
@@ -74,7 +75,9 @@ from prefect.server.schemas.states import StateType
 from prefect.server.services.repossessor import revoke_expired_lease
 from prefect.settings import (
     PREFECT_DEPLOYMENT_CONCURRENCY_SLOT_WAIT_SECONDS,
+    PREFECT_HOME,
     PREFECT_SERVER_CONCURRENCY_INITIAL_DEPLOYMENT_LEASE_DURATION,
+    PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE,
     get_current_settings,
     temporary_settings,
 )
@@ -6369,6 +6372,141 @@ class TestFlowConcurrencyLimits:
         assert resuming_ctx.response_status == SetStateStatus.ACCEPT
         await assert_deployment_concurrency_limit(
             session, deployment, expected_limit=2, expected_active_slots=1
+        )
+
+    @pytest.mark.parametrize(
+        "policy",
+        [CoreFlowPolicy, MinimalFlowPolicy],
+    )
+    @pytest.mark.parametrize(
+        "lease_storage_module",
+        [
+            "prefect.server.concurrency.lease_storage.memory",
+            "prefect.server.concurrency.lease_storage.filesystem",
+        ],
+    )
+    async def test_terminal_transition_after_repossessed_lease_does_not_double_release(
+        self,
+        session: AsyncSession,
+        initialize_orchestration: Callable[..., Awaitable[FlowOrchestrationContext]],
+        flow: orm.Flow,
+        policy: type[CoreFlowPolicy] | type[MinimalFlowPolicy],
+        lease_storage_module: str,
+        tmp_path: Path,
+    ):
+        """Regression test for #23944: a run whose lease was already revoked by the
+        repossessor must not decrement another run's slot when marked terminal."""
+        with temporary_settings(
+            updates={
+                PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE: lease_storage_module,
+                PREFECT_HOME: tmp_path,
+            }
+        ):
+            deployment = await self.create_deployment_with_concurrency_limit(
+                session, 1, flow
+            )
+            await session.commit()
+
+            # Run A acquires the single slot.
+            run_a_ctx = await self.secure_concurrency_slot(
+                session, initialize_orchestration, deployment
+            )
+            await session.commit()
+            lease_a_id = (
+                run_a_ctx.validated_state.state_details.deployment_concurrency_lease_id
+            )
+            assert lease_a_id is not None
+
+            # Run A's lease expires and the repossessor reclaims its slot.
+            lease_storage = get_concurrency_lease_storage()
+            assert await lease_storage.renew_lease(lease_a_id, timedelta(seconds=-1))
+            await revoke_expired_lease(
+                lease_a_id,
+                db=provide_database_interface(),
+                lease_storage=lease_storage,
+            )
+            await assert_deployment_concurrency_limit(
+                session, deployment, expected_limit=1, expected_active_slots=0
+            )
+
+            # Run B legitimately acquires the freed slot.
+            await self.secure_concurrency_slot(
+                session, initialize_orchestration, deployment
+            )
+            await session.commit()
+            await assert_deployment_concurrency_limit(
+                session, deployment, expected_limit=1, expected_active_slots=1
+            )
+
+            # Orphaned Run A is marked CRASHED; it must not release Run B's slot.
+            crashed_ctx = await self.apply_flow_policy(
+                policy,
+                await initialize_orchestration(
+                    session,
+                    "flow",
+                    states.StateType.RUNNING,
+                    states.StateType.CRASHED,
+                    deployment_id=deployment.id,
+                    run_override=run_a_ctx.run,
+                    initial_details=run_a_ctx.validated_state.state_details,
+                ),
+            )
+            assert crashed_ctx.response_status == SetStateStatus.ACCEPT
+            await assert_deployment_concurrency_limit(
+                session, deployment, expected_limit=1, expected_active_slots=1
+            )
+
+            # Run C must not be admitted while Run B still holds the slot.
+            run_c_ctx = await self.apply_flow_policy(
+                CoreFlowPolicy,
+                await initialize_orchestration(
+                    session,
+                    "flow",
+                    states.StateType.SCHEDULED,
+                    states.StateType.PENDING,
+                    deployment_id=deployment.id,
+                ),
+            )
+            assert run_c_ctx.response_status == SetStateStatus.REJECT
+            await assert_deployment_concurrency_limit(
+                session, deployment, expected_limit=1, expected_active_slots=1
+            )
+
+    async def test_missing_non_repossessed_lease_still_uses_fallback_release(
+        self,
+        session: AsyncSession,
+        initialize_orchestration: Callable[..., Awaitable[FlowOrchestrationContext]],
+        flow: orm.Flow,
+    ):
+        """A missing lease that was NOT repossessed (e.g. storage reset or old client)
+        still falls back to decrementing the deployment concurrency limit."""
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow
+        )
+        run_ctx = await self.secure_concurrency_slot(
+            session, initialize_orchestration, deployment
+        )
+        lease_id = run_ctx.validated_state.state_details.deployment_concurrency_lease_id
+        assert lease_id is not None
+
+        # Simulate lease vanishing without repossessor decrementing active_slots.
+        await get_concurrency_lease_storage().revoke_lease(lease_id)
+
+        completed_ctx = await self.apply_flow_policy(
+            CoreFlowPolicy,
+            await initialize_orchestration(
+                session,
+                "flow",
+                states.StateType.RUNNING,
+                states.StateType.COMPLETED,
+                deployment_id=deployment.id,
+                run_override=run_ctx.run,
+                initial_details=run_ctx.validated_state.state_details,
+            ),
+        )
+        assert completed_ctx.response_status == SetStateStatus.ACCEPT
+        await assert_deployment_concurrency_limit(
+            session, deployment, expected_limit=1, expected_active_slots=0
         )
 
 
