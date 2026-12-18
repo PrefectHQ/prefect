@@ -3207,5 +3207,16 @@
       "canonical": "https://www.prefect.io/docs"
     }
   },
-  "theme": "mint"
+  "theme": "mint",
+  "thumbnails": {
+    "appearance": "light",
+    "background": "/assets/social-card-background.jpg",
+    "eyebrow": {
+      "source": "none"
+    },
+    "fonts": {
+      "family": "Roboto"
+    },
+    "preset": "classic"
+  }
 }
