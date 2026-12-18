@@ -3317,7 +3317,7 @@ class TestSchedules:
         )
         assert (
             deployment.schedules[0].schedule.rrule
-            == "FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20240730T040000Z"
+            == "DTSTART:20200101T000000Z\nFREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20240730T040000Z"
         )
 
     @pytest.mark.usefixtures("interactive_console", "project_dir")
