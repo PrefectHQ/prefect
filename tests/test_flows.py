@@ -6581,6 +6581,28 @@ class TestSafeLoadFlowFromEntrypoint:
         assert result is not None
         assert result.fn.__annotations__["return"] == "Result"
 
+    @pytest.mark.skipif(
+        sys.version_info >= (3, 14), reason="Requires eager annotations"
+    )
+    def test_unavailable_assignment_in_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x: str = "value") -> (Result := missing):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert "return" not in result.fn.__annotations__
+        assert result.parameters.properties["x"]["default"] == "value"
+
     @pytest.mark.parametrize("prefix", ["", "async "])
     async def test_reuses_computed_defaults_after_missing_import(
         self, tmp_path: Path, prefix: str

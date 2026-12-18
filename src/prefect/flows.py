@@ -3537,6 +3537,13 @@ def _sanitize_and_load_flow(
             fn.__annotations__.pop("return", None)
         return fn
 
+    # Deferred annotations cannot compile assignment expressions, even if
+    # the source module uses eager annotations.
+    if func_def.returns is not None and any(
+        isinstance(node, ast.NamedExpr) for node in ast.walk(func_def.returns)
+    ):
+        func_def.returns = None
+
     # Defaults can define names used by the deferred return annotation.
     # Check it after defaults run but before the flow decorator sees it.
     if func_def.returns is not None:
