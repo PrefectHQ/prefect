@@ -1514,6 +1514,25 @@ class TestCreateWorkQueue:
         )
         assert work_queue.priority == 99
 
+    async def test_create_work_queue_with_duplicate_name_reports_work_pool(
+        self,
+        client: AsyncClient,
+        work_pool: prefect.server.database.orm_models.WorkPool,
+    ):
+        response = await client.post(
+            f"/work_pools/{work_pool.name}/queues", json=dict(name="wpq-1")
+        )
+        assert response.status_code == status.HTTP_201_CREATED, response.text
+
+        response2 = await client.post(
+            f"/work_pools/{work_pool.name}/queues", json=dict(name="wpq-1")
+        )
+        assert response2.status_code == status.HTTP_409_CONFLICT, response2.text
+        assert response2.json()["detail"] == (
+            "A work queue with this name already exists in work pool"
+            f" {work_pool.name!r}."
+        )
+
 
 class TestReadWorkQueue:
     async def test_read_work_queue(self, client, work_pool):
