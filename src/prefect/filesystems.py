@@ -72,9 +72,66 @@ class WritableDeploymentStorage(Block, abc.ABC):
         pass
 
 
+def _is_copy_destination(target: Path, destination: Path) -> bool:
+    """Compare the resolved root by identity when its spelling differs."""
+    root_parts = target.resolve().parts[: len(destination.parts)]
+    if root_parts == destination.parts:
+        return True
+    try:
+        return Path(*root_parts).samefile(destination)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _copy_directory(
+    source: Path,
+    destination: Path,
+    ignore_file: str | Path | None,
+    *,
+    preserve_links: bool,
+) -> None:
+    """Check each included destination before copytree merges a directory."""
+    included = None
+    if ignore_file:
+        with open(os.fspath(ignore_file)) as f:
+            included = filter_files(
+                root=str(source), ignore_patterns=f.readlines(), as_posix=True
+            )
+
+    def check_entries(directory: str, names: list[str]) -> list[str]:
+        relative = Path(directory).relative_to(source)
+        ignored: list[str] = []
+        for name in names:
+            entry = relative / name
+            if included is not None and entry.as_posix() not in included:
+                ignored.append(name)
+                continue
+            target = destination / entry
+            # copy2 appends the source filename when its target is a directory.
+            if target.is_dir() and not (source / entry).is_dir():
+                target = target / name
+            if not _is_copy_destination(target, destination):
+                raise ValueError(
+                    f"{target} resolves outside of the destination directory"
+                )
+        return ignored
+
+    copytree(
+        source,
+        destination,
+        dirs_exist_ok=True,
+        ignore=check_entries,
+        symlinks=preserve_links,
+    )
+
+
 class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
     """
     Store data as a file on a local file system.
+
+    Directory copies check that existing destination links resolve within the
+    selected destination. An automatic `.prefectignore` must resolve within
+    the block's base path. An explicit `ignore_file` can be elsewhere.
 
     Example:
         Load stored local file system config:
@@ -99,7 +156,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
             return value
         return stringify_path(value)
 
-    def _resolve_path(self, path: str) -> Path:
+    def _resolve_path(self, path: str | None) -> Path:
         # Only resolve the base path at runtime, default to the current directory
         basepath = (
             Path(self.basepath).expanduser().resolve()
@@ -132,33 +189,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         Defaults to copying the entire contents of the block's basepath to the current working directory.
         """
-        if not from_path:
-            from_path = Path(self.basepath or ".").expanduser().resolve()
-        else:
-            from_path = self._resolve_path(from_path)
-
-        if not local_path:
-            local_path = Path(".").resolve()
-        else:
-            local_path = Path(local_path).resolve()
-
-        if from_path == local_path:
-            # If the paths are the same there is no need to copy
-            # and we avoid shutil.copytree raising an error
-            return
-
-        # .prefectignore exists in the original location, not the current location which
-        # is most likely temporary
-        if (from_path / Path(".prefectignore")).exists():
-            ignore_func = await self._get_ignore_func(
-                local_path=from_path, ignore_file=from_path / Path(".prefectignore")
-            )
-        else:
-            ignore_func = None
-
-        copytree(
-            from_path, local_path, dirs_exist_ok=True, ignore=ignore_func, symlinks=True
-        )
+        self._get_directory(from_path, local_path)
 
     @async_dispatch(aget_directory)
     def get_directory(
@@ -169,61 +200,22 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         Defaults to copying the entire contents of the block's basepath to the current working directory.
         """
-        if not from_path:
-            from_path = Path(self.basepath or ".").expanduser().resolve()
-        else:
-            from_path = self._resolve_path(from_path)
+        self._get_directory(from_path, local_path)
 
-        if not local_path:
-            local_path = Path(".").resolve()
-        else:
-            local_path = Path(local_path).resolve()
-
-        if from_path == local_path:
-            # If the paths are the same there is no need to copy
-            # and we avoid shutil.copytree raising an error
+    def _get_directory(self, from_path: str | None, local_path: str | None) -> None:
+        """Copy from the block with its own ignore rules and preserve links."""
+        source = self._resolve_path(from_path or ".")
+        destination = Path(local_path or ".").resolve()
+        if source == destination:
             return
 
-        # .prefectignore exists in the original location, not the current location which
-        # is most likely temporary
-        if (from_path / Path(".prefectignore")).exists():
-            with open(from_path / Path(".prefectignore")) as f:
-                ignore_patterns = f.readlines()
-            included_files = filter_files(
-                root=from_path, ignore_patterns=ignore_patterns, as_posix=True
-            )
-
-            def ignore_func(directory, files):
-                relative_path = Path(directory).relative_to(from_path)
-                files_to_ignore = [
-                    f
-                    for f in files
-                    if (relative_path / f).as_posix() not in included_files
-                ]
-                return files_to_ignore
-        else:
-            ignore_func = None
-
-        copytree(
-            from_path, local_path, dirs_exist_ok=True, ignore=ignore_func, symlinks=True
+        ignore_file = self._resolve_path(str(source / ".prefectignore"))
+        _copy_directory(
+            source,
+            destination,
+            ignore_file if ignore_file.exists() else None,
+            preserve_links=True,
         )
-
-    async def _get_ignore_func(self, local_path: str, ignore_file: str):
-        with open(os.fspath(ignore_file)) as f:
-            ignore_patterns = f.readlines()
-        included_files = filter_files(
-            root=local_path, ignore_patterns=ignore_patterns, as_posix=True
-        )
-
-        def ignore_func(directory, files):
-            relative_path = Path(directory).relative_to(local_path)
-
-            files_to_ignore = [
-                f for f in files if (relative_path / f).as_posix() not in included_files
-            ]
-            return files_to_ignore
-
-        return ignore_func
 
     async def aput_directory(
         self,
@@ -237,27 +229,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Defaults to copying the entire contents of the current working directory to the block's basepath.
         An `ignore_file` path may be provided that can include gitignore style expressions for filepaths to ignore.
         """
-        destination_path = self._resolve_path(to_path)
-
-        if not local_path:
-            local_path = Path(".").absolute()
-
-        if ignore_file:
-            ignore_func = await self._get_ignore_func(
-                local_path=local_path, ignore_file=ignore_file
-            )
-        else:
-            ignore_func = None
-
-        if local_path == destination_path:
-            pass
-        else:
-            copytree(
-                src=local_path,
-                dst=destination_path,
-                ignore=ignore_func,
-                dirs_exist_ok=True,
-            )
+        self._put_directory(local_path, to_path, ignore_file)
 
     @async_dispatch(aput_directory)
     def put_directory(
@@ -272,38 +244,16 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Defaults to copying the entire contents of the current working directory to the block's basepath.
         An `ignore_file` path may be provided that can include gitignore style expressions for filepaths to ignore.
         """
-        destination_path = self._resolve_path(to_path)
+        self._put_directory(local_path, to_path, ignore_file)
 
-        if not local_path:
-            local_path = Path(".")
-
-        if ignore_file:
-            with open(os.fspath(ignore_file)) as f:
-                ignore_patterns = f.readlines()
-            included_files = filter_files(
-                root=local_path, ignore_patterns=ignore_patterns, as_posix=True
-            )
-
-            def ignore_func(directory, files):
-                relative_path = Path(directory).relative_to(local_path)
-                files_to_ignore = [
-                    f
-                    for f in files
-                    if (relative_path / f).as_posix() not in included_files
-                ]
-                return files_to_ignore
-        else:
-            ignore_func = None
-
-        if local_path == destination_path:
-            pass
-        else:
-            copytree(
-                src=local_path,
-                dst=destination_path,
-                ignore=ignore_func,
-                dirs_exist_ok=True,
-            )
+    def _put_directory(
+        self, local_path: str | None, to_path: str | None, ignore_file: str | None
+    ) -> None:
+        """Copy into the block with caller-selected ignore rules."""
+        source = Path(local_path or ".").resolve()
+        destination = self._resolve_path(to_path)
+        if source != destination:
+            _copy_directory(source, destination, ignore_file, preserve_links=False)
 
     async def aread_path(self, path: str) -> bytes:
         path: Path = self._resolve_path(path)
