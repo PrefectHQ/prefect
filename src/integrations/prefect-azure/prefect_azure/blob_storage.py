@@ -1,6 +1,7 @@
 """Integrations for interacting with Azure Blob Storage"""
 
 import os
+import stat
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -674,7 +675,7 @@ class AzureBlobStorageContainer(
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
