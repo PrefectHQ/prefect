@@ -315,16 +315,30 @@ async def open_process(
 
     try:
         async with process:
-            yield process
+            try:
+                yield process
+            except BaseException:
+                # Terminate before Process.__aexit__ calls aclose(), which waits
+                # for the subprocess to exit and would otherwise hang on a
+                # still-running process when a non-cancellation exception occurs.
+                # Keep `async with process` so cancellation still reaches
+                # Process.aclose() unshielded and force-kills processes that
+                # ignore SIGTERM.
+                try:
+                    process.terminate()
+                except OSError:
+                    # Occurs if the process is already terminated
+                    pass
+                raise
     finally:
         try:
             process.terminate()
-            if sys.platform == "win32" and win32_process_group:
-                _windows_process_group_pids.remove(process.pid)
-
         except OSError:
             # Occurs if the process is already terminated
             pass
+
+        if sys.platform == "win32" and win32_process_group:
+            _windows_process_group_pids.discard(process.pid)
 
         # Ensure the process resource is closed. If not shielded from cancellation,
         # this resource can be left open and the subprocess output can appear after
