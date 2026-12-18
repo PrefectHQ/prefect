@@ -718,6 +718,9 @@ class BaseFlowRunEngine(Generic[P, R]):
                 if loaded_flow_run.flow_version != self.flow.version:
                     continue
 
+                if set(loaded_flow_run.tags) != TagsContext.get().current_tags:
+                    continue
+
                 loaded_context = getattr(loaded_flow_run, "context", None) or {}
                 if direct_siblings_only and not loaded_context.get(
                     "_prefect_subflow_direct_tracking"

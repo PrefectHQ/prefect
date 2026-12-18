@@ -2579,6 +2579,59 @@ class TestSubflowDynamicKeyRace:
     subflow call cannot match a different subflow's completed task run.
     """
 
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_direct_subflow_retry_keeps_call_site_tags(self, asynchronous):
+        from prefect import tags
+
+        attempt = 0
+        executions = []
+
+        def run_child():
+            current_tags = sorted(FlowRunContext.get().flow_run.tags)
+            executions.append(current_tags)
+            if current_tags == ["retry-me"] and attempt == 1:
+                raise ValueError("first call fails on first attempt")
+            return current_tags
+
+        if asynchronous:
+
+            @flow(persist_result=True)
+            async def child():
+                return run_child()
+
+            @flow(retries=1, persist_result=True)
+            async def parent():
+                nonlocal attempt
+                attempt += 1
+                with tags("retry-me"):
+                    first = await child(return_state=True)
+                with tags("successful-sibling"):
+                    second = await child(return_state=True)
+                return await first.result(), await second.result()
+
+            actual = await parent()
+        else:
+
+            @flow(persist_result=True)
+            def child():
+                return run_child()
+
+            @flow(retries=1, persist_result=True)
+            def parent():
+                nonlocal attempt
+                attempt += 1
+                with tags("retry-me"):
+                    first = child(return_state=True)
+                with tags("successful-sibling"):
+                    second = child(return_state=True)
+                return first.result(), second.result()
+
+            actual = parent()
+
+        assert actual == (["retry-me"], ["successful-sibling"])
+        assert attempt == 2
+        assert executions == [["retry-me"], ["successful-sibling"], ["retry-me"]]
+
     async def test_concurrent_subflow_retry_returns_correct_result(
         self, sync_prefect_client: SyncPrefectClient
     ):
