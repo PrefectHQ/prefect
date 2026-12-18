@@ -176,6 +176,8 @@ The `prefect profile` CLI commands enable you to create, review, and manage prof
 vim ~/.prefect/profiles.toml
 ```
 
+If a value in a profile is invalid, Prefect commands that use the profile fail with a validation error. The `prefect config` and `prefect profile` commands instead print a warning that names the setting and ignore that value, so you can fix it with `prefect config set` or remove it with `prefect config unset`.
+
 #### Configure settings for the active profile
 
 The `prefect config` CLI commands enable you to manage the settings within the currently active profile.

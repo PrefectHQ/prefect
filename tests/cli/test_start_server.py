@@ -127,6 +127,41 @@ async def fetch_pid(client, api_url):
     return r.json()["pid"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["--profile", "foo", "server", "start"],
+        ["-p", "foo", "server", "start"],
+    ],
+)
+def test_start_refuses_profile_with_invalid_value(
+    tmp_path: Path, command: list[str]
+) -> None:
+    # Only `prefect config` and `prefect profile` skip invalid profile values;
+    # the server must not start without its authentication string. The
+    # profile loader is off in test mode, so this runs the CLI without it.
+    profiles_path = tmp_path / "profiles.toml"
+    # A valid profile is active, so `--profile foo` goes through `use_profile`.
+    profiles_path.write_text(
+        'active = "good"\n\n[profiles.good]\n\n'
+        "[profiles.foo]\nPREFECT_SERVER_API_AUTH_STRING = 12345\n"
+    )
+    env = {key: value for key, value in os.environ.items() if "PREFECT" not in key}
+    env.update(PREFECT_PROFILES_PATH=str(profiles_path), PREFECT_HOME=str(tmp_path))
+
+    result = subprocess.run(
+        [sys.executable, "-m", "prefect", *command],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert result.returncode != 0
+    assert "auth_string" in result.stderr
+
+
 class TestMultipleWorkerServer:
     def test_number_of_workers(self) -> None:
         """Test that workers parameter is properly validated"""
