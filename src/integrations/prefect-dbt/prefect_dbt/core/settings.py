@@ -23,7 +23,7 @@ from prefect.utilities.templating import (
     resolve_variables,
 )
 from prefect_dbt.utilities import (
-    _resolve_dbt_file,
+    _open_dbt_file,
     find_profiles_dir,
     replace_with_env_var_call,
 )
@@ -98,11 +98,11 @@ class PrefectDbtSettings(BaseSettings):
             Dict containing the parsed profiles.yml contents
 
         Raises:
-            ValueError: If profiles.yml is not a regular file within profiles_dir.
+            ValueError: If profiles.yml is missing or not a regular file.
         """
-        profiles_path = _resolve_dbt_file(self.profiles_dir, "profiles.yml")
+        profiles_path = self.profiles_dir / "profiles.yml"
         try:
-            with profiles_path.open() as f:
+            with _open_dbt_file(profiles_path) as f:
                 return yaml.safe_load(f)
         except FileNotFoundError as exc:
             raise ValueError(f"No profiles.yml found at {profiles_path}") from exc

@@ -27,7 +27,7 @@ from prefect.logging import get_logger
 from prefect_dbt.core._invoke import invoke_dbt
 from prefect_dbt.core._manifest import DbtNode
 from prefect_dbt.core.settings import PrefectDbtSettings
-from prefect_dbt.utilities import _resolve_dbt_file, kwargs_to_args
+from prefect_dbt.utilities import kwargs_to_args
 
 logger = get_logger(__name__)
 
@@ -598,13 +598,15 @@ class DbtCoreExecutor:
             RuntimeError: If `dbt parse` fails or the manifest is still
                 missing after a successful parse.
         """
-        target = self._settings.project_dir / self._settings.target_path
-        path = _resolve_dbt_file(target, "manifest.json")
+        path = (
+            self._settings.project_dir / self._settings.target_path / "manifest.json"
+        ).resolve()
         if not path.exists():
             if self._run_deps:
                 self.run_deps()
             self._run_parse(path)
-            return _resolve_dbt_file(target, "manifest.json")
+        if not path.is_file():
+            raise ValueError(f"Manifest must be a regular file: {path}")
         return path
 
     def _run_parse(self, expected_path: Path) -> None:

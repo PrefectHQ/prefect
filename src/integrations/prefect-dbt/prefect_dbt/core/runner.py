@@ -67,7 +67,7 @@ from prefect_dbt.core._invoke import invoke_dbt
 from prefect_dbt.core._tracker import NodeTaskTracker
 from prefect_dbt.core.settings import PrefectDbtSettings
 from prefect_dbt.utilities import (
-    _resolve_dbt_file,
+    _open_dbt_file,
     format_asset_name,
     format_resource_id,
     kwargs_to_args,
@@ -253,9 +253,9 @@ class PrefectDbtRunner(DbtHookMixin):
         self._graph = Graph(linker.graph)
 
     def _set_manifest_from_project_dir(self):
-        path = _resolve_dbt_file(self.project_dir / self.target_path, "manifest.json")
+        path = self.project_dir / self.target_path / "manifest.json"
         try:
-            with path.open() as f:
+            with _open_dbt_file(path) as f:
                 data = json.load(f)
         except FileNotFoundError as exc:
             raise ValueError(f"Manifest file not found in {path}") from exc

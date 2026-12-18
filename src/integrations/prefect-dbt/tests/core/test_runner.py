@@ -228,17 +228,14 @@ class TestPrefectDbtRunnerInitialization:
 class TestPrefectDbtRunnerManifestLoading:
     """Test manifest loading functionality."""
 
-    def test_manifest_link_outside_selected_target(self, tmp_path: Path):
+    def test_manifest_must_be_a_regular_file(self, tmp_path: Path):
         target = tmp_path / "target"
-        target.mkdir()
-        other = tmp_path / "other.json"
-        other.write_text("{}")
-        (target / "manifest.json").symlink_to(other)
+        (target / "manifest.json").mkdir(parents=True)
         runner = PrefectDbtRunner(
             settings=PrefectDbtSettings(project_dir=tmp_path, target_path=target)
         )
 
-        with pytest.raises(ValueError, match="manifest.json must resolve within"):
+        with pytest.raises(ValueError, match="regular file"):
             _ = runner.manifest
 
     @pytest.mark.parametrize("absolute_target", [False, True])
@@ -249,8 +246,12 @@ class TestPrefectDbtRunnerManifestLoading:
         manifest_path = tmp_path / "target" / "manifest.json"
         manifest_path.parent.mkdir(parents=True)
 
-        with open(manifest_path, "w") as f:
-            json.dump(manifest_data, f)
+        if absolute_target:
+            shared = tmp_path / "shared.json"
+            shared.write_text(json.dumps(manifest_data))
+            manifest_path.symlink_to(shared)
+        else:
+            manifest_path.write_text(json.dumps(manifest_data))
 
         settings = PrefectDbtSettings(
             project_dir=tmp_path / "project" if absolute_target else tmp_path,

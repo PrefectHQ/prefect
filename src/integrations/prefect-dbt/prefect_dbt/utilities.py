@@ -3,8 +3,11 @@ Utility functions for prefect-dbt
 """
 
 import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import slugify
 
@@ -14,15 +17,16 @@ from prefect.types.names import (
 )
 
 
-def _resolve_dbt_file(directory: Path, filename: str) -> Path:
-    """Keep a dbt file inside its configured directory, which may itself be linked."""
-    root = directory.resolve()
-    path = (root / filename).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"{filename} must resolve within {directory}")
-    if path.exists() and not path.is_file():
-        raise ValueError(f"{filename} must be a regular file")
-    return path
+@contextmanager
+def _open_dbt_file(path: Path) -> Iterator[TextIO]:
+    """Follow shared file links, but only read regular files."""
+    # Check before opening to avoid blocking on pipes, then verify the actual handle.
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"{path} must be a regular file")
+    with path.open() as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f"{path} must be a regular file")
+        yield file
 
 
 def find_profiles_dir() -> Path:
