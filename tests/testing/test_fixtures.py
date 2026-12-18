@@ -197,3 +197,56 @@ class TestHostedApiServerPortAllocation:
             finally:
                 with pytest.raises(StopAsyncIteration):
                     await gen.__anext__()  # Trigger teardown
+
+
+class TestHostedApiServerReadiness:
+    """Tests for the hosted_api_server fixture's health check loop."""
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectError("connection refused"),
+            httpx.ConnectTimeout("connect timed out"),
+            httpx.ReadTimeout("read timed out"),
+        ],
+        ids=["connect-error", "connect-timeout", "read-timeout"],
+    )
+    async def test_retries_health_check_until_server_is_ready(
+        self, monkeypatch: pytest.MonkeyPatch, error: httpx.HTTPError
+    ):
+        """
+        Before uvicorn listens on the inherited socket, the first health check
+        can fail with a connection error or, on macOS, time out. The fixture
+        should keep polling instead of letting the error escape.
+
+        https://github.com/PrefectHQ/prefect/issues/24383
+        """
+        mock_process = mock.MagicMock()
+        mock_process.returncode = 0
+        mock_process.pid = 12345
+
+        @asynccontextmanager
+        async def mock_open_process(*args, **kwargs):
+            yield mock_process
+
+        monkeypatch.setattr(fixtures, "open_process", mock_open_process)
+
+        mock_response = mock.MagicMock()
+        mock_response.status_code = 200
+        mock_response.raise_for_status = mock.MagicMock()
+
+        mock_client = mock.MagicMock()
+        mock_client.get = mock.AsyncMock(side_effect=[error, mock_response])
+        mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
+        mock_client.__aexit__ = mock.AsyncMock(return_value=None)
+
+        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+
+        gen = fixtures.hosted_api_server.__wrapped__(
+            unused_tcp_port_factory=lambda: 8000,
+            test_database_connection_url=None,
+        )
+        api_url = await gen.__anext__()
+
+        assert api_url.endswith("/api")
+        assert mock_client.get.await_count == 2
