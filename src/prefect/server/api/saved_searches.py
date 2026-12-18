@@ -67,7 +67,7 @@ async def read_saved_search(
 @router.post("/filter")
 async def read_saved_searches(
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.core.SavedSearch]:
     """

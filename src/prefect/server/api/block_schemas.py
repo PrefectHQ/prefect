@@ -102,7 +102,7 @@ async def delete_block_schema(
 async def read_block_schemas(
     block_schemas: Optional[schemas.filters.BlockSchemaFilter] = None,
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.core.BlockSchema]:
     """

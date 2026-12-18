@@ -602,7 +602,7 @@ async def read_flow_runs(
         schemas.sorting.FlowRunSort.ID_DESC
     ),
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     flows: schemas.filters.FlowFilter | None = None,
     flow_runs: schemas.filters.FlowRunFilter | None = None,
     task_runs: schemas.filters.TaskRunFilter | None = None,
@@ -1001,7 +1001,7 @@ async def delete_flow_run_input(
 async def paginate_flow_runs(
     sort: schemas.sorting.FlowRunSort = Body(schemas.sorting.FlowRunSort.ID_DESC),
     limit: int = dependencies.LimitBody(),
-    page: int = Body(1, ge=1),
+    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
     flows: Optional[schemas.filters.FlowFilter] = None,
     flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
     task_runs: Optional[schemas.filters.TaskRunFilter] = None,
