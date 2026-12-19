@@ -815,7 +815,10 @@ def _localize_until(
     instead of replacing their tzinfo, and attach `timezone` only when naive.
     """
     if until.tzinfo is not None:
-        return until.astimezone(timezone)
+        # Keep aware UNTIL values in UTC so they do not share a DST-observing
+        # tzinfo with generated occurrences (Python compares same-tzinfo
+        # datetimes by wall-clock time and ignores old).
+        return until.astimezone(datetime.timezone.utc)
     return until.replace(tzinfo=timezone)
 
 

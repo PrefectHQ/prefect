@@ -2248,3 +2248,26 @@ def test_rruleset_explicit_utc_until_preserved_for_rrule_and_exrule():
         schedule = schedule_cls(rrule=rrule_str, timezone="America/New_York")
         actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
         assert actual_utc == expected_utc
+
+async def test_rrule_explicit_utc_until_during_dst_fallback():
+    from datetime import timezone
+    from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+    from prefect.server.schemas.schedules import RRuleSchedule as ServerRRuleSchedule
+
+    rrule_str = "DTSTART:20241101T013000Z\nRRULE:FREQ=DAILY;UNTIL=20241103T061500Z"
+    expected = [
+        datetime(2024, 11, 1, 5, 30, tzinfo=timezone.utc),
+        datetime(2024, 11, 2, 5, 30, tzinfo=timezone.utc),
+        datetime(2024, 11, 3, 5, 30, tzinfo=timezone.utc),
+    ]
+
+    server_schedule = ServerRRuleSchedule(rrule=rrule_str, timezone="America/New_York")
+    server_dates = await server_schedule.get_dates(
+        n=5,
+        start=datetime(2024, 11, 1, 0, 0, tzinfo=timezone.utc),
+    )
+    assert [d.astimezone(timezone.utc) for d in server_dates] == expected
+
+    client_schedule = ClientRRuleSchedule(rrule=rrule_str, timezone="America/New_York")
+    client_dates = list(client_schedule.to_rrule())
+    assert [d.astimezone(timezone.utc) for d in client_dates] == expected
