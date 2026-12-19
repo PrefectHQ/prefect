@@ -27,7 +27,7 @@ describe("getScheduleTitle()", () => {
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
 		// ASSERT
-		const EXPECTED = "Every 1 hour";
+		const EXPECTED = "Every 1 hour, UTC";
 		expect(RESULT).toEqual(EXPECTED);
 	});
 
@@ -45,7 +45,7 @@ describe("getScheduleTitle()", () => {
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
 		// ASSERT
-		const EXPECTED = "At 1 minutes past the hour";
+		const EXPECTED = "At 1 minutes past the hour, UTC";
 		expect(RESULT).toEqual(EXPECTED);
 	});
 
@@ -61,7 +61,7 @@ describe("getScheduleTitle()", () => {
 
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
-		expect(RESULT).toBe("0 0 * * SAT/2");
+		expect(RESULT).toBe("0 0 * * SAT/2, UTC");
 	});
 
 	it("returns the raw cron string for a six-field cron expression", () => {
@@ -76,7 +76,7 @@ describe("getScheduleTitle()", () => {
 
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
-		expect(RESULT).toBe("59/15 * * * * *");
+		expect(RESULT).toBe("59/15 * * * * *, UTC");
 	});
 
 	it("returns the raw cron string for a diverging step", () => {
@@ -91,7 +91,7 @@ describe("getScheduleTitle()", () => {
 
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
-		expect(RESULT).toBe("0 23/6 * * *");
+		expect(RESULT).toBe("0 23/6 * * *, UTC");
 	});
 
 	it("returns a cron formatted title for an aligned step", () => {
@@ -107,7 +107,7 @@ describe("getScheduleTitle()", () => {
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
 		expect(RESULT).toMatch(/every 6 hours/i);
-		expect(RESULT).not.toBe("0 */6 * * *");
+		expect(RESULT).not.toBe("0 */6 * * *, UTC");
 	});
 
 	it("returns a rrule formatted title", () => {
@@ -123,7 +123,62 @@ describe("getScheduleTitle()", () => {
 		const RESULT = getScheduleTitle(mockDeploymentSchedule);
 
 		// ASSERT
-		const EXPECTED = "every day for 5 times";
+		const EXPECTED = "every day for 5 times, UTC";
 		expect(RESULT).toEqual(EXPECTED);
+	});
+
+	it("distinguishes identical cron schedules by timezone", () => {
+		const cronIn = (timezone: string): DeploymentSchedule => ({
+			...baseDeploymentSchedule,
+			schedule: { cron: "30 2 * * 1-5", timezone, day_or: true },
+		});
+
+		expect(getScheduleTitle(cronIn("Europe/Berlin"))).toBe(
+			"At 02:30 AM, Monday through Friday, Europe/Berlin",
+		);
+		expect(getScheduleTitle(cronIn("America/New_York"))).toBe(
+			"At 02:30 AM, Monday through Friday, America/New_York",
+		);
+	});
+
+	it("omits the timezone when the schedule has none", () => {
+		const mockDeploymentSchedule: DeploymentSchedule = {
+			...baseDeploymentSchedule,
+			schedule: { cron: "30 2 * * 1-5", timezone: null, day_or: true },
+		};
+
+		expect(getScheduleTitle(mockDeploymentSchedule)).toBe(
+			"At 02:30 AM, Monday through Friday",
+		);
+	});
+
+	it("returns the slug instead of the description when there is one", () => {
+		const mockDeploymentSchedule: DeploymentSchedule = {
+			...baseDeploymentSchedule,
+			slug: "chicago-schedule",
+			schedule: {
+				cron: "30 2 * * 1-5",
+				timezone: "America/Chicago",
+				day_or: true,
+			},
+		};
+
+		expect(getScheduleTitle(mockDeploymentSchedule)).toBe("chicago-schedule");
+	});
+
+	it("falls back to the description when the slug is empty or null", () => {
+		const schedule = {
+			cron: "30 2 * * 1-5",
+			timezone: "America/Chicago",
+			day_or: true,
+		};
+		const EXPECTED = "At 02:30 AM, Monday through Friday, America/Chicago";
+
+		expect(
+			getScheduleTitle({ ...baseDeploymentSchedule, slug: null, schedule }),
+		).toBe(EXPECTED);
+		expect(
+			getScheduleTitle({ ...baseDeploymentSchedule, slug: "", schedule }),
+		).toBe(EXPECTED);
 	});
 });
