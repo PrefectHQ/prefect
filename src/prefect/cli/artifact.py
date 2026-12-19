@@ -93,7 +93,7 @@ async def list_artifacts(
         table.add_column("Type", style="blue", no_wrap=True)
         table.add_column("Updated", style="blue", no_wrap=True)
 
-        for artifact in sorted(artifacts, key=lambda x: x.key):
+        for artifact in artifacts:
             updated = human_friendly_diff(artifact.updated) if artifact.updated else ""
             table.add_row(
                 str(artifact.id if all else artifact.latest_id),
