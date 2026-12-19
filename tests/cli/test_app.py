@@ -8,6 +8,21 @@ from prefect.cli._app import _normalize_command_names, app
 from prefect.testing.cli import invoke_and_assert
 
 
+@pytest.mark.parametrize(
+    ("command", "usage"),
+    [
+        (["init", "--help"], "Usage: prefect init"),
+        (["version", "--help"], "Usage: prefect version"),
+    ],
+)
+def test_top_level_leaf_command_help(command: list[str], usage: str):
+    invoke_and_assert(
+        command,
+        expected_code=0,
+        expected_output_contains=usage,
+    )
+
+
 class TestUsageErrorExitCode:
     @pytest.mark.parametrize(
         "command",

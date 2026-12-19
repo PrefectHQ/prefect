@@ -225,7 +225,7 @@ _app.command(
     help="Create and manage deployments.",
 )
 _app.command(
-    "prefect.cli.deploy:init",
+    "prefect.cli.deploy:init_app",
     name="init",
     help="Initialize a Prefect project.",
 )
@@ -377,7 +377,7 @@ _app.command(
     help="Transfer resources from one Prefect profile to another.",
 )
 _app.command(
-    "prefect.cli.version:version",
+    "prefect.cli.version:version_app",
     name="version",
     help="Get the current Prefect version and integration information.",
 )
