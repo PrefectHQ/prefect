@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any, Dict
@@ -10,6 +11,7 @@ from fastapi.applications import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect._internal.testing import retry_asserts
 from prefect.server import models
 from prefect.server.database.orm_models import (
     ORMDeployment,
@@ -106,6 +108,117 @@ async def test_instrumenting_a_flow_run_state_change(
             }
         )
     ]
+
+
+def _emitted_event_names() -> list[str]:
+    return [
+        event.event for client in AssertingEventsClient.all for event in client.events
+    ]
+
+
+async def test_flow_run_state_event_emitted_only_after_commit(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    AssertingEventsClient.reset()
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+
+    # The transaction has not committed, so automations triggered by the
+    # event could not read the flow run yet; nothing may be emitted.
+    await asyncio.sleep(0)
+    assert _emitted_event_names() == []
+
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == ["prefect.flow-run.Running"]
+
+
+async def test_flow_run_state_event_dropped_on_rollback(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    AssertingEventsClient.reset()
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+    await session.rollback()
+    await asyncio.sleep(0)
+
+    assert _emitted_event_names() == []
+
+    # The same session can be reused for a later transaction.
+    await session.refresh(flow_run)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == ["prefect.flow-run.Running"]
+
+
+async def test_multiple_flow_run_state_events_in_one_transaction(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    # Mirrors bulk creation: several transitions share one commit, and
+    # every event must wait for that single commit.
+    AssertingEventsClient.reset()
+    for transition in [
+        (None, StateType.PENDING),
+        (StateType.PENDING, StateType.RUNNING),
+    ]:
+        context = FlowOrchestrationContext(
+            initial_state=State(type=transition[0]) if transition[0] else None,
+            proposed_state=State(type=transition[1]),
+            run=flow_run,
+            session=session,
+            parameters=orchestration_parameters,
+        )
+        async with InstrumentFlowRunStateTransitions(context, *transition):
+            await context.validate_proposed_state()
+
+    await asyncio.sleep(0)
+    assert _emitted_event_names() == []
+
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == [
+                "prefect.flow-run.Pending",
+                "prefect.flow-run.Running",
+            ]
 
 
 @pytest.mark.parametrize(

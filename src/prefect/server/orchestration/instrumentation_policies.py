@@ -5,10 +5,17 @@ Observability
 
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
+import asyncio
+import logging
 
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, SessionTransaction
+
+from prefect.logging import get_logger
 from prefect.server.database import orm_models
 from prefect.server.events.clients import PrefectServerEventsClient
+from prefect.server.events.schemas.events import Event
 from prefect.server.models.events import (
     TRUNCATE_STATE_MESSAGES_AT,
     flow_run_state_change_event,
@@ -20,6 +27,47 @@ from prefect.server.orchestration.rules import (
     OrchestrationContext,
 )
 from prefect.server.schemas import core
+from prefect.utilities.asyncutils import create_task, run_coro_as_sync
+
+logger: logging.Logger = get_logger(__name__)
+
+_PENDING_FLOW_RUN_STATE_EVENTS = "prefect_pending_flow_run_state_events"
+
+
+def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
+    pending: list[Event] = sync_session.info.get(_PENDING_FLOW_RUN_STATE_EVENTS, [])
+    if not pending:
+        return
+    events = list(pending)
+    pending.clear()
+
+    async def emit() -> None:
+        async with PrefectServerEventsClient() as client:
+            for state_event in events:
+                try:
+                    await client.emit(state_event)
+                except Exception:
+                    logger.warning(
+                        "Failed to emit flow run state event %s after commit",
+                        state_event.event,
+                        exc_info=True,
+                    )
+
+    # This listener runs inside `session.commit()`, so emission is
+    # scheduled on the running loop rather than awaited here.
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        run_coro_as_sync(emit())
+    else:
+        create_task(emit())
+
+
+def _discard_pending_flow_run_state_events(
+    sync_session: Session, previous_transaction: SessionTransaction
+) -> None:
+    pending: list[Event] = sync_session.info.get(_PENDING_FLOW_RUN_STATE_EVENTS, [])
+    pending.clear()
 
 
 class InstrumentFlowRunStateTransitions(FlowRunUniversalTransform):
@@ -53,15 +101,33 @@ class InstrumentFlowRunStateTransitions(FlowRunUniversalTransform):
 
         assert isinstance(context.session, AsyncSession)
 
-        async with PrefectServerEventsClient() as events:
-            await events.emit(
-                await flow_run_state_change_event(
-                    session=context.session,
-                    occurred=validated_state.timestamp,
-                    flow_run=context.run,
-                    initial_state_id=initial_state.id if initial_state else None,
-                    initial_state=initial_state,
-                    validated_state_id=validated_state.id,
-                    validated_state=validated_state,
-                )
+        # Build the event now, while the session can still read related
+        # resources, but only emit it once the transaction that wrote the
+        # state commits. Emitting inside the transaction lets automations
+        # triggered by the event read a flow run that does not exist yet
+        # (widest with bulk creation, where every run shares one commit).
+        state_event = await flow_run_state_change_event(
+            session=context.session,
+            occurred=validated_state.timestamp,
+            flow_run=context.run,
+            initial_state_id=initial_state.id if initial_state else None,
+            initial_state=initial_state,
+            validated_state_id=validated_state.id,
+            validated_state=validated_state,
+        )
+
+        sync_session = context.session.sync_session
+        pending: list[Event] | None = sync_session.info.get(
+            _PENDING_FLOW_RUN_STATE_EVENTS
+        )
+        if pending is None:
+            pending = sync_session.info[_PENDING_FLOW_RUN_STATE_EVENTS] = []
+            event.listen(
+                sync_session, "after_commit", _emit_pending_flow_run_state_events
             )
+            event.listen(
+                sync_session,
+                "after_soft_rollback",
+                _discard_pending_flow_run_state_events,
+            )
+        pending.append(state_event)
