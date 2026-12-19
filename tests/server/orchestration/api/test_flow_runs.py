@@ -2093,6 +2093,11 @@ class TestResumeFlowrun:
             "Error hydrating run input: Invalid JSON"
         )
 
+    async def test_cannot_resume_nonexistent_flow_run(self, client):
+        response = await client.post(f"/flow_runs/{uuid4()}/resume")
+        assert response.status_code == 404, response.text
+        assert response.json()["detail"] == "Flow run not found"
+
 
 class TestSetFlowRunState:
     async def test_set_flow_run_state(self, flow_run, client, session):
