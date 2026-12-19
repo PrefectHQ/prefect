@@ -7,6 +7,7 @@ from typing import Any, Callable, Iterable, Optional
 from uuid import UUID
 
 import pytest
+from pydantic import Field
 
 from prefect.client.orchestration import PrefectClient, get_client
 from prefect.context import SyncClientContext, TagsContext, tags
@@ -33,6 +34,7 @@ from prefect.task_runners import (
 )
 from prefect.task_worker import TaskWorker
 from prefect.tasks import task
+from prefect.utilities.annotations import unmapped
 
 
 @task(task_run_name=f"my_test_task_{uuid.uuid4()}")
@@ -275,6 +277,43 @@ class TestThreadPoolTaskRunner:
 
             results = [future.result() for future in futures]
             assert results == [(1, 1), (2, 2), (3, 3)]
+
+    def test_map_does_not_call_default_factory_for_supplied_values(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        @task
+        def tagged(a: int, tags: list[str] = Field(default_factory=fail)):
+            return a, tags
+
+        with ThreadPoolTaskRunner() as runner:
+            mapped = runner.map(tagged, {"a": [1, 2], "tags": [["x"], ["y"]]})
+            assert [f.result() for f in mapped] == [(1, ["x"]), (2, ["y"])]
+
+            unmapped_tags = runner.map(tagged, {"a": [1, 2], "tags": unmapped(["z"])})
+            assert [f.result() for f in unmapped_tags] == [(1, ["z"]), (2, ["z"])]
+
+    def test_map_default_factory_gives_each_call_its_own_value(self):
+        @task
+        def collect(a: int, tags: list[int] = Field(default_factory=list)):
+            tags.append(a)
+            return tags
+
+        with ThreadPoolTaskRunner() as runner:
+            futures = runner.map(collect, {"a": [1, 2, 3]})
+            assert [f.result() for f in futures] == [[1], [2], [3]]
+
+    def test_map_default_factory_can_use_other_parameters(self):
+        @task
+        def make_slug(
+            name: str,
+            slug: str = Field(default_factory=lambda data: data["name"].lower()),
+        ):
+            return slug
+
+        with ThreadPoolTaskRunner() as runner:
+            futures = runner.map(make_slug, {"name": ["ABC", "Def"]})
+            assert [f.result() for f in futures] == ["abc", "def"]
 
     def test_handles_recursively_submitted_tasks(self):
         """
