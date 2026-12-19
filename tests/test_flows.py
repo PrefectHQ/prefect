@@ -1809,6 +1809,29 @@ class TestFlowParameterTypes:
 
         assert my_flow(ParameterTestModel(data=1)) == ParameterTestModel(data=1)
 
+    def test_flow_default_factory_can_use_other_parameters(self):
+        @flow
+        def my_flow(
+            name: str,
+            slug: str = pydantic.Field(
+                default_factory=lambda data: data["name"].lower()
+            ),
+        ):
+            return slug
+
+        assert my_flow("ABC") == "abc"
+        assert my_flow("ABC", slug="custom") == "custom"
+
+    def test_flow_default_factory_is_not_called_for_supplied_values(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        @flow
+        def my_flow(tags: list[str] = pydantic.Field(default_factory=fail)):
+            return tags
+
+        assert my_flow(tags=["x"]) == ["x"]
+
     @pytest.mark.parametrize(
         "data", ([1, 2, 3], {"foo": "bar"}, {"x", "y"}, 1, "foo", ParameterTestEnum.X)
     )
