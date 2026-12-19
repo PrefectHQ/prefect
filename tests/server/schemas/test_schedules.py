@@ -2249,8 +2249,10 @@ def test_rruleset_explicit_utc_until_preserved_for_rrule_and_exrule():
         actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
         assert actual_utc == expected_utc
 
+
 async def test_rrule_explicit_utc_until_during_dst_fallback():
     from datetime import timezone
+
     from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
     from prefect.server.schemas.schedules import RRuleSchedule as ServerRRuleSchedule
 
