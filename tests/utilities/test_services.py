@@ -11,7 +11,9 @@ from prefect.settings import (
     temporary_settings,
 )
 from prefect.utilities.services import (
+    ServiceErrorThresholdExceeded,
     critical_service_loop,
+    is_transient_http_error,
     start_client_metrics_server,
     stop_client_metrics_server,
 )
@@ -114,7 +116,9 @@ async def test_quits_after_3_consecutive_errors(capsys: pytest.CaptureFixture):
         ]
     )
 
-    with pytest.raises(RuntimeError, match="Service exceeded error threshold"):
+    with pytest.raises(
+        ServiceErrorThresholdExceeded, match="Service exceeded error threshold"
+    ):
         await critical_service_loop(workload, 0.0, consecutive=3)
 
     assert workload.await_count == 4
@@ -123,6 +127,34 @@ async def test_quits_after_3_consecutive_errors(capsys: pytest.CaptureFixture):
     assert "Examples of recent errors" in result.out
     assert "httpx.ConnectError: woops" in result.out
     assert "httpx.TimeoutException: boo" in result.out
+
+
+def test_is_transient_http_error():
+    request = httpx.Request("GET", "http://api.test/health")
+    assert is_transient_http_error(httpx.ConnectError("down"))
+    assert is_transient_http_error(httpx.TimeoutException("timed out"))
+    assert is_transient_http_error(
+        httpx.HTTPStatusError(
+            "unavailable",
+            request=request,
+            response=httpx.Response(503, request=request),
+        )
+    )
+    assert is_transient_http_error(
+        httpx.HTTPStatusError(
+            "internal error",
+            request=request,
+            response=httpx.Response(500, request=request),
+        )
+    )
+    assert not is_transient_http_error(
+        httpx.HTTPStatusError(
+            "bad request",
+            request=request,
+            response=httpx.Response(400, request=request),
+        )
+    )
+    assert not is_transient_http_error(ValueError("not retryable"))
 
 
 async def test_consistent_sleeps_between_loops(monkeypatch):

@@ -18,6 +18,17 @@ from prefect.utilities.math import clamped_poisson_interval
 logger: Logger = get_logger("utilities.services.critical_service_loop")
 
 
+class ServiceErrorThresholdExceeded(RuntimeError):
+    """Raised when `critical_service_loop` exceeds its transient error threshold."""
+
+
+def is_transient_http_error(exc: BaseException) -> bool:
+    """Return True for transient transport failures and HTTP 5xx responses."""
+    return isinstance(exc, httpx.TransportError) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+    )
+
+
 async def critical_service_loop(
     workload: Callable[..., Coroutine[Any, Any, Any]],
     interval: float,
@@ -135,7 +146,7 @@ async def critical_service_loop(
             backoff_count += 1
 
             if backoff_count >= backoff:
-                raise RuntimeError("Service exceeded error threshold.")
+                raise ServiceErrorThresholdExceeded("Service exceeded error threshold.")
 
             # Reset the track record
             track_record.extend([True] * consecutive)
