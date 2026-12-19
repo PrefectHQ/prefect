@@ -33,15 +33,21 @@ logger: logging.Logger = get_logger(__name__)
 
 _PENDING_FLOW_RUN_STATE_EVENTS = "prefect_pending_flow_run_state_events"
 
-# Publisher tasks scheduled from `after_commit` listeners. Tracked so graceful
-# shutdown can drain them instead of dropping committed state events.
-_pending_publisher_tasks: set[asyncio.Task[None]] = set()
+# Publisher tasks scheduled from `after_commit` listeners, scoped by the
+# event loop they were scheduled on. Tracked so graceful shutdown can drain
+# them instead of dropping committed state events; scoping by loop keeps a
+# drain on one loop from awaiting tasks owned by another (possibly closed)
+# loop.
+_pending_publisher_tasks: dict[asyncio.AbstractEventLoop, set[asyncio.Task[None]]] = {}
 
 
 async def drain_pending_flow_run_state_events() -> None:
-    """Wait for all deferred flow run state event publishers to finish."""
-    while _pending_publisher_tasks:
-        await asyncio.gather(*list(_pending_publisher_tasks), return_exceptions=True)
+    """Wait for deferred flow run state event publishers on this loop."""
+    loop = asyncio.get_running_loop()
+    tasks = _pending_publisher_tasks.get(loop)
+    while tasks:
+        await asyncio.gather(*list(tasks), return_exceptions=True)
+    _pending_publisher_tasks.pop(loop, None)
 
 
 def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
@@ -66,13 +72,18 @@ def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
     # This listener runs inside `session.commit()`, so emission is
     # scheduled on the running loop rather than awaited here.
     try:
-        asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         run_coro_as_sync(emit())
     else:
         task = create_task(emit())
-        _pending_publisher_tasks.add(task)
-        task.add_done_callback(_pending_publisher_tasks.discard)
+        tasks = _pending_publisher_tasks.setdefault(loop, set())
+        tasks.add(task)
+
+        def _discard(done: asyncio.Task[None], _tasks: set = tasks) -> None:
+            _tasks.discard(done)
+
+        task.add_done_callback(_discard)
 
 
 def _discard_pending_flow_run_state_events(

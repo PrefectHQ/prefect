@@ -16,6 +16,9 @@ from prefect.server.events.schemas.automations import (
 )
 from prefect.server.events.schemas.events import ReceivedEvent, RelatedResource
 from prefect.server.models import deployments, flow_runs, flows
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.schemas.core import Deployment, Flow, FlowRun
 from prefect.server.schemas.states import Paused, Running, StateType
 from prefect.types._datetime import now
@@ -131,8 +134,14 @@ async def test_resume_flow_run_success_event(
     await action.act(resume_that_paused_flow_run)
     await action.succeed(resume_that_paused_flow_run)
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert resume_that_paused_flow_run.triggering_event is not None

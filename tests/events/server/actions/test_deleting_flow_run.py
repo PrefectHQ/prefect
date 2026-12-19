@@ -1,5 +1,5 @@
-from datetime import timedelta
 from typing import AsyncGenerator
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -19,6 +19,9 @@ from prefect.server.events.schemas.automations import (
 )
 from prefect.server.events.schemas.events import ReceivedEvent, RelatedResource
 from prefect.server.models import deployments, flow_runs, flows
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.schemas.core import Deployment, Flow, FlowRun
 from prefect.server.schemas.states import Running, StateType
 from prefect.settings import get_current_settings
@@ -211,8 +214,14 @@ async def test_success_event(
     await action.act(delete_that_weird_exposure)
     await action.succeed(delete_that_weird_exposure)
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     expected_related = [
         RelatedResource.model_validate(

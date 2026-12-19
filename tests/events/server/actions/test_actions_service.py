@@ -13,6 +13,9 @@ from prefect.server.events.schemas.automations import (
     TriggerState,
 )
 from prefect.server.events.schemas.events import ReceivedEvent
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.utilities.messaging import MessageHandler
 from prefect.server.utilities.messaging.memory import MemoryMessage
 from prefect.types import DateTime
@@ -101,8 +104,14 @@ async def test_successes_emit_events(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     automation_id = email_me_when_that_dang_spider_comes.automation.id
 
@@ -167,8 +176,14 @@ async def test_failures_emit_events(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     automation_id = email_me_when_that_dang_spider_comes.automation.id
 
@@ -288,8 +303,14 @@ async def test_action_triggered_event_follows_triggering_event(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     # The action.triggered event should link to the original triggering event
     assert email_me_when_that_dang_spider_comes.triggering_event is not None
@@ -348,8 +369,14 @@ async def test_success_events_include_automation_triggered_event_link(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     # Verify automation-triggered-event related resource on action.triggered event
     automation_triggered_related = next(
@@ -451,8 +478,14 @@ async def test_failure_events_include_automation_triggered_event_link(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, failed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, failed_event) = automation_events[-2:]
 
     # Verify automation-triggered-event related resource on action.triggered event
     automation_triggered_related = next(
@@ -522,8 +555,14 @@ async def test_action_events_without_automation_triggered_event_id(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events[-2:]
 
     # action.triggered should only have the triggering-event related resource
     assert len(triggered_event.related) == 1
