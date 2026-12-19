@@ -2176,3 +2176,75 @@ async def test_rrule_schedules_can_have_embedded_anchors(
     ]
     for date_obj in first_set:
         assert date_obj.weekday() == 4
+
+
+@pytest.mark.parametrize("schedule_kind", ["server", "client"])
+@pytest.mark.parametrize(
+    ("tz", "cutoff", "expected_utc"),
+    [
+        (
+            "America/New_York",
+            "20260104T160000Z",
+            [
+                datetime(2026, 1, 2, 18, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+        (
+            "Europe/Berlin",
+            "20260104T125959Z",
+            [
+                datetime(2026, 1, 2, 12, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 1, 3, 12, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 1, 4, 12, 0, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+    ],
+)
+def test_rrule_explicit_utc_until_preserved_in_non_utc_timezone(
+    schedule_kind: str, tz: str, cutoff: str, expected_utc: list[datetime]
+):
+    from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+
+    schedule_cls = RRuleSchedule if schedule_kind == "server" else ClientRRuleSchedule
+    schedule = schedule_cls(
+        rrule=f"DTSTART;TZID={tz}:20260102T130000\nRRULE:FREQ=DAILY;UNTIL={cutoff}",
+        timezone=tz,
+    )
+    actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
+    assert actual_utc == expected_utc
+
+
+def test_rrule_naive_until_keeps_local_timezone_behavior():
+    from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+
+    for schedule_cls in (RRuleSchedule, ClientRRuleSchedule):
+        schedule = schedule_cls(
+            rrule="DTSTART:20260102T130000\nRRULE:FREQ=DAILY;UNTIL=20260104T160000",
+            timezone="America/New_York",
+        )
+        actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
+        assert actual_utc == [
+            datetime(2026, 1, 2, 18, 0, tzinfo=ZoneInfo("UTC")),
+            datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
+            datetime(2026, 1, 4, 18, 0, tzinfo=ZoneInfo("UTC")),
+        ]
+
+
+def test_rruleset_explicit_utc_until_preserved_for_rrule_and_exrule():
+    from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+
+    rrule_str = (
+        "DTSTART;TZID=America/New_York:20260102T130000\n"
+        "RRULE:FREQ=DAILY;UNTIL=20260105T180000Z\n"
+        "EXRULE:FREQ=DAILY;UNTIL=20260103T170000Z"
+    )
+    expected_utc = [
+        datetime(2026, 1, 3, 18, 0, tzinfo=ZoneInfo("UTC")),
+        datetime(2026, 1, 4, 18, 0, tzinfo=ZoneInfo("UTC")),
+        datetime(2026, 1, 5, 18, 0, tzinfo=ZoneInfo("UTC")),
+    ]
+    for schedule_cls in (RRuleSchedule, ClientRRuleSchedule):
+        schedule = schedule_cls(rrule=rrule_str, timezone="America/New_York")
+        actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
+        assert actual_utc == expected_utc
