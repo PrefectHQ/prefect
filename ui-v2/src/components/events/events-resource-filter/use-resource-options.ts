@@ -60,10 +60,12 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 			});
 		}
 
+		const flowNames = new Map(flows?.map((flow) => [flow.id, flow.name]));
 		for (const d of deployments ?? []) {
+			const flowName = flowNames.get(d.flow_id);
 			options.push({
 				id: d.id,
-				name: d.name,
+				name: flowName ? `${flowName}/${d.name}` : d.name,
 				type: "deployment",
 				resourceId: `prefect.deployment.${d.id}`,
 			});

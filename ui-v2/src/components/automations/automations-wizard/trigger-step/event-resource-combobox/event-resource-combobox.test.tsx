@@ -22,8 +22,8 @@ const MOCK_BLOCKS = [
 ];
 
 const MOCK_DEPLOYMENTS = [
-	createFakeDeployment({ id: "deployment-1", name: "Test Deployment 1" }),
-	createFakeDeployment({ id: "deployment-2", name: "Test Deployment 2" }),
+	createFakeDeployment({ id: "deployment-1", flow_id: "flow-1", name: "prod" }),
+	createFakeDeployment({ id: "deployment-2", flow_id: "flow-2", name: "prod" }),
 ];
 
 const MOCK_FLOWS = [
@@ -150,12 +150,13 @@ describe("EventResourceCombobox", () => {
 		});
 	});
 
-	it("displays resource names from API", async () => {
+	it("distinguishes same-named deployments by flow and selects by ID", async () => {
 		const user = userEvent.setup();
+		const onToggleResource = vi.fn();
 		render(
 			<EventResourceCombobox
 				selectedResourceIds={[]}
-				onToggleResource={vi.fn()}
+				onToggleResource={onToggleResource}
 			/>,
 			{ wrapper: createWrapper() },
 		);
@@ -171,9 +172,14 @@ describe("EventResourceCombobox", () => {
 				screen.getByRole("option", { name: "Test Flow 1" }),
 			).toBeInTheDocument();
 			expect(
-				screen.getByRole("option", { name: "Test Deployment 1" }),
+				screen.getByRole("option", { name: "Test Flow 1/prod" }),
 			).toBeInTheDocument();
 		});
+
+		await user.click(screen.getByRole("option", { name: "Test Flow 2/prod" }));
+		expect(onToggleResource).toHaveBeenCalledWith(
+			"prefect.deployment.deployment-2",
+		);
 	});
 
 	it("filters options based on search", async () => {
