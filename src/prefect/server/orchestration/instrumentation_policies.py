@@ -47,6 +47,11 @@ async def drain_pending_flow_run_state_events() -> None:
     tasks = _pending_publisher_tasks.get(loop)
     while tasks:
         await asyncio.gather(*list(tasks), return_exceptions=True)
+        # Discard finished publishers here as well as in their done
+        # callbacks, so the loop cannot spin on a completed task whose
+        # callback has not run yet. New publishers registered while
+        # gathering remain in the set and are drained by the next pass.
+        tasks.difference_update([task for task in tasks if task.done()])
     _pending_publisher_tasks.pop(loop, None)
 
 
