@@ -172,6 +172,39 @@ For example, to limit a worker to five concurrent flow runs:
 prefect worker start --pool "my-pool" --limit 5
 ```
 
+### Run a worker in the background
+
+To release your terminal after the worker starts, use `--background`:
+
+```bash
+prefect worker start --pool "my-pool" --background
+```
+
+Background workers require a configured `PREFECT_API_URL` pointing to Prefect Cloud or a dedicated Prefect server.
+The command waits for startup, then prints the worker's name, work pool, local ID, log path, and stop command.
+Each worker has a separate directory at `$PREFECT_HOME/workers/<local-id>/`, containing `worker.log` and local process metadata.
+The local ID is separate from the worker's API ID.
+
+Use the printed local ID to stop a specific worker on the same machine, using the same `PREFECT_HOME`:
+
+```bash
+prefect worker stop <local-id>
+```
+
+The worker stops polling for new work and lets active work finish.
+The command waits up to 60 seconds for the worker process to exit.
+To wait longer, pass `--timeout` in seconds:
+
+```bash
+prefect worker stop <local-id> --timeout 300
+```
+
+If the timeout expires, the worker continues draining and the command reports an error.
+You can repeat the stop command to wait longer; it does not force the worker to exit.
+Logs remain available after the worker stops.
+Background workers are not automatically restarted after a crash or machine reboot.
+For automatic restarts, use a [process manager](/v3/advanced/daemonize-processes).
+
 import { HELM } from "/snippets/resource-management/helm.mdx"
 import { workers } from "/snippets/resource-management/vars.mdx"
 

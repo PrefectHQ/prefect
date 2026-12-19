@@ -676,6 +676,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         if name and ("/" in name or "%" in name):
             raise ValueError("Worker name cannot contain '/' or '%'")
         self.name: str = name or f"{self.__class__.__name__} {uuid4()}"
+        self._stop_event: anyio.Event | None = None
         self._started_event: Optional[Event] = None
         self.backend_id: Optional[UUID] = None
         self._logger = get_worker_logger(self)
@@ -843,6 +844,8 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         run_once: bool = False,
         with_healthcheck: bool = False,
         printer: Callable[..., None] = print,
+        *,
+        task_status: anyio.abc.TaskStatus[None] = anyio.TASK_STATUS_IGNORED,
     ) -> None:
         """
         Starts the worker and runs the main worker loops.
@@ -860,6 +863,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             run_once: If set, the worker will only run each loop once then return.
             with_healthcheck: If set, the worker will start a healthcheck server.
             printer: A `print`-like function where logs will be reported.
+            task_status: Signals when worker startup has completed.
         """
         healthcheck_stack = ExitStack()
         try:
@@ -906,16 +910,29 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                             # produced by the one-shot synchronization attempt.
                             await sync_service()
                             await polling_service()
+                            if self._stop_event is not None:
+                                loops_task_group.cancel_scope.cancel()
 
                         loops_task_group.start_soon(run_once_services)
                     else:
                         loops_task_group.start_soon(polling_service)
                         loops_task_group.start_soon(sync_service)
 
+                    if self._stop_event is not None:
+
+                        async def wait_for_stop() -> None:
+                            await self._stop_event.wait()
+                            # Cancel polling/sync only. Exiting the worker context
+                            # normally lets its run task group drain active work.
+                            loops_task_group.cancel_scope.cancel()
+
+                        loops_task_group.start_soon(wait_for_stop)
+
                     self._started_event = await self._emit_worker_started_event()
 
                     start_client_metrics_server()
 
+                    task_status.started()
                     printer(f"Worker {worker.name!r} started!")
 
                 # If running once, wait for active runs to finish before teardown
