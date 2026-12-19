@@ -22,7 +22,7 @@ from prefect.server.database.orm_models import (
     ORMWorkQueue,
 )
 from prefect.server.events.clients import AssertingEventsClient
-from prefect.server.events.schemas.events import RelatedResource, Resource
+from prefect.server.events.schemas.events import Event, RelatedResource, Resource
 from prefect.server.models import events, flow_run_states, flow_runs, workers
 from prefect.server.models.events import _flow_run_resource_data_cache
 from prefect.server.models.work_queues import create_work_queue
@@ -62,18 +62,24 @@ async def orchestration_parameters() -> Dict[str, Any]:
     return {}
 
 
-async def _wait_for_last_event() -> None:
-    # State events are published after commit from a scheduled task, so
-    # assertions must wait for propagation (see tests/AGENTS.md).
-    async for attempt in retry_asserts(max_attempts=20, delay=0.05):
-        with attempt:
-            assert AssertingEventsClient.last
-
-
-async def _wait_for_event_clients(count: int) -> None:
-    async for attempt in retry_asserts(max_attempts=20, delay=0.05):
-        with attempt:
-            assert len(AssertingEventsClient.all) == count
+async def _drained_state_event(event_name: str) -> Event:
+    # State events are published after commit from a scheduled task, while
+    # fixture setup emits lifecycle events (e.g. prefect.flow-run.created)
+    # immediately. Drain the deferred publishers, then select by event name
+    # rather than trusting AssertingEventsClient.last, whose ordering
+    # relative to lifecycle events is not guaranteed.
+    await drain_pending_flow_run_state_events()
+    matches = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event == event_name
+    ]
+    assert matches, (
+        f"no {event_name!r} event emitted; got "
+        f"{[e.event for c in AssertingEventsClient.all for e in c.events]}"
+    )
+    return matches[-1]
 
 
 async def test_instrumenting_a_flow_run_state_change(
@@ -96,9 +102,7 @@ async def test_instrumenting_a_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert context.proposed_state
     assert event.event == "prefect.flow-run.Running"
@@ -280,9 +284,7 @@ async def test_capturing_flow_run_provenance_as_related_resource(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     creators = [r for r in event.related if r.role == "creator"]
     if resource_prefix is None:
@@ -345,14 +347,12 @@ async def test_flow_run_state_change_events_capture_order_on_short_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_event_clients(2)
+    await drain_pending_flow_run_state_events()
     assert len(AssertingEventsClient.all) == 2
     all_events = {e.events[0].event for e in AssertingEventsClient.all}
     assert all_events == {"prefect.flow-run.Pending", "prefect.flow-run.Running"}
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.event == "prefect.flow-run.Running"
     assert event.id == running_state.id
@@ -405,9 +405,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_long_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.event == "prefect.flow-run.Running"
     assert event.id == running_state.id
@@ -438,9 +436,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_initial_tran
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Pending")
 
     assert event.event == "prefect.flow-run.Pending"
     assert event.id == pending_state.id
@@ -477,9 +473,7 @@ async def test_instrumenting_a_flow_run_with_no_flow(
             await context.validate_proposed_state()
         await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert context.proposed_state
     assert event.event == "prefect.flow-run.Running"
@@ -518,9 +512,7 @@ async def test_instrumenting_a_flow_run_includes_state_in_payload(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.custom")
 
     assert event.payload == {
         "intended": {"from": None, "to": "RUNNING"},
@@ -553,9 +545,7 @@ async def test_instrumenting_a_deployed_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.related == [
         RelatedResource.model_validate(
@@ -616,9 +606,7 @@ async def test_instrumenting_a_flow_with_tags(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert len(event.related) == 6  # two of these are the flow and deployment
 
@@ -694,9 +682,7 @@ async def test_instrumenting_a_flow_run_with_more_tags_than_an_event_can_relate(
             await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     # the tags that do not fit are left out, and the run's other resources stay
     assert [(related.role, related.id) for related in event.related] == [
@@ -755,9 +741,7 @@ async def test_instrumenting_a_flow_run_from_a_work_queue(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert len(event.related) == 3  # the other one is the flow
 
@@ -853,9 +837,7 @@ async def test_still_instruments_rejected_state_transitions(
 
     # The validated transition should be emitted
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Cancelled Fussily")
 
     assert event.event == "prefect.flow-run.Cancelled Fussily"
     assert event.resource["prefect.state-type"] == "CANCELLED"
@@ -1000,9 +982,7 @@ async def test_cancelling_to_cancelled_transitions(
     updated_flow_run = FlowRunResponse.model_validate(response.json())
     assert updated_flow_run.state
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Cancelled")
 
     assert event.event == "prefect.flow-run.Cancelled"
     assert start_of_test <= event.occurred <= now("UTC")
@@ -1055,8 +1035,7 @@ async def test_caches_resource_data(
         await context.validate_proposed_state()
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
+    await _drained_state_event("prefect.flow-run.Running")
 
     related = _flow_run_resource_data_cache[flow_run.id]
 
@@ -1142,8 +1121,7 @@ async def test_caches_resource_data_for_subflow_runs(
 
     await session.commit()
 
-    await _wait_for_last_event()
-    assert AssertingEventsClient.last
+    await _drained_state_event("prefect.flow-run.Running")
 
     related = _flow_run_resource_data_cache[flow_run.id]
 
