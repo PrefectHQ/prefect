@@ -64,6 +64,9 @@ from prefect.server.database import (
     provide_database_interface,
 )
 from prefect.server.exceptions import ObjectNotFoundError
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
 from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
@@ -1098,7 +1101,12 @@ def create_app(
             if Services:
                 await stack.enter_async_context(Services.running())
             LIFESPAN_RAN_FOR_APP.add(app)
-            yield
+            try:
+                yield
+            finally:
+                # Publish state events deferred to after commit before the
+                # event services below are stopped by the exit stack.
+                await drain_pending_flow_run_state_events()
 
     def on_service_exit(service: Service, task: asyncio.Task[None]) -> None:
         """

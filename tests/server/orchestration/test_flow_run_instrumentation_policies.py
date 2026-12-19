@@ -28,6 +28,7 @@ from prefect.server.models.events import _flow_run_resource_data_cache
 from prefect.server.models.work_queues import create_work_queue
 from prefect.server.orchestration.instrumentation_policies import (
     InstrumentFlowRunStateTransitions,
+    drain_pending_flow_run_state_events,
 )
 from prefect.server.orchestration.rules import (
     ALL_ORCHESTRATION_STATES,
@@ -61,6 +62,20 @@ async def orchestration_parameters() -> Dict[str, Any]:
     return {}
 
 
+async def _wait_for_last_event() -> None:
+    # State events are published after commit from a scheduled task, so
+    # assertions must wait for propagation (see tests/AGENTS.md).
+    async for attempt in retry_asserts(max_attempts=20, delay=0.05):
+        with attempt:
+            assert AssertingEventsClient.last
+
+
+async def _wait_for_event_clients(count: int) -> None:
+    async for attempt in retry_asserts(max_attempts=20, delay=0.05):
+        with attempt:
+            assert len(AssertingEventsClient.all) == count
+
+
 async def test_instrumenting_a_flow_run_state_change(
     session: AsyncSession,
     flow: ORMFlow,
@@ -81,6 +96,7 @@ async def test_instrumenting_a_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -264,6 +280,7 @@ async def test_capturing_flow_run_provenance_as_related_resource(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -328,10 +345,12 @@ async def test_flow_run_state_change_events_capture_order_on_short_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_event_clients(2)
     assert len(AssertingEventsClient.all) == 2
     all_events = {e.events[0].event for e in AssertingEventsClient.all}
     assert all_events == {"prefect.flow-run.Pending", "prefect.flow-run.Running"}
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -386,6 +405,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_long_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -418,6 +438,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_initial_tran
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -456,6 +477,7 @@ async def test_instrumenting_a_flow_run_with_no_flow(
             await context.validate_proposed_state()
         await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -496,6 +518,7 @@ async def test_instrumenting_a_flow_run_includes_state_in_payload(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -530,6 +553,7 @@ async def test_instrumenting_a_deployed_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -592,6 +616,7 @@ async def test_instrumenting_a_flow_with_tags(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -669,6 +694,7 @@ async def test_instrumenting_a_flow_run_with_more_tags_than_an_event_can_relate(
             await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -729,6 +755,7 @@ async def test_instrumenting_a_flow_run_from_a_work_queue(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -779,6 +806,7 @@ async def test_does_nothing_for_task_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -825,6 +853,7 @@ async def test_still_instruments_rejected_state_transitions(
 
     # The validated transition should be emitted
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -874,6 +903,7 @@ async def test_does_nothing_for_aborted_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -919,6 +949,7 @@ async def test_does_nothing_for_delayed_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -969,6 +1000,7 @@ async def test_cancelling_to_cancelled_transitions(
     updated_flow_run = FlowRunResponse.model_validate(response.json())
     assert updated_flow_run.state
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -1023,6 +1055,7 @@ async def test_caches_resource_data(
         await context.validate_proposed_state()
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
 
     related = _flow_run_resource_data_cache[flow_run.id]
@@ -1109,6 +1142,7 @@ async def test_caches_resource_data_for_subflow_runs(
 
     await session.commit()
 
+    await _wait_for_last_event()
     assert AssertingEventsClient.last
 
     related = _flow_run_resource_data_cache[flow_run.id]

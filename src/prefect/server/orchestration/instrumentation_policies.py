@@ -33,6 +33,16 @@ logger: logging.Logger = get_logger(__name__)
 
 _PENDING_FLOW_RUN_STATE_EVENTS = "prefect_pending_flow_run_state_events"
 
+# Publisher tasks scheduled from `after_commit` listeners. Tracked so graceful
+# shutdown can drain them instead of dropping committed state events.
+_pending_publisher_tasks: set[asyncio.Task[None]] = set()
+
+
+async def drain_pending_flow_run_state_events() -> None:
+    """Wait for all deferred flow run state event publishers to finish."""
+    while _pending_publisher_tasks:
+        await asyncio.gather(*list(_pending_publisher_tasks), return_exceptions=True)
+
 
 def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
     pending: list[Event] = sync_session.info.get(_PENDING_FLOW_RUN_STATE_EVENTS, [])
@@ -60,7 +70,9 @@ def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
     except RuntimeError:
         run_coro_as_sync(emit())
     else:
-        create_task(emit())
+        task = create_task(emit())
+        _pending_publisher_tasks.add(task)
+        task.add_done_callback(_pending_publisher_tasks.discard)
 
 
 def _discard_pending_flow_run_state_events(
