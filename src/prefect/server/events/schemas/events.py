@@ -194,12 +194,12 @@ class Event(PrefectBaseModel):
         """Finds the value of the given label in this event's resource or one of its
         related resources.  If the label starts with `related:<role>:`, search for the
         first matching label in a related resource with that role."""
-        directive, _, related_label = label.rpartition(":")
-        directive, _, role = directive.partition(":")
-        if directive == "related":
+        directive, sep, rest = label.partition(":")
+        if directive == "related" and sep:
             for related in self.related:
-                if related.role == role:
-                    return related.get(related_label)
+                prefix = f"{related.role}:"
+                if rest.startswith(prefix):
+                    return related.get(rest[len(prefix) :])
         return self.resource.get(label)
 
 
