@@ -5,11 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { createWrapper } from "@tests/utils";
-import { describe, expect, it } from "vitest";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ArtifactCollection } from "@/api/artifacts";
 import { createFakeArtifact, createFakeArtifactCollection } from "@/mocks";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { ArtifactCard, type ArtifactsCardProps } from "./artifact-card";
 
 // Wraps component in test with a Tanstack router provider
@@ -26,6 +28,16 @@ const ArtifactsCardRouter = (props: ArtifactsCardProps) => {
 		context: { queryClient: new QueryClient() },
 	});
 	return <RouterProvider router={router} />;
+};
+
+// Simulates the preference being saved in another tab.
+const changeTimeFormat = (timeFormat: TimeFormat) => {
+	act(() => {
+		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+		window.dispatchEvent(
+			new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+		);
+	});
 };
 
 describe("Artifacts Card", () => {
@@ -56,6 +68,46 @@ describe("Artifacts Card", () => {
 
 		expect(getByText("Created")).toBeTruthy();
 		expect(getByText("Sep 1st, 2021 at 12:00 PM")).toBeTruthy();
+	});
+
+	describe("time format", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		it("updates the created date when the time format changes", async () => {
+			const artifact = createFakeArtifactCollection({
+				created: new Date(2021, 8, 1, 15, 0).toISOString(),
+			});
+			const { getByText, queryByText } = await waitFor(() =>
+				render(<ArtifactsCardRouter artifact={artifact} />, {
+					wrapper: createWrapper(),
+				}),
+			);
+
+			await waitFor(() => {
+				expect(getByText("Sep 1st, 2021 at 03:00 PM")).toBeTruthy();
+			});
+
+			changeTimeFormat("24h");
+
+			await waitFor(() => {
+				expect(getByText("Sep 1st, 2021 at 15:00")).toBeTruthy();
+			});
+			expect(queryByText("Sep 1st, 2021 at 03:00 PM")).toBeNull();
+
+			changeTimeFormat("12h");
+
+			await waitFor(() => {
+				expect(getByText("Sep 1st, 2021 at 03:00 PM")).toBeTruthy();
+			});
+		});
 	});
 
 	it("renders artifact card with key", async () => {

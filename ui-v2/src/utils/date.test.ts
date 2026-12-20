@@ -246,6 +246,20 @@ describe("formatDate and formatWithTimeFormat", () => {
 
 		expect(formatWithTimeFormat(afternoon, "hh:mm a", "12h")).toBe("02:05 PM");
 	});
+
+	test("formatDate accepts an explicit time format", () => {
+		getItem.mockReturnValue('"24h"');
+
+		expect(formatDate(afternoon, "dateTimeNumeric", "12h")).toBe(
+			"2024/01/15 02:05:09 PM",
+		);
+
+		getItem.mockReturnValue('"12h"');
+
+		expect(formatDate(afternoon, "dateTime", "24h")).toBe(
+			"Jan 15th, 2024 at 14:05",
+		);
+	});
 });
 
 describe("setTimeFormatPreference", () => {

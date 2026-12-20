@@ -182,11 +182,17 @@ function toDate(value: Date | string): Date {
 	return new Date(value);
 }
 
+/**
+ * Formats a date with one of the predefined `dateFormats`. Pass `timeFormat`
+ * explicitly (e.g. from `useTimeFormat()`) so components re-render when the
+ * preference changes; it defaults to the saved preference.
+ */
 export function formatDate(
 	value: Date | string,
 	type: DateFormat = "date",
+	timeFormat: TimeFormat = getTimeFormatPreference(),
 ): string {
-	return formatWithTimeFormat(value, dateFormats[type]);
+	return formatWithTimeFormat(value, dateFormats[type], timeFormat);
 }
 
 /**

@@ -1,8 +1,22 @@
-import { render, screen } from "@testing-library/react";
-import { createWrapper } from "@tests/utils";
+import { QueryClient } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { act, render, screen } from "@testing-library/react";
+import { buildApiUrl, createWrapper, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFakeSimpleFlowRuns } from "@/mocks";
-import { FlowRunsScatterPlot } from "./flow-runs-scatter-plot";
+import {
+	createFakeFlow,
+	createFakeFlowRun,
+	createFakeSimpleFlowRuns,
+} from "@/mocks";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { FlowRunsScatterPlot, FlowRunTooltip } from "./flow-runs-scatter-plot";
 import {
 	createXAxisTickFormatter,
 	formatYAxisTick,
@@ -54,6 +68,92 @@ describe("FlowRunsScatterPlot", () => {
 
 		const scatterPlot = screen.getByTestId("scatter-plot");
 		expect(scatterPlot).toHaveClass("hidden", "md:block");
+	});
+});
+
+describe("FlowRunTooltip", () => {
+	const startTime = new Date(2024, 0, 15, 13, 30, 0);
+	let restoreLocalStorage: () => void;
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	const renderTooltip = () => {
+		const rootRoute = createRootRoute({
+			component: () => (
+				<FlowRunTooltip
+					active
+					payload={[
+						{
+							payload: {
+								x: startTime.getTime(),
+								y: 60,
+								stateType: "COMPLETED",
+								id: "flow-run-id",
+								duration: 60,
+								lateness: 0,
+								timestamp: startTime.toISOString(),
+							},
+						},
+					]}
+				/>
+			),
+		});
+		const router = createRouter({
+			routeTree: rootRoute,
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			context: { queryClient: new QueryClient() },
+		});
+
+		return render(<RouterProvider router={router} />, {
+			wrapper: createWrapper(),
+		});
+	};
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+		server.use(
+			http.get(buildApiUrl("/flow_runs/:id"), () =>
+				HttpResponse.json(createFakeFlowRun({ id: "flow-run-id" })),
+			),
+			http.get(buildApiUrl("/flows/:id"), () =>
+				HttpResponse.json(createFakeFlow()),
+			),
+		);
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	it("shows the start time on a 12-hour clock by default", async () => {
+		renderTooltip();
+
+		expect(await screen.findByText(/1:30:00\sPM/)).toBeInTheDocument();
+	});
+
+	it("shows the start time on a 24-hour clock when preferred", async () => {
+		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+
+		renderTooltip();
+
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/);
+	});
+
+	it("updates the start time when the time format changes", async () => {
+		renderTooltip();
+		expect(await screen.findByText(/1:30:00\sPM/)).toBeInTheDocument();
+
+		changeTimeFormat("24h");
+
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/);
 	});
 });
 
@@ -284,6 +384,22 @@ describe("createXAxisTickFormatter", () => {
 		it("formats afternoon hours without AM/PM", () => {
 			const date = new Date(2024, 0, 15, 13, 0);
 			expect(formatter(date.getTime())).toBe("13");
+		});
+	});
+
+	describe("with an explicit time format", () => {
+		beforeEach(() => {
+			vi.spyOn(localStorage, "getItem").mockReturnValue('"12h"');
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("uses the given time format instead of the saved preference", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(createXAxisTickFormatter("24h")(date.getTime())).toBe("13");
+			expect(createXAxisTickFormatter("12h")(date.getTime())).toBe("1 PM");
 		});
 	});
 

@@ -5,6 +5,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
 import { formatWithTimeFormat } from "@/utils/date";
 
@@ -21,6 +22,9 @@ export const FormattedDate = ({
 	showTooltip = true,
 	className,
 }: FormattedDateProps) => {
+	// Subscribe to the clock preference so absolute times update when it changes
+	const { timeFormat } = useTimeFormat();
+
 	// Handle null/undefined dates
 	if (!date) {
 		return (
@@ -53,9 +57,17 @@ export const FormattedDate = ({
 			case "relative":
 				return formatDistanceToNow(parsedDate, { addSuffix: true });
 			case "absolute":
-				return formatWithTimeFormat(parsedDate, "MMM d, yyyy 'at' h:mm a");
+				return formatWithTimeFormat(
+					parsedDate,
+					"MMM d, yyyy 'at' h:mm a",
+					timeFormat,
+				);
 			case "timestamp":
-				return formatWithTimeFormat(parsedDate, "yyyy/MM/dd hh:mm:ss a");
+				return formatWithTimeFormat(
+					parsedDate,
+					"yyyy/MM/dd hh:mm:ss a",
+					timeFormat,
+				);
 			case "both":
 				return formatDistanceToNow(parsedDate, { addSuffix: true });
 			default:
@@ -67,6 +79,7 @@ export const FormattedDate = ({
 	const absoluteText = formatWithTimeFormat(
 		parsedDate,
 		"MMMM d, yyyy 'at' h:mm:ss a",
+		timeFormat,
 	);
 	const rawIsoString = typeof date === "string" ? date : date.toISOString();
 
