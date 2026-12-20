@@ -196,10 +196,15 @@ class Event(PrefectBaseModel):
         first matching label in a related resource with that role."""
         directive, sep, rest = label.partition(":")
         if directive == "related" and sep:
+            best_match: RelatedResource | None = None
+            best_prefix_len = -1
             for related in self.related:
                 prefix = f"{related.role}:"
-                if rest.startswith(prefix):
-                    return related.get(rest[len(prefix) :])
+                if rest.startswith(prefix) and len(prefix) > best_prefix_len:
+                    best_match = related
+                    best_prefix_len = len(prefix)
+            if best_match is not None:
+                return best_match.get(rest[best_prefix_len:])
         return self.resource.get(label)
 
 
