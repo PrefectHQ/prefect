@@ -114,7 +114,7 @@ def _format_transient_error(exc: Exception) -> str:
 
 
 def _reset_client_connections(cr_client: Resource) -> None:
-    """Close pooled httplib2 connections after a transport error.
+    """Close and evict pooled httplib2 connections after a transport error.
 
     httplib2 does not close a connection when `conn.getresponse()` times out,
     leaving the socket with an unread response that the next request on the
@@ -124,11 +124,15 @@ def _reset_client_connections(cr_client: Resource) -> None:
     connections = getattr(http, "connections", None)
     if not isinstance(connections, dict):
         return
-    for conn in list(connections.values()):
+    pooled_connections = list(connections.values())
+    connections.clear()
+    for conn in pooled_connections:
         close = getattr(conn, "close", None)
         if callable(close):
-            close()
-    connections.clear()
+            try:
+                close()
+            except Exception:
+                pass
 
 
 _OperationLabel = Literal[

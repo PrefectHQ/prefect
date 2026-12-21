@@ -2449,3 +2449,61 @@ class TestCloudRunWorkerV2TransientTransportErrors:
         assert get_calls == 2
         assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
         assert result is mock_exec_get.return_value
+
+    def test_submit_job_evicts_connection_and_recovers_when_close_raises(
+        self, cloud_run_worker_v2_job_config, mock_credentials
+    ):
+        worker = CloudRunWorkerV2("my-work-pool")
+        broken_conn = MagicMock()
+        broken_conn.close.side_effect = ConnectionResetError("connection reset")
+        other_conn = MagicMock()
+        mock_client = MagicMock()
+        mock_client._http.connections = {
+            "https:run.googleapis.com": broken_conn,
+            "https:oauth2.googleapis.com": other_conn,
+        }
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+        baseline_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-1"
+        )
+        new_name = (
+            "projects/my-project/locations/us-central1/jobs/my-job/executions/exec-2"
+        )
+
+        get_calls = 0
+
+        def fake_job_get(*args, **kwargs):
+            nonlocal get_calls
+            get_calls += 1
+            if get_calls == 1:
+                return MagicMock(latestCreatedExecution={"name": baseline_name})
+            assert mock_client._http.connections == {}
+            broken_conn.close.assert_called_once()
+            other_conn.close.assert_called_once()
+            return MagicMock(latestCreatedExecution={"name": new_name})
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=fake_job_get,
+            ),
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=TimeoutError("timed out"),
+            ) as mock_run,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get"
+            ) as mock_exec_get,
+            mock.patch("prefect_gcp.workers.cloud_run_v2.time.sleep") as mock_sleep,
+        ):
+            result = worker._begin_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+            )
+
+        assert mock_run.call_count == 1
+        assert get_calls == 2
+        mock_sleep.assert_not_called()
+        assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
+        assert result is mock_exec_get.return_value
