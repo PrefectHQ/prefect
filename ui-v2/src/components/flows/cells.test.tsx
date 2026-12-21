@@ -5,19 +5,29 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { Toaster } from "@/components/ui/sonner";
 import {
 	createFakeDeployment,
 	createFakeFlow,
 	createFakeFlowRun,
 } from "@/mocks";
-import { FlowActionMenu, FlowDeploymentCount } from "./cells";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { FlowActionMenu, FlowDeploymentCount, FlowName } from "./cells";
 
 beforeAll(() => {
 	// Polyfill scrollIntoView used by cmdk
@@ -202,5 +212,42 @@ describe("FlowActionMenu", () => {
 
 		await waitFor(() => expect(createFlowRun).toHaveBeenCalledTimes(1));
 		await waitFor(() => expect(dialog).not.toBeInTheDocument());
+	});
+});
+
+describe("FlowName time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the created date when the time format changes", async () => {
+		const flow = createFakeFlow({
+			created: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+		await renderMenu(<FlowName row={{ original: flow }} />);
+
+		expect(
+			screen.getByText(/Created\s+Jan 15th, 2024 at 01:30 PM/),
+		).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText(/Created\s+Jan 15th, 2024 at 13:30/)).toBeVisible();
 	});
 });

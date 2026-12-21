@@ -5,11 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakeArtifact, createFakeTaskRun } from "@/mocks";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { TaskRunDetails, type TaskRunDetailsProps } from "./task-run-details";
 
 // Wraps component in test with a Tanstack router provider
@@ -224,5 +226,45 @@ describe("TaskRunDetails", () => {
 			expect(screen.getByText("Bold text")).toBeInTheDocument();
 		});
 		expect(screen.getByText("italic text")).toBeInTheDocument();
+	});
+});
+
+describe("TaskRunDetails time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the start time when the time format changes", async () => {
+		const taskRun = createFakeTaskRun({
+			start_time: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+
+		const screen = await waitFor(() =>
+			render(<TaskRunDetailsRouter taskRun={taskRun} />, {
+				wrapper: createWrapper(),
+			}),
+		);
+
+		expect(await screen.findByText("2024/01/15 01:30:00 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("2024/01/15 13:30:00")).toBeVisible();
 	});
 });

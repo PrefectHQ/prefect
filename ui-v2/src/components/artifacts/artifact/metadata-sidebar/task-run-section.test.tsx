@@ -1,7 +1,12 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakeTaskRun } from "@/mocks";
-import { formatDate } from "@/utils/date";
+import {
+	formatDate,
+	TIME_FORMAT_STORAGE_KEY,
+	type TimeFormat,
+} from "@/utils/date";
 import { TaskRunSection } from "./task-run-section";
 
 describe("TaskRunSection", () => {
@@ -43,5 +48,41 @@ describe("TaskRunSection", () => {
 
 		expect(screen.getByText("Tags")).toBeTruthy();
 		expect(screen.getByText("None")).toBeTruthy();
+	});
+});
+
+describe("TaskRunSection time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the created date when the time format changes", () => {
+		const taskRun = createFakeTaskRun({
+			created: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+
+		render(<TaskRunSection taskRun={taskRun} />);
+
+		expect(screen.getByText("Jan 15th, 2024 at 01:30 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("Jan 15th, 2024 at 13:30")).toBeVisible();
 	});
 });

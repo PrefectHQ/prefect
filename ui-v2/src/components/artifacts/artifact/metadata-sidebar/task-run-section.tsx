@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { TaskRun } from "@/api/task-runs";
 import { KeyValue } from "@/components/ui/key-value";
 import { TagBadge } from "@/components/ui/tag-badge";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 
 type TaskRunSectionProps = {
@@ -9,15 +10,16 @@ type TaskRunSectionProps = {
 };
 
 export const TaskRunSection = ({ taskRun }: TaskRunSectionProps) => {
+	const { timeFormat } = useTimeFormat();
 	const createdDate = useMemo(() => {
 		if (!taskRun.created) return null;
-		return formatDate(taskRun.created, "dateTime");
-	}, [taskRun.created]);
+		return formatDate(taskRun.created, "dateTime", timeFormat);
+	}, [taskRun.created, timeFormat]);
 
 	const updatedDate = useMemo(() => {
 		if (!taskRun.updated) return null;
-		return formatDate(taskRun.updated, "dateTime");
-	}, [taskRun.updated]);
+		return formatDate(taskRun.updated, "dateTime", timeFormat);
+	}, [taskRun.updated, timeFormat]);
 
 	return (
 		<div className="mt-4">

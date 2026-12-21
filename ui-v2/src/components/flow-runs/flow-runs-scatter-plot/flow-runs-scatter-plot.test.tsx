@@ -416,6 +416,22 @@ describe("createXAxisTickFormatter", () => {
 			const date = new Date(2024, 0, 15, 13, 0);
 			expect(formatter(date.getTime())).toBe("1 PM");
 		});
+
+		// en-GB defaults to a 24-hour clock, so minute ticks must request the
+		// 12-hour clock explicitly to match the hour ticks next to them.
+		it("uses the 12-hour clock for minute ticks in a 24-hour locale", () => {
+			vi.spyOn(Date.prototype, "toLocaleTimeString").mockImplementation(
+				function (this: Date, _locales, options) {
+					return new Intl.DateTimeFormat("en-GB", options).format(this);
+				},
+			);
+
+			const hourTick = formatter(new Date(2024, 0, 15, 13, 0).getTime());
+			const minuteTick = formatter(new Date(2024, 0, 15, 13, 30).getTime());
+
+			expect(hourTick).toMatch(/^1\s?pm$/i);
+			expect(minuteTick).toMatch(/^1:30\s?pm$/i);
+		});
 	});
 
 	it("formats weekday and day when crossing day boundary", () => {

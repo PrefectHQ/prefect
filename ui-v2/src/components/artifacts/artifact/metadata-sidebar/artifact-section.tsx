@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ArtifactWithFlowRunAndTaskRun } from "@/api/artifacts";
 import { KeyValue } from "@/components/ui/key-value";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 
 type ArtifactSectionProps = {
@@ -8,10 +9,11 @@ type ArtifactSectionProps = {
 };
 
 export const ArtifactSection = ({ artifact }: ArtifactSectionProps) => {
+	const { timeFormat } = useTimeFormat();
 	const createdDate = useMemo(() => {
 		if (!artifact.created) return null;
-		return formatDate(artifact.created, "dateTime");
-	}, [artifact.created]);
+		return formatDate(artifact.created, "dateTime", timeFormat);
+	}, [artifact.created, timeFormat]);
 
 	return (
 		<div className="mt-4">

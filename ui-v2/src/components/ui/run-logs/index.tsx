@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "@/api/prefect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
 import { applyTimeFormat } from "@/utils/date";
 import { renderLogMessage, renderLogMessageLines } from "./render-log-message";
@@ -286,6 +287,7 @@ const RunLogRow = ({
 	tracebackExpanded,
 	onToggleTraceback,
 }: RunLogRowProps) => {
+	const { timeFormat } = useTimeFormat();
 	const traceback = getTracebackSummary(log.message);
 	const messageLines = renderLogMessageLines(log.message);
 
@@ -338,7 +340,7 @@ const RunLogRow = ({
 				)}
 			</div>
 			<div className="text-xs grid grid-cols-1 gap-1 justify-items-end text-muted-foreground truncate">
-				<span>{format(log.timestamp, applyTimeFormat("pp"))}</span>
+				<span>{format(log.timestamp, applyTimeFormat("pp", timeFormat))}</span>
 				{taskRunName && <span>{taskRunName}</span>}
 				<span className="font-bold break-all whitespace-normal">
 					{log.name}

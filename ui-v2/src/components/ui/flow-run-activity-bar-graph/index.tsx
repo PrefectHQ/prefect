@@ -17,6 +17,7 @@ import { Bar, BarChart, Cell, type TooltipContentProps } from "recharts";
 import type { components } from "@/api/prefect";
 import { DeploymentIconText } from "@/components/deployments/deployment-icon-text";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
 import { formatWithTimeFormat } from "@/utils/date";
 import {
@@ -428,6 +429,7 @@ const FlowRunTooltip = ({
 	const ref = useRef<HTMLDivElement>(null);
 	const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
 	const [isCardHovered, setIsCardHovered] = useState(false);
+	const { timeFormat } = useTimeFormat();
 	const hoveredFlowRun = active
 		? getHoveredFlowRun(payload, coordinate)
 		: undefined;
@@ -629,7 +631,11 @@ const FlowRunTooltip = ({
 					<span className="flex items-center gap-1">
 						<Calendar className="size-4" />
 						<p className="text-sm">
-							{formatWithTimeFormat(startTime, "yyyy/MM/dd hh:mm a")}
+							{formatWithTimeFormat(
+								startTime,
+								"yyyy/MM/dd hh:mm a",
+								timeFormat,
+							)}
 						</p>
 					</span>
 				)}

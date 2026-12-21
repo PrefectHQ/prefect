@@ -5,10 +5,12 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { createContext, type ReactNode, useContext } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Event } from "@/api/events";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { EventDetailsDisplay } from "./event-details-display";
 
 const TestChildrenContext = createContext<ReactNode>(null);
@@ -192,5 +194,40 @@ describe("EventDetailsDisplay", () => {
 		expect(
 			screen.getByText("prefect-cloud.workspace.Created"),
 		).toBeInTheDocument();
+	});
+});
+
+describe("EventDetailsDisplay time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the occurred time when the time format changes", async () => {
+		const event = createMockEvent({
+			occurred: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+		await renderWithRouter(<EventDetailsDisplay event={event} />);
+
+		expect(screen.getByText("2024/01/15 01:30:00 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("2024/01/15 13:30:00")).toBeVisible();
 	});
 });

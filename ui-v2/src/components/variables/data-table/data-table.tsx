@@ -17,9 +17,10 @@ import {
 } from "@/components/ui/select";
 import { TagBadgeGroup } from "@/components/ui/tag-badge-group";
 import { TagsInput } from "@/components/ui/tags-input";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { createColumnHelper, useTable } from "@/lib/tanstack-table";
 import { pluralize } from "@/utils";
-import { getHourCycleOptions } from "@/utils/date";
+import { getHourCycleOptions, type TimeFormat } from "@/utils/date";
 import { ActionsCell, ValueCell } from "./cells";
 
 const columnHelper = createColumnHelper<components["schemas"]["Variable"]>();
@@ -27,6 +28,7 @@ const columnHelper = createColumnHelper<components["schemas"]["Variable"]>();
 const createColumns = (
 	onVariableEdit: (variable: components["schemas"]["Variable"]) => void,
 	onVariableDelete: (variable: components["schemas"]["Variable"]) => void,
+	timeFormat: TimeFormat,
 ) =>
 	columnHelper.columns([
 		columnHelper.accessor("name", {
@@ -49,7 +51,7 @@ const createColumns = (
 						hour: "numeric",
 						minute: "numeric",
 						second: "numeric",
-						...getHourCycleOptions(),
+						...getHourCycleOptions(timeFormat),
 					})
 					.replace(",", "");
 				return (
@@ -102,9 +104,10 @@ export const VariablesDataTable = ({
 	onVariableEdit,
 	onVariableDelete,
 }: VariablesDataTableProps) => {
+	const { timeFormat } = useTimeFormat();
 	const columns = useMemo(
-		() => createColumns(onVariableEdit, onVariableDelete),
-		[onVariableEdit, onVariableDelete],
+		() => createColumns(onVariableEdit, onVariableDelete, timeFormat),
+		[onVariableEdit, onVariableDelete, timeFormat],
 	);
 
 	const nameSearchValue = columnFilters.find((filter) => filter.id === "name")

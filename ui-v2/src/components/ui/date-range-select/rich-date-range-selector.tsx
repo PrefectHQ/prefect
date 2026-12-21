@@ -43,8 +43,9 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
-import { formatWithTimeFormat } from "@/utils/date";
+import { formatWithTimeFormat, type TimeFormat } from "@/utils/date";
 import { mapValueToRange } from "./date-range-utils";
 
 // Types mirrored from legacy Vue `prefect-design/src/types/dateRange.ts`
@@ -150,10 +151,10 @@ function getDateSpanLabel({ seconds }: DateRangeSelectSpanValue): string {
 	return `${direction} ${parts.join(" ")}`;
 }
 
-function getDateRangeLabel({
-	startDate,
-	endDate,
-}: DateRangeSelectRangeValue): string {
+function getDateRangeLabel(
+	{ startDate, endDate }: DateRangeSelectRangeValue,
+	clock: TimeFormat,
+): string {
 	const dateFormat = "MMM do";
 	const dateAndYearFormat = "MMM do, yyyy";
 	const timeFormat = "hh:mm a";
@@ -183,21 +184,20 @@ function getDateRangeLabel({
 	const endDateFormat = isSameYear(endDate, new Date())
 		? dateTimeFormat
 		: dateTimeAndYearFormat;
-	return `${formatWithTimeFormat(startDate, startDateFormat)} - ${formatWithTimeFormat(endDate, endDateFormat)}`;
+	return `${formatWithTimeFormat(startDate, startDateFormat, clock)} - ${formatWithTimeFormat(endDate, endDateFormat, clock)}`;
 }
 
-function getDateAroundLabel({
-	date,
-	quantity,
-	unit,
-}: DateRangeSelectAroundValue): string {
+function getDateAroundLabel(
+	{ date, quantity, unit }: DateRangeSelectAroundValue,
+	clock: TimeFormat,
+): string {
 	const dateFormat = "MMM do, yyyy";
 	const timeFormat = "hh:mm a";
 	const fmt = isStartOfDay(date)
 		? dateFormat
 		: `${dateFormat} 'at' ${timeFormat}`;
 	const unitLabel = quantity === 1 ? unit : `${unit}s`;
-	return `${quantity} ${unitLabel} around ${formatWithTimeFormat(date, fmt)}`;
+	return `${quantity} ${unitLabel} around ${formatWithTimeFormat(date, fmt, clock)}`;
 }
 
 function getPeriodLabel({ period }: DateRangeSelectPeriodValue): string {
@@ -206,15 +206,16 @@ function getPeriodLabel({ period }: DateRangeSelectPeriodValue): string {
 
 function getDateRangeSelectValueLabel(
 	value: DateRangeSelectValue,
+	clock: TimeFormat,
 ): string | null {
 	if (!value) return null;
 	switch (value.type) {
 		case "span":
 			return getDateSpanLabel(value);
 		case "range":
-			return getDateRangeLabel(value);
+			return getDateRangeLabel(value, clock);
 		case "around":
-			return getDateAroundLabel(value);
+			return getDateAroundLabel(value, clock);
 		case "period":
 			return getPeriodLabel(value);
 		default:
@@ -238,10 +239,11 @@ export function RichDateRangeSelector({
 }: RichDateRangeSelectorProps) {
 	const [open, setOpen] = React.useState(false);
 	const [mode, setMode] = React.useState<DateRangeSelectMode>(null);
+	const { timeFormat } = useTimeFormat();
 
 	const label = React.useMemo(
-		() => getDateRangeSelectValueLabel(value) ?? placeholder,
-		[value, placeholder],
+		() => getDateRangeSelectValueLabel(value, timeFormat) ?? placeholder,
+		[value, placeholder, timeFormat],
 	);
 	const isPlaceholder = label === placeholder;
 

@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import {
 	type DateRangeSelectValue,
 	RichDateRangeSelector,
@@ -25,6 +27,16 @@ function Controlled({
 		/>
 	);
 }
+
+// Simulates the preference being saved in another tab.
+const changeTimeFormat = (timeFormat: TimeFormat) => {
+	act(() => {
+		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+		window.dispatchEvent(
+			new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+		);
+	});
+};
 
 // Type guard to satisfy type-aware lint rules
 function isRange(
@@ -250,5 +262,70 @@ describe("RichDateRangeSelector", () => {
 		} else {
 			throw new Error("Expected range value");
 		}
+	});
+
+	describe("time format", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		it("updates a date range label when the time format changes", () => {
+			render(
+				<RichDateRangeSelector
+					value={{
+						type: "range",
+						startDate: new Date(2025, 0, 10, 13, 30),
+						endDate: new Date(2025, 0, 11, 15, 45),
+					}}
+					onValueChange={vi.fn()}
+				/>,
+			);
+
+			expect(
+				screen.getByText("Jan 10th at 01:30 PM - Jan 11th at 03:45 PM"),
+			).toBeVisible();
+
+			changeTimeFormat("24h");
+
+			expect(
+				screen.getByText("Jan 10th at 13:30 - Jan 11th at 15:45"),
+			).toBeVisible();
+
+			changeTimeFormat("12h");
+
+			expect(
+				screen.getByText("Jan 10th at 01:30 PM - Jan 11th at 03:45 PM"),
+			).toBeVisible();
+		});
+
+		it("updates an around label when the time format changes", () => {
+			render(
+				<RichDateRangeSelector
+					value={{
+						type: "around",
+						date: new Date(2025, 0, 10, 13, 30),
+						quantity: 2,
+						unit: "hour",
+					}}
+					onValueChange={vi.fn()}
+				/>,
+			);
+
+			expect(
+				screen.getByText("2 hours around Jan 10th, 2025 at 01:30 PM"),
+			).toBeVisible();
+
+			changeTimeFormat("24h");
+
+			expect(
+				screen.getByText("2 hours around Jan 10th, 2025 at 13:30"),
+			).toBeVisible();
+		});
 	});
 });

@@ -1,8 +1,13 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import humanizeDuration from "humanize-duration";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFakeFlowRun } from "@/mocks";
-import { formatDate } from "@/utils/date";
+import {
+	formatDate,
+	TIME_FORMAT_STORAGE_KEY,
+	type TimeFormat,
+} from "@/utils/date";
 import { FlowRunSection } from "./flow-run-section";
 
 describe("FlowRunSection", () => {
@@ -140,5 +145,41 @@ describe("FlowRunSection", () => {
 		expect(screen.getByText("State Message")).toBeTruthy();
 		const noneElements = screen.getAllByText("None");
 		expect(noneElements.length).toBeGreaterThan(0);
+	});
+});
+
+describe("FlowRunSection time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the start time when the time format changes", () => {
+		const flowRun = createFakeFlowRun({
+			start_time: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+
+		render(<FlowRunSection flowRun={flowRun} />);
+
+		expect(screen.getByText("Jan 15th, 2024 at 01:30 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("Jan 15th, 2024 at 13:30")).toBeVisible();
 	});
 });

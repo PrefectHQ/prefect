@@ -21,7 +21,8 @@ import {
 	PopoverContent,
 } from "@/components/ui/popover";
 import type { EventSelection } from "@/graphs";
-import { formatWithTimeFormat } from "@/utils/date";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { formatWithTimeFormat, type TimeFormat } from "@/utils/date";
 
 type RelatedResource = components["schemas"]["RelatedResource"];
 
@@ -53,7 +54,10 @@ function getEventLabel(eventName: string): string {
 /**
  * Formats a date to numeric format like "2026/01/25 08:18:11 PM"
  */
-function formatDateNumeric(date: string | Date): string {
+function formatDateNumeric(
+	date: string | Date,
+	timeFormat: TimeFormat,
+): string {
 	let parsedDate: Date;
 	if (typeof date === "string") {
 		parsedDate = parseISO(date);
@@ -65,7 +69,7 @@ function formatDateNumeric(date: string | Date): string {
 		return "Invalid date";
 	}
 
-	return formatWithTimeFormat(parsedDate, "yyyy/MM/dd hh:mm:ss a");
+	return formatWithTimeFormat(parsedDate, "yyyy/MM/dd hh:mm:ss a", timeFormat);
 }
 
 function getResourceName(resource: Record<string, string>): string | null {
@@ -229,6 +233,7 @@ export function FlowRunGraphEventPopover({
 	selection,
 	onClose,
 }: FlowRunGraphEventPopoverProps) {
+	const { timeFormat } = useTimeFormat();
 	const { data: event, isLoading } = useQuery(
 		buildGetEventQuery(selection.id, selection.occurred),
 	);
@@ -284,7 +289,7 @@ export function FlowRunGraphEventPopover({
 							label="Occurred"
 							value={
 								<span className="text-sm">
-									{formatDateNumeric(selection.occurred)}
+									{formatDateNumeric(selection.occurred, timeFormat)}
 								</span>
 							}
 						/>

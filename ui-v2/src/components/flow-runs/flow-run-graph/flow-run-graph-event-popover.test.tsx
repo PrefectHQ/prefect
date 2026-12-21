@@ -5,11 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { FlowRunGraphEventPopover } from "./flow-run-graph-event-popover";
 
 type FlowRunGraphEventPopoverProps = Parameters<
@@ -272,5 +274,61 @@ describe("FlowRunGraphEventPopover", () => {
 		// The component fetches the flow run name via API when not provided in the event
 		// The default mock returns "test-flow-run" for flow run requests
 		expect(await screen.findByText("test-flow-run")).toBeInTheDocument();
+	});
+
+	describe("time format", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		// Simulates the preference being saved in another tab.
+		const changeTimeFormat = (timeFormat: TimeFormat) => {
+			act(() => {
+				localStorage.setItem(
+					TIME_FORMAT_STORAGE_KEY,
+					JSON.stringify(timeFormat),
+				);
+				window.dispatchEvent(
+					new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+				);
+			});
+		};
+
+		it("updates the occurred time when the time format changes", async () => {
+			const occurred = new Date(2024, 0, 15, 13, 30);
+			server.use(
+				http.post(buildApiUrl("/events/filter"), () =>
+					HttpResponse.json({
+						...mockEventResponse,
+						events: [
+							{
+								...mockEventResponse.events[0],
+								occurred: occurred.toISOString(),
+							},
+						],
+					}),
+				),
+			);
+
+			render(
+				<FlowRunGraphEventPopoverRouter
+					selection={createEventSelection({ occurred })}
+					onClose={vi.fn()}
+				/>,
+				{ wrapper: createWrapper() },
+			);
+
+			expect(await screen.findByText("2024/01/15 01:30:00 PM")).toBeVisible();
+
+			changeTimeFormat("24h");
+
+			expect(screen.getByText("2024/01/15 13:30:00")).toBeVisible();
+		});
 	});
 });

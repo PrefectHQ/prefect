@@ -1,7 +1,6 @@
 import {
 	getHourCycleOptions,
 	getTimeFormatPreference,
-	isHour12,
 	type TimeFormat,
 } from "@/utils/date";
 
@@ -211,8 +210,7 @@ export const createXAxisTickFormatter = (timeFormat?: TimeFormat) => {
 			return date.toLocaleTimeString(undefined, {
 				hour: "numeric",
 				minute: "2-digit",
-				// Keep the locale's default clock unless a 24-hour clock is preferred.
-				...(isHour12(clock) ? {} : getHourCycleOptions("24h")),
+				...getHourCycleOptions(clock),
 			});
 		}
 

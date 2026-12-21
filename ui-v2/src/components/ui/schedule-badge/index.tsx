@@ -18,6 +18,7 @@ import {
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useIsOverflowing } from "@/hooks/use-is-overflowing";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { capitalize, cn, intervalToSeconds } from "@/utils";
 import { formatWithTimeFormat } from "@/utils/date";
 
@@ -128,12 +129,14 @@ const IntervalScheduleBadge = ({
 	active: boolean;
 	schedule: IntervalSchedule;
 }) => {
+	const { timeFormat } = useTimeFormat();
 	const scheduleText = `Every ${humanizeDuration(intervalToSeconds(schedule.interval) * 1000)}`;
 	let detailedScheduleText = `${active ? "" : "(Paused)"} ${scheduleText}`;
 	if (schedule.anchor_date) {
 		detailedScheduleText += ` using ${formatWithTimeFormat(
 			schedule.anchor_date,
 			"MMM do, yyyy 'at' hh:mm:ss aa",
+			timeFormat,
 		)} (${schedule.timezone}) as the anchor date`;
 	}
 	const badgeVariant = active ? "success" : "warning";

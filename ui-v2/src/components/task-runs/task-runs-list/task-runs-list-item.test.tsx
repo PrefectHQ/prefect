@@ -6,16 +6,18 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { createContext, type ReactNode, useContext } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createFakeFlow,
 	createFakeFlowRun,
 	createFakeState,
 	createFakeTaskRun,
 } from "@/mocks";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { TaskRunsListItem } from "./task-runs-list-item";
 
 const TestChildrenContext = createContext<ReactNode>(null);
@@ -294,5 +296,40 @@ describe("TaskRunsListItem", () => {
 				expect(card).toHaveClass(borderClass);
 			});
 		});
+	});
+});
+
+describe("TaskRunsListItem time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the start time when the time format changes", async () => {
+		const taskRun = createFakeTaskRun({
+			start_time: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+		await renderWithProviders(<TaskRunsListItem taskRun={taskRun} />);
+
+		expect(screen.getByText("2024/01/15 01:30:00 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("2024/01/15 13:30:00")).toBeVisible();
 	});
 });
