@@ -566,43 +566,50 @@ class ObservationDelivery:
                     unavailable_delay = None
                     failed_attempts += 1
                     setup = self._spawn(self._connect())
-                    connect_wait: list[asyncio.Task[Any]] = [setup]
-                    if probe is not None:
-                        connect_wait.append(probe)
-                    await asyncio.wait(
-                        connect_wait, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if not setup.done():
-                        assert probe is not None
-                        setup.cancel()
-                        await asyncio.wait([setup])
-                        await self._disconnect()
-                        probe_error = probe.result()
-                        probe = None
-                        if probe_error is None:
-                            next_api_probe_at = 0.0
-                            self._unavailability_reported = False
-                            self._logger.info(
-                                "%s API recovered; resuming polling until the events"
-                                " stream reconnects.",
-                                self._name,
-                            )
-                            self._state = _DeliveryState.POLLING
-                            continue
-                        if is_transient_http_error(probe_error):
-                            if (
-                                retry_after := retry_after_seconds(probe_error)
-                            ) is not None:
-                                next_api_probe_at = max(
-                                    next_api_probe_at, loop.time() + retry_after
+                    while not setup.done():
+                        connect_wait: list[asyncio.Task[Any]] = [setup]
+                        if probe is not None:
+                            connect_wait.append(probe)
+                        await asyncio.wait(
+                            connect_wait, return_when=asyncio.FIRST_COMPLETED
+                        )
+                        if not setup.done():
+                            assert probe is not None
+                            probe_error = probe.result()
+                            probe = None
+                            if probe_error is None:
+                                setup.cancel()
+                                await asyncio.wait([setup])
+                                await self._disconnect()
+                                next_api_probe_at = 0.0
+                                self._unavailability_reported = False
+                                self._logger.info(
+                                    "%s API recovered; resuming polling until the"
+                                    " events stream reconnects.",
+                                    self._name,
                                 )
-                            self._logger.debug(
-                                "%s API probe failed while unavailable: %r",
-                                self._name,
-                                probe_error,
-                            )
-                            continue
-                        return probe_error
+                                self._state = _DeliveryState.POLLING
+                                break
+                            if is_transient_http_error(probe_error):
+                                if (
+                                    retry_after := retry_after_seconds(probe_error)
+                                ) is not None:
+                                    next_api_probe_at = max(
+                                        next_api_probe_at, loop.time() + retry_after
+                                    )
+                                self._logger.debug(
+                                    "%s API probe failed while unavailable: %r",
+                                    self._name,
+                                    probe_error,
+                                )
+                                continue
+                            setup.cancel()
+                            await asyncio.wait([setup])
+                            await self._disconnect()
+                            return probe_error
+
+                    if self._state != _DeliveryState.UNAVAILABLE:
+                        continue
 
                     if (error := setup.result()) is None:
                         probe_predates_connection = probe is not None

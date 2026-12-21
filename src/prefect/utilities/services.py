@@ -211,9 +211,6 @@ async def critical_service_loop(
         else:
             sleep = backed_off_interval
 
-        if retry_after is not None:
-            sleep = max(sleep, retry_after)
-
         await anyio.sleep(sleep)
 
 

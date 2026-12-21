@@ -187,6 +187,26 @@ async def test_critical_service_loop_run_once_propagates_429():
     assert workload.await_count == 1
 
 
+async def test_critical_service_loop_500_retry_after_keeps_interval_sleep(monkeypatch):
+    request = httpx.Request("POST", "http://test/api")
+    server_error = httpx.HTTPStatusError(
+        "server error",
+        request=request,
+        response=httpx.Response(500, headers={"Retry-After": "600"}, request=request),
+    )
+    workload = AsyncMock(side_effect=[server_error, server_error, server_error])
+    sleeper = AsyncMock()
+    monkeypatch.setattr("prefect.utilities.services.anyio.sleep", sleeper)
+
+    with pytest.raises(ServiceErrorThresholdExceeded) as exc_info:
+        await critical_service_loop(
+            workload, interval=2.0, consecutive=3, backoff=1, jitter_range=None
+        )
+
+    assert exc_info.value.retry_after == 600.0
+    assert [call.args[0] for call in sleeper.await_args_list] == [2.0, 2.0]
+
+
 async def test_consistent_sleeps_between_loops(monkeypatch):
     workload = AsyncMock(
         side_effect=[

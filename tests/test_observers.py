@@ -2980,6 +2980,63 @@ class TestCancellationDispatch:
             api.cancelling.add(flow_run_id)
             await until(lambda: notified == [flow_run_id])
 
+    async def test_transient_probe_failure_during_websocket_setup_does_not_cancel_handshake(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """A transient REST probe failure (e.g. 503) while a websocket handshake is
+        in flight in UNAVAILABLE must not cancel the handshake.
+        """
+        handshake_gate = asyncio.Event()
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("probe trigger"),
+            handshake_gate,
+        ]
+        api.failures = [unavailable(), unavailable(), unavailable()]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Start the REST recovery probe and hold it in flight.
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            probe_gate = await held.next()
+
+            # Start the next websocket handshake (blocked on handshake_gate).
+            await until(lambda: timer.pending == 1)
+            await timer.fire()
+            await until(lambda: stream.attempts == 3)
+
+            # Fail the in-flight REST probe with 503 while the handshake is still
+            # in progress. The handshake must NOT be cancelled.
+            api.hold = None
+            probe_gate.set_exception(unavailable())
+            await asyncio.sleep(0.02)
+            assert stream.abandoned == 0
+
+            # Complete the handshake and verify the recovered stream delivers live
+            # cancellation events.
+            handshake_gate.set()
+            await until(lambda: stream.connections == 1)
+            assert stream._connection is not None
+            stream._connection.send(cancelling_event(flow_run_id))
+            await until(lambda: notified == [flow_run_id])
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:
