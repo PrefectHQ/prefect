@@ -278,12 +278,14 @@ PostgreSQL holds Prefect's durable data: flows, deployments, run history, work p
 docker compose exec -T postgres pg_dump -U prefect prefect | gzip > prefect-$(date +%F).sql.gz
 ```
 
-The dump does not include Redis. In the default stack Redis only carries event messaging. Once you apply the [scaling settings](#scale-the-stack), it also holds concurrency limit leases, the background services' work queue and event ordering state. That state is short-lived coordination data, not something to restore from backup, so back up PostgreSQL only. A restore needs one extra step. The dump records how many slots each global concurrency limit had occupied, but the leases that would release those slots lived in Redis and are gone. A limit with the default slot decay of zero keeps those slots occupied, and runs that use it stay blocked. After you restore, and once the runs that held those slots are no longer running, list your limits and reset any that show stale active slots:
+The dump does not include Redis. In the default stack Redis only carries event messaging. Once you apply the [scaling settings](#scale-the-stack), it also holds concurrency limit leases, the background services' work queue and event ordering state. That state is short-lived coordination data, not something to restore from backup, so back up PostgreSQL only. A restore needs one extra step. The dump records how many slots each concurrency limit had occupied, but the leases that would release those slots lived in Redis and are gone. A limit with the default slot decay of zero keeps those slots occupied, and runs that use it stay blocked. After you restore, and once the runs that held those slots are no longer running, list your limits and reset any that show stale active slots:
 
 ```bash
 docker compose exec prefect-worker prefect gcl ls
 docker compose exec prefect-worker prefect gcl update <limit-name> --active-slots 0
 ```
+
+Tag-based concurrency limits can be left stale the same way. Reset them with `docker compose exec prefect-worker prefect concurrency-limit reset <tag>`.
 
 Store backups off the host and test a restore. See the [database maintenance guide](/v3/advanced/database-maintenance) for retention and cleanup of old flow run data.
 
