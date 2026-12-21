@@ -572,6 +572,27 @@ class TestFlowWithOptions:
             added_hook,
         ]
 
+    @pytest.mark.parametrize(
+        "hook_name",
+        ["on_completion", "on_failure", "on_cancellation", "on_crashed", "on_running"],
+    )
+    def test_with_options_can_clear_hooks_with_empty_list(self, hook_name: str):
+        """An explicit empty list clears inherited hooks instead of keeping them."""
+
+        def original_hook(flow, flow_run, state):
+            pass
+
+        @flow(**{hook_name: [original_hook]})
+        def initial_flow():
+            pass
+
+        cleared_flow = initial_flow.with_options(**{hook_name: []})
+        inherited_flow = initial_flow.with_options()
+
+        assert getattr(cleared_flow, f"{hook_name}_hooks") == []
+        assert getattr(inherited_flow, f"{hook_name}_hooks") == [original_hook]
+        assert getattr(initial_flow, f"{hook_name}_hooks") == [original_hook]
+
     def test_with_options_can_unset_timeout_seconds_with_zero(self):
         @flow(timeout_seconds=1)
         def initial_flow():
@@ -6308,6 +6329,25 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from uuid import uuid4
+
+                version = str(uuid4())
+
+                @flow(name=f"report-{version}", version=version)
+                def report():
+                    pass
+                """
+            )
+        )
+        arguments = load_flow_arguments_from_entrypoint(f"{path}:report")
+        assert arguments["name"] == f"report-{arguments['version']}"
+
     def test_load_flow_name_from_entrypoint(self, tmp_path: Path):
         flow_source = dedent(
             """
@@ -6524,6 +6564,96 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                version = "old"
+
+                @flow(version=(version := "new"))
+                async def sample(x: str = version):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["default"] == "new"
+
+    def test_default_initializes_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x=(Result := str)("value")) -> Result:
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.fn.__annotations__["return"] == "Result"
+
+    @pytest.mark.skipif(
+        sys.version_info >= (3, 14), reason="Requires eager annotations"
+    )
+    def test_unavailable_assignment_in_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x: str = "value") -> (Result := missing):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert "return" not in result.fn.__annotations__
+        assert result.parameters.properties["x"]["default"] == "value"
+
+    @pytest.mark.parametrize("prefix", ["", "async "])
+    async def test_reuses_computed_defaults_after_missing_import(
+        self, tmp_path: Path, prefix: str
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                from prefect import flow
+                from missing_dependency import missing
+
+                calls = []
+
+                def make_default(label):
+                    calls.append(label)
+                    return [label]
+
+                @flow
+                {prefix}def sample(x=missing, y=make_default("y"), *, z=make_default("z")):
+                    return x, y, z, calls
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        values = result.fn()
+        if prefix:
+            values = await values
+        assert values == (None, ["y"], ["z"], ["y", "z"])
+
     def test_flow_not_found(self, tmp_path: Path):
         source_code = dedent(
             """

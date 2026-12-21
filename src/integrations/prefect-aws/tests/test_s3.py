@@ -1,6 +1,8 @@
 import io
 import os
+import stat
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest.mock import Mock
 
 import boto3
 import pytest
@@ -626,6 +628,21 @@ async def test_get_directory_respects_from_path(
     assert (tmp_path / "object_level1.txt").exists()
     assert (tmp_path / "level2" / "object_level2.txt").exists()
     assert (tmp_path / "level2" / "object2_level2.txt").exists()
+
+
+def test_put_directory_skips_special_files(s3_bucket, tmp_path, monkeypatch):
+    (tmp_path / "data.txt").write_bytes(b"data")
+    special = tmp_path / "local.sock"
+    special.touch()
+    original_stat = Path.stat
+
+    def stat_entry(path, *args, **kwargs):
+        if path == special:
+            return Mock(st_mode=stat.S_IFSOCK)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_entry)
+    assert s3_bucket.put_directory(local_path=str(tmp_path)) == 1
 
 
 async def test_put_directory(s3_bucket: S3Bucket, tmp_path: Path):

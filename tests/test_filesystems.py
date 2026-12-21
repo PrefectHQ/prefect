@@ -49,6 +49,25 @@ def setup_test_directory(tmp_src: str, sub_dir: str = "puppy") -> Tuple[str, str
 
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("storage", ["local", "remote"])
+async def test_put_directory_requires_ignore_path(
+    tmp_path: Path, storage: str, sync: bool
+):
+    if storage == "local":
+        fs = LocalFileSystem(basepath=str(tmp_path / "destination"))
+    else:
+        fs = RemoteFileSystem(basepath=f"memory://{tmp_path.name}")
+
+    with patch("prefect.filesystems.open") as mock_open:
+        with pytest.raises(TypeError):
+            if sync:
+                fs.put_directory(local_path=str(tmp_path), ignore_file=123, _sync=True)
+            else:
+                await fs.aput_directory(local_path=str(tmp_path), ignore_file=123)
+        mock_open.assert_not_called()
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("storage", ["local", "remote"])
 async def test_nested_ignored_files(tmp_path: Path, storage: str, sync: bool):
     """Copy/upload nested files while honoring POSIX ignore patterns on every OS."""
     source = tmp_path / "source"
@@ -118,6 +137,113 @@ async def test_remote_put_directory_uploads_nothing_when_ignore_file_excludes_ev
 
 
 class TestLocalFileSystem:
+    def test_copy_accepts_another_spelling_of_same_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        destination = tmp_path / "Copy"
+        destination.mkdir()
+        alternate = tmp_path / "copy"
+        if not alternate.exists():
+            alternate.symlink_to(destination, target_is_directory=True)
+        link = destination / "notes"
+        link.symlink_to(alternate / "current")
+
+        # Model a volume that preserves the spelling in the link target.
+        resolve = Path.resolve
+
+        def resolve_preserving_case(path: Path, strict: bool = False) -> Path:
+            if path == link:
+                return alternate / "current"
+            return resolve(path, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve_preserving_case)
+        fs = LocalFileSystem(basepath=str(source))
+        fs.get_directory(local_path=str(destination))
+        assert (destination / "current").read_text() == "updated"
+
+    def test_copy_respects_volume_case_rules(self, tmp_path: Path):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        destination = tmp_path / "Copy"
+        destination.mkdir()
+        alternate = tmp_path / "copy"
+        alternate.mkdir(exist_ok=True)
+        (destination / "notes").symlink_to(alternate / "current")
+        fs = LocalFileSystem(basepath=str(source))
+
+        if alternate.samefile(destination):
+            fs.get_directory(local_path=str(destination))
+            assert (destination / "current").read_text() == "updated"
+        else:
+            with pytest.raises(ValueError, match="outside of the destination"):
+                fs.get_directory(local_path=str(destination))
+            assert not (alternate / "current").exists()
+
+    def test_put_directory_honors_external_ignore_file_and_internal_links(
+        self, tmp_path: Path
+    ):
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / "notes").write_text("updated")
+        (source / "draft").write_text("ignored")
+        rules = tmp_path / "shared.ignore"
+        rules.write_text("draft\n")
+        destination = tmp_path / "copy"
+        destination.mkdir()
+        (destination / "notes").symlink_to("current")
+        (destination / "draft").symlink_to(tmp_path / "other")
+
+        fs = LocalFileSystem(basepath=str(destination))
+        fs.put_directory(local_path=str(source), ignore_file=str(rules))
+
+        assert (destination / "current").read_text() == "updated"
+        assert not (tmp_path / "other").exists()
+
+    @pytest.mark.parametrize("sync", [False, True])
+    @pytest.mark.parametrize("direction", ["get", "put"])
+    async def test_copy_checks_existing_destination_links(
+        self, tmp_path: Path, direction: str, sync: bool
+    ):
+        source = tmp_path / "project"
+        destination = tmp_path / "copy"
+        (source / "data").mkdir(parents=True)
+        destination.mkdir()
+        (destination / "data").symlink_to(
+            tmp_path / "archive", target_is_directory=True
+        )
+        if direction == "get":
+            fs = LocalFileSystem(basepath=str(source))
+            local_path = str(destination)
+        else:
+            fs = LocalFileSystem(basepath=str(destination))
+            local_path = str(source)
+
+        with pytest.raises(ValueError, match="outside of the destination"):
+            if sync:
+                getattr(fs, f"{direction}_directory")(local_path=local_path, _sync=True)
+            else:
+                await getattr(fs, f"a{direction}_directory")(local_path=local_path)
+
+    @pytest.mark.parametrize("sync", [False, True])
+    async def test_automatic_ignore_file_must_resolve_inside_block(
+        self, tmp_path: Path, sync: bool
+    ):
+        source = tmp_path / "project"
+        source.mkdir()
+        (source / ".prefectignore").symlink_to(tmp_path / "shared.ignore")
+        fs = LocalFileSystem(basepath=str(source))
+        destination = str(tmp_path / "copy")
+
+        with pytest.raises(ValueError, match="outside of the base path"):
+            if sync:
+                fs.get_directory(local_path=destination, _sync=True)
+            else:
+                await fs.aget_directory(local_path=destination)
+
     async def test_read_write_roundtrip(self, tmp_path):
         fs = LocalFileSystem(basepath=str(tmp_path))
         path = await fs.write_path("test.txt", content=b"hello")

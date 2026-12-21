@@ -112,6 +112,123 @@ describe("Runs page", () => {
 		expect(historyStarts).not.toContain(undefined);
 	});
 
+	it("does not continuously re-request history or task runs when a relative date range crosses second boundaries", async () => {
+		let nowMs = new Date("2026-12-16T12:00:00.000Z").getTime();
+		vi.useFakeTimers({
+			shouldAdvanceTime: true,
+			now: nowMs,
+			toFake: ["Date"],
+		});
+
+		try {
+			const counts = {
+				flowRunsPaginate: 0,
+				flowRunsHistory: 0,
+				taskRunsPaginate: 0,
+			};
+			const historyRanges: Array<{ after_?: string; before_?: string }> = [];
+			const taskRunsRanges: Array<{ after_?: string; before_?: string }> = [];
+
+			const advanceOneSecondUpTo = (maxAdvances: number) => {
+				if (
+					counts.flowRunsHistory + counts.taskRunsPaginate <=
+					maxAdvances * 2
+				) {
+					nowMs += 1_000;
+					vi.setSystemTime(nowMs);
+				}
+			};
+
+			setupFlowRunsHandlers();
+			server.use(
+				http.post(buildApiUrl("/task_runs/count"), () => HttpResponse.json(2)),
+				http.post(buildApiUrl("/flow_runs/paginate"), () => {
+					counts.flowRunsPaginate += 1;
+					return HttpResponse.json({
+						results: [
+							{
+								id: "1",
+								name: "test-flow-run-1",
+								flow_id: "flow-1",
+								state: { type: "COMPLETED", name: "Completed" },
+								tags: [],
+							},
+						],
+						count: 1,
+						pages: 1,
+						page: 1,
+						limit: 100,
+					});
+				}),
+				http.post(buildApiUrl("/ui/flow_runs/history"), async ({ request }) => {
+					counts.flowRunsHistory += 1;
+					const body = (await request.json()) as {
+						flow_runs?: {
+							expected_start_time?: { after_?: string; before_?: string };
+						};
+					};
+					if (body.flow_runs?.expected_start_time) {
+						historyRanges.push(body.flow_runs.expected_start_time);
+					}
+					advanceOneSecondUpTo(5);
+					return HttpResponse.json([]);
+				}),
+				http.post(buildApiUrl("/task_runs/paginate"), async ({ request }) => {
+					counts.taskRunsPaginate += 1;
+					const body = (await request.json()) as {
+						flow_runs?: {
+							expected_start_time?: { after_?: string; before_?: string };
+						};
+					};
+					if (body.flow_runs?.expected_start_time) {
+						taskRunsRanges.push(body.flow_runs.expected_start_time);
+					}
+					advanceOneSecondUpTo(5);
+					return HttpResponse.json({
+						results: [],
+						count: 0,
+						pages: 0,
+						page: 1,
+						limit: 100,
+					});
+				}),
+			);
+
+			const queryClient = new QueryClient({
+				defaultOptions: { queries: { retry: false, refetchOnMount: false } },
+			});
+			const testRouter = createAppRouter({
+				queryClient,
+				history: createMemoryHistory({
+					initialEntries: [
+						"/runs?range=past-7-days&limit=100&task-runs-limit=100",
+					],
+				}),
+			});
+
+			render(<RouterProvider router={testRouter} />, {
+				wrapper: createWrapper({ queryClient }),
+			});
+
+			expect(await screen.findByText("test-flow-run-1")).toBeVisible();
+			await new Promise((resolve) => setTimeout(resolve, 250));
+
+			expect(counts).toEqual({
+				flowRunsPaginate: 1,
+				flowRunsHistory: 1,
+				taskRunsPaginate: 1,
+			});
+			expect(historyRanges).toHaveLength(1);
+			expect(historyRanges[0].after_).toBeTruthy();
+			expect(historyRanges[0].before_).toBeTruthy();
+			expect(taskRunsRanges).toHaveLength(1);
+			expect(taskRunsRanges[0].after_).toBeTruthy();
+			expect(taskRunsRanges[0].before_).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("should render with empty state when no flow runs or task runs exist", async () => {
 		await renderRunsPage();
 		await waitFor(() => {

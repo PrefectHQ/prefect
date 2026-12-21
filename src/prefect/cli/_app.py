@@ -381,3 +381,7 @@ _app.command(
     name="version",
     help="Get the current Prefect version and integration information.",
 )
+
+_app.register_install_completion_command(
+    help="Install shell completion for Prefect.",
+)

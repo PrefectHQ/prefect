@@ -1509,6 +1509,43 @@ class TestPullFromRemoteStorage:
 
 
 class TestRunShellScript:
+    @pytest.mark.parametrize("option", ["shell", "expand_env_vars"])
+    async def test_invalid_command_option(self, option: str):
+        with pytest.raises(ValueError, match="valid boolean"):
+            await run_step(
+                {
+                    "prefect.deployments.steps.run_shell_script": {
+                        "script": "echo hello",
+                        option: "not-a-boolean",
+                    }
+                }
+            )
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows always uses cmd.exe")
+    @pytest.mark.parametrize(
+        "shell,expand,expected",
+        [
+            ("false", "false", "$GREETING"),
+            ("true", "false", "hello"),
+            ("false", "true", "hello"),
+        ],
+    )
+    async def test_templated_command_options(
+        self, shell: str, expand: str, expected: str
+    ):
+        result = await run_step(
+            {
+                "prefect.deployments.steps.run_shell_script": {
+                    "script": "echo $GREETING",
+                    "env": {"GREETING": "hello"},
+                    "shell": "{{ options.shell }}",
+                    "expand_env_vars": "{{ options.expand }}",
+                }
+            },
+            upstream_outputs={"options": {"shell": shell, "expand": expand}},
+        )
+        assert result["stdout"] == expected
+
     async def test_run_shell_script_single_command(self, capsys):
         result = await run_shell_script("echo Hello World", stream_output=True)
         assert result["stdout"] == "Hello World"

@@ -18,6 +18,8 @@ from typing import Any
 from dbt.cli.main import dbtRunner
 from dbt.node_types import NodeType
 
+from prefect_dbt.utilities import _open_dbt_file
+
 try:
     from dbt_common.events.base_types import EventLevel, EventMsg
 except ImportError:
@@ -204,6 +206,7 @@ class ManifestParser:
 
         Raises:
             FileNotFoundError: If the manifest file doesn't exist
+            ValueError: If the manifest is not a regular file
         """
         if not manifest_path.exists():
             raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
@@ -233,7 +236,7 @@ class ManifestParser:
 
     def _load_manifest(self) -> None:
         """Load and parse the manifest.json file."""
-        with open(self._manifest_path) as f:
+        with _open_dbt_file(self._manifest_path) as f:
             self._manifest_data = json.load(f)
 
         self._parse_nodes()
