@@ -1807,6 +1807,86 @@ async def test_compound_all_run_deployment_deduplicates_when_completing_child_ch
     assert created_runs[0].idempotency_key == first_action.idempotency_key()
 
 
+async def test_compound_partial_threshold_preserves_multiple_completions_for_one_event(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """A `CompoundTrigger(require=2)` with 4 reactive children matching the same
+    event legitimately completes twice in one delivery; both completions must
+    receive distinct invocation IDs and create two flow runs."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-compound-2of4-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-compound-2of4-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-compound-2of4-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require=2,
+                within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.quad"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                    )
+                    for _ in range(4)
+                ],
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.quad",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 2
+
+    published_payloads = [call.args[0] for call in actions_publish.await_args_list]
+    first_action = TriggeredAction.model_validate_json(published_payloads[0])
+    second_action = TriggeredAction.model_validate_json(published_payloads[1])
+    assert first_action.id != second_action.id
+    assert first_action.idempotency_key() != second_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=published_payloads[0], attributes={}))
+        await action_handler(MemoryMessage(data=published_payloads[1], attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 2
+
+
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
     cleared_buckets: None,
     cleared_automations: None,

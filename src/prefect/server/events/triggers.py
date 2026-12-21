@@ -331,19 +331,33 @@ async def evaluate(
             )
 
 
-async def fire(session: AsyncSession, firing: Firing) -> None:
+async def fire(
+    session: AsyncSession,
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+) -> None:
+    completing_trigger_id = completing_trigger_id or firing.trigger.id
     if isinstance(firing.trigger.parent, Automation):
-        await act(firing)
+        await act(firing, completing_trigger_id=completing_trigger_id)
     elif isinstance(firing.trigger.parent, CompositeTrigger):
-        await evaluate_composite_trigger(session, firing)
+        await evaluate_composite_trigger(
+            session, firing, completing_trigger_id=completing_trigger_id
+        )
     else:
         raise NotImplementedError(
             f"Cannot fire {firing} with parent trigger type {type(firing.trigger.parent)}"
         )
 
 
-async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> None:
+async def evaluate_composite_trigger(
+    session: AsyncSession,
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+) -> None:
     automation = firing.trigger.automation
+    completing_trigger_id = completing_trigger_id or firing.trigger.id
 
     assert isinstance(firing.trigger.parent, CompositeTrigger)
     trigger: CompositeTrigger = firing.trigger.parent
@@ -364,6 +378,11 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 "firings": firing.id,
             },
         )
+        child_idempotency_id = (
+            completing_trigger_id
+            if trigger.num_expected_firings < len(trigger.triggers)
+            else trigger.id
+        )
         await fire(
             session,
             Firing(
@@ -373,6 +392,7 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
+            completing_trigger_id=child_idempotency_id,
         )
         return
 
@@ -439,6 +459,11 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
             )
             return
 
+        child_idempotency_id = (
+            completing_trigger_id
+            if trigger.num_expected_firings < len(trigger.triggers)
+            else trigger.id
+        )
         await fire(
             session,
             Firing(
@@ -448,36 +473,60 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
+            completing_trigger_id=child_idempotency_id,
         )
 
 
 def _idempotency_trigger_id(firing: Firing) -> UUID:
-    """Return the trigger ID that identifies a firing for idempotency.
+    """Return the trigger ID that identifies a firing for idempotency when
+    `act()` is called without an explicit `completing_trigger_id`.
 
-    Multi-child composite triggers (`num_expected_firings > 1`) use the
-    composite trigger's own ID so the key stays stable across redelivery even
-    if sibling child firings expire or are replaced and a different child
-    completes the trigger. Single-firing composite triggers (such as
-    `CompoundTrigger(require="any")`) descend to the single child firing so
-    distinct children matching the same event keep distinct keys.
+    Composite triggers that require all of their children
+    (`num_expected_firings >= len(triggers)`, such as `require="all"` or
+    `SequenceTrigger`) use the composite trigger's own ID so the key stays
+    stable across redelivery even if sibling child firings expire or are
+    replaced and a different child completes the trigger. Partial-threshold
+    composite triggers (`num_expected_firings < len(triggers)`, such as
+    `require="any"` or `require=2` with 4 children) descend to the completing
+    child so distinct completions within a single event delivery keep distinct
+    keys.
     """
     current = firing
+    triggering_event_id = (
+        firing.triggering_event.id if firing.triggering_event is not None else None
+    )
     while (
         isinstance(current.trigger, CompositeTrigger)
-        and current.trigger.num_expected_firings == 1
-        and len(current.triggering_firings) == 1
+        and current.trigger.num_expected_firings < len(current.trigger.triggers)
+        and current.triggering_firings
     ):
-        current = current.triggering_firings[0]
+        matching = [
+            child
+            for child in current.triggering_firings
+            if triggering_event_id is not None
+            and child.triggering_event is not None
+            and child.triggering_event.id == triggering_event_id
+        ]
+        if not matching:
+            break
+        current = max(
+            enumerate(matching), key=lambda pair: (pair[1].triggered, pair[0])
+        )[1]
     return current.trigger.id
 
 
-def _triggered_action_id(firing: Firing, action_index: int) -> UUID:
+def _triggered_action_id(
+    firing: Firing,
+    action_index: int,
+    *,
+    completing_trigger_id: UUID | None = None,
+) -> UUID:
     """Derive a deterministic invocation ID for event-driven firings so that
     redelivered events produce the same `TriggeredAction.id` and idempotency key."""
     if firing.triggering_event is None:
         return uuid7()
 
-    trigger_id = _idempotency_trigger_id(firing)
+    trigger_id = completing_trigger_id or _idempotency_trigger_id(firing)
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
     return uuid5(
         NAMESPACE_URL,
@@ -486,7 +535,11 @@ def _triggered_action_id(firing: Firing, action_index: int) -> UUID:
     )
 
 
-async def act(firing: Firing) -> None:
+async def act(
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
     (if there was one), publish an action for the `actions` service to process."""
     automation = firing.trigger.automation
@@ -536,7 +589,9 @@ async def act(firing: Firing) -> None:
 
     actions = [
         TriggeredAction(
-            id=_triggered_action_id(firing, index),
+            id=_triggered_action_id(
+                firing, index, completing_trigger_id=completing_trigger_id
+            ),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,
