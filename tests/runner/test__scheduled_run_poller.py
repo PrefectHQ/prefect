@@ -530,6 +530,56 @@ class TestScheduledRunPollerDelegation:
 # ---------------------------------------------------------------------------
 
 
+class TestScheduledRunPollerStoragePulls:
+    async def test_concurrent_runs_share_adhoc_pull(self) -> None:
+        pull_started = anyio.Event()
+        finish_pull = anyio.Event()
+        pull_count = 0
+        pull_finished = False
+        run_started_during_pull: list[bool] = []
+
+        async def pull_code() -> None:
+            nonlocal pull_count, pull_finished
+            pull_count += 1
+            if pull_count == 1:
+                pull_started.set()
+                await finish_pull.wait()
+                pull_finished = True
+
+        storage = MagicMock()
+        storage.pull_code = AsyncMock(side_effect=pull_code)
+        storage.pull_interval = 60
+        storage.last_adhoc_pull = None
+
+        poller, m = _make_poller(storage_objs=[storage])
+        m["deployment_registry"].get_storage = MagicMock(return_value=storage)
+        run1 = _make_flow_run()
+        run2 = _make_flow_run()
+        run1.deployment_id = m["deployment_id"]
+        run2.deployment_id = m["deployment_id"]
+
+        with patch(
+            "prefect.runner._scheduled_run_poller.FlowRunExecutor"
+        ) as MockExecutor:
+            executor = MagicMock()
+
+            async def submit() -> None:
+                run_started_during_pull.append(not pull_finished)
+
+            executor.submit = AsyncMock(side_effect=submit)
+            MockExecutor.return_value = executor
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(poller._submit_run, run1, tg, uuid4())
+                await pull_started.wait()
+                tg.start_soon(poller._submit_run, run2, tg, uuid4())
+                await anyio.sleep(0)
+                finish_pull.set()
+
+        assert pull_count == 1
+        assert run_started_during_pull == [False, False]
+
+
 class TestScheduledRunPollerStopping:
     """Tests for the stopping attribute."""
 
