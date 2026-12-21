@@ -92,6 +92,7 @@ from prefect.settings import (
 )
 from prefect.testing.cli import temporary_console_width
 from prefect.types._datetime import from_timestamp, now
+from prefect.utilities.collections import visit_collection
 from prefect.utilities.names import obfuscate
 from prefect.workers.base import BaseJobConfiguration, BaseWorker
 
@@ -1267,7 +1268,13 @@ class TestAPILogWorker:
             log = handler.prepare(record)
             process_pool_log = pickle.loads(pickle.dumps(log))
             if transform:
-                process_pool_log["message"] = "transformed-message"
+                process_pool_log = visit_collection(
+                    process_pool_log,
+                    visit_fn=lambda value: (
+                        "transformed-message" if value == "test-message" else value
+                    ),
+                    return_data=True,
+                )
             worker.send(process_pool_log)
 
         assert serialize.call_count == (2 if transform else 1)

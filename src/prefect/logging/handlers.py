@@ -61,14 +61,22 @@ _api_log_sink: Callable[[Dict[str, Any]], None] | None = None
 class _SerializedLog(dict[str, Any]):
     """A log payload that keeps its encoding until the dict changes."""
 
-    def __init__(self, log: dict[str, Any], serialized_log: bytes) -> None:
-        super().__init__(log)
-        self._serialized_log = serialized_log
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._serialized_log: bytes | None = None
         self._snapshot = dict(self)
+
+    @classmethod
+    def _from_serialized_log(
+        cls, log: dict[str, Any], serialized_log: bytes
+    ) -> _SerializedLog:
+        instance = cls(log)
+        instance._serialized_log = serialized_log
+        return instance
 
     def get_serialized_log(self) -> bytes | None:
         """Return the cached encoding when the payload is unchanged."""
-        if self == self._snapshot:
+        if self._serialized_log is not None and self == self._snapshot:
             return self._serialized_log
         return None
 
@@ -259,7 +267,7 @@ class APILogHandler(logging.Handler):
         # Display a longer traceback for other errors
         return super().handleError(record)
 
-    def prepare(self, record: logging.LogRecord) -> _SerializedLog:
+    def prepare(self, record: logging.LogRecord) -> dict[str, Any]:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 
@@ -350,7 +358,7 @@ class APILogHandler(logging.Handler):
     def _serialize_log(self, log: dict[str, Any]) -> _SerializedLog:
         """Encode a log once and retain its encoded size for queueing."""
         serialized_log = to_json(log)
-        return _SerializedLog(
+        return _SerializedLog._from_serialized_log(
             {**log, "__payload_size__": len(serialized_log)}, serialized_log
         )
 
@@ -365,7 +373,7 @@ class WorkerAPILogHandler(APILogHandler):
             return
         super().emit(record)
 
-    def prepare(self, record: logging.LogRecord) -> _SerializedLog:
+    def prepare(self, record: logging.LogRecord) -> dict[str, Any]:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 

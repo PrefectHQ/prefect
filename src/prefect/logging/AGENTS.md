@@ -42,7 +42,7 @@ Key invariants:
 `APILogWorker` is a **singleton per unique settings tuple** `(BATCH_SIZE, API_URL, MAX_LOG_SIZE)`. A new settings combination creates a new worker instance.
 
 - `max_batch_size = max(BATCH_SIZE - MAX_LOG_SIZE - 1, 1)` — a batch stops taking logs at this size, which leaves room for one more max-size log and the request body's opening bracket. Requests stay within `BATCH_SIZE` whenever `BATCH_SIZE >= MAX_LOG_SIZE + 2`; below that, each request holds one log.
-- `APILogHandler.prepare()` measures serialized payloads and returns a dict-compatible log with its final JSON bytes available to `APILogWorker.send()`. Process-pool message processors can inspect or transform logs, so transformed payloads must be re-encoded in the parent. The worker queue and batch sender operate on bytes; ordinary dicts are serialized by `send()`.
+- `APILogHandler.prepare()` measures serialized payloads and returns a dict-compatible log with its final JSON bytes available to `APILogWorker.send()`. Its wrapper preserves normal dict construction because process-pool message processors may rebuild mappings with `type(mapping)(items)`; transformed payloads are re-encoded in the parent. The worker queue and batch sender operate on bytes; ordinary dicts are serialized by `send()`.
 - `APILogHandler.prepare()` truncates oversized logs with a buffer; `WorkerAPILogHandler.prepare()` raises `ValueError` instead (no truncation)
 
 **Flush deadlock guard:** `APILogHandler.flush()` detects if called from within an event loop and avoids blocking via `from_sync.call_soon_in_new_thread()`. Do not call `flush()` synchronously from async code without this guard.
