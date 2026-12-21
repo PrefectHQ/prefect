@@ -34,6 +34,7 @@ from prefect._internal.installation import install_packages
 from prefect._internal.integrations import KNOWN_EXTRAS_FOR_PACKAGES
 from prefect.events.clients import get_events_client
 from prefect.events.schemas.events import Event, RelatedResource, Resource
+from prefect.filesystems import _get_directory_for_deployment
 from prefect.logging.loggers import get_logger
 from prefect.settings import PREFECT_DEBUG_MODE
 from prefect.utilities.importtools import import_object
@@ -95,6 +96,27 @@ async def _run_with_slow_warning(
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def _pull_deployment_code_from_storage(
+    storage_block: Any,
+    from_path: str | None,
+    local_path: str | None,
+    logger: Any,
+) -> None:
+    """Retrieve deployment code with timing and a slow-copy warning."""
+    download_started_at = time.perf_counter()
+    await _run_with_slow_warning(
+        _get_directory_for_deployment(storage_block, from_path, local_path),
+        logger,
+        "Deployment code retrieval from storage has been running for more than one minute. "
+        "Reduce the amount of code copied by configuring a narrower storage path. "
+        "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+    )
+    logger.info(
+        "Downloaded flow code from storage in %.2f seconds",
+        time.perf_counter() - download_started_at,
+    )
 
 
 @contextmanager

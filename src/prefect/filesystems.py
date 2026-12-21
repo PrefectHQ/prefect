@@ -189,7 +189,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         Defaults to copying the entire contents of the block's basepath to the current working directory.
         """
-        await anyio.to_thread.run_sync(self._get_directory, from_path, local_path)
+        self._get_directory(from_path, local_path)
 
     @async_dispatch(aget_directory)
     def get_directory(
@@ -318,6 +318,22 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
             f.write(content)
         # Leave path stringify to the OS
         return str(path)
+
+
+async def _get_directory_for_deployment(
+    storage_block: Any,
+    from_path: str | None,
+    local_path: str | None,
+) -> None:
+    """Keep local runner pulls synchronous while offloading deployment retrieval."""
+    if isinstance(storage_block, LocalFileSystem):
+        await anyio.to_thread.run_sync(
+            lambda: storage_block.get_directory(
+                from_path=from_path, local_path=local_path, _sync=True
+            )
+        )
+    else:
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
 
 
 class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):

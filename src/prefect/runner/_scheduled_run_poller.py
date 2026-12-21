@@ -77,18 +77,9 @@ class ScheduledRunPoller:
         self._get_attempt_conclusion = get_attempt_conclusion
 
         self._submitting_flow_run_ids: set[UUID] = set()
-        self._adhoc_pull_locks: dict[int, anyio.Lock] = {}
         self.last_polled: datetime.datetime | None = None
         self.stopping: bool = False
         self._logger = get_logger("runner")
-
-    def _get_adhoc_pull_lock(self, storage: RunnerStorage) -> anyio.Lock:
-        storage_id = id(storage)
-        lock = self._adhoc_pull_locks.get(storage_id)
-        if lock is None:
-            lock = anyio.Lock()
-            self._adhoc_pull_locks[storage_id] = lock
-        return lock
 
     async def _get_scheduled_flow_runs(self) -> list[FlowRun]:
         """Query the API for scheduled flow runs across all registered deployments."""
@@ -190,17 +181,16 @@ class ScheduledRunPoller:
             )
             pull_interval = getattr(storage, "pull_interval", None)
             if storage and isinstance(pull_interval, (int, float)) and pull_interval:
-                async with self._get_adhoc_pull_lock(storage):
-                    last_adhoc_pull = getattr(storage, "last_adhoc_pull", None)
-                    if last_adhoc_pull is None or last_adhoc_pull < now(
-                        "UTC"
-                    ) - datetime.timedelta(seconds=pull_interval):
-                        self._logger.debug(
-                            "Performing adhoc pull of code for flow run %s",
-                            flow_run.id,
-                        )
-                        await storage.pull_code()
-                        storage.last_adhoc_pull = now("UTC")
+                last_adhoc_pull = getattr(storage, "last_adhoc_pull", None)
+                if last_adhoc_pull is None or last_adhoc_pull < now(
+                    "UTC"
+                ) - datetime.timedelta(seconds=pull_interval):
+                    self._logger.debug(
+                        "Performing adhoc pull of code for flow run %s",
+                        flow_run.id,
+                    )
+                    await storage.pull_code()
+                    storage.last_adhoc_pull = now("UTC")
 
             executor = FlowRunExecutor(
                 flow_run=flow_run,

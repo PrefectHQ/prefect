@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Callable, NamedTuple, Optional
@@ -18,7 +19,7 @@ from pydantic import SecretStr
 from prefect.blocks.core import Block, BlockNotSavedError
 from prefect.blocks.system import Secret
 from prefect.deployments.steps.core import run_step
-from prefect.filesystems import ReadableDeploymentStorage
+from prefect.filesystems import LocalFileSystem, ReadableDeploymentStorage
 from prefect.runner.storage import (
     BlockStorageAdapter,
     GitRepository,
@@ -2461,45 +2462,51 @@ class TestBlockStorageAdapter:
             if storage.destination.exists():
                 shutil.rmtree(storage.destination)
 
-    async def test_concurrent_pulls_are_serialized(self, tmp_path: Path) -> None:
-        first_pull_started = asyncio.Event()
-        finish_first_pull = asyncio.Event()
-        call_count = 0
+    async def test_local_filesystem_pull_blocks_runner_until_copy_finishes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "flow.py").write_text("def flow(): pass\n")
+        block = LocalFileSystem(basepath=str(source))
+        storage = BlockStorageAdapter(block=block)
+        storage.set_base_path(tmp_path)
+        loop = asyncio.get_running_loop()
+        copy_started = threading.Event()
+        release_copy = threading.Event()
+        callback_executed = threading.Event()
+        copy_finished = False
+        callback_states: list[bool] = []
+        original_copytree = shutil.copytree
 
-        class SlowStorageBlock(Block):
-            _block_type_slug = "slow-storage-block"
+        def record_scheduled_callback() -> None:
+            callback_states.append(copy_finished)
+            callback_executed.set()
 
-            async def get_directory(self, local_path: str) -> None:
-                nonlocal call_count
-                call_count += 1
-                if call_count == 1:
-                    partial_dir = Path(local_path) / "partial"
-                    partial_dir.mkdir()
-                    first_pull_started.set()
-                    await finish_first_pull.wait()
-                    (partial_dir / "first.txt").write_text("first")
-                else:
-                    (Path(local_path) / "second.txt").write_text("second")
+        def slow_copytree(*args: Any, **kwargs: Any) -> Any:
+            copy_started.set()
+            loop.call_soon_threadsafe(record_scheduled_callback)
+            if not release_copy.wait(timeout=1):
+                raise TimeoutError("The test did not release the blocked copy")
+            return original_copytree(*args, **kwargs)
 
-        block = SlowStorageBlock()
-        await block.save("slow-storage-block")
-        first_storage = BlockStorageAdapter(block=block)
-        second_storage = BlockStorageAdapter(block=block)
-        first_storage.set_base_path(tmp_path)
-        second_storage.set_base_path(tmp_path)
-        assert first_storage.destination == second_storage.destination
+        def release_after_callback_or_timeout() -> None:
+            if copy_started.wait(timeout=1):
+                callback_executed.wait(timeout=0.5)
+                release_copy.set()
 
-        first_pull = asyncio.create_task(first_storage.pull_code())
-        await first_pull_started.wait()
-        second_pull = asyncio.create_task(second_storage.pull_code())
+        releaser = threading.Thread(target=release_after_callback_or_timeout)
+        releaser.start()
+        monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+
+        await storage.pull_code()
+        copy_finished = True
         await asyncio.sleep(0)
-        second_pull_started_early = call_count > 1
-        finish_first_pull.set()
-        results = await asyncio.gather(first_pull, second_pull, return_exceptions=True)
+        releaser.join(timeout=1)
 
-        assert not second_pull_started_early
-        assert results == [None, None]
-        assert (first_storage.destination / "second.txt").read_text() == "second"
+        assert not releaser.is_alive()
+        assert callback_states == [True]
+        assert (storage.destination / "flow.py").is_file()
 
     async def test_to_pull_step(self, test_block: Block):
         await test_block.save("test-block")

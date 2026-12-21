@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import os
 import sys
-import time
 import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -18,7 +17,7 @@ from prefect.deployments.steps.core import (
     _PULL_STEP_SOURCE_CWD,
     StepExecutionError,
     _observe_step_completion,
-    _run_with_slow_warning,
+    _pull_deployment_code_from_storage,
     run_steps,
 )
 from prefect.filesystems import LocalFileSystem
@@ -292,17 +291,8 @@ async def _pull_storage_into_workspace(
         storage_block = LocalFileSystem(basepath=from_path)
 
     logger.info("Downloading flow code from storage at %r", from_path)
-    download_started_at = time.perf_counter()
-    await _run_with_slow_warning(
-        storage_block.get_directory(from_path=from_path, local_path=str(local_path)),
-        logger,
-        "Deployment code retrieval from storage has been running for more than one minute. "
-        "Reduce the amount of code copied by configuring a narrower storage path. "
-        "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
-    )
-    logger.info(
-        "Downloaded flow code from storage in %.2f seconds",
-        time.perf_counter() - download_started_at,
+    await _pull_deployment_code_from_storage(
+        storage_block, from_path, str(local_path), logger
     )
     return local_path
 
