@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import pickle
 import subprocess
 import sys
 import threading
@@ -21,6 +22,7 @@ from unittest.mock import ANY, MagicMock, patch
 import httpx
 import pytest
 import respx
+from pydantic_core import to_json
 from rich.color import Color, ColorType
 from rich.console import Console
 from rich.highlighter import NullHighlighter, ReprHighlighter
@@ -1024,7 +1026,8 @@ class TestAPILogHandler:
         log_size = len(json.dumps(dict_log, separators=(",", ":")).encode())
         assert log_size == 200
         handler = APILogHandler()
-        assert handler._get_payload_size(dict_log) == log_size  # type: ignore[reportPrivateUsage]
+        serialized_log = handler._serialize_log(dict_log)  # type: ignore[reportPrivateUsage]
+        assert serialized_log["__payload_size__"] == log_size
 
     @pytest.mark.usefixtures("disable_hosted_api_server")
     def test_max_log_size_defaults_to_cloud_value(self):
@@ -1231,6 +1234,47 @@ class TestAPILogWorker:
             timestamp=now("UTC"),
             message="hello",
         ).model_dump(mode="json")
+
+    @pytest.mark.parametrize("transform", [False, True])
+    async def test_send_reuses_prepared_json_unless_payload_changes(
+        self,
+        worker: APILogWorker,
+        monkeypatch: pytest.MonkeyPatch,
+        transform: bool,
+    ):
+        handler = APILogHandler()
+        record = logging.LogRecord(
+            name="test.logger",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="test-message",
+            args=(),
+            exc_info=None,
+        )
+        record.flow_run_id = str(uuid.uuid4())
+
+        queued: list[bytes] = []
+
+        def capture_send(_worker: Any, item: bytes) -> None:
+            queued.append(item)
+
+        monkeypatch.setattr(
+            "prefect.logging.handlers.BatchedQueueService.send", capture_send
+        )
+
+        with patch("prefect.logging.handlers.to_json", wraps=to_json) as serialize:
+            log = handler.prepare(record)
+            process_pool_log = pickle.loads(pickle.dumps(log))
+            if transform:
+                process_pool_log["message"] = "transformed-message"
+            worker.send(process_pool_log)
+
+        assert serialize.call_count == (2 if transform else 1)
+        assert len(queued) == 1
+        assert json.loads(queued[0])["message"] == (
+            "transformed-message" if transform else "test-message"
+        )
 
     async def test_send_logs_single_record(
         self,
@@ -2862,6 +2906,9 @@ def test_prepare_truncates_oversized_log():
 
     # Check size does not exceed max_log_size
     assert log["__payload_size__"] <= max_log_size
+    serialized_log = log.get_serialized_log()
+    assert serialized_log is not None
+    assert len(serialized_log) <= max_log_size
 
     # flow_run_id should match
     assert log["flow_run_id"] == record.flow_run_id

@@ -58,6 +58,21 @@ if TYPE_CHECKING:
 _api_log_sink: Callable[[Dict[str, Any]], None] | None = None
 
 
+class _SerializedLog(dict[str, Any]):
+    """A log payload that keeps its encoding until the dict changes."""
+
+    def __init__(self, log: dict[str, Any], serialized_log: bytes) -> None:
+        super().__init__(log)
+        self._serialized_log = serialized_log
+        self._snapshot = dict(self)
+
+    def get_serialized_log(self) -> bytes | None:
+        """Return the cached encoding when the payload is unchanged."""
+        if self == self._snapshot:
+            return self._serialized_log
+        return None
+
+
 def set_api_log_sink(sink: Callable[[Dict[str, Any]], None] | None) -> None:
     global _api_log_sink
     _api_log_sink = sink
@@ -98,7 +113,19 @@ class APILogWorker(BatchedQueueService[bytes]):
         so each one is held once and is not serialized again when its batch is
         sent.
         """
-        if isinstance(item, dict):
+        if isinstance(item, _SerializedLog):
+            serialized_log = item.get_serialized_log()
+            if serialized_log is not None:
+                item = serialized_log
+            else:
+                item = to_json(
+                    {
+                        key: value
+                        for key, value in item.items()
+                        if key != "__payload_size__"
+                    }
+                )
+        elif isinstance(item, dict):
             item = to_json(
                 {key: value for key, value in item.items() if key != "__payload_size__"}
             )
@@ -232,7 +259,7 @@ class APILogHandler(logging.Handler):
         # Display a longer traceback for other errors
         return super().handleError(record)
 
-    def prepare(self, record: logging.LogRecord) -> Dict[str, Any]:
+    def prepare(self, record: logging.LogRecord) -> _SerializedLog:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 
@@ -295,7 +322,8 @@ class APILogHandler(logging.Handler):
             message=formatted_message,
         ).model_dump(mode="json")
 
-        log_size = log["__payload_size__"] = self._get_payload_size(log)
+        serialized_log = self._serialize_log(log)
+        log_size = serialized_log["__payload_size__"]
         if log_size > PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value():
             max_size = PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value()
             oversize = log_size - max_size
@@ -315,12 +343,16 @@ class APILogHandler(logging.Handler):
                 message=truncated_message,
             ).model_dump(mode="json")
 
-            log["__payload_size__"] = self._get_payload_size(log)
+            serialized_log = self._serialize_log(log)
 
-        return log
+        return serialized_log
 
-    def _get_payload_size(self, log: Dict[str, Any]) -> int:
-        return len(to_json(log))
+    def _serialize_log(self, log: dict[str, Any]) -> _SerializedLog:
+        """Encode a log once and retain its encoded size for queueing."""
+        serialized_log = to_json(log)
+        return _SerializedLog(
+            {**log, "__payload_size__": len(serialized_log)}, serialized_log
+        )
 
 
 class WorkerAPILogHandler(APILogHandler):
@@ -333,7 +365,7 @@ class WorkerAPILogHandler(APILogHandler):
             return
         super().emit(record)
 
-    def prepare(self, record: logging.LogRecord) -> Dict[str, Any]:
+    def prepare(self, record: logging.LogRecord) -> _SerializedLog:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 
@@ -352,14 +384,15 @@ class WorkerAPILogHandler(APILogHandler):
             message=self.format(record),
         ).model_dump(mode="json")
 
-        log_size = log["__payload_size__"] = self._get_payload_size(log)
+        serialized_log = self._serialize_log(log)
+        log_size = serialized_log["__payload_size__"]
         if log_size > PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value():
             raise ValueError(
                 f"Log of size {log_size} is greater than the max size of "
                 f"{PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value()}"
             )
 
-        return log
+        return serialized_log
 
 
 class _SafeStreamHandler(StreamHandler):
