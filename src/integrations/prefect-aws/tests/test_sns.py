@@ -42,8 +42,10 @@ def test_notify_publishes_message_and_subject(sns_client):
         },
     )
 
-    with stubber:
+    with stubber, block.raise_on_failure():
         block.notify("The flow completed.", subject="Flow complete")
+
+    stubber.assert_no_pending_responses()
 
 
 async def test_notify_async_publishes_message_without_subject(sns_client):
@@ -56,8 +58,10 @@ async def test_notify_async_publishes_message_without_subject(sns_client):
         {"TopicArn": TOPIC_ARN, "Message": "The flow completed."},
     )
 
-    with stubber:
+    with stubber, block.raise_on_failure():
         await block.notify("The flow completed.")
+
+    stubber.assert_no_pending_responses()
 
 
 def test_notify_logs_failure_without_raising_by_default(sns_client, caplog):
@@ -75,6 +79,7 @@ def test_notify_logs_failure_without_raising_by_default(sns_client, caplog):
     with stubber:
         block.notify("The flow completed.")
 
+    stubber.assert_no_pending_responses()
     assert "Failed to send SNS notification" in caplog.text
 
 
@@ -97,4 +102,5 @@ def test_notify_raises_notification_error_when_requested(sns_client):
     ):
         block.notify("The flow completed.")
 
+    stubber.assert_no_pending_responses()
     assert "Failed to send SNS notification" in exc_info.value.log
