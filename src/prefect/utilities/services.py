@@ -24,6 +24,10 @@ logger: Logger = get_logger("utilities.services.critical_service_loop")
 class ServiceErrorThresholdExceeded(RuntimeError):
     """Raised when `critical_service_loop` exceeds its transient error threshold."""
 
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 def is_transient_http_error(exc: BaseException) -> bool:
     """Return True for transient transport failures and retryable HTTP responses (408, 429, 5xx)."""
@@ -128,10 +132,10 @@ async def critical_service_loop(
                 f"Run of {workload!r} failed with TransportError", exc_info=exc
             )
         except httpx.HTTPStatusError as exc:
-            if is_transient_http_error(exc):
-                # Transient HTTP errors (408, 429, 5xx) indicate temporary throttling
-                # or a potential outage of the Prefect API. Don't quit over these
-                # unless prolonged.
+            if exc.response.status_code >= 500:
+                # 5XX codes indicate a potential outage of the Prefect API which is
+                # likely to be temporary and transient.  Don't quit over these unless
+                # it is prolonged.
                 track_record.append(False)
                 failures.append((exc, exc.__traceback__))
                 retry_after = retry_after_seconds(exc)
@@ -180,7 +184,10 @@ async def critical_service_loop(
             backoff_count += 1
 
             if backoff_count >= backoff:
-                raise ServiceErrorThresholdExceeded("Service exceeded error threshold.")
+                raise ServiceErrorThresholdExceeded(
+                    "Service exceeded error threshold.",
+                    retry_after=retry_after,
+                )
 
             # Reset the track record
             track_record.extend([True] * consecutive)

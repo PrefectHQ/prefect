@@ -24,7 +24,10 @@ from prefect.events.clients import get_events_subscriber
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.exceptions import ObjectNotFound
 from prefect.logging.loggers import get_logger
-from prefect.utilities.services import ServiceErrorThresholdExceeded
+from prefect.utilities.services import (
+    ServiceErrorThresholdExceeded,
+    is_transient_http_error,
+)
 
 # How long to wait before warning that a suspension transition is still not
 # visible on the flow run, how often to look initially, and the retry cap after
@@ -299,7 +302,9 @@ class FlowRunCancellingObserver:
         self._dispatch(flow_run_id, self._registrations.get(flow_run_id))
 
     def _handle_unavailable(self, error: BaseException) -> None:
-        if isinstance(error, ServiceErrorThresholdExceeded):
+        if isinstance(error, ServiceErrorThresholdExceeded) or is_transient_http_error(
+            error
+        ):
             self.logger.error(
                 "Cancellation polling task failed. Execution will continue, and"
                 " flow run cancellation monitoring will resume when connectivity"
@@ -515,7 +520,9 @@ class FlowRunSuspendingObserver:
             watch.observe(event.id, event.occurred)
 
     def _handle_unavailable(self, error: BaseException) -> None:
-        if isinstance(error, ServiceErrorThresholdExceeded):
+        if isinstance(error, ServiceErrorThresholdExceeded) or is_transient_http_error(
+            error
+        ):
             self.logger.error(
                 "Suspension polling task failed. Execution will continue, and"
                 " external flow run suspension monitoring will resume when"

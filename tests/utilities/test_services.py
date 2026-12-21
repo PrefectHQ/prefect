@@ -171,6 +171,22 @@ def test_is_transient_http_error():
     assert not is_transient_http_error(ValueError("not retryable"))
 
 
+async def test_critical_service_loop_run_once_propagates_429():
+    request = httpx.Request("POST", "http://test/api")
+    too_many_requests = httpx.HTTPStatusError(
+        "too many requests",
+        request=request,
+        response=httpx.Response(429, request=request),
+    )
+    workload = AsyncMock(side_effect=too_many_requests)
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        await critical_service_loop(workload, 0.0, run_once=True)
+
+    assert exc_info.value.response.status_code == 429
+    assert workload.await_count == 1
+
+
 async def test_consistent_sleeps_between_loops(monkeypatch):
     workload = AsyncMock(
         side_effect=[

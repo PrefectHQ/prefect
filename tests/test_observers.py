@@ -2826,7 +2826,11 @@ class TestCancellationDispatch:
         timer: ReconnectTimer,
     ):
         """A 429 on the first poll after API recovery must not stop monitoring."""
-        stream.script = [ConnectionError("initial down"), ConnectionError("still down")]
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("still down"),
+            ConnectionError("still down after 429"),
+        ]
         request = httpx.Request("POST", "http://api.test/flow_runs/filter")
         too_many_requests = httpx.HTTPStatusError(
             "429 Too Many Requests",
@@ -2848,7 +2852,7 @@ class TestCancellationDispatch:
 
         async with observer:
             observer.add_in_flight_flow_run_id(flow_run_id)
-            await until(lambda: on_failure.called)
+            await until(lambda: on_failure.call_count == 1)
             await until(lambda: timer.pending == 1)
 
             # Each cancellation check issues 2 read_flow_runs calls (named + typed).
@@ -2867,11 +2871,112 @@ class TestCancellationDispatch:
 
             api.read_flow_runs = probe_then_429  # type: ignore[method-assign]
 
+            # Recover API -> enter POLLING -> first poll hits 429 -> UNAVAILABLE.
             await timer.fire()
-            await until(lambda: probe_reads >= 2)
-            await until(lambda: not api.failures)
+            await until(lambda: on_failure.call_count == 2)
+            await until(lambda: timer.pending == 1)
 
-            # Monitoring must still be active and catch the next cancellation.
+            # Next UNAVAILABLE retry probes API, recovers back to POLLING, and
+            # catches the next cancellation.
+            await timer.fire()
+            api.cancelling.add(flow_run_id)
+            await until(lambda: notified == [flow_run_id])
+
+    async def test_polling_429_retry_after_gates_unavailable_probe(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """A 429 with Retry-After during polling must gate REST probes in UNAVAILABLE
+        without blocking websocket reconnect attempts.
+        """
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("still down"),
+        ]
+        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
+        api.failures = [
+            httpx.HTTPStatusError(
+                "429 Too Many Requests",
+                request=request,
+                response=httpx.Response(
+                    429, headers={"Retry-After": "600"}, request=request
+                ),
+            )
+        ]
+
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=lambda _: None,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            reads_after_429 = api.reads
+
+            # Fire the UNAVAILABLE reconnect timer: websocket fails, but REST must
+            # NOT be probed before the 600s Retry-After deadline expires.
+            await until(lambda: timer.pending == 1)
+            await timer.fire()
+            await until(lambda: timer.pending == 1)
+            assert api.reads == reads_after_429
+
+    async def test_flapping_websocket_does_not_cancel_inflight_recovery_probe(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """Flapping websockets that connect and close immediately must not cancel an
+        in-flight REST recovery probe and starve fallback polling.
+        """
+        flapping_1 = ScriptedConnection()
+        flapping_2 = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("probe trigger"),
+            flapping_1,
+            flapping_2,
+            ConnectionError("stay down for polling"),
+        ]
+        api.failures = [unavailable(), unavailable(), unavailable()]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Hold the REST recovery probe open while two flapping sockets connect
+            # and close immediately.
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            probe_gate = await held.next()
+
+            for expected_conns, flap in enumerate((flapping_1, flapping_2), start=1):
+                await until(lambda: timer.pending == 1)
+                await timer.fire()
+                await until(lambda c=expected_conns: stream.connections == c)
+                flap.send(CLOSE)
+
+            # Release the original probe (never cancelled by the flapping sockets).
+            # It finishes and resumes polling immediately.
+            api.hold = None
+            probe_gate.set_result(None)
             api.cancelling.add(flow_run_id)
             await until(lambda: notified == [flow_run_id])
 
