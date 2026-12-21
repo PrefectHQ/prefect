@@ -40,8 +40,66 @@ const validDate = (value: string) =>
 	new Date(value).toISOString().slice(0, 10) === value;
 const stamp = (date: string, time: string) =>
 	`${date.replaceAll("-", "")}T${time.replace(":", "")}00`;
-const serverUntilStamp = (date: string) =>
+const legacyUntilStamp = (date: string) =>
 	`${date.replaceAll("-", "")}T235959Z`;
+
+function localDateTimeParts(date: Date, timezone: string) {
+	const parts = new Intl.DateTimeFormat("en-US", {
+		timeZone: timezone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+		hourCycle: "h23",
+	}).formatToParts(date);
+	const map = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+	return {
+		year: map.year,
+		month: map.month,
+		day: map.day,
+		hour: map.hour,
+		minute: map.minute,
+		second: map.second,
+	};
+}
+
+function utcUntilStamp(date: string, timezone: string): string {
+	const [year, month, day] = date.split("-").map(Number);
+	const target = Date.UTC(year, month - 1, day, 23, 59, 59);
+	let ms = target;
+	for (let i = 0; i < 3; i++) {
+		const local = localDateTimeParts(new Date(ms), timezone);
+		const asUtc = Date.UTC(
+			Number(local.year),
+			Number(local.month) - 1,
+			Number(local.day),
+			Number(local.hour),
+			Number(local.minute),
+			Number(local.second),
+		);
+		const next = ms + (target - asUtc);
+		if (next === ms) break;
+		ms = next;
+	}
+	const later = localDateTimeParts(new Date(ms + 3_600_000), timezone);
+	if (
+		`${later.year}-${later.month}-${later.day}` === date &&
+		later.hour === "23" &&
+		later.minute === "59" &&
+		later.second === "59"
+	) {
+		ms += 3_600_000;
+	} else {
+		const current = localDateTimeParts(new Date(ms), timezone);
+		if (`${current.year}-${current.month}-${current.day}` > date) {
+			ms -= 3_600_000;
+		}
+	}
+	const iso = new Date(ms).toISOString();
+	return `${iso.slice(0, 19).replaceAll("-", "").replaceAll(":", "")}Z`;
+}
 
 export const ruleFormSchema = z
 	.object({
@@ -134,7 +192,7 @@ export function serializeRule(form: RuleForm, timezone = "UTC"): string {
 		parts.push(`BYMONTH=${value.month}`, `BYMONTHDAY=${value.day}`);
 	parts.push(`BYHOUR=${hour}`, `BYMINUTE=${minute}`, "BYSECOND=0");
 	if (value.end === "until")
-		parts.push(`UNTIL=${serverUntilStamp(value.until)}`);
+		parts.push(`UNTIL=${utcUntilStamp(value.until, timezone)}`);
 	return `DTSTART;TZID=${timezone}:${stamp(value.start, value.time)}\nRRULE:${parts.join(";")}`;
 }
 
@@ -266,15 +324,29 @@ export function parseRule(rule: string, timezone = "UTC"): ParsedRule {
 		if (fields.UNTIL) {
 			if (!/^\d{8}T\d{6}Z$/.test(fields.UNTIL))
 				return unsupported(
-					"UNTIL must be a Z-suffixed local end-of-day timestamp.",
+					"UNTIL must be a Z-suffixed end-of-day timestamp.",
 				);
 			const until = RRule.parseString(`FREQ=DAILY;UNTIL=${fields.UNTIL}`).until;
 			if (!until) return unsupported("Invalid end date.");
-			value.until = until.toISOString().slice(0, 10);
-			if (serverUntilStamp(value.until) !== fields.UNTIL)
-				return unsupported(
-					"Only end-of-day UNTIL values can be edited in the builder.",
-				);
+			const local = localDateTimeParts(until, timezone);
+			const localDate = `${local.year}-${local.month}-${local.day}`;
+			if (
+				local.hour === "23" &&
+				local.minute === "59" &&
+				local.second === "59" &&
+				validDate(localDate)
+			) {
+				value.until = localDate;
+			} else {
+				const legacyDate = until.toISOString().slice(0, 10);
+				if (legacyUntilStamp(legacyDate) === fields.UNTIL) {
+					value.until = legacyDate;
+				} else {
+					return unsupported(
+						"Only end-of-day UNTIL values can be edited in the builder.",
+					);
+				}
+			}
 		}
 		serializeRule(value, timezone);
 		const normalizedStart = `DTSTART${tzid ? `;TZID=${tzid}` : ""}:${year}${month}${day}T${hour}${minute}${second}${zulu.toUpperCase()}`;
