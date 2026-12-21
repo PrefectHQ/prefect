@@ -345,6 +345,12 @@ async def open_process(
                                     process.kill()
                                 except OSError:
                                     pass
+                                # Reap the killed process through asyncio's child
+                                # watcher before Process.aclose() can call
+                                # transport.close() -> Popen.poll(), which would
+                                # otherwise race with waitpid() and report 255.
+                                with anyio.CancelScope(shield=True):
+                                    await process.wait()
                 raise
     finally:
         try:
