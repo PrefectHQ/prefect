@@ -2773,6 +2773,52 @@ class TestCancellationDispatch:
             recovered.send(cancelling_event(flow_run_id))
             await until(lambda: notified == [flow_run_id])
 
+    async def test_pending_api_probe_does_not_block_websocket_reconnect(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """A long-running REST probe (e.g. client maintenance retries) must not block
+        subsequent websocket reconnect attempts in UNAVAILABLE.
+        """
+        recovered = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("still down"),
+            recovered,
+        ]
+        api.failures = [unavailable() for _ in range(3)]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Hold the REST probe open indefinitely (simulating internal client retries).
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            await held.next()
+
+            # Even while the REST probe is still in flight, the next websocket
+            # reconnect timer fires, connects to the recovered stream, and
+            # delivers live cancellation events.
+            await until(lambda: timer.pending == 1)
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            recovered.send(cancelling_event(flow_run_id))
+            await until(lambda: notified == [flow_run_id])
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

@@ -243,6 +243,8 @@ class ObservationDelivery:
         failed_checks = 0
         next_api_probe_at = 0.0
         poller: asyncio.Task[None] | None = None
+        probe: asyncio.Task[BaseException | None] | None = None
+        unavailable_delay: asyncio.Task[None] | None = None
         while True:
             match self._state:
                 case _DeliveryState.STREAMING:
@@ -438,10 +440,95 @@ class ObservationDelivery:
                     self._state = _DeliveryState.POLLING
 
                 case _DeliveryState.UNAVAILABLE:
-                    await self._spawn(_sleep(reconnect_delay(failed_attempts)))
+                    if unavailable_delay is None:
+                        unavailable_delay = self._spawn(
+                            _sleep(reconnect_delay(failed_attempts))
+                        )
+                    wait_for: list[asyncio.Task[Any]] = [unavailable_delay]
+                    if probe is not None:
+                        wait_for.append(probe)
+                    await asyncio.wait(wait_for, return_when=asyncio.FIRST_COMPLETED)
+                    if probe is not None and probe.done():
+                        probe_error = probe.result()
+                        probe = None
+                        if probe_error is None:
+                            unavailable_delay.cancel()
+                            await asyncio.wait([unavailable_delay])
+                            unavailable_delay = None
+                            next_api_probe_at = 0.0
+                            self._unavailability_reported = False
+                            self._logger.info(
+                                "%s API recovered; resuming polling until the events"
+                                " stream reconnects.",
+                                self._name,
+                            )
+                            self._state = _DeliveryState.POLLING
+                            continue
+                        if is_transient_http_error(probe_error):
+                            if (
+                                retry_after := retry_after_seconds(probe_error)
+                            ) is not None:
+                                next_api_probe_at = max(
+                                    next_api_probe_at, loop.time() + retry_after
+                                )
+                            self._logger.debug(
+                                "%s API probe failed while unavailable: %r",
+                                self._name,
+                                probe_error,
+                            )
+                            continue
+                        unavailable_delay.cancel()
+                        await asyncio.wait([unavailable_delay])
+                        unavailable_delay = None
+                        return probe_error
+
+                    unavailable_delay = None
                     failed_attempts += 1
-                    error = await self._spawn(self._connect())
-                    if error is None:
+                    setup = self._spawn(self._connect())
+                    connect_wait: list[asyncio.Task[Any]] = [setup]
+                    if probe is not None:
+                        connect_wait.append(probe)
+                    await asyncio.wait(
+                        connect_wait, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not setup.done():
+                        assert probe is not None
+                        setup.cancel()
+                        await asyncio.wait([setup])
+                        await self._disconnect()
+                        probe_error = probe.result()
+                        probe = None
+                        if probe_error is None:
+                            next_api_probe_at = 0.0
+                            self._unavailability_reported = False
+                            self._logger.info(
+                                "%s API recovered; resuming polling until the events"
+                                " stream reconnects.",
+                                self._name,
+                            )
+                            self._state = _DeliveryState.POLLING
+                            continue
+                        if is_transient_http_error(probe_error):
+                            if (
+                                retry_after := retry_after_seconds(probe_error)
+                            ) is not None:
+                                next_api_probe_at = max(
+                                    next_api_probe_at, loop.time() + retry_after
+                                )
+                            self._logger.debug(
+                                "%s API probe failed while unavailable: %r",
+                                self._name,
+                                probe_error,
+                            )
+                            continue
+                        return probe_error
+
+                    if (error := setup.result()) is None:
+                        if probe is not None:
+                            if not probe.done():
+                                probe.cancel()
+                                await asyncio.wait([probe])
+                            probe = None
                         consumer = self._spawn(self._consume())
                         failed_checks = 0
                         self._state = _DeliveryState.RECONCILING
@@ -453,33 +540,8 @@ class ObservationDelivery:
                         self._name,
                         error,
                     )
-                    if loop.time() < next_api_probe_at:
-                        continue
-                    probe_error = await self._probe_api()
-                    if probe_error is None:
-                        next_api_probe_at = 0.0
-                        self._unavailability_reported = False
-                        self._logger.info(
-                            "%s API recovered; resuming polling until the events"
-                            " stream reconnects.",
-                            self._name,
-                        )
-                        self._state = _DeliveryState.POLLING
-                        continue
-                    if is_transient_http_error(probe_error):
-                        if (
-                            retry_after := retry_after_seconds(probe_error)
-                        ) is not None:
-                            next_api_probe_at = max(
-                                next_api_probe_at, loop.time() + retry_after
-                            )
-                        self._logger.debug(
-                            "%s API probe failed while unavailable: %r",
-                            self._name,
-                            probe_error,
-                        )
-                        continue
-                    return probe_error
+                    if probe is None and loop.time() >= next_api_probe_at:
+                        probe = self._spawn(self._probe_api())
 
                 case _:
                     raise RuntimeError(f"Unexpected delivery state: {self._state}")
