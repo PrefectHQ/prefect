@@ -2069,6 +2069,132 @@ class TestSharedFlowRunSuspensionObserver:
                 assert request_1.get_state() is not None
                 assert request_2.get_state() is None
 
+    async def test_resumed_execution_during_cleanup_gets_fresh_watch_checkpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from datetime import timedelta
+
+        from prefect._flow_run_suspension import _SharedFlowRunSuspensionObserver
+        from prefect.types._datetime import now
+
+        sibling_id = uuid.uuid4()
+        flow_run_id = uuid.uuid4()
+        base_time = now("UTC")
+        running_1 = Running(timestamp=base_time)
+        delayed_suspended_id = uuid.uuid4()
+        delayed_suspended_occurred = base_time + timedelta(seconds=1)
+        running_2 = Running(timestamp=base_time + timedelta(seconds=2))
+        new_suspended_id = uuid.uuid4()
+        new_suspended_occurred = base_time + timedelta(seconds=3)
+        new_suspended_state = Suspended(
+            id=new_suspended_id, timestamp=new_suspended_occurred
+        )
+
+        initial_states = iter([running_1, running_2, new_suspended_state])
+        observers: list[
+            tuple[FlowRunSuspendingObserver, asyncio.AbstractEventLoop]
+        ] = []
+
+        original_aenter = FlowRunSuspendingObserver.__aenter__
+
+        async def recording_aenter(self: FlowRunSuspendingObserver):
+            observer = await original_aenter(self)
+            observers.append((observer, asyncio.get_running_loop()))
+            return observer
+
+        async def fake_read_flow_run(self, requested_id: uuid.UUID):
+            if requested_id == sibling_id:
+                return MagicMock(id=sibling_id, state=running_1)
+            assert requested_id == flow_run_id
+            state = next(initial_states, new_suspended_state)
+            return MagicMock(id=flow_run_id, state=state)
+
+        cleanup_entered = threading.Event()
+        release_cleanup = threading.Event()
+        original_on_watch_stopped = _SharedFlowRunSuspensionObserver._on_watch_stopped
+
+        def gated_on_watch_stopped(
+            self: _SharedFlowRunSuspensionObserver,
+            watch,
+            should_shutdown: bool,
+        ) -> None:
+            if watch.flow_run_id == flow_run_id and not cleanup_entered.is_set():
+                cleanup_entered.set()
+                release_cleanup.wait(timeout=5.0)
+            original_on_watch_stopped(self, watch, should_shutdown)
+
+        monkeypatch.setattr(FlowRunSuspendingObserver, "__aenter__", recording_aenter)
+        monkeypatch.setattr(
+            "prefect.client.orchestration.PrefectClient.read_flow_run",
+            fake_read_flow_run,
+        )
+        monkeypatch.setattr(
+            _SharedFlowRunSuspensionObserver,
+            "_on_watch_stopped",
+            gated_on_watch_stopped,
+        )
+
+        sibling_request = FlowRunSuspensionRequest()
+        request_1 = FlowRunSuspensionRequest()
+        request_2 = FlowRunSuspensionRequest()
+
+        async with observe_flow_run_suspension_async(sibling_id, sibling_request):
+            try:
+                async with observe_flow_run_suspension_async(flow_run_id, request_1):
+                    assert len(observers) == 1
+
+                # Wait until gen 1's cleanup is queued and paused on the observer thread
+                assert await asyncio.to_thread(cleanup_entered.wait, 5.0)
+
+                async with observe_flow_run_suspension_async(flow_run_id, request_2):
+                    # Gen 2 must not reuse the retiring watch on the shared observer
+                    assert len(observers) == 2
+
+                    # Deliver the delayed suspension event BEFORE cleanup even finishes,
+                    # and also after cleanup finishes.
+                    delayed_event = Event(
+                        id=delayed_suspended_id,
+                        occurred=delayed_suspended_occurred,
+                        event="prefect.flow-run.Suspended",
+                        resource={
+                            "prefect.resource.id": f"prefect.flow-run.{flow_run_id}"
+                        },
+                    )
+                    for observer, loop in observers:
+                        loop.call_soon_threadsafe(observer._handle_event, delayed_event)
+
+                    release_cleanup.set()
+                    await asyncio.sleep(0.1)
+
+                    for observer, loop in observers:
+                        loop.call_soon_threadsafe(observer._handle_event, delayed_event)
+                    await asyncio.sleep(0.1)
+
+                    assert request_2.get_state() is None
+
+                    # A real suspension after gen 2's checkpoint still stops gen 2
+                    new_event = Event(
+                        id=new_suspended_id,
+                        occurred=new_suspended_occurred,
+                        event="prefect.flow-run.Suspended",
+                        resource={
+                            "prefect.resource.id": f"prefect.flow-run.{flow_run_id}"
+                        },
+                    )
+                    gen2_observer, gen2_loop = observers[1]
+                    gen2_loop.call_soon_threadsafe(
+                        gen2_observer._handle_event, new_event
+                    )
+
+                    deadline = time.monotonic() + 5.0
+                    while request_2.get_state() is None and time.monotonic() < deadline:
+                        await asyncio.sleep(0.02)
+
+                    assert request_2.get_state() is not None
+                    assert request_2.get_state().id == new_suspended_id
+            finally:
+                release_cleanup.set()
+
     async def test_concurrent_deployment_flow_runs_share_real_observer_and_suspend_only_target(
         self, prefect_client
     ):
