@@ -2032,18 +2032,6 @@ async def test_multi_child_compound_all_with_inner_any_preserves_multiple_comple
     assert first_action.id != second_action.id
     assert first_action.idempotency_key() != second_action.idempotency_key()
 
-    # A redelivery of the same event produces the same two invocation IDs.
-    await triggers.reactive_evaluation(event)
-    assert actions_publish.await_count == 4
-
-    retry_first = TriggeredAction.model_validate_json(
-        actions_publish.await_args_list[2].args[0]
-    )
-    retry_second = TriggeredAction.model_validate_json(
-        actions_publish.await_args_list[3].args[0]
-    )
-    assert (retry_first.id, retry_second.id) == (first_action.id, second_action.id)
-
 
 async def test_proactive_compound_any_with_shared_after_event_produces_distinct_ids(
     cleared_buckets: None,
@@ -2226,113 +2214,123 @@ async def test_compound_any_partial_commit_redelivery_preserves_second_child_inv
     assert len(created_runs) == 2
 
 
-async def test_compound_partial_threshold_deduplicates_when_completing_child_changes_after_expiry(
+async def test_compound_2_of_4_partial_commit_redelivery_preserves_second_deployment_run(
     cleared_buckets: None,
     cleared_automations: None,
+    session: AsyncSession,
     automations_session: AsyncSession,
     frozen_time: DateTime,
-    advance_time: Callable[[timedelta], DateTime],
     actions_publish: mock.AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """For a `CompoundTrigger(require=2)` with 3 children, if B has a pending
-    firing and event E matches A and B (so A completes first) and rolls back,
-    then B's pending firing expires before redelivery so B completes on retry,
-    both deliveries must still produce the same invocation ID."""
-    trigger_a = EventTrigger(
-        expect={"repro.partial_switch"},
-        posture=Posture.Reactive,
-        threshold=1,
+    """For a `CompoundTrigger(require=2)` with 4 matching reactive children
+    using nonzero windows, if A and B commit completion #1, C commits its
+    pending firing, and evaluation is interrupted before D commits, redelivery
+    skips A, B, and C (their buckets advanced) and completes with C+D. Both
+    completions must receive distinct invocation IDs and create 2 flow runs."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-partial-2of4-flow-{uuid4().hex[:8]}"),
     )
-    trigger_b = EventTrigger(
-        expect={"repro.partial_seed", "repro.partial_switch"},
-        posture=Posture.Reactive,
-        threshold=1,
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-partial-2of4-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
     )
-    trigger_c = EventTrigger(
-        expect={"repro.unused"},
-        posture=Posture.Reactive,
-        threshold=1,
-    )
+    deployment_id = deployment.id
+    await session.commit()
+
     automation = await automations.create_automation(
         automations_session,
         Automation(
-            name=f"repro-partial-switch-{uuid4().hex[:8]}",
+            name=f"repro-partial-2of4-{uuid4().hex[:8]}",
             trigger=CompoundTrigger(
                 require=2,
-                within=timedelta(seconds=5),
-                triggers=[trigger_a, trigger_b, trigger_c],
+                within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.partial_2of4"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=30),
+                    )
+                    for _ in range(4)
+                ],
             ),
-            actions=[actions.DoNothing()],
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
         ),
     )
     await automations_session.commit()
     triggers.load_automation(automation)
 
     assert isinstance(automation.trigger, CompoundTrigger)
-    child_a, child_b = automation.trigger.triggers[0], automation.trigger.triggers[1]
-
-    t0 = frozen_time
-    seed_event = ReceivedEvent(
-        occurred=t0,
-        event="repro.partial_seed",
-        resource={"prefect.resource.id": "repro.resource.1"},
-        id=uuid4(),
-        received=t0,
-    )
-    await triggers.reactive_evaluation(seed_event)
-    assert actions_publish.await_count == 0
-
-    t1 = advance_time(timedelta(seconds=1))
-    event = ReceivedEvent(
-        occurred=t1,
-        event="repro.partial_switch",
-        resource={"prefect.resource.id": "repro.resource.1"},
-        id=uuid4(),
-        received=t1,
-    )
-
-    # First delivery: B has a pending firing, so A completes the 2-of-3 trigger
-    # and then the commit fails, rolling back A's claim.
+    ordered_children = list(automation.trigger.triggers)
     monkeypatch.setattr(
-        triggers, "find_interested_triggers", lambda _event: [child_a, child_b]
+        triggers, "find_interested_triggers", lambda _event: ordered_children
     )
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.partial_2of4",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    # First delivery: A, B (completion #1), and C commit; interrupt just before
+    # D's transaction starts.
     original_automations_session = triggers.automations_session
-    commit_failed = False
+    session_calls = 0
 
     @asynccontextmanager
-    async def failing_first_commit(
+    async def interrupt_fourth_child(
         begin_transaction: bool = False, with_for_update: bool = False
     ):
-        nonlocal commit_failed
+        nonlocal session_calls
+        session_calls += 1
+        if session_calls == 4:
+            raise RuntimeError("simulated interruption before fourth child")
         async with original_automations_session(
             begin_transaction=begin_transaction, with_for_update=with_for_update
         ) as s:
             yield s
-            if not commit_failed:
-                commit_failed = True
-                raise RuntimeError("simulated Postgres commit stall")
 
-    monkeypatch.setattr(triggers, "automations_session", failing_first_commit)
-    with pytest.raises(RuntimeError, match="simulated Postgres commit stall"):
+    monkeypatch.setattr(triggers, "automations_session", interrupt_fourth_child)
+    with pytest.raises(
+        RuntimeError, match="simulated interruption before fourth child"
+    ):
         await triggers.reactive_evaluation(event)
     assert actions_publish.await_count == 1
 
-    # Advance past the compound trigger's `within` horizon so B's pending firing
-    # expires; on redelivery A records first and B completes the trigger.
+    # Redelivery: A, B, and C are skipped (buckets advanced); D completes with C.
     monkeypatch.setattr(triggers, "automations_session", original_automations_session)
-    advance_time(timedelta(seconds=10))
     await triggers.reactive_evaluation(event)
     assert actions_publish.await_count == 2
 
-    first_action = TriggeredAction.model_validate_json(
-        actions_publish.await_args_list[0].args[0]
+    first_payload = actions_publish.await_args_list[0].args[0]
+    second_payload = actions_publish.await_args_list[1].args[0]
+    first_action = TriggeredAction.model_validate_json(first_payload)
+    second_action = TriggeredAction.model_validate_json(second_payload)
+    assert first_action.id != second_action.id
+    assert first_action.idempotency_key() != second_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=first_payload, attributes={}))
+        await action_handler(MemoryMessage(data=second_payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
     )
-    second_action = TriggeredAction.model_validate_json(
-        actions_publish.await_args_list[1].args[0]
-    )
-    assert first_action.id == second_action.id
-    assert first_action.idempotency_key() == second_action.idempotency_key()
+    assert len(created_runs) == 2
 
 
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(

@@ -267,34 +267,29 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
         posture=Posture.Reactive,
         threshold=1,
     )
-    child_c = EventTrigger(
-        expect={"animal.c"},
-        posture=Posture.Reactive,
-        threshold=1,
-    )
     automation = Automation(
-        name="Compound 2-of-3 automation",
+        name="Compound all automation",
         trigger=CompoundTrigger(
-            require=2,
+            require="all",
             within=timedelta(seconds=10),
-            triggers=[child_a, child_b, child_c],
+            triggers=[child_a, child_b],
         ),
         actions=[actions.DoNothing()],
     )
     assert isinstance(automation.trigger, CompoundTrigger)
 
-    event_a = daddy_long_legs_walked.model_copy(
+    event_a1 = daddy_long_legs_walked.model_copy(
         update={"id": uuid4(), "event": "animal.a"}
     )
-    event_c = daddy_long_legs_walked.model_copy(
-        update={"id": uuid4(), "event": "animal.c"}
+    event_a2 = daddy_long_legs_walked.model_copy(
+        update={"id": uuid4(), "event": "animal.a"}
     )
 
-    firing_a = Firing(
+    firing_a1 = Firing(
         trigger=automation.trigger.triggers[0],
         trigger_states={TriggerState.Triggered},
         triggered=frozen_time,
-        triggering_event=event_a,
+        triggering_event=event_a1,
     )
     firing_b = Firing(
         trigger=automation.trigger.triggers[1],
@@ -302,21 +297,21 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
         triggered=frozen_time + timedelta(seconds=1),
         triggering_event=daddy_long_legs_walked,
     )
-    firing_c = Firing(
-        trigger=automation.trigger.triggers[2],
+    firing_a2 = Firing(
+        trigger=automation.trigger.triggers[0],
         trigger_states={TriggerState.Triggered},
         triggered=frozen_time + timedelta(seconds=2),
-        triggering_event=event_c,
+        triggering_event=event_a2,
     )
 
-    # First delivery completes with siblings [A, B]; replay completes with [C, B]
-    # after A expires and C arrives. Both must produce the same action ID.
+    # First delivery completes with sibling firing_a1; replay completes with
+    # replacement sibling firing_a2. Both must produce the same action ID.
     await triggers.act(
         Firing(
             trigger=automation.trigger,
             trigger_states={TriggerState.Triggered},
             triggered=frozen_time + timedelta(seconds=1),
-            triggering_firings=[firing_a, firing_b],
+            triggering_firings=[firing_a1, firing_b],
             triggering_event=daddy_long_legs_walked,
         )
     )
@@ -325,7 +320,7 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
             trigger=automation.trigger,
             trigger_states={TriggerState.Triggered},
             triggered=frozen_time + timedelta(seconds=5),
-            triggering_firings=[firing_c, firing_b],
+            triggering_firings=[firing_a2, firing_b],
             triggering_event=daddy_long_legs_walked,
         )
     )

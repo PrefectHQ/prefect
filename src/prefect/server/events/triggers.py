@@ -5,9 +5,7 @@ to act on them based on the automations that users have set up.
 
 import asyncio
 import fnmatch
-from collections import defaultdict
 from contextlib import AsyncExitStack, asynccontextmanager
-from contextvars import ContextVar
 from datetime import timedelta
 from typing import (
     TYPE_CHECKING,
@@ -337,23 +335,12 @@ async def fire(
     session: AsyncSession,
     firing: Firing,
     *,
-    completing_trigger_id: UUID | None = None,
     is_reactive: bool = True,
 ) -> None:
-    completing_trigger_id = completing_trigger_id or firing.trigger.id
     if isinstance(firing.trigger.parent, Automation):
-        await act(
-            firing,
-            completing_trigger_id=completing_trigger_id,
-            is_reactive=is_reactive,
-        )
+        await act(firing, is_reactive=is_reactive)
     elif isinstance(firing.trigger.parent, CompositeTrigger):
-        await evaluate_composite_trigger(
-            session,
-            firing,
-            completing_trigger_id=completing_trigger_id,
-            is_reactive=is_reactive,
-        )
+        await evaluate_composite_trigger(session, firing, is_reactive=is_reactive)
     else:
         raise NotImplementedError(
             f"Cannot fire {firing} with parent trigger type {type(firing.trigger.parent)}"
@@ -364,11 +351,9 @@ async def evaluate_composite_trigger(
     session: AsyncSession,
     firing: Firing,
     *,
-    completing_trigger_id: UUID | None = None,
     is_reactive: bool = True,
 ) -> None:
     automation = firing.trigger.automation
-    completing_trigger_id = completing_trigger_id or firing.trigger.id
 
     assert isinstance(firing.trigger.parent, CompositeTrigger)
     trigger: CompositeTrigger = firing.trigger.parent
@@ -398,7 +383,6 @@ async def evaluate_composite_trigger(
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=completing_trigger_id,
             is_reactive=is_reactive,
         )
         return
@@ -475,72 +459,53 @@ async def evaluate_composite_trigger(
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=trigger.id,
             is_reactive=is_reactive,
         )
 
 
-# Counts how many times a given `(automation_id, idempotency_trigger_id, trigger_states)`
-# has fired during a single `reactive_evaluation(event)` delivery so that multiple
-# legitimate completions sharing the same trigger ID (such as `require=2` with 4
-# matching children or interleaved `require="any"` subtrees inside `require="all"`)
-# receive distinct deterministic invocation IDs while redeliveries produce the same
-# sequence.
-_reactive_firing_counts: ContextVar[Optional[Dict[Tuple[UUID, UUID, str], int]]] = (
-    ContextVar("_reactive_firing_counts", default=None)
-)
-
-
-def _idempotency_trigger_id(firing: Firing) -> UUID:
-    """Return the trigger ID that identifies a firing for idempotency when
-    `act()` is called without an explicit `completing_trigger_id`.
-
-    Single-firing composite triggers (`num_expected_firings == 1`, such as
-    `require="any"` or single-child wrappers) descend to the single child
-    firing so distinct children keep distinct keys even across partially
-    committed deliveries. Multi-child composite triggers
-    (`num_expected_firings > 1`) use the composite trigger's own ID so the key
-    stays stable across redelivery even if sibling child firings expire or are
-    replaced and a different child completes the trigger.
-    """
-    current = firing
-    while (
-        isinstance(current.trigger, CompositeTrigger)
-        and current.trigger.num_expected_firings == 1
-        and len(current.triggering_firings) == 1
-    ):
-        current = current.triggering_firings[0]
-    return current.trigger.id
+def _max_firings_per_event(trigger: Trigger) -> int:
+    """Upper bound on how many times `trigger` can fire from a single event
+    delivery, accounting for up to `num_expected_firings - 1` pre-existing
+    pending child firings."""
+    if not isinstance(trigger, CompositeTrigger):
+        return 1
+    required = trigger.num_expected_firings
+    if required <= 0:
+        return 0
+    total_child_firings = sum(
+        _max_firings_per_event(child) for child in trigger.triggers
+    )
+    return ((required - 1) + total_child_firings) // required
 
 
 def _triggered_action_id(
     firing: Firing,
     action_index: int,
     *,
-    trigger_id: UUID | None = None,
-    occurrence: int = 0,
     is_reactive: bool = True,
 ) -> UUID:
-    """Derive a deterministic invocation ID for reactive event-driven firings so
-    that redelivered events produce the same `TriggeredAction.id` and idempotency
-    key. Proactive firings always receive a fresh `uuid7()`."""
-    if not is_reactive or firing.triggering_event is None:
+    """Derive a deterministic invocation ID for reactive event-driven firings
+    whose root trigger can fire at most once per event, so redelivered events
+    produce the same `TriggeredAction.id` and idempotency key. Proactive
+    firings and composites that can fire multiple times per event keep `uuid7()`."""
+    if (
+        not is_reactive
+        or firing.triggering_event is None
+        or _max_firings_per_event(firing.trigger) > 1
+    ):
         return uuid7()
 
-    effective_trigger_id = trigger_id or _idempotency_trigger_id(firing)
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
     return uuid5(
         NAMESPACE_URL,
         f"prefect:triggered-action:{firing.trigger.automation.id}:"
-        f"{effective_trigger_id}:{trigger_states}:{firing.triggering_event.id}:"
-        f"{occurrence}:{action_index}",
+        f"{firing.trigger.id}:{trigger_states}:{firing.triggering_event.id}:{action_index}",
     )
 
 
 async def act(
     firing: Firing,
     *,
-    completing_trigger_id: UUID | None = None,
     is_reactive: bool = True,
 ) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
@@ -590,25 +555,9 @@ async def act(
             for action in automation.actions_on_resolve
         ]
 
-    trigger_id = completing_trigger_id or _idempotency_trigger_id(firing)
-    occurrence = 0
-    if is_reactive and firing.triggering_event is not None:
-        counts = _reactive_firing_counts.get()
-        if counts is not None:
-            trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
-            key = (automation.id, trigger_id, trigger_states)
-            occurrence = counts[key]
-            counts[key] = occurrence + 1
-
     actions = [
         TriggeredAction(
-            id=_triggered_action_id(
-                firing,
-                index,
-                trigger_id=trigger_id,
-                occurrence=occurrence,
-                is_reactive=is_reactive,
-            ),
+            id=_triggered_action_id(firing, index, is_reactive=is_reactive),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,
@@ -754,111 +703,103 @@ async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
         if not interested_triggers:
             return
 
-        token = _reactive_firing_counts.set(defaultdict(int))
-        try:
-            for trigger in interested_triggers:
-                logger.info(
-                    "Automation %s, trigger %s covers event %r (%s) for %r at %r",
-                    trigger.automation.id,
-                    trigger.id,
-                    event.event,
-                    event.id,
-                    event.resource.id,
-                    event.occurred.isoformat(),
-                )
+        for trigger in interested_triggers:
+            logger.info(
+                "Automation %s, trigger %s covers event %r (%s) for %r at %r",
+                trigger.automation.id,
+                trigger.id,
+                event.event,
+                event.id,
+                event.resource.id,
+                event.occurred.isoformat(),
+            )
 
-                bucketing_key = trigger.bucketing_key(event)
+            bucketing_key = trigger.bucketing_key(event)
 
-                # `with_for_update=True` makes SQLite start with `BEGIN IMMEDIATE` so the
-                # write lock is held before the bucket is read; a deferred transaction
-                # that reads first cannot be upgraded to a write if another connection
-                # commits in between and fails immediately with "database is locked".
-                async with automations_session(
-                    begin_transaction=True, with_for_update=True
-                ) as session:
-                    bucket: Optional["ORMAutomationBucket"] = None
+            # `with_for_update=True` makes SQLite start with `BEGIN IMMEDIATE` so the
+            # write lock is held before the bucket is read; a deferred transaction
+            # that reads first cannot be upgraded to a write if another connection
+            # commits in between and fails immediately with "database is locked".
+            async with automations_session(
+                begin_transaction=True, with_for_update=True
+            ) as session:
+                bucket: Optional["ORMAutomationBucket"] = None
 
-                    if automation_held_events.holds_expect_events(trigger):
-                        await automation_held_events.acquire_bucketing_key_lock(
-                            session, trigger, bucketing_key
-                        )
+                if automation_held_events.holds_expect_events(trigger):
+                    await automation_held_events.acquire_bucketing_key_lock(
+                        session, trigger, bucketing_key
+                    )
 
-                    if trigger.after and trigger.starts_after(event.event):
-                        # When an event matches both the after and expect, each event
-                        # can both start a new bucket and increment the bucket that was
-                        # started by the previous event.  Here we offset the bucket to
-                        # start at -1 so that the first event will leave the bucket at 0
-                        # after evaluation.  See the tests:
-                        #
-                        #   test_same_event_in_expect_and_after_never_reacts_immediately
-                        #   test_same_event_in_expect_and_after_reacts_after_threshold_is_met
-                        #   test_same_event_in_expect_and_after_proactively_does_not_fire
-                        #   test_same_event_in_expect_and_after_proactively_fires
-                        #
-                        # in test_triggers_regressions.py for examples of how we expect
-                        # this to behave.
-                        #
-                        # https://github.com/PrefectHQ/nebula/issues/4201
-                        initial_count = -1 if trigger.expects(event.event) else 0
-                        bucket = await ensure_bucket(
-                            session,
-                            trigger,
-                            bucketing_key,
-                            start=event.occurred,
-                            end=event.occurred + trigger.within,
-                            last_event=event,
-                            initial_count=initial_count,
-                        )
-
-                    if (
-                        not bucket
-                        and not trigger.after
-                        and trigger.expects(event.event)
-                    ):
-                        # When ensuring a bucket and _creating it for the first time_,
-                        # use an old time so that we can catch any other events flowing
-                        # through the system at the same time even if they are out of
-                        # order.  After the trigger fires and creates its next bucket,
-                        # time will start from that point forward.  We'll use our
-                        # preceding event lookback variable as the horizon that we'll
-                        # accept these older events.
-                        #
-                        # https://github.com/PrefectHQ/nebula/issues/7230
-                        start = event.occurred - PRECEDING_EVENT_LOOKBACK
-
-                        bucket = await ensure_bucket(
-                            session,
-                            trigger,
-                            bucketing_key=bucketing_key,
-                            start=start,
-                            end=event.occurred + trigger.within,
-                            last_event=event,
-                        )
-
-                    if not trigger.expects(event.event):
-                        continue
-
-                    if not bucket:
-                        if automation_held_events.holds_expect_events(trigger):
-                            # Only an `expect`-only event reaches this point.  It
-                            # is held for any bucket that opens later over it.
-                            bucket = await hold_expect_event(
-                                session, trigger, bucketing_key, event
-                            )
-                        else:
-                            bucket = await read_bucket(session, trigger, bucketing_key)
-                        if not bucket:
-                            continue
-
-                    await evaluate(
+                if trigger.after and trigger.starts_after(event.event):
+                    # When an event matches both the after and expect, each event
+                    # can both start a new bucket and increment the bucket that was
+                    # started by the previous event.  Here we offset the bucket to
+                    # start at -1 so that the first event will leave the bucket at 0
+                    # after evaluation.  See the tests:
+                    #
+                    #   test_same_event_in_expect_and_after_never_reacts_immediately
+                    #   test_same_event_in_expect_and_after_reacts_after_threshold_is_met
+                    #   test_same_event_in_expect_and_after_proactively_does_not_fire
+                    #   test_same_event_in_expect_and_after_proactively_fires
+                    #
+                    # in test_triggers_regressions.py for examples of how we expect
+                    # this to behave.
+                    #
+                    # https://github.com/PrefectHQ/nebula/issues/4201
+                    initial_count = -1 if trigger.expects(event.event) else 0
+                    bucket = await ensure_bucket(
                         session,
                         trigger,
-                        bucket,
-                        event.occurred,
-                        triggering_event=event,
+                        bucketing_key,
+                        start=event.occurred,
+                        end=event.occurred + trigger.within,
+                        last_event=event,
+                        initial_count=initial_count,
                     )
-        finally:
-            _reactive_firing_counts.reset(token)
+
+                if not bucket and not trigger.after and trigger.expects(event.event):
+                    # When ensuring a bucket and _creating it for the first time_,
+                    # use an old time so that we can catch any other events flowing
+                    # through the system at the same time even if they are out of
+                    # order.  After the trigger fires and creates its next bucket,
+                    # time will start from that point forward.  We'll use our
+                    # preceding event lookback variable as the horizon that we'll
+                    # accept these older events.
+                    #
+                    # https://github.com/PrefectHQ/nebula/issues/7230
+                    start = event.occurred - PRECEDING_EVENT_LOOKBACK
+
+                    bucket = await ensure_bucket(
+                        session,
+                        trigger,
+                        bucketing_key=bucketing_key,
+                        start=start,
+                        end=event.occurred + trigger.within,
+                        last_event=event,
+                    )
+
+                if not trigger.expects(event.event):
+                    continue
+
+                if not bucket:
+                    if automation_held_events.holds_expect_events(trigger):
+                        # Only an `expect`-only event reaches this point.  It
+                        # is held for any bucket that opens later over it.
+                        bucket = await hold_expect_event(
+                            session, trigger, bucketing_key, event
+                        )
+                    else:
+                        bucket = await read_bucket(session, trigger, bucketing_key)
+                    if not bucket:
+                        continue
+
+                await evaluate(
+                    session,
+                    trigger,
+                    bucket,
+                    event.occurred,
+                    triggering_event=event,
+                )
 
 
 # retry on operational errors to account for db flakiness with sqlite
