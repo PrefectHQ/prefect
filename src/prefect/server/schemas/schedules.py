@@ -843,9 +843,9 @@ def _localize_until(
     instead of replacing their tzinfo, and attach `timezone` only when naive.
     """
     if local_end_of_day and timezone is not None:
-        return dateutil.tz.enfold(
-            until.replace(tzinfo=timezone), fold=1
-        ).astimezone(datetime.timezone.utc)
+        return dateutil.tz.enfold(until.replace(tzinfo=timezone), fold=1).astimezone(
+            datetime.timezone.utc
+        )
     if until.tzinfo is not None:
         # Keep aware UNTIL values in UTC so they do not share a DST-observing
         # tzinfo with generated occurrences (Python compares same-tzinfo
@@ -966,9 +966,7 @@ class RRuleSchedule(PrefectBaseModel):
                     until=_localize_until(
                         rrule._until,
                         timezone,
-                        local_end_of_day=_is_legacy_ui_until(
-                            self.rrule, self.timezone
-                        ),
+                        local_end_of_day=_is_legacy_ui_until(self.rrule, self.timezone),
                     ),
                 )
             return rrule.replace(**kwargs)
