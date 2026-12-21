@@ -1,7 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 from logging import Logger
-from typing import Any, AsyncGenerator, Callable
+from types import TracebackType
+from typing import Any, AsyncGenerator, Callable, Protocol
 
 from docket import Docket, Worker
 
@@ -32,6 +33,20 @@ from prefect.server.services.perpetual_services import (
 from prefect.server.services.repossessor import revoke_expired_lease
 
 logger: Logger = get_logger(__name__)
+
+
+class _ServicesContext(Protocol):
+    """The event-consuming services context (e.g. `Service.running()`)."""
+
+    async def __aenter__(self) -> Any: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None: ...
+
 
 # Task functions to register with docket for background processing
 task_functions: list[Callable[..., Any]] = [
@@ -75,19 +90,48 @@ async def background_worker(
                 docket, ephemeral=ephemeral, webserver_only=webserver_only
             )
 
-            try:
-                worker_task = asyncio.create_task(worker.run_forever())
-                yield
-
-            finally:
-                if worker_task:
-                    worker_task.cancel()
+            worker_task = asyncio.create_task(worker.run_forever())
+            yield
+            # Exiting the `Worker` context signals the loop to stop picking
+            # up new jobs and waits for in-flight jobs to finish, so a job
+            # that commits during shutdown (e.g. marking a run Late) still
+            # completes instead of being cancelled mid-flight. Cancelling
+            # `worker_task` first would race that drain.
     finally:
-        # Exiting the `Worker` context above signals the worker loop to stop and
-        # waits for it, so shutdown completes even if the cancellation was lost
-        # (e.g. `asyncio.wait_for` on Python 3.11 can swallow a cancellation).
         if worker_task:
             try:
                 await worker_task
             except asyncio.CancelledError:
                 pass
+
+
+@asynccontextmanager
+async def background_worker_with_services(
+    docket: Docket,
+    services: _ServicesContext,
+    ephemeral: bool = False,
+    webserver_only: bool = False,
+) -> AsyncGenerator[None, None]:
+    """Run background jobs alongside the event-consuming services.
+
+    Shutdown order matters: the background worker stops first and finishes
+    its in-flight jobs, then any flow run state events those jobs deferred
+    to after commit are published, and only then do the services that
+    consume those events stop. Stopping the consumers first (or draining
+    events before the jobs finish) loses events such as a `Late` transition
+    committed by a job that completes during shutdown.
+
+    Both the API server lifespan and `prefect server services start` run
+    through here so the ordering cannot drift between them.
+    """
+    # Deferred to avoid a circular import at module load.
+    from prefect.server.orchestration.instrumentation_policies import (
+        drain_pending_flow_run_state_events,
+    )
+
+    async with services:
+        async with background_worker(
+            docket, ephemeral=ephemeral, webserver_only=webserver_only
+        ):
+            yield
+        await drain_pending_flow_run_state_events()

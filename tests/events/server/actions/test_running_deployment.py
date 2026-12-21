@@ -699,6 +699,10 @@ async def test_success_event(
 ):
     action = snap_that_naughty_woodchuck.action
 
+    # Reset after fixture setup so only this action's events are captured;
+    # unpacking the full list below then catches duplicate events too.
+    AssertingEventsClient.reset()
+
     await action.act(snap_that_naughty_woodchuck)
     await action.succeed(snap_that_naughty_woodchuck)
 
@@ -712,7 +716,7 @@ async def test_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert snap_that_naughty_woodchuck.triggering_event is not None

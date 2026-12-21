@@ -63,16 +63,28 @@ def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
     pending.clear()
 
     async def emit() -> None:
-        async with PrefectServerEventsClient() as client:
-            for state_event in events:
-                try:
-                    await client.emit(state_event)
-                except Exception:
-                    logger.warning(
-                        "Failed to emit flow run state event %s after commit",
-                        state_event.event,
-                        exc_info=True,
-                    )
+        # Cover the whole client context: some clients (e.g. Redis) buffer
+        # events and only flush on exit, so a failure there would otherwise
+        # drop every buffered event without a warning.
+        try:
+            async with PrefectServerEventsClient() as client:
+                for state_event in events:
+                    try:
+                        await client.emit(state_event)
+                    except Exception:
+                        logger.warning(
+                            "Failed to emit flow run state event %s (%s) after commit",
+                            state_event.event,
+                            state_event.id,
+                            exc_info=True,
+                        )
+        except Exception:
+            logger.warning(
+                "Failed to emit flow run state events after commit; "
+                "affected event IDs: %s",
+                [str(state_event.id) for state_event in events],
+                exc_info=True,
+            )
 
     # This listener runs inside `session.commit()`, so emission is
     # scheduled on the running loop rather than awaited here.

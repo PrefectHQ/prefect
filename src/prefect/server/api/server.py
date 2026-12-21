@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 from functools import wraps
 from hashlib import sha256
@@ -57,16 +57,15 @@ from prefect.client.constants import SERVER_API_VERSION
 from prefect.locking._filelock import FileLock
 from prefect.logging import get_logger
 from prefect.server.api._ui_static import UIBundle, UIVersion, log_ui_static_copy_error
-from prefect.server.api.background_workers import background_worker
+from prefect.server.api.background_workers import (
+    background_worker_with_services,
+)
 from prefect.server.api.dependencies import EnforceMinimumAPIVersion
 from prefect.server.database import (
     aprovide_database_interface,
     provide_database_interface,
 )
 from prefect.server.exceptions import ObjectNotFoundError
-from prefect.server.orchestration.instrumentation_policies import (
-    drain_pending_flow_run_state_events,
-)
 from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
 from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
@@ -1084,29 +1083,23 @@ def create_app(
             else Service
         )
 
-        async with AsyncExitStack() as stack:
-            docket = await stack.enter_async_context(
-                Docket(
-                    name=settings.server.docket.name,
-                    url=settings.server.docket.url.get_secret_value(),
-                    execution_ttl=timedelta(0),
-                )
-            )
-            await stack.enter_async_context(
-                background_worker(
-                    docket, ephemeral=ephemeral, webserver_only=webserver_only
-                )
-            )
+        async with Docket(
+            name=settings.server.docket.name,
+            url=settings.server.docket.url.get_secret_value(),
+            execution_ttl=timedelta(0),
+        ) as docket:
             api_app.state.docket = docket
-            if Services:
-                await stack.enter_async_context(Services.running())
-            LIFESPAN_RAN_FOR_APP.add(app)
-            try:
+            # On shutdown the background worker finishes its in-flight jobs
+            # and publishes their deferred state events before the services
+            # consuming those events stop.
+            async with background_worker_with_services(
+                docket,
+                Services.running() if Services else nullcontext(),
+                ephemeral=ephemeral,
+                webserver_only=webserver_only,
+            ):
+                LIFESPAN_RAN_FOR_APP.add(app)
                 yield
-            finally:
-                # Publish state events deferred to after commit before the
-                # event services below are stopped by the exit stack.
-                await drain_pending_flow_run_state_events()
 
     def on_service_exit(service: Service, task: asyncio.Task[None]) -> None:
         """

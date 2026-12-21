@@ -26,6 +26,7 @@ from prefect.server.events.schemas.events import Event, RelatedResource, Resourc
 from prefect.server.models import events, flow_run_states, flow_runs, workers
 from prefect.server.models.events import _flow_run_resource_data_cache
 from prefect.server.models.work_queues import create_work_queue
+from prefect.server.orchestration import instrumentation_policies
 from prefect.server.orchestration.instrumentation_policies import (
     InstrumentFlowRunStateTransitions,
     drain_pending_flow_run_state_events,
@@ -1253,3 +1254,47 @@ def test_state_payload_paused_state():
     )
     assert payload
     assert payload["pause_reschedule"] == "true"
+
+
+async def test_flush_failure_on_client_exit_warns_with_event_ids(monkeypatch, caplog):
+    """Clients that buffer events (e.g. Redis) flush on exit; a failure
+    there must warn with the affected event IDs, not vanish silently."""
+    event = Event(
+        occurred=now("UTC"),
+        event="prefect.flow-run.Late",
+        resource=Resource.model_validate(
+            {"prefect.resource.id": f"prefect.flow-run.{uuid4()}"}
+        ),
+        id=uuid4(),
+    )
+
+    class FlushFailingClient:
+        async def __aenter__(self):
+            return self
+
+        async def emit(self, state_event):
+            pass  # buffered, like Redis
+
+        async def __aexit__(self, *exc):
+            raise ConnectionError("flush failed")
+
+    monkeypatch.setattr(
+        instrumentation_policies,
+        "PrefectServerEventsClient",
+        FlushFailingClient,
+    )
+
+    class FakeSyncSession:
+        def __init__(self):
+            self.info = {
+                instrumentation_policies._PENDING_FLOW_RUN_STATE_EVENTS: [event]
+            }
+
+    with caplog.at_level("WARNING"):
+        instrumentation_policies._emit_pending_flow_run_state_events(
+            FakeSyncSession()  # type: ignore[arg-type]
+        )
+        await drain_pending_flow_run_state_events()
+
+    assert str(event.id) in caplog.text
+    assert "flush failed" in caplog.text
