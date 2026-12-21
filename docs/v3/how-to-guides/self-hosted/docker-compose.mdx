@@ -185,7 +185,7 @@ prefect-worker:
     PREFECT_API_AUTH_STRING: ${PREFECT_AUTH_STRING}
 ```
 
-The UI prompts for the full `user:password` string on first load. See the [security settings guide](/v3/advanced/security-settings#basic-authentication) for details. Make sure `PREFECT_API_KEY` is not set on clients, because it takes precedence over the auth string and causes `401` errors against a self-hosted server.
+The UI prompts for the full `user:password` string on first load. See the [security settings guide](/v3/advanced/security-settings#basic-authentication) for details. API keys are for Prefect Cloud. When a client has both `PREFECT_API_KEY` and `PREFECT_API_AUTH_STRING` set, the Python clients use the auth string, so a leftover API key does not cause authentication errors here.
 
 ### Add TLS with a reverse proxy
 
@@ -272,28 +272,32 @@ Add `restart: unless-stopped` to every long-running service, not only the worker
 
 ### Back up PostgreSQL
 
-All state lives in PostgreSQL, so back it up on a schedule. For a quick dump from the running stack:
+PostgreSQL holds Prefect's durable data: flows, deployments, run history, work pools and configuration. Back it up on a schedule. For a quick dump from the running stack:
 
 ```bash
 docker compose exec -T postgres pg_dump -U prefect prefect | gzip > prefect-$(date +%F).sql.gz
 ```
 
+The dump does not include Redis. In the default stack Redis only carries event messaging. Once you apply the [scaling settings](#scale-the-stack), it also holds concurrency limit leases, the background services' work queue and event ordering state. That state is short-lived coordination data, not something to restore from backup, so back up PostgreSQL only. After you restore a dump into a fresh stack, leases that were held when the backup was taken are gone.
+
 Store backups off the host and test a restore. See the [database maintenance guide](/v3/advanced/database-maintenance) for retention and cleanup of old flow run data.
 
 ### Scale the stack
 
-The API servers and the background services can each run as multiple instances, coordinated through PostgreSQL and Redis. Redis messaging is already configured in this stack, but replicas also need two more settings, or they will not coordinate correctly:
+The API servers and the background services can each run as multiple instances, coordinated through PostgreSQL and Redis. Redis messaging is already configured in this stack, but replicas also need three more settings, or they will not coordinate correctly:
 
 - `PREFECT_SERVER_DOCKET_URL` points the background services at shared Redis storage. It defaults to in-memory storage, so each replica would schedule its own work and you would get duplicate scheduled runs and automation actions.
 - `PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE` moves concurrency limit leases to Redis. With the in-memory default, a lease taken on one API replica cannot be renewed or released on another, which can leave concurrency slots occupied.
+- `PREFECT_SERVER_EVENTS_CAUSAL_ORDERING` moves event ordering state to Redis. With the in-memory default, an event can arrive at a different replica than the event it follows, and automation actions are delayed by up to 15 minutes while it waits.
 
-Add both to `prefect-server` and `prefect-services`:
+Add all three to `prefect-server` and `prefect-services`:
 
 ```yaml
     environment:
       # ...existing variables...
       PREFECT_SERVER_DOCKET_URL: redis://redis:6379/1
       PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE: prefect_redis.lease_storage
+      PREFECT_SERVER_EVENTS_CAUSAL_ORDERING: prefect_redis.ordering
 ```
 
 Then add background-service replicas:
@@ -337,7 +341,7 @@ docker compose logs --tail=100 prefect-server prefect-services prefect-worker
 * **The UI loads but shows a blank page, or API requests fail.** `PREFECT_SERVER_UI_API_URL` is wrong for the way you reach the server. Behind a proxy it must be the external URL ending in `/api`.
 * **`prefect-server` exits or stays unhealthy.** The most common cause is a failed database connection, which shows up in the logs as `password authentication failed for user "prefect"` and exits with code 3. Check that the password in `PREFECT_SERVER_DATABASE_CONNECTION_URL` matches `POSTGRES_PASSWORD` and that `postgres` reports healthy in `docker compose ps`. The first start can take up to a minute while migrations run, which the `start_period` in the health check allows for.
 * **You changed `POSTGRES_PASSWORD` and Postgres still rejects the new one.** Postgres only reads that variable when it initializes an empty data directory. Change the password with `ALTER USER` inside the running container, or remove the volume with `docker compose down -v`, which **deletes all Prefect data**.
-* **`401 Unauthorized` from the worker or the CLI.** Authentication is on but the client does not have the auth string. Set `PREFECT_API_AUTH_STRING` on the client, and unset `PREFECT_API_KEY`.
+* **`401 Unauthorized` from the worker or the CLI.** Authentication is on but the client does not have the auth string. Set `PREFECT_API_AUTH_STRING` on the client, and check that it matches `PREFECT_SERVER_API_AUTH_STRING` on the server.
 * **Flow runs stay in `Scheduled` or become `Late`.** No worker is picking them up. Confirm `docker compose logs prefect-worker` shows the worker connected, and that your deployment targets `local-pool`. If runs stay `Scheduled` and never turn `Late`, `prefect-services` is not running; it runs the scheduler and marks overdue runs.
 * **Automations, events or the event feed do not update.** Redis messaging is misconfigured. The server and services must use the same `PREFECT_REDIS_MESSAGING_*` settings and both must be able to reach `redis`. The services log shows `Redis connection error ... reconnecting` while this is broken.
 * **Port 80 or 443 is already in use.** Another process on the host holds the port, and `docker compose up` reports `port is already allocated`. Stop it or change the `ports` mapping for `caddy`, and note that automatic certificates need ports 80 and 443 reachable from the internet.
