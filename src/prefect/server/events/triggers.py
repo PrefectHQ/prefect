@@ -340,19 +340,14 @@ async def fire(
     if isinstance(firing.trigger.parent, Automation):
         await act(firing, is_reactive=is_reactive)
     elif isinstance(firing.trigger.parent, CompositeTrigger):
-        await evaluate_composite_trigger(session, firing, is_reactive=is_reactive)
+        await evaluate_composite_trigger(session, firing)
     else:
         raise NotImplementedError(
             f"Cannot fire {firing} with parent trigger type {type(firing.trigger.parent)}"
         )
 
 
-async def evaluate_composite_trigger(
-    session: AsyncSession,
-    firing: Firing,
-    *,
-    is_reactive: bool = True,
-) -> None:
+async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> None:
     automation = firing.trigger.automation
 
     assert isinstance(firing.trigger.parent, CompositeTrigger)
@@ -383,7 +378,6 @@ async def evaluate_composite_trigger(
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
-            is_reactive=is_reactive,
         )
         return
 
@@ -459,23 +453,7 @@ async def evaluate_composite_trigger(
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
-            is_reactive=is_reactive,
         )
-
-
-def _max_firings_per_event(trigger: Trigger) -> int:
-    """Upper bound on how many times `trigger` can fire from a single event
-    delivery, accounting for up to `num_expected_firings - 1` pre-existing
-    pending child firings."""
-    if not isinstance(trigger, CompositeTrigger):
-        return 1
-    required = trigger.num_expected_firings
-    if required <= 0:
-        return 0
-    total_child_firings = sum(
-        _max_firings_per_event(child) for child in trigger.triggers
-    )
-    return ((required - 1) + total_child_firings) // required
 
 
 def _triggered_action_id(
@@ -484,14 +462,13 @@ def _triggered_action_id(
     *,
     is_reactive: bool = True,
 ) -> UUID:
-    """Derive a deterministic invocation ID for reactive event-driven firings
-    whose root trigger can fire at most once per event, so redelivered events
-    produce the same `TriggeredAction.id` and idempotency key. Proactive
-    firings and composites that can fire multiple times per event keep `uuid7()`."""
+    """Derive a deterministic invocation ID for standalone reactive event-driven
+    firings so redelivered events produce the same `TriggeredAction.id` and
+    idempotency key. Proactive firings and composite triggers keep `uuid7()`."""
     if (
         not is_reactive
         or firing.triggering_event is None
-        or _max_firings_per_event(firing.trigger) > 1
+        or isinstance(firing.trigger, CompositeTrigger)
     ):
         return uuid7()
 

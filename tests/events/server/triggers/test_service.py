@@ -252,7 +252,7 @@ async def test_acting_produces_distinct_ids_for_different_compound_child_trigger
     assert first.id != second.id
 
 
-async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelivery(
+async def test_acting_produces_distinct_ids_for_composite_trigger_firings(
     frozen_time: DateTime,
     daddy_long_legs_walked: ReceivedEvent,
     actions_publish: mock.AsyncMock,
@@ -278,18 +278,14 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
     )
     assert isinstance(automation.trigger, CompoundTrigger)
 
-    event_a1 = daddy_long_legs_walked.model_copy(
+    event_a = daddy_long_legs_walked.model_copy(
         update={"id": uuid4(), "event": "animal.a"}
     )
-    event_a2 = daddy_long_legs_walked.model_copy(
-        update={"id": uuid4(), "event": "animal.a"}
-    )
-
-    firing_a1 = Firing(
+    firing_a = Firing(
         trigger=automation.trigger.triggers[0],
         trigger_states={TriggerState.Triggered},
         triggered=frozen_time,
-        triggering_event=event_a1,
+        triggering_event=event_a,
     )
     firing_b = Firing(
         trigger=automation.trigger.triggers[1],
@@ -297,33 +293,18 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
         triggered=frozen_time + timedelta(seconds=1),
         triggering_event=daddy_long_legs_walked,
     )
-    firing_a2 = Firing(
-        trigger=automation.trigger.triggers[0],
-        trigger_states={TriggerState.Triggered},
-        triggered=frozen_time + timedelta(seconds=2),
-        triggering_event=event_a2,
-    )
 
-    # First delivery completes with sibling firing_a1; replay completes with
-    # replacement sibling firing_a2. Both must produce the same action ID.
-    await triggers.act(
-        Firing(
-            trigger=automation.trigger,
-            trigger_states={TriggerState.Triggered},
-            triggered=frozen_time + timedelta(seconds=1),
-            triggering_firings=[firing_a1, firing_b],
-            triggering_event=daddy_long_legs_walked,
+    # Composite triggers retain fresh uuid7() invocation IDs.
+    for offset in (1, 2):
+        await triggers.act(
+            Firing(
+                trigger=automation.trigger,
+                trigger_states={TriggerState.Triggered},
+                triggered=frozen_time + timedelta(seconds=offset),
+                triggering_firings=[firing_a, firing_b],
+                triggering_event=daddy_long_legs_walked,
+            )
         )
-    )
-    await triggers.act(
-        Firing(
-            trigger=automation.trigger,
-            trigger_states={TriggerState.Triggered},
-            triggered=frozen_time + timedelta(seconds=5),
-            triggering_firings=[firing_a2, firing_b],
-            triggering_event=daddy_long_legs_walked,
-        )
-    )
 
     assert actions_publish.await_count == 2
     first = TriggeredAction.model_validate_json(
@@ -332,8 +313,8 @@ async def test_acting_produces_same_id_when_compound_sibling_changes_on_redelive
     second = TriggeredAction.model_validate_json(
         actions_publish.await_args_list[1].args[0]
     )
-    assert first.id == second.id
-    assert first.idempotency_key() == second.idempotency_key()
+    assert first.id != second.id
+    assert first.idempotency_key() != second.idempotency_key()
 
 
 async def test_acting_produces_distinct_ids_for_proactive_firings_without_event(
