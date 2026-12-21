@@ -14,7 +14,7 @@ import {
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { FlowRunLogsDownloadButton } from "./flow-run-logs-download-button";
 
-const TASK_RUNS_BATCH_SIZE = 200;
+const LOGS_PAGE_SIZE = 50;
 
 type FlowRunLogsProps = {
 	flowRun: components["schemas"]["FlowRunResponse"];
@@ -33,7 +33,7 @@ export const FlowRunLogs = ({
 	const queryOptions = useMemo(
 		() => ({
 			...buildInfiniteFilterLogsQuery({
-				limit: 50,
+				limit: LOGS_PAGE_SIZE,
 				sort: sortOrder,
 				logs: {
 					operator: "and_",
@@ -72,8 +72,8 @@ export const FlowRunLogs = ({
 		).sort();
 
 		const chunks: string[][] = [];
-		for (let i = 0; i < uniqueIds.length; i += TASK_RUNS_BATCH_SIZE) {
-			chunks.push(uniqueIds.slice(i, i + TASK_RUNS_BATCH_SIZE));
+		for (let i = 0; i < uniqueIds.length; i += LOGS_PAGE_SIZE) {
+			chunks.push(uniqueIds.slice(i, i + LOGS_PAGE_SIZE));
 		}
 		return chunks;
 	}, [flatLogs]);

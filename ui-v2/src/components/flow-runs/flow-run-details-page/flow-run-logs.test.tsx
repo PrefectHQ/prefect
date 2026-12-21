@@ -366,9 +366,10 @@ describe("FlowRunLogs", () => {
 		expect(items[1]).toHaveTextContent("prefect.flow_runs");
 	});
 
-	it("batches task run lookups to at most 200 IDs per request", async () => {
+	it("batches task run lookups to the log page size so lower API limits succeed", async () => {
+		const serverApiLimit = 50;
 		const flowRun = createFakeFlowRun();
-		const taskRuns = Array.from({ length: 205 }, (_, index) =>
+		const taskRuns = Array.from({ length: 51 }, (_, index) =>
 			createFakeTaskRun({
 				id: `00000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
 				name: `task-${index}`,
@@ -390,12 +391,27 @@ describe("FlowRunLogs", () => {
 		server.use(
 			http.post(buildApiUrl("/logs/filter"), async ({ request }) => {
 				const body = (await request.json()) as LogsFilterBody;
-				return HttpResponse.json(body.offset ? logs.slice(body.offset) : logs);
+				const limit = body.limit ?? serverApiLimit;
+				if (limit > serverApiLimit) {
+					return HttpResponse.json(
+						{ detail: `Limit exceeds ${serverApiLimit}` },
+						{ status: 422 },
+					);
+				}
+				const offset = body.offset ?? 0;
+				return HttpResponse.json(logs.slice(offset, offset + limit));
 			}),
 			http.post(buildApiUrl("/task_runs/filter"), async ({ request }) => {
 				const body =
 					(await request.json()) as components["schemas"]["Body_read_task_runs"];
 				requestBodies.push(body);
+				const limit = body.limit ?? serverApiLimit;
+				if (limit > serverApiLimit) {
+					return HttpResponse.json(
+						{ detail: `Limit exceeds ${serverApiLimit}` },
+						{ status: 422 },
+					);
+				}
 				const ids = body.task_runs?.id?.any_ ?? [];
 				return HttpResponse.json(
 					ids
@@ -410,12 +426,14 @@ describe("FlowRunLogs", () => {
 		});
 
 		expect(await screen.findByText("task-0")).toBeVisible();
-		expect(await screen.findByText("task-204")).toBeVisible();
+		expect(await screen.findByText("task-50")).toBeVisible();
 
-		expect(requestBodies).toHaveLength(2);
+		expect(requestBodies.map((body) => body.limit)).toEqual([50, 1]);
 		for (const body of requestBodies) {
-			expect(body.limit).toBeLessThanOrEqual(200);
-			expect(body.task_runs?.id?.any_?.length).toBeLessThanOrEqual(200);
+			expect(body.limit).toBeLessThanOrEqual(serverApiLimit);
+			expect(body.task_runs?.id?.any_?.length).toBeLessThanOrEqual(
+				serverApiLimit,
+			);
 		}
 	});
 
