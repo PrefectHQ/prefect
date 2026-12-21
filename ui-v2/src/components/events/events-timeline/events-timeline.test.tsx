@@ -11,7 +11,8 @@ import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { createContext, type ReactNode, useContext } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { components } from "@/api/prefect";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import { EventsTimeline } from "./events-timeline";
 import { formatEventLabel, getEventPrefixes } from "./utilities";
 

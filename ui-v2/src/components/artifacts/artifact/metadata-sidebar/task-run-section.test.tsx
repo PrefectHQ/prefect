@@ -1,12 +1,9 @@
 import { act, render, screen } from "@testing-library/react";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeTaskRun } from "@/mocks";
-import {
-	formatDate,
-	TIME_FORMAT_STORAGE_KEY,
-	type TimeFormat,
-} from "@/utils/date";
+import { formatDate, type TimeFormat } from "@/utils/date";
 import { TaskRunSection } from "./task-run-section";
 
 describe("TaskRunSection", () => {
@@ -18,7 +15,9 @@ describe("TaskRunSection", () => {
 
 		expect(screen.getByText("Task Run")).toBeTruthy();
 		expect(screen.getByText("Created")).toBeTruthy();
-		expect(screen.getByText(formatDate(created, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(created, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders task run section with last updated date", () => {
@@ -28,7 +27,9 @@ describe("TaskRunSection", () => {
 		render(<TaskRunSection taskRun={taskRun} />);
 
 		expect(screen.getByText("Last Updated")).toBeTruthy();
-		expect(screen.getByText(formatDate(updated, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(updated, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders task run section with tags", () => {

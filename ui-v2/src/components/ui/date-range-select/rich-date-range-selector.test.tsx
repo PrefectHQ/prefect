@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import {
 	type DateRangeSelectValue,
 	RichDateRangeSelector,

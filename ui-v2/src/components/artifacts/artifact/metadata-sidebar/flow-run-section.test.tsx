@@ -2,12 +2,9 @@ import { act, render, screen } from "@testing-library/react";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import humanizeDuration from "humanize-duration";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeFlowRun } from "@/mocks";
-import {
-	formatDate,
-	TIME_FORMAT_STORAGE_KEY,
-	type TimeFormat,
-} from "@/utils/date";
+import { formatDate, type TimeFormat } from "@/utils/date";
 import { FlowRunSection } from "./flow-run-section";
 
 describe("FlowRunSection", () => {
@@ -19,7 +16,9 @@ describe("FlowRunSection", () => {
 
 		expect(screen.getByText("Flow Run")).toBeTruthy();
 		expect(screen.getByText("Start time")).toBeTruthy();
-		expect(screen.getByText(formatDate(startTime, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(startTime, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with duration", () => {
@@ -41,7 +40,9 @@ describe("FlowRunSection", () => {
 		render(<FlowRunSection flowRun={flowRun} />);
 
 		expect(screen.getByText("Created")).toBeTruthy();
-		expect(screen.getByText(formatDate(created, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(created, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with last updated date", () => {
@@ -51,7 +52,9 @@ describe("FlowRunSection", () => {
 		render(<FlowRunSection flowRun={flowRun} />);
 
 		expect(screen.getByText("Last Updated")).toBeTruthy();
-		expect(screen.getByText(formatDate(updated, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(updated, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with tags", () => {

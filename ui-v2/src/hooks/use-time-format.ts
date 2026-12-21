@@ -1,12 +1,11 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { TIME_FORMATS, type TimeFormat } from "@/utils/date";
 import {
 	clearUnsavedTimeFormatPreference,
 	getTimeFormatPreference,
 	setTimeFormatPreference,
 	TIME_FORMAT_STORAGE_KEY,
-	TIME_FORMATS,
-	type TimeFormat,
-} from "@/utils/date";
+} from "./time-format-store";
 
 // Fired on `window` when the preference changes in this tab. The `storage`
 // event only fires in other tabs.
@@ -34,7 +33,7 @@ const getServerSnapshot = (): TimeFormat => "12h";
 
 /**
  * The user's preferred clock for displaying times ("12h" or "24h"),
- * persisted in local storage and read by the date formatting utilities.
+ * persisted in local storage. Pass it to the date formatting utilities.
  * Every component using this hook updates when the preference changes, in
  * this tab or another one.
  */

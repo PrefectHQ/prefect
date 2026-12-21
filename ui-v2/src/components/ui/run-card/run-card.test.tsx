@@ -9,8 +9,9 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { components } from "@/api/prefect";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeTaskRun } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { RunCard } from "./run-card";
 
 const RunCardRouter = ({

@@ -138,7 +138,7 @@ export type RunGraphConfig = {
 	fetch: RunGraphFetch;
 	fetchEvents?: RunGraphFetchEvents;
 	theme: RunGraphTheme;
-	timeFormat?: RunGraphTimeFormat;
+	timeFormat: RunGraphTimeFormat;
 	fetchEventsInterval?: number;
 	animationDuration?: number;
 	styles?: (theme: RunGraphTheme) => RunGraphStyles;

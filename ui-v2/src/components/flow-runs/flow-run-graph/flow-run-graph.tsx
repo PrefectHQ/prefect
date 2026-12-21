@@ -125,7 +125,7 @@ export function FlowRunGraph({
 		[onFullscreenChange],
 	);
 
-	const config = useMemo<RunGraphConfig>(
+	const config = useMemo<Omit<RunGraphConfig, "timeFormat">>(
 		() => ({
 			runId: flowRunId,
 			fetch: fetchFlowRunGraph,

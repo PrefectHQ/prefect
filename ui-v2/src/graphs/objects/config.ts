@@ -6,14 +6,16 @@ import { emitter, waitForEvent } from "@/graphs/objects/events";
 
 let config: RequiredGraphConfig | null = null;
 
-const defaults: Omit<RequiredGraphConfig, "runId" | "fetch" | "styles"> = {
+const defaults: Omit<
+	RequiredGraphConfig,
+	"runId" | "fetch" | "styles" | "timeFormat"
+> = {
 	animationDuration: 500,
 	disableAnimationsThreshold: 500,
 	disableEdgesThreshold: 500,
 	fetchEvents: () => [],
 	fetchEventsInterval: 30000,
 	theme: "dark",
-	timeFormat: "12h",
 };
 
 function withDefaults(config: RunGraphConfig): RequiredGraphConfig {

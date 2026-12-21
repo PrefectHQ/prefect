@@ -1,8 +1,4 @@
-import {
-	getHourCycleOptions,
-	getTimeFormatPreference,
-	type TimeFormat,
-} from "@/utils/date";
+import { getHourCycleOptions, type TimeFormat } from "@/utils/date";
 
 /**
  * Utility functions for scatter plot axis formatting and tick generation.
@@ -187,13 +183,11 @@ export const generateNiceTimeTicks = (
  * Uses V1's hierarchical approach: checks which time boundary the timestamp
  * crosses (millisecond, second, minute, hour, day, month, year) and formats accordingly.
  *
- * Pass `timeFormat` (e.g. from `useTimeFormat()`) to format hours with that
- * clock; otherwise the saved preference is read each time a tick is formatted.
+ * Hours are formatted with the given clock (from `useTimeFormat()`).
  */
-export const createXAxisTickFormatter = (timeFormat?: TimeFormat) => {
+export const createXAxisTickFormatter = (timeFormat: TimeFormat) => {
 	return (value: number): string => {
 		const date = new Date(value);
-		const clock = timeFormat ?? getTimeFormatPreference();
 
 		// Read the fields instead of rounding with setters. In the hour that
 		// repeats when clocks fall back, a setter resolves to the first
@@ -210,7 +204,7 @@ export const createXAxisTickFormatter = (timeFormat?: TimeFormat) => {
 			return date.toLocaleTimeString(undefined, {
 				hour: "numeric",
 				minute: "2-digit",
-				...getHourCycleOptions(clock),
+				...getHourCycleOptions(timeFormat),
 			});
 		}
 
@@ -219,7 +213,7 @@ export const createXAxisTickFormatter = (timeFormat?: TimeFormat) => {
 		if (day.getTime() < date.getTime()) {
 			return date.toLocaleTimeString(undefined, {
 				hour: "numeric",
-				...getHourCycleOptions(clock),
+				...getHourCycleOptions(timeFormat),
 			});
 		}
 

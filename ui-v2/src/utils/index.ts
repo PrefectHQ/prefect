@@ -6,7 +6,6 @@ export {
 	formatDateTimeRelative,
 	formatWithTimeFormat,
 	getLocalTimezone,
-	getTimeFormatPreference,
 	isHour12,
 	TIME_FORMATS,
 	type TimeFormat,

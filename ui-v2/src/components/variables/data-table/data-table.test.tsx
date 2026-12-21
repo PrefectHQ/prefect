@@ -2,8 +2,9 @@ import { act, render, screen } from "@testing-library/react";
 import { createWrapper } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeVariable } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { VariablesDataTable } from "./data-table";
 
 vi.mock("@/hooks/use-is-overflowing", () => ({

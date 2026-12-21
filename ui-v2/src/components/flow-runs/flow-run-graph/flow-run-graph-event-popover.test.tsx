@@ -11,7 +11,8 @@ import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import { FlowRunGraphEventPopover } from "./flow-run-graph-event-popover";
 
 type FlowRunGraphEventPopoverProps = Parameters<

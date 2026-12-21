@@ -10,12 +10,13 @@ import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	createFakeFlow,
 	createFakeFlowRun,
 	createFakeSimpleFlowRuns,
 } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { FlowRunsScatterPlot, FlowRunTooltip } from "./flow-runs-scatter-plot";
 import {
 	createXAxisTickFormatter,
@@ -259,7 +260,7 @@ describe("generateNiceTimeTicks", () => {
 		const start = new Date("2026-09-02T14:23:00.000Z").getTime();
 		const end = new Date("2026-10-02T14:23:00.000Z").getTime();
 		const ticks = generateNiceTimeTicks(start, end, 10);
-		const formatter = createXAxisTickFormatter();
+		const formatter = createXAxisTickFormatter("12h");
 
 		expect(ticks.length).toBeGreaterThanOrEqual(8);
 		ticks.forEach((tick) => {
@@ -325,7 +326,7 @@ describe("generateNiceTimeTicks", () => {
 });
 
 describe("createXAxisTickFormatter", () => {
-	const formatter = createXAxisTickFormatter();
+	const formatter = createXAxisTickFormatter("12h");
 
 	it("formats milliseconds when crossing millisecond boundary", () => {
 		const date = new Date("2024-01-15T12:30:45.123Z");
@@ -351,10 +352,8 @@ describe("createXAxisTickFormatter", () => {
 		expect(result).toMatch(/12|PM|AM|noon/i);
 	});
 
-	describe("with a 24-hour clock preference", () => {
-		beforeEach(() => {
-			vi.spyOn(localStorage, "getItem").mockReturnValue('"24h"');
-		});
+	describe("with a 24-hour clock", () => {
+		const formatter = createXAxisTickFormatter("24h");
 
 		afterEach(() => {
 			vi.restoreAllMocks();

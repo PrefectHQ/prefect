@@ -10,8 +10,9 @@ import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeArtifact, createFakeTaskRun } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { TaskRunDetails, type TaskRunDetailsProps } from "./task-run-details";
 
 // Wraps component in test with a Tanstack router provider

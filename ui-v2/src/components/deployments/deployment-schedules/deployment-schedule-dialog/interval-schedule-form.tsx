@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { TimezoneSelect } from "@/components/ui/timezone-select";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn, intervalToSeconds } from "@/utils";
 import { formatDate } from "@/utils/date";
 import { ScheduleParameterOverridesFormSection } from "./schedule-parameter-overrides-form-section";
@@ -149,6 +150,7 @@ export const IntervalScheduleForm = ({
 	onSubmit,
 	parameterOverrides,
 }: IntervalScheduleFormProps) => {
+	const { timeFormat } = useTimeFormat();
 	const { createDeploymentSchedule, isPending: createPending } =
 		useCreateDeploymentSchedule();
 	const { updateDeploymentSchedule, isPending: updatePending } =
@@ -351,7 +353,7 @@ export const IntervalScheduleForm = ({
 													!field.value && "text-muted-foreground",
 												)}
 											>
-												{formatDate(field.value, "dateTime")}
+												{formatDate(field.value, "dateTime", timeFormat)}
 												<Icon
 													id="Calendar"
 													className="ml-auto size-4 opacity-50"

@@ -13,7 +13,7 @@ import {
 import {
 	clearUnsavedTimeFormatPreference,
 	TIME_FORMAT_STORAGE_KEY,
-} from "@/utils/date";
+} from "@/hooks/time-format-store";
 import { TimeFormatSelect } from "./time-format-select";
 
 describe("TimeFormatSelect", () => {

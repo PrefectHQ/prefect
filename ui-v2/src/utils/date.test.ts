@@ -1,27 +1,12 @@
-import {
-	mockBrowserTimezone,
-	mockInMemoryLocalStorage,
-} from "@tests/utils/browser";
-import {
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	type MockInstance,
-	test,
-	vi,
-} from "vitest";
+import { mockBrowserTimezone } from "@tests/utils/browser";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	applyTimeFormat,
-	clearUnsavedTimeFormatPreference,
 	formatDate,
 	formatWithTimeFormat,
 	getHourCycleOptions,
 	getLocalTimezone,
-	getTimeFormatPreference,
 	isHour12,
-	setTimeFormatPreference,
-	TIME_FORMAT_STORAGE_KEY,
 } from "./date";
 
 describe("getLocalTimezone", () => {
@@ -175,130 +160,39 @@ describe("getHourCycleOptions", () => {
 	});
 });
 
-describe("getTimeFormatPreference", () => {
-	let getItem: MockInstance<Storage["getItem"]>;
-
-	beforeEach(() => {
-		getItem = vi.spyOn(localStorage, "getItem");
-	});
-
-	test("defaults to a 12-hour clock", () => {
-		getItem.mockReturnValue(null);
-
-		expect(getTimeFormatPreference()).toBe("12h");
-	});
-
-	test("reads the saved preference", () => {
-		getItem.mockReturnValue('"24h"');
-
-		expect(getTimeFormatPreference()).toBe("24h");
-		expect(getItem).toHaveBeenCalledWith(TIME_FORMAT_STORAGE_KEY);
-	});
-
-	test("falls back to a 12-hour clock when localStorage throws", () => {
-		getItem.mockImplementation(() => {
-			throw new DOMException("denied", "SecurityError");
-		});
-
-		expect(getTimeFormatPreference()).toBe("12h");
-	});
-
-	test.each(['"36h"', "not json", "24", '{"value":"24h"}', "null"])(
-		"falls back to a 12-hour clock for invalid value %s",
-		(value) => {
-			getItem.mockReturnValue(value);
-
-			expect(getTimeFormatPreference()).toBe("12h");
-		},
-	);
-});
-
 describe("formatDate and formatWithTimeFormat", () => {
 	const afternoon = new Date(2024, 0, 15, 14, 5, 9);
-	let getItem: MockInstance<Storage["getItem"]>;
 
-	beforeEach(() => {
-		getItem = vi.spyOn(localStorage, "getItem");
-	});
-
-	test("use a 12-hour clock by default", () => {
-		getItem.mockReturnValue(null);
-
-		expect(formatDate(afternoon, "dateTimeNumeric")).toBe(
-			"2024/01/15 02:05:09 PM",
-		);
-		expect(formatWithTimeFormat(afternoon, "h:mm a")).toBe("2:05 PM");
-	});
-
-	test("use a 24-hour clock when preferred", () => {
-		getItem.mockReturnValue('"24h"');
-
-		expect(formatDate(afternoon, "dateTimeNumeric")).toBe(
-			"2024/01/15 14:05:09",
-		);
-		expect(formatDate(afternoon, "dateTime")).toBe("Jan 15th, 2024 at 14:05");
-		expect(formatWithTimeFormat(afternoon, "h:mm a")).toBe("14:05");
-		expect(isHour12()).toBe(false);
-	});
-
-	test("an explicit time format overrides the preference", () => {
-		getItem.mockReturnValue('"24h"');
-
-		expect(formatWithTimeFormat(afternoon, "hh:mm a", "12h")).toBe("02:05 PM");
-	});
-
-	test("formatDate accepts an explicit time format", () => {
-		getItem.mockReturnValue('"24h"');
-
+	test("use a 12-hour clock for 12h", () => {
 		expect(formatDate(afternoon, "dateTimeNumeric", "12h")).toBe(
 			"2024/01/15 02:05:09 PM",
 		);
+		expect(formatDate(afternoon, "dateTime", "12h")).toBe(
+			"Jan 15th, 2024 at 02:05 PM",
+		);
+		expect(formatWithTimeFormat(afternoon, "h:mm a", "12h")).toBe("2:05 PM");
+		expect(formatWithTimeFormat(afternoon, "hh:mm a", "12h")).toBe("02:05 PM");
+		expect(isHour12("12h")).toBe(true);
+	});
 
-		getItem.mockReturnValue('"12h"');
-
+	test("use a 24-hour clock for 24h", () => {
+		expect(formatDate(afternoon, "dateTimeNumeric", "24h")).toBe(
+			"2024/01/15 14:05:09",
+		);
 		expect(formatDate(afternoon, "dateTime", "24h")).toBe(
 			"Jan 15th, 2024 at 14:05",
 		);
-	});
-});
-
-describe("setTimeFormatPreference", () => {
-	let restoreLocalStorage: () => void;
-
-	beforeEach(() => {
-		restoreLocalStorage = mockInMemoryLocalStorage();
+		expect(formatWithTimeFormat(afternoon, "h:mm a", "24h")).toBe("14:05");
+		expect(isHour12("24h")).toBe(false);
 	});
 
-	afterEach(() => {
-		restoreLocalStorage();
-		vi.restoreAllMocks();
-		clearUnsavedTimeFormatPreference();
-	});
+	test("do not read the saved preference", () => {
+		const getItem = vi.spyOn(localStorage, "getItem");
 
-	test("saves the preference so it can be read back", () => {
-		setTimeFormatPreference("24h");
+		formatDate(afternoon, "dateTime", "12h");
+		formatWithTimeFormat(afternoon, "h:mm a", "24h");
 
-		expect(localStorage.getItem(TIME_FORMAT_STORAGE_KEY)).toBe('"24h"');
-		expect(getTimeFormatPreference()).toBe("24h");
-	});
-
-	test("keeps the preference for this session when localStorage is full", () => {
-		vi.spyOn(localStorage, "setItem").mockImplementation(() => {
-			throw new DOMException("full", "QuotaExceededError");
-		});
-
-		expect(() => setTimeFormatPreference("24h")).not.toThrow();
-		expect(getTimeFormatPreference()).toBe("24h");
-	});
-
-	test("uses the saved value again once localStorage can be written", () => {
-		vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {
-			throw new DOMException("denied", "SecurityError");
-		});
-		setTimeFormatPreference("24h");
-		setTimeFormatPreference("12h");
-
-		expect(getTimeFormatPreference()).toBe("12h");
-		expect(localStorage.getItem(TIME_FORMAT_STORAGE_KEY)).toBe('"12h"');
+		expect(getItem).not.toHaveBeenCalled();
+		getItem.mockRestore();
 	});
 });

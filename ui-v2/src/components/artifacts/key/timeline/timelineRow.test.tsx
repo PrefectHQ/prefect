@@ -10,12 +10,13 @@ import { createWrapper } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ArtifactWithFlowRunAndTaskRun } from "@/api/artifacts";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	createFakeArtifact,
 	createFakeFlowRun,
 	createFakeTaskRun,
 } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { TimelineRow, type TimelineRowProps } from "./timelineRow";
 
 // Wraps component in test with a Tanstack router provider

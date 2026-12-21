@@ -6,15 +6,15 @@ import {
 	divergesFromServerCron,
 } from "@/components/ui/cron-input";
 import { intervalToSeconds } from "@/utils";
-import { getTimeFormatPreference, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 
 /**
- * A short description of the schedule. Pass `timeFormat` from
- * `useTimeFormat()` so cron execution times follow the clock preference.
+ * A short description of the schedule. `timeFormat` (from `useTimeFormat()`)
+ * is the clock used for cron execution times.
  */
 export const getScheduleTitle = (
 	deploymentSchedule: DeploymentSchedule,
-	timeFormat: TimeFormat = getTimeFormatPreference(),
+	timeFormat: TimeFormat,
 ) => {
 	const { schedule } = deploymentSchedule;
 	if ("interval" in schedule) {

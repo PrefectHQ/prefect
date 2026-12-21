@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { createWrapper } from "@tests/utils";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import { DeploymentScheduleItem } from "./deployment-schedule-item";
 
 const ACTIVE_SCHEDULE = {

@@ -14,13 +14,14 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlowRun } from "@/api/flow-runs";
 import { Toaster } from "@/components/ui/sonner";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	createFakeDeployment,
 	createFakeFlow,
 	createFakeFlowRun,
 	createFakeState,
 } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { FlowRunHeader } from "./flow-run-header";
 
 const MOCK_FLOW = createFakeFlow({

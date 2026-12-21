@@ -1,5 +1,5 @@
 import cronstrue from "cronstrue";
-import { getTimeFormatPreference, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 
 /**
  * Guards against croniter whole-cycle mismatches: low==high ranges, max-start
@@ -92,8 +92,5 @@ export const divergesFromServerCron = (cron: string): boolean => {
  * from `useTimeFormat()` so the description updates when the preference
  * changes.
  */
-export const describeCron = (
-	cron: string,
-	timeFormat: TimeFormat = getTimeFormatPreference(),
-): string =>
+export const describeCron = (cron: string, timeFormat: TimeFormat): string =>
 	cronstrue.toString(cron, { use24HourTimeFormat: timeFormat === "24h" });

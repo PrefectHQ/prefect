@@ -11,13 +11,14 @@ import userEvent from "@testing-library/user-event";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { createContext, type ReactNode, useContext } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	createFakeFlow,
 	createFakeFlowRun,
 	createFakeState,
 	createFakeTaskRun,
 } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { TaskRunsListItem } from "./task-runs-list-item";
 
 const TestChildrenContext = createContext<ReactNode>(null);

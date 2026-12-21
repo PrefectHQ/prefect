@@ -21,12 +21,13 @@ import {
 	vi,
 } from "vitest";
 import { Toaster } from "@/components/ui/sonner";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	createFakeDeployment,
 	createFakeFlow,
 	createFakeFlowRun,
 } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { FlowActionMenu, FlowDeploymentCount, FlowName } from "./cells";
 
 beforeAll(() => {

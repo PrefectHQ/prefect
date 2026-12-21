@@ -5,7 +5,7 @@ import {
 	clearUnsavedTimeFormatPreference,
 	getTimeFormatPreference,
 	TIME_FORMAT_STORAGE_KEY,
-} from "@/utils/date";
+} from "./time-format-store";
 import { useTimeFormat } from "./use-time-format";
 
 describe("useTimeFormat", () => {

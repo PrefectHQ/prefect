@@ -3,7 +3,8 @@ import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import type { ComponentProps } from "react";
 import type { XAxis } from "recharts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import { EventsLineChart } from "./events-line-chart";
 
 // jsdom has no layout, so Recharts renders empty tick labels. Capture the

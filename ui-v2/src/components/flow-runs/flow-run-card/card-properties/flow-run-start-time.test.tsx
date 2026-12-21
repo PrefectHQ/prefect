@@ -1,8 +1,9 @@
 import { act, render, screen } from "@testing-library/react";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeFlowRun } from "@/mocks";
-import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
+import type { TimeFormat } from "@/utils/date";
 import { FlowRunStartTime } from "./flow-run-start-time";
 
 // Simulates the preference being saved in another tab.

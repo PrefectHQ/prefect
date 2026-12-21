@@ -1,12 +1,9 @@
 import { act, render, screen } from "@testing-library/react";
 import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeArtifact } from "@/mocks";
-import {
-	formatDate,
-	TIME_FORMAT_STORAGE_KEY,
-	type TimeFormat,
-} from "@/utils/date";
+import { formatDate, type TimeFormat } from "@/utils/date";
 import { ArtifactSection } from "./artifact-section";
 
 describe("ArtifactSection", () => {
@@ -36,7 +33,9 @@ describe("ArtifactSection", () => {
 		render(<ArtifactSection artifact={artifact} />);
 
 		expect(screen.getByText("Created")).toBeTruthy();
-		expect(screen.getByText(formatDate(created, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(created, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders None when key is missing", () => {

@@ -29,59 +29,6 @@ export const TIME_FORMATS = ["12h", "24h"] as const;
 
 export type TimeFormat = (typeof TIME_FORMATS)[number];
 
-export const TIME_FORMAT_STORAGE_KEY = "prefect-time-format";
-
-function isTimeFormat(value: unknown): value is TimeFormat {
-	return TIME_FORMATS.some((timeFormat) => timeFormat === value);
-}
-
-/**
- * In-memory copy of a preference that could not be written to localStorage
- * (e.g. private browsing or a full quota), so the choice still applies for
- * the rest of the session.
- */
-let unsavedTimeFormat: TimeFormat | null = null;
-
-/**
- * Returns the user's preferred clock ("12h" or "24h"), as saved on the
- * settings page. Defaults to "12h" when nothing valid is saved or
- * localStorage is unavailable.
- */
-export function getTimeFormatPreference(): TimeFormat {
-	if (unsavedTimeFormat) {
-		return unsavedTimeFormat;
-	}
-
-	try {
-		const item = localStorage.getItem(TIME_FORMAT_STORAGE_KEY);
-		const value: unknown = item ? JSON.parse(item) : null;
-		return isTimeFormat(value) ? value : "12h";
-	} catch {
-		return "12h";
-	}
-}
-
-/**
- * Saves the user's preferred clock. Never throws: if localStorage can't be
- * written, the preference is kept in memory for the current session.
- */
-export function setTimeFormatPreference(timeFormat: TimeFormat): void {
-	try {
-		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
-		unsavedTimeFormat = null;
-	} catch {
-		unsavedTimeFormat = timeFormat;
-	}
-}
-
-/**
- * Drops any in-memory preference so the value saved in localStorage is used,
- * e.g. after another tab saved a new preference.
- */
-export function clearUnsavedTimeFormatPreference(): void {
-	unsavedTimeFormat = null;
-}
-
 // 24-hour equivalents of date-fns' localized time tokens (`p`, `pp`, ...).
 const LOCALIZED_24_HOUR_TIME_PATTERNS = [
 	"HH:mm",
@@ -125,7 +72,7 @@ function patternSegmentTo24Hour(segment: string): string {
  */
 export function applyTimeFormat(
 	pattern: string,
-	timeFormat: TimeFormat = getTimeFormatPreference(),
+	timeFormat: TimeFormat,
 ): string {
 	if (timeFormat === "12h") {
 		return pattern;
@@ -143,13 +90,13 @@ export function applyTimeFormat(
 }
 
 /**
- * Formats a date with a date-fns pattern, honoring the user's 12/24-hour
- * clock preference for the time part.
+ * Formats a date with a date-fns pattern, using the given 12/24-hour clock
+ * for the time part.
  */
 export function formatWithTimeFormat(
 	value: Date | number | string,
 	pattern: string,
-	timeFormat: TimeFormat = getTimeFormatPreference(),
+	timeFormat: TimeFormat,
 ): string {
 	const date = typeof value === "string" ? toDate(value) : value;
 
@@ -159,9 +106,7 @@ export function formatWithTimeFormat(
 /**
  * Whether `Intl` / `toLocaleString` options should use a 12-hour clock.
  */
-export function isHour12(
-	timeFormat: TimeFormat = getTimeFormatPreference(),
-): boolean {
+export function isHour12(timeFormat: TimeFormat): boolean {
 	return timeFormat === "12h";
 }
 
@@ -173,7 +118,7 @@ export function isHour12(
  * resolve to the "h24" cycle and format midnight as `24:05`.
  */
 export function getHourCycleOptions(
-	timeFormat: TimeFormat = getTimeFormatPreference(),
+	timeFormat: TimeFormat,
 ): Pick<Intl.DateTimeFormatOptions, "hour12" | "hourCycle"> {
 	return timeFormat === "24h" ? { hourCycle: "h23" } : { hour12: true };
 }
@@ -183,14 +128,14 @@ function toDate(value: Date | string): Date {
 }
 
 /**
- * Formats a date with one of the predefined `dateFormats`. Pass `timeFormat`
- * explicitly (e.g. from `useTimeFormat()`) so components re-render when the
- * preference changes; it defaults to the saved preference.
+ * Formats a date with one of the predefined `dateFormats`, using the given
+ * clock for the time part. Components get `timeFormat` from `useTimeFormat()`
+ * so they re-render when the preference changes.
  */
 export function formatDate(
 	value: Date | string,
-	type: DateFormat = "date",
-	timeFormat: TimeFormat = getTimeFormatPreference(),
+	type: DateFormat,
+	timeFormat: TimeFormat,
 ): string {
 	return formatWithTimeFormat(value, dateFormats[type], timeFormat);
 }

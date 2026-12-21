@@ -24,7 +24,7 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "Every 1 hour";
@@ -42,7 +42,7 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "At 1 minutes past the hour";
@@ -59,7 +59,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("0 0 * * SAT/2");
 	});
@@ -74,7 +74,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("59/15 * * * * *");
 	});
@@ -89,7 +89,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("0 23/6 * * *");
 	});
@@ -104,7 +104,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toMatch(/every 6 hours/i);
 		expect(RESULT).not.toBe("0 */6 * * *");
@@ -120,7 +120,7 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "every day for 5 times";
