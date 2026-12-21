@@ -1111,11 +1111,10 @@ class TestCancellationManagerCancelById:
         throttled = httpx.HTTPStatusError(
             f"{status_code} retryable",
             request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
-            response=httpx.Response(status_code),
+            response=httpx.Response(status_code, headers={"Retry-After": "42"}),
         )
-        monkeypatch.setattr(
-            cancellation_manager_module, "_sleep", AsyncMock(return_value=None)
-        )
+        sleep_mock = AsyncMock(return_value=None)
+        monkeypatch.setattr(cancellation_manager_module, "_sleep", sleep_mock)
 
         client = MagicMock()
         client.read_flow_run = AsyncMock(side_effect=[throttled, flow_run])
@@ -1141,6 +1140,8 @@ class TestCancellationManagerCancelById:
         await mgr.cancel_by_id(flow_run_id)
 
         assert client.read_flow_run.await_count == 2
+        sleep_mock.assert_awaited_once()
+        assert sleep_mock.await_args.args[0] >= 42.0
         process_manager.kill.assert_awaited_once_with(flow_run.id, grace_seconds=30.0)
         state_proposer.propose_cancelled.assert_awaited_once()
         event_emitter.emit_flow_run_cancelled.assert_awaited_once()

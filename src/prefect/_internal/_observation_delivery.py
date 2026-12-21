@@ -78,6 +78,9 @@ from collections.abc import Callable, Coroutine
 from enum import Enum, auto
 from typing import Any, TypeVar
 
+import httpx
+
+from prefect.client.base import _parse_retry_after
 from prefect.events import Event
 from prefect.events.clients import PrefectEventSubscriber
 from prefect.utilities.services import (
@@ -95,6 +98,14 @@ RECONNECT_MAX_DELAY_SECONDS = 300.0
 # A stream that stays up this long resets reconnect backoff; shorter-lived
 # streams (e.g. a handshake followed by an immediate close) keep backing off.
 STABLE_CONNECTION_SECONDS = 60.0
+
+
+def _retry_after_seconds(exc: BaseException) -> float | None:
+    if isinstance(exc, httpx.HTTPStatusError):
+        retry_after = exc.response.headers.get("Retry-After")
+        if retry_after is not None:
+            return _parse_retry_after(retry_after)
+    return None
 
 
 async def _sleep(delay: float) -> None:
@@ -240,6 +251,7 @@ class ObservationDelivery:
         loop = asyncio.get_running_loop()
         failed_attempts = 0
         failed_checks = 0
+        min_unavailable_delay = 0.0
         poller: asyncio.Task[None] | None = None
         while True:
             match self._state:
@@ -392,6 +404,9 @@ class ObservationDelivery:
                             self._state = _DeliveryState.POLLING
                             continue
                         if is_transient_http_error(probe_error):
+                            min_unavailable_delay = (
+                                _retry_after_seconds(probe_error) or 0.0
+                            )
                             self._logger.debug(
                                 "%s API probe failed after stream ended: %r",
                                 self._name,
@@ -403,7 +418,11 @@ class ObservationDelivery:
                     self._state = _DeliveryState.POLLING
 
                 case _DeliveryState.UNAVAILABLE:
-                    await self._spawn(_sleep(reconnect_delay(failed_attempts)))
+                    unavailable_delay = max(
+                        reconnect_delay(failed_attempts), min_unavailable_delay
+                    )
+                    min_unavailable_delay = 0.0
+                    await self._spawn(_sleep(unavailable_delay))
                     failed_attempts += 1
                     error = await self._spawn(self._connect())
                     if error is None:
@@ -429,6 +448,7 @@ class ObservationDelivery:
                         self._state = _DeliveryState.POLLING
                         continue
                     if is_transient_http_error(probe_error):
+                        min_unavailable_delay = _retry_after_seconds(probe_error) or 0.0
                         self._logger.debug(
                             "%s API probe failed while unavailable: %r",
                             self._name,

@@ -6,7 +6,10 @@ import time
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, TypeVar
 
+import httpx
+
 from prefect._internal._observation_delivery import reconnect_delay
+from prefect.client.base import _parse_retry_after
 from prefect.exceptions import ObjectNotFound
 from prefect.logging import get_logger
 from prefect.runner._cancel_finalizer import (
@@ -37,6 +40,17 @@ def _is_windows_platform() -> bool:
 
 async def _sleep(delay: float) -> None:
     await asyncio.sleep(delay)
+
+
+def _retry_delay_for_error(exc: BaseException, attempt: int) -> float:
+    delay = reconnect_delay(attempt)
+    if isinstance(exc, httpx.HTTPStatusError):
+        retry_after = exc.response.headers.get("Retry-After")
+        if retry_after is not None:
+            parsed = _parse_retry_after(retry_after)
+            if parsed is not None:
+                return max(delay, parsed)
+    return delay
 
 
 class CancellationManager:
@@ -316,7 +330,7 @@ class CancellationManager:
                         exc,
                     )
                     completed, _ = await self._run_interruptible(
-                        _sleep(reconnect_delay(attempt)),
+                        _sleep(_retry_delay_for_error(exc, attempt)),
                         removed_event,
                     )
                     if not completed:
