@@ -184,7 +184,7 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
                     current.append({"index": part, "errors": [error.message]})
                 else:
                     for entry in current:
-                        if entry.get("index") == part:
+                        if isinstance(entry, dict) and entry.get("index") == part:
                             current = cast(list[Any], entry["errors"])
                             break
                     else:
@@ -196,7 +196,7 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
                     current.append({"property": part, "errors": [error.message]})
                 else:
                     for entry in current:
-                        if entry.get("property") == part:
+                        if isinstance(entry, dict) and entry.get("property") == part:
                             current = entry.get("errors", [])
                             break
                     else:

@@ -4271,6 +4271,24 @@ class TestTaskWithOptions:
             added_hook,
         ]
 
+    @pytest.mark.parametrize("hook_name", ["on_completion", "on_failure", "on_running"])
+    def test_with_options_can_clear_hooks_with_empty_list(self, hook_name: str):
+        """An explicit empty list clears inherited hooks instead of keeping them."""
+
+        def original_hook(task, task_run, state):
+            pass
+
+        @task(**{hook_name: [original_hook]})
+        def initial_task():
+            pass
+
+        cleared_task = initial_task.with_options(**{hook_name: []})
+        inherited_task = initial_task.with_options()
+
+        assert getattr(cleared_task, f"{hook_name}_hooks") == []
+        assert getattr(inherited_task, f"{hook_name}_hooks") == [original_hook]
+        assert getattr(initial_task, f"{hook_name}_hooks") == [original_hook]
+
     def test_with_options_signature_aligns_with_task_signature(self):
         task_params = set(inspect.signature(task).parameters.keys())
         with_options_params = set(
