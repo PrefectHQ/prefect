@@ -408,35 +408,10 @@ class ObservationDelivery:
                             continue
                         return poll_error
                     if self._unavailability_reported:
-                        if loop.time() < next_api_probe_at:
-                            self._state = _DeliveryState.UNAVAILABLE
-                            continue
-                        probe_error = await self._probe_api()
-                        if probe_error is None:
-                            next_api_probe_at = 0.0
-                            self._unavailability_reported = False
-                            self._logger.info(
-                                "%s API recovered; resuming polling until the events"
-                                " stream reconnects.",
-                                self._name,
-                            )
-                            self._state = _DeliveryState.POLLING
-                            continue
-                        if is_transient_http_error(probe_error):
-                            if (
-                                retry_after := retry_after_seconds(probe_error)
-                            ) is not None:
-                                next_api_probe_at = max(
-                                    next_api_probe_at, loop.time() + retry_after
-                                )
-                            self._logger.debug(
-                                "%s API probe failed after stream ended: %r",
-                                self._name,
-                                probe_error,
-                            )
-                            self._state = _DeliveryState.UNAVAILABLE
-                            continue
-                        return probe_error
+                        if probe is None and loop.time() >= next_api_probe_at:
+                            probe = self._spawn(self._probe_api())
+                        self._state = _DeliveryState.UNAVAILABLE
+                        continue
                     self._state = _DeliveryState.POLLING
 
                 case _DeliveryState.UNAVAILABLE:
