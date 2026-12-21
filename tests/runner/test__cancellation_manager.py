@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import anyio
+import httpx
 import pytest
 
+import prefect.runner._cancellation_manager as cancellation_manager_module
 from prefect.client.schemas.objects import StateType
+from prefect.exceptions import ObjectNotFound
 from prefect.runner._cancellation_manager import CancellationManager
 from prefect.runner._control_channel import ControlSignalStatus
 
@@ -926,3 +931,169 @@ class TestCancellationManagerCancelById:
         process_manager.kill.assert_awaited_once_with(flow_run.id, grace_seconds=30.0)
         state_proposer.propose_cancelled.assert_awaited_once()
         event_emitter.emit_flow_run_cancelled.assert_awaited_once()
+
+    async def test_cancel_by_id_retries_transient_http_errors_without_cancelling_siblings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Transient 503s keep cancellation pending and do not take down sibling tasks."""
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        flow_run.state.is_cancelled.return_value = True
+        flow_run.state.is_final.return_value = True
+
+        service_unavailable = httpx.HTTPStatusError(
+            "503 Service Unavailable",
+            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx.Response(503),
+        )
+        retry_gate = asyncio.Event()
+        sleep_started = asyncio.Event()
+
+        async def controlled_sleep(_delay: float) -> None:
+            sleep_started.set()
+            await retry_gate.wait()
+
+        monkeypatch.setattr(cancellation_manager_module, "_sleep", controlled_sleep)
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(
+            side_effect=[service_unavailable, service_unavailable, flow_run]
+        )
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        hook_runner = MagicMock()
+        hook_runner.run_cancellation_hooks = AsyncMock()
+
+        state_proposer = MagicMock()
+        state_proposer.propose_cancelled = AsyncMock()
+
+        event_emitter = MagicMock()
+        event_emitter.get_flow_and_deployment = AsyncMock(return_value=(None, None))
+        event_emitter.emit_flow_run_cancelled = AsyncMock()
+
+        mgr = _make_manager(
+            process_manager=process_manager,
+            hook_runner=hook_runner,
+            state_proposer=state_proposer,
+            event_emitter=event_emitter,
+            client=client,
+        )
+
+        sibling_done = False
+        release_sibling = asyncio.Event()
+
+        async def sibling_task() -> None:
+            nonlocal sibling_done
+            await release_sibling.wait()
+            sibling_done = True
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sibling_task)
+            tg.start_soon(mgr.cancel_by_id, flow_run_id)
+
+            await asyncio.wait_for(sleep_started.wait(), timeout=2.0)
+            assert client.read_flow_run.await_count == 1
+            process_manager.kill.assert_not_awaited()
+
+            retry_gate.set()
+            release_sibling.set()
+
+        assert sibling_done is True
+        assert client.read_flow_run.await_count == 3
+        process_manager.kill.assert_awaited_once_with(flow_run.id, grace_seconds=30.0)
+        state_proposer.propose_cancelled.assert_awaited_once()
+        event_emitter.emit_flow_run_cancelled.assert_awaited_once()
+
+    async def test_cancel_by_id_stops_retrying_when_process_exits(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Process removal wakes a pending lookup retry and exits cleanly."""
+        flow_run_id = uuid4()
+        service_unavailable = httpx.HTTPStatusError(
+            "503 Service Unavailable",
+            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx.Response(503),
+        )
+        sleep_started = asyncio.Event()
+
+        async def blocking_sleep(_delay: float) -> None:
+            sleep_started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(cancellation_manager_module, "_sleep", blocking_sleep)
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=service_unavailable)
+
+        tracked: dict = {flow_run_id: _make_process_handle()}
+        process_manager = MagicMock()
+        process_manager.get.side_effect = tracked.get
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        task = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(sleep_started.wait(), timeout=2.0)
+
+        tracked.pop(flow_run_id)
+        mgr.notify_process_removed(flow_run_id)
+        await asyncio.wait_for(task, timeout=2.0)
+
+        process_manager.kill.assert_not_awaited()
+
+    async def test_cancel_by_id_stops_retrying_on_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Closing the manager wakes pending lookup retries during shutdown."""
+        flow_run_id = uuid4()
+        sleep_started = asyncio.Event()
+
+        async def blocking_sleep(_delay: float) -> None:
+            sleep_started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(cancellation_manager_module, "_sleep", blocking_sleep)
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=httpx.ConnectError("down"))
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        task = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(sleep_started.wait(), timeout=2.0)
+
+        mgr.close()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        process_manager.kill.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "error",
+        [ObjectNotFound(Exception("missing")), ValueError("unexpected")],
+    )
+    async def test_cancel_by_id_does_not_raise_non_transient_lookup_errors(
+        self, error: Exception
+    ):
+        """Non-transient lookup failures are logged rather than escaping the task group."""
+        flow_run_id = uuid4()
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=error)
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(mgr.cancel_by_id, flow_run_id)
+
+        assert client.read_flow_run.await_count == 1
+        process_manager.kill.assert_not_awaited()

@@ -11,10 +11,12 @@ from typing import cast
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
 import httpx
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
+import prefect.runner._cancellation_manager as cancellation_manager_module
 from prefect import flow
 from prefect._flow_run_suspension import (
     FlowRunSuspensionRequest,
@@ -32,11 +34,13 @@ from prefect._internal.observers import (
 )
 from prefect._internal.testing import retry_asserts
 from prefect.client.schemas.filters import FlowRunFilter
-from prefect.client.schemas.objects import State, StateType
+from prefect.client.schemas.objects import FlowRun, State, StateType
 from prefect.events import Event, Resource
 from prefect.events.filters import EventAnyResourceFilter, EventFilter, EventNameFilter
 from prefect.events.utilities import emit_event
 from prefect.exceptions import ObjectNotFound, TerminationSignal
+from prefect.runner import Runner
+from prefect.runner._cancellation_manager import CancellationManager
 from prefect.settings import PREFECT_API_URL, temporary_settings
 from prefect.states import Running, Scheduled, Suspended
 from prefect.types._datetime import DateTime, now
@@ -2582,6 +2586,142 @@ class TestCancellationDispatch:
             case.observer.remove_in_flight_flow_run_id(flow_run_id)
             case.observer.add_in_flight_flow_run_id(flow_run_id)
             await until(lambda: case.notified == [flow_run_id, flow_run_id])
+
+    async def test_replayed_cancellation_during_api_503_keeps_pending_in_runner_task_group(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Replayed cancellation over a recovered websocket while REST returns 503s
+        must not take down sibling tasks in Runner._runs_task_group and must
+        complete cancellation once the API lookup succeeds.
+        """
+        recovered = ScriptedConnection()
+        stream.script = [ConnectionError("down"), recovered]
+        flow_run_id = uuid.uuid4()
+        api.failures = [unavailable() for _ in range(3)]
+
+        flow_run = FlowRun(
+            id=flow_run_id,
+            flow_id=uuid.uuid4(),
+            name="in-flight-run",
+            state=State(type=StateType.CANCELLING, name="Cancelling"),
+        )
+        lookup_calls = 0
+        api_recovered = False
+        lookup_retry_gate = asyncio.Event()
+        lookup_sleeping = asyncio.Event()
+
+        async def read_flow_run(requested_id: uuid.UUID) -> FlowRun:
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if not api_recovered:
+                raise unavailable()
+            return flow_run
+
+        async def controlled_lookup_sleep(_delay: float) -> None:
+            lookup_sleeping.set()
+            await lookup_retry_gate.wait()
+
+        monkeypatch.setattr(
+            cancellation_manager_module, "_sleep", controlled_lookup_sleep
+        )
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=read_flow_run)
+
+        process_handle = MagicMock()
+        process_handle.pid = 4242
+        process_manager = MagicMock()
+        process_manager.get.return_value = process_handle
+        process_manager.kill = AsyncMock()
+
+        hook_runner = MagicMock()
+        hook_runner.run_cancellation_hooks = AsyncMock()
+
+        state_proposer = MagicMock()
+        state_proposer.propose_cancelled = AsyncMock(return_value=True)
+
+        event_emitter = MagicMock()
+        event_emitter.get_flow_and_deployment = AsyncMock(return_value=(None, None))
+        event_emitter.emit_flow_run_cancelled = AsyncMock()
+
+        runner = Runner()
+        runner._client = client
+        runner._process_manager = process_manager
+        runner._cancellation_manager = CancellationManager(
+            process_manager=process_manager,
+            hook_runner=hook_runner,
+            state_proposer=state_proposer,
+            event_emitter=event_emitter,
+            client=client,
+        )
+
+        sibling_completed = False
+        release_sibling = asyncio.Event()
+
+        async def sibling_run() -> None:
+            nonlocal sibling_completed
+            await release_sibling.wait()
+            sibling_completed = True
+
+        on_failure = MagicMock()
+
+        async with anyio.create_task_group() as runs_task_group:
+            runner._runs_task_group = runs_task_group
+            runs_task_group.start_soon(sibling_run)
+
+            observer = FlowRunCancellingObserver(
+                on_cancelling=lambda run_id: runs_task_group.start_soon(
+                    runner._cancel_run, run_id
+                ),
+                on_failure=on_failure,
+                polling_interval=0.01,
+            )
+
+            async with observer:
+                observer.add_in_flight_flow_run_id(flow_run_id)
+                await until(lambda: on_failure.called)
+                await until(lambda: timer.pending == 1)
+
+                # Websocket recovers while REST still returns 503s.
+                held = HeldReads()
+                api.hold = held
+                await timer.fire()
+                reconciliation = await held.next()
+                assert stream.connections == 1
+                reconciliation.set_exception(unavailable())
+
+                # Replay cancellation over the recovered websocket while REST is
+                # still returning 503s.
+                recovered.send(
+                    Event(
+                        event="prefect.flow-run.Cancelling",
+                        resource=Resource(
+                            {"prefect.resource.id": f"prefect.flow-run.{flow_run_id}"}
+                        ),
+                    )
+                )
+                await asyncio.wait_for(lookup_sleeping.wait(), timeout=2.0)
+                assert lookup_calls == 1
+                process_manager.kill.assert_not_awaited()
+
+                # API recovers; pending cancellation completes and sibling run
+                # was never disrupted.
+                api_recovered = True
+                api.hold = None
+                lookup_retry_gate.set()
+                await until(lambda: process_manager.kill.await_count == 1)
+
+            release_sibling.set()
+
+        assert sibling_completed is True
+        assert lookup_calls == 2
+        process_manager.kill.assert_awaited_once_with(flow_run_id, grace_seconds=30.0)
+        state_proposer.propose_cancelled.assert_awaited_once()
+        event_emitter.emit_flow_run_cancelled.assert_awaited_once()
 
 
 @pytest.mark.usefixtures("timer")

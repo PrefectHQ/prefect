@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from typing import TYPE_CHECKING
 
+from prefect._internal._observation_delivery import reconnect_delay
+from prefect.exceptions import ObjectNotFound
 from prefect.logging import get_logger
 from prefect.runner._cancel_finalizer import (
     finalize_cancelled_state,
@@ -11,6 +14,7 @@ from prefect.runner._cancel_finalizer import (
 )
 from prefect.runner._control_channel import ControlSignalStatus
 from prefect.states import Cancelling
+from prefect.utilities.services import is_transient_http_error
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -26,6 +30,10 @@ if TYPE_CHECKING:
 
 def _is_windows_platform() -> bool:
     return os.name == "nt"
+
+
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
 
 
 class CancellationManager:
@@ -55,6 +63,19 @@ class CancellationManager:
         self._client = client
         self._control_channel = control_channel
         self._logger = get_logger("runner.cancellation_manager")
+        self._closed = False
+        self._stop_event = asyncio.Event()
+        self._pending_lookup_events: dict[UUID, asyncio.Event] = {}
+
+    def notify_process_removed(self, flow_run_id: UUID) -> None:
+        """Wake any pending cancellation lookup for a process that has exited."""
+        if event := self._pending_lookup_events.get(flow_run_id):
+            event.set()
+
+    def close(self) -> None:
+        """Stop any pending cancellation lookups during shutdown."""
+        self._closed = True
+        self._stop_event.set()
 
     async def _finalize_cancelled_state(
         self,
@@ -214,10 +235,83 @@ class CancellationManager:
             )
             self._logger.info("Cancelled flow run '%s'", flow_run.name)
 
-    async def cancel_by_id(self, flow_run_id: UUID) -> None:
-        """Fetch flow run by ID then cancel. Used by FlowRunCancellingObserver callback."""
-        flow_run = await self._client.read_flow_run(flow_run_id)
-        await self.cancel(flow_run)
+    async def _wait_for_lookup_retry(self, flow_run_id: UUID, delay: float) -> None:
+        wake_event = self._pending_lookup_events.setdefault(
+            flow_run_id, asyncio.Event()
+        )
+        if self._closed or self._stop_event.is_set() or wake_event.is_set():
+            return
+        sleep_task = asyncio.create_task(_sleep(delay))
+        stop_wait = asyncio.create_task(self._stop_event.wait())
+        remove_wait = asyncio.create_task(wake_event.wait())
+        tasks = (sleep_task, stop_wait, remove_wait)
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _fetch_flow_run_for_cancellation(
+        self, flow_run_id: UUID
+    ) -> FlowRun | None:
+        attempt = 0
+        try:
+            while not self._closed:
+                handle = self._process_manager.get(flow_run_id)
+                if not handle or not handle.pid:
+                    self._logger.debug(
+                        "Received cancellation request for flow run '%s'"
+                        " but no process was found.",
+                        flow_run_id,
+                    )
+                    return None
+                try:
+                    return await self._client.read_flow_run(flow_run_id)
+                except ObjectNotFound:
+                    self._logger.debug(
+                        "Flow run '%s' no longer exists; skipping cancellation.",
+                        flow_run_id,
+                    )
+                    return None
+                except Exception as exc:
+                    if not is_transient_http_error(exc):
+                        self._logger.exception(
+                            "Failed to fetch flow run '%s' for cancellation.",
+                            flow_run_id,
+                        )
+                        return None
+                    log = self._logger.warning if attempt == 0 else self._logger.debug
+                    log(
+                        "Transient error fetching flow run '%s' for cancellation;"
+                        " retrying until the API recovers: %r",
+                        flow_run_id,
+                        exc,
+                    )
+                    await self._wait_for_lookup_retry(
+                        flow_run_id, reconnect_delay(attempt)
+                    )
+                    attempt += 1
+        finally:
+            self._pending_lookup_events.pop(flow_run_id, None)
+        return None
+
+    async def cancel_by_id(
+        self,
+        flow_run_id: UUID,
+        state_msg: str | None = None,
+    ) -> None:
+        """Fetch flow run by ID then cancel. Used by FlowRunCancellingObserver callback.
+
+        Keeps the cancellation pending across transient HTTP/transport lookup
+        errors until the API recovers, the tracked process exits, or the
+        manager is closed.
+        """
+        flow_run = await self._fetch_flow_run_for_cancellation(flow_run_id)
+        if flow_run is None:
+            return
+        await self.cancel(flow_run, state_msg=state_msg)
 
     async def cancel_all(self, state_msg: str = "Runner is shutting down.") -> None:
         """Cancel all currently tracked flow runs.
