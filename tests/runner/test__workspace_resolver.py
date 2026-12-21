@@ -15,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
-from prefect.filesystems import LocalFileSystem
+from prefect.filesystems import LocalFileSystem, _get_directory_for_deployment
 from prefect.runner._workspace_resolver import (
     PreparedWorkspaceResult,
     _find_project_root,
@@ -127,6 +127,29 @@ async def test_direct_storage_download_logs_duration_and_slow_warning(
         call.args[0] == "Downloaded flow code from storage in %.2f seconds"
         for call in logger.info.call_args_list
     )
+
+
+async def test_deployment_copy_respects_local_filesystem_get_directory_override(
+    tmp_path: Path,
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+    workspace = tmp_path / "workspace"
+
+    class CustomLocalFileSystem(LocalFileSystem):
+        _block_type_slug = "custom-local-file-system"
+
+        async def get_directory(
+            self, from_path: str | None = None, local_path: str | None = None
+        ) -> None:
+            await self.aget_directory(from_path=from_path, local_path=local_path)
+
+    storage_block = CustomLocalFileSystem(basepath=str(source_directory))
+
+    await _get_directory_for_deployment(storage_block, ".", str(workspace))
+
+    assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
 
 
 @pytest.mark.timeout(60)

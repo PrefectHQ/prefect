@@ -326,14 +326,23 @@ async def _get_directory_for_deployment(
     local_path: str | None,
 ) -> None:
     """Keep local runner pulls synchronous while offloading deployment retrieval."""
-    if isinstance(storage_block, LocalFileSystem):
-        await anyio.to_thread.run_sync(
-            lambda: storage_block.get_directory(
-                from_path=from_path, local_path=local_path, _sync=True
-            )
-        )
-    else:
+    if not isinstance(storage_block, LocalFileSystem):
         await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).get_directory is not LocalFileSystem.get_directory:
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).aget_directory is not LocalFileSystem.aget_directory:
+        await storage_block.aget_directory(from_path=from_path, local_path=local_path)
+        return
+
+    await anyio.to_thread.run_sync(
+        lambda: storage_block.get_directory(
+            from_path=from_path, local_path=local_path, _sync=True
+        )
+    )
 
 
 class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
