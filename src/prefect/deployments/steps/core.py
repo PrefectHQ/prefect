@@ -19,13 +19,13 @@ import re
 import subprocess
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
@@ -53,7 +53,9 @@ _STEP_COMPLETION_OBSERVER: ContextVar[_StepCompletionObserver | None] = ContextV
     "step_completion_observer",
     default=None,
 )
-_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS = 60
+_SLOW_PULL_WARNING_TIMEOUT_SECONDS = 60
+
+_T = TypeVar("_T")
 
 _PULL_STEP_SOURCE_CWD: ContextVar[Path | None] = ContextVar(
     "pull_step_source_cwd",
@@ -72,6 +74,27 @@ def _safe_current_working_directory() -> Path | None:
         return Path.cwd().resolve()
     except OSError:
         return None
+
+
+async def _run_with_slow_warning(
+    awaitable: Coroutine[Any, Any, _T],
+    logger: Any,
+    warning_message: str,
+    *warning_args: Any,
+) -> _T:
+    """Run a pull operation, warning when it exceeds the slow-pull threshold."""
+    task = asyncio.create_task(awaitable)
+    try:
+        completed, _ = await asyncio.wait(
+            {task}, timeout=_SLOW_PULL_WARNING_TIMEOUT_SECONDS
+        )
+        if not completed:
+            logger.warning(warning_message, *warning_args)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 @contextmanager
@@ -231,26 +254,16 @@ async def run_steps(
                     category=DeprecationWarning,
                 )
                 if logger and flow_run is not None:
-                    step_task = asyncio.create_task(run_step(step, upstream_outputs))
-                    try:
-                        completed, _ = await asyncio.wait(
-                            {step_task},
-                            timeout=_SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
-                        )
-                        if not completed:
-                            logger.warning(
-                                "Deployment pull step '%s' has been running for more than %s seconds. "
-                                "If this step retrieves flow code, reduce the amount of data it pulls "
-                                "(for example, use a narrower storage URL or Git sparse checkout). "
-                                "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
-                                step_name,
-                                _SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS,
-                            )
-                        step_output = await step_task
-                    except asyncio.CancelledError:
-                        step_task.cancel()
-                        await asyncio.gather(step_task, return_exceptions=True)
-                        raise
+                    step_output = await _run_with_slow_warning(
+                        run_step(step, upstream_outputs),
+                        logger,
+                        "Deployment pull step '%s' has been running for more than %s seconds. "
+                        "If this step retrieves flow code, reduce the amount of data it pulls "
+                        "(for example, use a narrower storage URL or Git sparse checkout). "
+                        "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+                        step_name,
+                        _SLOW_PULL_WARNING_TIMEOUT_SECONDS,
+                    )
                 else:
                     step_output = await run_step(step, upstream_outputs)
             step_duration = time.perf_counter() - step_started_at

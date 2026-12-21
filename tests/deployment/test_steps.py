@@ -822,7 +822,7 @@ class TestRunSteps:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "prefect.deployments.steps.core._SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS",
+            "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS",
             0,
         )
 
@@ -852,7 +852,7 @@ class TestRunSteps:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            "prefect.deployments.steps.core._SLOW_PULL_STEP_WARNING_TIMEOUT_SECONDS",
+            "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS",
             0,
         )
 
@@ -872,6 +872,45 @@ class TestRunSteps:
         )
 
         logger.warning.assert_not_called()
+
+    async def test_run_steps_cancels_a_pull_step_when_warning_logging_fails(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        step_started = asyncio.Event()
+        step_cancelled = asyncio.Event()
+
+        async def blocking_step(
+            step: dict[str, Any], upstream_outputs: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            step_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                step_cancelled.set()
+
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS",
+            0.01,
+        )
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core.run_step",
+            blocking_step,
+        )
+        logger = MagicMock()
+        logger.warning.side_effect = RuntimeError("logger failed")
+        run_steps_task = asyncio.create_task(
+            run_steps(
+                [{"prefect.deployments.steps.run_shell_script": {"script": ""}}],
+                logger=logger,
+                flow_run=Mock(id=None),
+            )
+        )
+        await step_started.wait()
+
+        with pytest.raises(StepExecutionError):
+            await run_steps_task
+
+        assert step_cancelled.is_set()
 
     async def test_run_steps_cancels_a_pull_step_when_its_caller_is_cancelled(
         self, monkeypatch: pytest.MonkeyPatch

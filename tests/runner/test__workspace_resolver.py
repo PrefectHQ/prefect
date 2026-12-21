@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -15,6 +18,7 @@ from prefect.runner._workspace_resolver import (
     PreparedWorkspaceResult,
     _find_project_root,
     get_workspace_resolver_command,
+    prepare_workspace,
 )
 from prefect.runner.storage import BlockStorageAdapter, RemoteStorage
 from prefect.settings import get_current_settings
@@ -64,6 +68,62 @@ def _create_git_repo(path: Path) -> None:
     _git(path, "config", "user.name", "Workspace Resolver")
     _git(path, "add", ".")
     _git(path, "commit", "-m", "initial")
+
+
+async def test_direct_storage_download_logs_duration_and_slow_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+    download_started = asyncio.Event()
+    finish_download = asyncio.Event()
+
+    async def wait_for_download_to_finish(
+        self: LocalFileSystem,
+        from_path: str | None = None,
+        local_path: str | None = None,
+    ) -> None:
+        download_started.set()
+        await finish_download.wait()
+
+    monkeypatch.setattr(LocalFileSystem, "get_directory", wait_for_download_to_finish)
+    monkeypatch.setattr(
+        "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS", 0.01
+    )
+    logger = MagicMock()
+
+    def finish_when_warned(*args: object, **kwargs: object) -> None:
+        assert download_started.is_set()
+        finish_download.set()
+
+    logger.warning.side_effect = finish_when_warned
+    monkeypatch.setattr(
+        "prefect.runner._workspace_resolver.flow_run_logger",
+        lambda flow_run: logger,
+    )
+    deployment = SimpleNamespace(
+        id="deployment-id",
+        entrypoint="flow.py:flow",
+        pull_steps=[],
+        path=str(source_directory),
+        storage_document_id=None,
+    )
+
+    with tmpchdir(tmp_path):
+        workspace = await prepare_workspace(
+            None, SimpleNamespace(id="flow-run-id"), deployment, tmp_path / "workspace"
+        )
+
+    assert workspace.working_directory == source_directory.resolve()
+    warning_call = logger.warning.call_args
+    assert warning_call.args[0].startswith(
+        "Deployment code retrieval from storage has been running for more than one minute"
+    )
+    assert any(
+        call.args[0] == "Downloaded flow code from storage in %.2f seconds"
+        for call in logger.info.call_args_list
+    )
 
 
 @pytest.mark.timeout(60)
