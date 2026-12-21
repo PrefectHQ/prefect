@@ -466,11 +466,6 @@ async def evaluate_composite_trigger(
             )
             return
 
-        child_idempotency_id = (
-            completing_trigger_id
-            if trigger.num_expected_firings < len(trigger.triggers)
-            else trigger.id
-        )
         await fire(
             session,
             Firing(
@@ -480,16 +475,17 @@ async def evaluate_composite_trigger(
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=child_idempotency_id,
+            completing_trigger_id=trigger.id,
             is_reactive=is_reactive,
         )
 
 
 # Counts how many times a given `(automation_id, idempotency_trigger_id, trigger_states)`
 # has fired during a single `reactive_evaluation(event)` delivery so that multiple
-# legitimate completions sharing the same trigger ID (such as interleaved
-# `require="any"` subtrees inside a multi-child `require="all"` composite) receive
-# distinct deterministic invocation IDs while redeliveries produce the same sequence.
+# legitimate completions sharing the same trigger ID (such as `require=2` with 4
+# matching children or interleaved `require="any"` subtrees inside `require="all"`)
+# receive distinct deterministic invocation IDs while redeliveries produce the same
+# sequence.
 _reactive_firing_counts: ContextVar[Optional[Dict[Tuple[UUID, UUID, str], int]]] = (
     ContextVar("_reactive_firing_counts", default=None)
 )
@@ -497,31 +493,23 @@ _reactive_firing_counts: ContextVar[Optional[Dict[Tuple[UUID, UUID, str], int]]]
 
 def _idempotency_trigger_id(firing: Firing) -> UUID:
     """Return the trigger ID that identifies a firing for idempotency when
-    `act()` is called without an explicit `completing_trigger_id`."""
+    `act()` is called without an explicit `completing_trigger_id`.
+
+    Single-firing composite triggers (`num_expected_firings == 1`, such as
+    `require="any"` or single-child wrappers) descend to the single child
+    firing so distinct children keep distinct keys even across partially
+    committed deliveries. Multi-child composite triggers
+    (`num_expected_firings > 1`) use the composite trigger's own ID so the key
+    stays stable across redelivery even if sibling child firings expire or are
+    replaced and a different child completes the trigger.
+    """
     current = firing
-    triggering_event_id = (
-        firing.triggering_event.id if firing.triggering_event is not None else None
-    )
     while (
         isinstance(current.trigger, CompositeTrigger)
-        and (
-            current.trigger.num_expected_firings == 1
-            or current.trigger.num_expected_firings < len(current.trigger.triggers)
-        )
-        and current.triggering_firings
+        and current.trigger.num_expected_firings == 1
+        and len(current.triggering_firings) == 1
     ):
-        matching = [
-            child
-            for child in current.triggering_firings
-            if triggering_event_id is not None
-            and child.triggering_event is not None
-            and child.triggering_event.id == triggering_event_id
-        ]
-        if not matching:
-            break
-        current = max(
-            enumerate(matching), key=lambda pair: (pair[1].triggered, pair[0])
-        )[1]
+        current = current.triggering_firings[0]
     return current.trigger.id
 
 
