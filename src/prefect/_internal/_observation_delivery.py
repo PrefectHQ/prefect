@@ -391,11 +391,7 @@ class ObservationDelivery:
                                 poller = None
                                 self._state = _DeliveryState.STREAMING
                                 continue
-                            if (
-                                not is_transient_http_error(probe_error)
-                                and self._unavailability_reported
-                            ):
-                                return probe_error
+                            # Keep the functioning stream while HTTP checks recover.
                             self._logger.debug(
                                 "%s reconnected to the events stream, but could not"
                                 " check the current state: %r",
