@@ -1949,6 +1949,102 @@ async def test_single_child_compound_all_wrapper_preserves_inner_any_completions
     assert first_action.idempotency_key() != second_action.idempotency_key()
 
 
+async def test_multi_child_compound_all_with_inner_any_preserves_multiple_completions(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """An outer `CompoundTrigger(require='all')` with two `require='any'`
+    children (each having two matching leaves) legitimately completes twice when
+    leaf evaluation interleaves across subtrees (A1, B1, A2, B2); both
+    completions must receive distinct invocation IDs and stay stable on retry."""
+    leaf_a1 = EventTrigger(
+        expect={"repro.interleaved"}, posture=Posture.Reactive, threshold=1
+    )
+    leaf_a2 = EventTrigger(
+        expect={"repro.interleaved"}, posture=Posture.Reactive, threshold=1
+    )
+    leaf_b1 = EventTrigger(
+        expect={"repro.interleaved"}, posture=Posture.Reactive, threshold=1
+    )
+    leaf_b2 = EventTrigger(
+        expect={"repro.interleaved"}, posture=Posture.Reactive, threshold=1
+    )
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-interleaved-nested-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="all",
+                within=timedelta(minutes=5),
+                triggers=[
+                    CompoundTrigger(
+                        require="any",
+                        within=timedelta(minutes=5),
+                        triggers=[leaf_a1, leaf_a2],
+                    ),
+                    CompoundTrigger(
+                        require="any",
+                        within=timedelta(minutes=5),
+                        triggers=[leaf_b1, leaf_b2],
+                    ),
+                ],
+            ),
+            actions=[actions.DoNothing()],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    assert isinstance(automation.trigger, CompoundTrigger)
+    inner_a, inner_b = automation.trigger.triggers
+    assert isinstance(inner_a, CompoundTrigger)
+    assert isinstance(inner_b, CompoundTrigger)
+    interleaved = [
+        inner_a.triggers[0],
+        inner_b.triggers[0],
+        inner_a.triggers[1],
+        inner_b.triggers[1],
+    ]
+    monkeypatch.setattr(
+        triggers, "find_interested_triggers", lambda _event: interleaved
+    )
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.interleaved",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 2
+
+    first_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first_action.id != second_action.id
+    assert first_action.idempotency_key() != second_action.idempotency_key()
+
+    # A redelivery of the same event produces the same two invocation IDs.
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 4
+
+    retry_first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[2].args[0]
+    )
+    retry_second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[3].args[0]
+    )
+    assert (retry_first.id, retry_second.id) == (first_action.id, second_action.id)
+
+
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
     cleared_buckets: None,
     cleared_automations: None,

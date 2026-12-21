@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+from collections import defaultdict
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -223,24 +224,28 @@ async def test_acting_produces_distinct_ids_for_different_compound_child_trigger
         triggering_event=daddy_long_legs_walked,
     )
 
-    await triggers.act(
-        Firing(
-            trigger=automation.trigger,
-            trigger_states={TriggerState.Triggered},
-            triggered=frozen_time,
-            triggering_firings=[child_1_firing],
-            triggering_event=daddy_long_legs_walked,
+    token = triggers._reactive_firing_counts.set(defaultdict(int))
+    try:
+        await triggers.act(
+            Firing(
+                trigger=automation.trigger,
+                trigger_states={TriggerState.Triggered},
+                triggered=frozen_time,
+                triggering_firings=[child_1_firing],
+                triggering_event=daddy_long_legs_walked,
+            )
         )
-    )
-    await triggers.act(
-        Firing(
-            trigger=automation.trigger,
-            trigger_states={TriggerState.Triggered},
-            triggered=frozen_time,
-            triggering_firings=[child_2_firing],
-            triggering_event=daddy_long_legs_walked,
+        await triggers.act(
+            Firing(
+                trigger=automation.trigger,
+                trigger_states={TriggerState.Triggered},
+                triggered=frozen_time,
+                triggering_firings=[child_2_firing],
+                triggering_event=daddy_long_legs_walked,
+            )
         )
-    )
+    finally:
+        triggers._reactive_firing_counts.reset(token)
 
     assert actions_publish.await_count == 2
     first = TriggeredAction.model_validate_json(
