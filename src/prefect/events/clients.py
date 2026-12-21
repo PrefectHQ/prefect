@@ -17,6 +17,7 @@ from typing import (
 )
 from uuid import UUID
 
+from anyio import CancelScope
 from cachetools import TTLCache
 from prometheus_client import Counter
 from pydantic_core import to_json
@@ -328,36 +329,48 @@ class PrefectEventsClient(EventsClient):
         self._checkpoint_task: Optional[asyncio.Task[None]] = None
 
     async def __aenter__(self) -> Self:
-        await super().__aenter__()
         # Lets one task at a time send, checkpoint or reconnect, so tasks that
         # share this client don't each replace the connection after it drops.
         self._lock = asyncio.Lock()
-        await check_server_version(self._api_url, logger, raise_on_error=False)
-        # Ensure at least one connection attempt even if reconnection_attempts is negative
-        max_attempts = max(1, self._reconnection_attempts + 1)
-        for i in range(max_attempts):
-            try:
-                await self._reconnect()
-                break
-            except RETRYABLE_EXCEPTIONS as e:
-                logger.debug(
-                    "Initial connection attempt %s/%s failed: %s",
-                    i + 1,
-                    max_attempts,
-                    str(e),
-                )
-                if i == max_attempts - 1:
+        try:
+            await check_server_version(self._api_url, logger, raise_on_error=False)
+            # Ensure at least one connection attempt even if reconnection_attempts is negative
+            max_attempts = max(1, self._reconnection_attempts + 1)
+            for i in range(max_attempts):
+                try:
+                    await self._reconnect()
+                    break
+                except RETRYABLE_EXCEPTIONS as e:
+                    logger.debug(
+                        "Initial connection attempt %s/%s failed: %s",
+                        i + 1,
+                        max_attempts,
+                        str(e),
+                    )
+                    if i == max_attempts - 1:
+                        self._log_connection_error(e)
+                        raise
+                    if i > 2:
+                        await asyncio.sleep(1)
+                except Exception as e:
+                    # Non-retryable exceptions (config/permission issues) should
+                    # propagate immediately with a warning
                     self._log_connection_error(e)
                     raise
-                if i > 2:
-                    await asyncio.sleep(1)
-            except Exception as e:
-                # Non-retryable exceptions (config/permission issues) should
-                # propagate immediately with a warning
-                self._log_connection_error(e)
-                raise
+        except BaseException:
+            if self._websocket is not None:
+                self._websocket = None
+                with CancelScope(shield=True):
+                    try:
+                        await self._connect.__aexit__(None, None, None)
+                    except Exception:
+                        logger.debug(
+                            "Closing event websocket after failed setup failed.",
+                            exc_info=True,
+                        )
+            raise
         self._start_checkpoint_task()
-        return self
+        return await super().__aenter__()
 
     async def __aexit__(
         self,
