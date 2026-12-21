@@ -125,4 +125,30 @@ describe("DeploymentScheduleItem", () => {
 		const toggle = screen.getByRole("switch");
 		expect(toggle).toBeEnabled();
 	});
+
+	it("wraps long raw rrule schedule titles so controls stay inside the card", () => {
+		const rawRRule =
+			"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000-0500";
+		const rruleSchedule = {
+			...ACTIVE_SCHEDULE,
+			schedule: {
+				rrule: rawRRule,
+				timezone: "UTC",
+			},
+		};
+
+		render(
+			<DeploymentScheduleItem
+				deploymentSchedule={rruleSchedule}
+				disabled={false}
+				onEditSchedule={() => {}}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		const title = screen.getByText((_, element) => {
+			return element?.tagName === "P" && element.textContent === rawRRule;
+		});
+		expect(title).toHaveClass("min-w-0", "wrap-anywhere");
+	});
 });
