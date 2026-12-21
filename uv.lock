@@ -15,7 +15,7 @@ resolution-markers = [
 name = "pytest-markdown-docs"
 version = "0.9.2"
 requires-dist = ["markdown-it-py>=4.1.0,<5", "pytest>=7.0.0"]
-requires-python = ">=3.11, <3.16"
+requires-python = ">=3.9"
 
 [[package]]
 name = "agate"
