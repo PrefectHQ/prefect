@@ -184,6 +184,9 @@ class _SharedFlowRunSuspensionObserver:
     def accepts_watches_locked(self) -> bool:
         return not self._stopping and self._pid == os.getpid()
 
+    def has_watch_for_locked(self, flow_run_id: UUID) -> bool:
+        return any(w.flow_run_id == flow_run_id for w in self._watches)
+
     def notify_pending_watches(self, loop: asyncio.AbstractEventLoop) -> None:
         try:
             loop.call_soon_threadsafe(self._start_pending_watches)
@@ -231,9 +234,11 @@ class _SharedFlowRunSuspensionObserver:
         with _shared_observers_lock:
             watches = [w for w in self._watches if w.flow_run_id == flow_run_id]
 
-        if not mark_flow_run_suspension_requested(flow_run_id, state):
+        if watches:
             for watch in watches:
                 watch.suspension_request.mark_requested(state)
+        else:
+            mark_flow_run_suspension_requested(flow_run_id, state)
 
     def _handle_failure(self, failed_flow_run_ids: set[UUID]) -> None:
         with _shared_observers_lock:
@@ -496,6 +501,18 @@ def _start_flow_run_suspension_observer(
                 context=contextvars.copy_context(),
             )
             _shared_observers[key] = shared
+            start_thread = True
+        elif shared.has_watch_for_locked(flow_run_id):
+            # An overlapping execution of the same flow run (e.g. resumed before
+            # the prior execution exited) needs its own observer checkpoint and
+            # notification lifetime so delayed events for the old execution do
+            # not suspend the resumed one.
+            shared = _SharedFlowRunSuspensionObserver(
+                key=key,
+                observer_cls=FlowRunSuspendingObserver,
+                polling_interval=polling_interval,
+                context=contextvars.copy_context(),
+            )
             start_thread = True
         else:
             start_thread = False

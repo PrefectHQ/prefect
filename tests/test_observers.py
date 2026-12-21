@@ -2009,6 +2009,66 @@ class TestSharedFlowRunSuspensionObserver:
         async with observe_flow_run_suspension_async(flow_run_id, request_3):
             assert request_3.get_state() is suspended_state_2
 
+    async def test_delayed_suspension_event_only_stops_old_overlapping_execution(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from datetime import timedelta
+
+        from prefect.types._datetime import now
+
+        flow_run_id = uuid.uuid4()
+        base_time = now("UTC")
+        running_1 = Running(timestamp=base_time)
+        delayed_suspended_id = uuid.uuid4()
+        delayed_suspended_occurred = base_time + timedelta(seconds=1)
+        running_2 = Running(timestamp=base_time + timedelta(seconds=2))
+
+        initial_states = iter([running_1, running_2])
+        observers: list[
+            tuple[FlowRunSuspendingObserver, asyncio.AbstractEventLoop]
+        ] = []
+
+        original_aenter = FlowRunSuspendingObserver.__aenter__
+
+        async def recording_aenter(self: FlowRunSuspendingObserver):
+            observer = await original_aenter(self)
+            observers.append((observer, asyncio.get_running_loop()))
+            return observer
+
+        async def fake_read_flow_run(self, requested_id: uuid.UUID):
+            assert requested_id == flow_run_id
+            state = next(initial_states, running_2)
+            return MagicMock(id=flow_run_id, state=state)
+
+        monkeypatch.setattr(FlowRunSuspendingObserver, "__aenter__", recording_aenter)
+        monkeypatch.setattr(
+            "prefect.client.orchestration.PrefectClient.read_flow_run",
+            fake_read_flow_run,
+        )
+
+        request_1 = FlowRunSuspensionRequest()
+        request_2 = FlowRunSuspensionRequest()
+
+        async with observe_flow_run_suspension_async(flow_run_id, request_1):
+            async with observe_flow_run_suspension_async(flow_run_id, request_2):
+                assert len(observers) == 2
+
+                delayed_event = Event(
+                    id=delayed_suspended_id,
+                    occurred=delayed_suspended_occurred,
+                    event="prefect.flow-run.Suspended",
+                    resource={"prefect.resource.id": f"prefect.flow-run.{flow_run_id}"},
+                )
+                for observer, loop in observers:
+                    loop.call_soon_threadsafe(observer._handle_event, delayed_event)
+
+                deadline = time.monotonic() + 5.0
+                while request_1.get_state() is None and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+
+                assert request_1.get_state() is not None
+                assert request_2.get_state() is None
+
     async def test_concurrent_deployment_flow_runs_share_real_observer_and_suspend_only_target(
         self, prefect_client
     ):
