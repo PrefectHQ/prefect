@@ -1,7 +1,22 @@
 ---
 title: prefect-aws release notes
 sidebarTitle: prefect-aws
-description: Release notes for prefect-aws 0.5.14 through 0.8.3, including explicit ECS queue encryption and lazy default-image lookup.
+description: Release notes for prefect-aws 0.5.14 through 0.8.4, including S3 file handling and explicit ECS queue encryption.
+---
+
+## 0.8.4
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Interpret S3 `ignore_file` inputs as filesystem paths [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Skip special files during S3 directory uploads and deployment pushes; with `delete_stale_files=True`, skipped paths can delete matching S3 objects, so use a dedicated prefix [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Pin Node.js to `26.15.1` for the AWS Lambda MicroVM build environment [#24483](https://github.com/PrefectHQ/prefect/pull/24483) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.8.3
