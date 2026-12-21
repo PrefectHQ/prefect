@@ -2723,6 +2723,56 @@ class TestCancellationDispatch:
         state_proposer.propose_cancelled.assert_awaited_once()
         event_emitter.emit_flow_run_cancelled.assert_awaited_once()
 
+    async def test_rest_retry_after_does_not_delay_websocket_reconnect(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """A long REST Retry-After must not postpone reconnecting to a healthy events stream."""
+        recovered = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("still down"),
+            recovered,
+        ]
+        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
+        throttled_probe = httpx.HTTPStatusError(
+            "503 Service Unavailable",
+            request=request,
+            response=httpx.Response(
+                503, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+        # 3 polling failures -> UNAVAILABLE, then 1 throttled REST probe in UNAVAILABLE
+        api.failures = [unavailable(), unavailable(), unavailable(), throttled_probe]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # First UNAVAILABLE attempt: websocket still down, REST probe returns Retry-After: 600.
+            await timer.fire()
+            await until(lambda: timer.pending == 1)
+            assert timer.delays[-1] < 600.0
+
+            # Second UNAVAILABLE attempt: websocket recovers on normal backoff without
+            # waiting 600s and immediately delivers live cancellation events.
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            recovered.send(cancelling_event(flow_run_id))
+            await until(lambda: notified == [flow_run_id])
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:
