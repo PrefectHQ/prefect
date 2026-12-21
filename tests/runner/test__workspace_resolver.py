@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -76,28 +78,27 @@ async def test_direct_storage_download_logs_duration_and_slow_warning(
     source_directory = tmp_path / "source"
     source_directory.mkdir()
     (source_directory / "flow.py").write_text("def flow(): pass\n")
-    download_started = asyncio.Event()
-    finish_download = asyncio.Event()
 
-    async def wait_for_download_to_finish(
-        self: LocalFileSystem,
-        from_path: str | None = None,
-        local_path: str | None = None,
-    ) -> None:
-        download_started.set()
-        await finish_download.wait()
+    copy_started = threading.Event()
+    allow_copy_to_finish = threading.Event()
+    original_copytree = shutil.copytree
 
-    monkeypatch.setattr(LocalFileSystem, "get_directory", wait_for_download_to_finish)
+    def slow_copytree(*args: Any, **kwargs: Any) -> Path:
+        copy_started.set()
+        if not allow_copy_to_finish.wait(timeout=1):
+            raise TimeoutError("The test did not release the blocked copy")
+        return original_copytree(*args, **kwargs)
+
+    monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
     monkeypatch.setattr(
         "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS", 0.01
     )
     logger = MagicMock()
 
-    def finish_when_warned(*args: object, **kwargs: object) -> None:
-        assert download_started.is_set()
-        finish_download.set()
+    def finish_copy(*args: Any, **kwargs: Any) -> None:
+        allow_copy_to_finish.set()
 
-    logger.warning.side_effect = finish_when_warned
+    logger.warning.side_effect = finish_copy
     monkeypatch.setattr(
         "prefect.runner._workspace_resolver.flow_run_logger",
         lambda flow_run: logger,
@@ -115,7 +116,9 @@ async def test_direct_storage_download_logs_duration_and_slow_warning(
             None, SimpleNamespace(id="flow-run-id"), deployment, tmp_path / "workspace"
         )
 
-    assert workspace.working_directory == source_directory.resolve()
+    assert workspace.working_directory == (tmp_path / "workspace").resolve()
+    assert copy_started.is_set()
+    assert (tmp_path / "workspace" / "flow.py").is_file()
     warning_call = logger.warning.call_args
     assert warning_call.args[0].startswith(
         "Deployment code retrieval from storage has been running for more than one minute"

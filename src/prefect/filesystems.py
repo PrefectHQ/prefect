@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import abc
 import urllib.parse
+from functools import partial
 from pathlib import Path
 from shutil import copytree
 from typing import Any, Callable, Dict, Optional
@@ -155,8 +156,15 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         else:
             ignore_func = None
 
-        copytree(
-            from_path, local_path, dirs_exist_ok=True, ignore=ignore_func, symlinks=True
+        await anyio.to_thread.run_sync(
+            partial(
+                copytree,
+                from_path,
+                local_path,
+                dirs_exist_ok=True,
+                ignore=ignore_func,
+                symlinks=True,
+            )
         )
 
     @async_dispatch(aget_directory)
