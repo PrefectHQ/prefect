@@ -1623,6 +1623,45 @@ class TestSharedFlowRunSuspensionObserver:
                 )
                 assert len(instances) == 5
 
+            with temporary_settings(
+                {
+                    "api.url": "http://api-a.local/api",
+                    "api.tls_insecure_skip_verify": True,
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 6
+
+            with temporary_settings(
+                {
+                    "api.url": "http://api-a.local/api",
+                    "api.ssl_cert_file": "/tmp/custom-ca.pem",
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 7
+
+            with temporary_settings(
+                {
+                    "api.url": "http://api-a.local/api",
+                    "api.request_timeout": 15.0,
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        uuid.uuid4(), FlowRunSuspensionRequest(), polling_interval=10
+                    )
+                )
+                assert len(instances) == 8
+
     async def test_failure_during_startup_sets_ready_and_allows_recovery(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1785,6 +1824,101 @@ class TestSharedFlowRunSuspensionObserver:
 
         assert batch_sizes == [200, 50]
         assert set(notified) == set(flow_run_ids)
+
+    async def test_polling_pages_through_small_server_limit(self):
+        notified: list[uuid.UUID] = []
+        observer = FlowRunSuspendingObserver(
+            on_suspended=lambda flow_run_id, _state: notified.append(flow_run_id)
+        )
+        flow_run_1 = uuid.uuid4()
+        flow_run_2 = uuid.uuid4()
+        suspended_state = Suspended()
+        calls = 0
+
+        async def read_flow_runs(*, flow_run_filter: FlowRunFilter):
+            nonlocal calls
+            calls += 1
+            assert flow_run_filter.id is not None
+            assert flow_run_filter.id.any_ is not None
+            # Simulate a server API limit of 1 item per response.
+            first_id = list(flow_run_filter.id.any_)[0]
+            return [MagicMock(id=first_id, state=suspended_state)]
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_1)
+            observer.add_in_flight_flow_run_id(flow_run_2)
+
+            with patch.object(observer._client, "read_flow_runs", read_flow_runs):
+                await observer._check_for_suspended_flow_runs()
+
+        assert calls == 2
+        assert set(notified) == {flow_run_1, flow_run_2}
+
+    async def test_thread_start_failure_cleans_up_registry_and_releases_waiters(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from prefect._flow_run_suspension import _shared_observers
+
+        instances: list[Any] = []
+        suspended_state = Suspended()
+
+        class FakeObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+                instances.append(self)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                self.on_suspended(flow_run_id, suspended_state)
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeObserver,
+        )
+
+        original_start = threading.Thread.start
+        failed_once = False
+        sibling_ready_event = None
+
+        def flaky_start(self: threading.Thread) -> None:
+            nonlocal failed_once, sibling_ready_event
+            if not failed_once:
+                failed_once = True
+                # Simulate a concurrent run attaching before thread.start() fails.
+                from prefect._flow_run_suspension import (
+                    _start_flow_run_suspension_observer,
+                )
+
+                _, sibling_ready_event, _ = _start_flow_run_suspension_observer(
+                    uuid.uuid4(), FlowRunSuspensionRequest()
+                )
+                assert not sibling_ready_event.is_set()
+                raise RuntimeError("can't start new thread")
+            original_start(self)
+
+        monkeypatch.setattr(threading.Thread, "start", flaky_start)
+
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            async with observe_flow_run_suspension_async(
+                uuid.uuid4(), FlowRunSuspensionRequest()
+            ):
+                pass
+
+        assert sibling_ready_event is not None
+        assert sibling_ready_event.is_set()
+        assert len(_shared_observers) == 0
+
+        # The next run must start a fresh observer and get its ready signal.
+        request_2 = FlowRunSuspensionRequest()
+        async with observe_flow_run_suspension_async(uuid.uuid4(), request_2):
+            assert request_2.get_state() is suspended_state
+
+        assert len(instances) == 1
 
     async def test_fork_resets_shared_observer_state(
         self, monkeypatch: pytest.MonkeyPatch

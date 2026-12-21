@@ -538,20 +538,31 @@ class FlowRunSuspendingObserver:
         batch_size = 200
         suspended_flow_runs = []
         for start in range(0, len(watch_ids), batch_size):
-            if self._is_shutting_down:
-                return
-            batch = watch_ids[start : start + batch_size]
-            suspended_flow_runs.extend(
-                await self._client.read_flow_runs(
+            remaining = watch_ids[start : start + batch_size]
+            while remaining:
+                if self._is_shutting_down:
+                    return
+                page = await self._client.read_flow_runs(
                     flow_run_filter=FlowRunFilter(
                         state=FlowRunFilterState(
                             type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
                             name=FlowRunFilterStateName(any_=["Suspended"]),
                         ),
-                        id=FlowRunFilterId(any_=batch),
+                        id=FlowRunFilterId(any_=remaining),
                     ),
                 )
-            )
+                if not page:
+                    break
+                suspended_flow_runs.extend(page)
+                returned_ids = {flow_run.id for flow_run in page}
+                next_remaining = [
+                    flow_run_id
+                    for flow_run_id in remaining
+                    if flow_run_id not in returned_ids
+                ]
+                if len(next_remaining) == len(remaining):
+                    break
+                remaining = next_remaining
 
         if suspended_flow_runs:
             self.logger.info(

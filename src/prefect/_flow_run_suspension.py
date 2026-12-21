@@ -122,7 +122,17 @@ _SharedObserverKey = tuple[
     str | None,
     str | None,
     str | None,
+    bool,
+    str | None,
+    bool,
+    float,
+    str,
     tuple[tuple[str, str], ...],
+    bool,
+    int,
+    float,
+    frozenset[int],
+    bool,
     float,
 ]
 
@@ -345,6 +355,20 @@ class _SharedFlowRunSuspensionObserver:
                 if _shared_observers.get(self._key) is self:
                     _shared_observers.pop(self._key, None)
 
+    def abort_startup(self) -> None:
+        with _shared_observers_lock:
+            self._stopping = True
+            self._loop = None
+            self._run_task = None
+            self._shutdown_event = None
+            if _shared_observers.get(self._key) is self:
+                _shared_observers.pop(self._key, None)
+            self._watches.clear()
+            pending_ready = list(self._pending_ready)
+            self._pending_ready.clear()
+        for watch in pending_ready:
+            watch.ready_event.set()
+
     def _observer_thread(self) -> None:
         try:
             self._context.run(lambda: asyncio.run(self._run()))
@@ -404,6 +428,19 @@ def _get_shared_observer_key(
     polling_interval: float,
 ) -> _SharedObserverKey:
     settings = get_current_settings()
+    retry_extra_codes = settings.client.retry_extra_codes
+    if retry_extra_codes is None:
+        normalized_retry_extra_codes: frozenset[int] = frozenset()
+    elif isinstance(retry_extra_codes, int):
+        normalized_retry_extra_codes = frozenset({retry_extra_codes})
+    elif isinstance(retry_extra_codes, str):
+        normalized_retry_extra_codes = frozenset(
+            int(code.strip()) for code in retry_extra_codes.split(",") if code.strip()
+        )
+    else:
+        normalized_retry_extra_codes = frozenset(
+            int(code) for code in retry_extra_codes
+        )
     return (
         observer_cls,
         settings.api.url,
@@ -413,7 +450,17 @@ def _get_shared_observer_key(
             if settings.api.auth_string is not None
             else None
         ),
+        settings.api.tls_insecure_skip_verify,
+        settings.api.ssl_cert_file,
+        settings.api.enable_http2,
+        settings.api.request_timeout,
+        settings.cloud.api_url,
         tuple(sorted(settings.client.custom_headers.items())),
+        settings.client.csrf_support_enabled,
+        settings.client.max_retries,
+        settings.client.retry_jitter_factor,
+        normalized_retry_extra_codes,
+        settings.client.server_version_check_enabled,
         polling_interval,
     )
 
@@ -456,7 +503,11 @@ def _start_flow_run_suspension_observer(
         loop = shared.add_watch_locked(watch)
 
     if start_thread:
-        shared.thread.start()
+        try:
+            shared.thread.start()
+        except BaseException:
+            shared.abort_startup()
+            raise
     elif loop is not None:
         shared.notify_pending_watches(loop)
 
