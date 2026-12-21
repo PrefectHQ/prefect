@@ -83,6 +83,16 @@ async def artifact(session: "AsyncSession"):
 
 
 @pytest.fixture
+async def unkeyed_artifact(session: "AsyncSession") -> Artifact:
+    artifact = await models.artifacts.create_artifact(
+        session=session,
+        artifact=schemas.core.Artifact(type="markdown", data="Notes"),
+    )
+    await session.commit()
+    return artifact
+
+
+@pytest.fixture
 async def artifact_null_field(session: "AsyncSession"):
     artifact_schema = schemas.core.Artifact(
         key="voltaic", data=1, metadata_={"description": "opens many doors"}
@@ -211,6 +221,15 @@ def test_listing_artifacts_with_all_set_to_true(
         ["artifact", "ls", "--all"],
         expected_output_contains=expected_output,
         expected_code=0,
+    )
+
+
+def test_listing_all_artifacts_with_and_without_keys(
+    artifact: Artifact, unkeyed_artifact: Artifact
+):
+    invoke_and_assert(
+        ["artifact", "ls", "--all"],
+        expected_output_contains=[str(artifact.id), str(unkeyed_artifact.id)],
     )
 
 
