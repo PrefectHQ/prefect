@@ -1097,3 +1097,161 @@ class TestCancellationManagerCancelById:
 
         assert client.read_flow_run.await_count == 1
         process_manager.kill.assert_not_awaited()
+
+    @pytest.mark.parametrize("status_code", [408, 429])
+    async def test_cancel_by_id_retries_408_and_429_until_recovery(
+        self, status_code: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        """HTTP 408 and 429 lookup failures keep cancellation pending until recovery."""
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        flow_run.state.is_cancelled.return_value = True
+        flow_run.state.is_final.return_value = True
+
+        throttled = httpx.HTTPStatusError(
+            f"{status_code} retryable",
+            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx.Response(status_code),
+        )
+        monkeypatch.setattr(
+            cancellation_manager_module, "_sleep", AsyncMock(return_value=None)
+        )
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=[throttled, flow_run])
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        state_proposer = MagicMock()
+        state_proposer.propose_cancelled = AsyncMock()
+
+        event_emitter = MagicMock()
+        event_emitter.get_flow_and_deployment = AsyncMock(return_value=(None, None))
+        event_emitter.emit_flow_run_cancelled = AsyncMock()
+
+        mgr = _make_manager(
+            process_manager=process_manager,
+            state_proposer=state_proposer,
+            event_emitter=event_emitter,
+            client=client,
+        )
+
+        await mgr.cancel_by_id(flow_run_id)
+
+        assert client.read_flow_run.await_count == 2
+        process_manager.kill.assert_awaited_once_with(flow_run.id, grace_seconds=30.0)
+        state_proposer.propose_cancelled.assert_awaited_once()
+        event_emitter.emit_flow_run_cancelled.assert_awaited_once()
+
+    async def test_cancel_by_id_does_not_kill_replacement_process(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Replacing the tracked process while lookup is pending must not kill the replacement."""
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        service_unavailable = httpx.HTTPStatusError(
+            "503 Service Unavailable",
+            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx.Response(503),
+        )
+        sleep_started = asyncio.Event()
+        release_sleep = asyncio.Event()
+
+        async def controlled_sleep(_delay: float) -> None:
+            sleep_started.set()
+            await release_sleep.wait()
+
+        monkeypatch.setattr(cancellation_manager_module, "_sleep", controlled_sleep)
+
+        original_handle = _make_process_handle(pid=11111)
+        replacement_handle = _make_process_handle(pid=22222)
+        tracked: dict = {flow_run_id: original_handle}
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=[service_unavailable, flow_run])
+
+        process_manager = MagicMock()
+        process_manager.get.side_effect = tracked.get
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        task = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(sleep_started.wait(), timeout=2.0)
+
+        # Simulate the original process exiting and a retry/replacement registering
+        # under the same flow_run_id (even without notify_process_removed firing first).
+        tracked[flow_run_id] = replacement_handle
+        release_sleep.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        process_manager.kill.assert_not_awaited()
+        assert tracked[flow_run_id] is replacement_handle
+
+    async def test_cancel_by_id_interrupts_inflight_lookup_on_process_removal(self):
+        """Process removal cancels an in-flight read_flow_run instead of waiting for it."""
+        flow_run_id = uuid4()
+        lookup_started = asyncio.Event()
+        lookup_cancelled = asyncio.Event()
+
+        async def hanging_read(_fid):
+            lookup_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                lookup_cancelled.set()
+                raise
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=hanging_read)
+
+        tracked: dict = {flow_run_id: _make_process_handle()}
+        process_manager = MagicMock()
+        process_manager.get.side_effect = tracked.get
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        task = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(lookup_started.wait(), timeout=2.0)
+
+        tracked.pop(flow_run_id)
+        mgr.notify_process_removed(flow_run_id)
+        await asyncio.wait_for(task, timeout=2.0)
+
+        assert lookup_cancelled.is_set()
+        process_manager.kill.assert_not_awaited()
+
+    async def test_cancel_by_id_interrupts_inflight_lookup_on_close(self):
+        """Manager shutdown cancels an in-flight read_flow_run immediately."""
+        flow_run_id = uuid4()
+        lookup_started = asyncio.Event()
+        lookup_cancelled = asyncio.Event()
+
+        async def hanging_read(_fid):
+            lookup_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                lookup_cancelled.set()
+                raise
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=hanging_read)
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+
+        task = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(lookup_started.wait(), timeout=2.0)
+
+        mgr.close()
+        await asyncio.wait_for(task, timeout=2.0)
+
+        assert lookup_cancelled.is_set()
+        process_manager.kill.assert_not_awaited()

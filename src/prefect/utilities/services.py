@@ -23,9 +23,10 @@ class ServiceErrorThresholdExceeded(RuntimeError):
 
 
 def is_transient_http_error(exc: BaseException) -> bool:
-    """Return True for transient transport failures and HTTP 5xx responses."""
+    """Return True for transient transport failures and retryable HTTP responses (408, 429, 5xx)."""
     return isinstance(exc, httpx.TransportError) or (
-        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+        isinstance(exc, httpx.HTTPStatusError)
+        and (exc.response.status_code >= 500 or exc.response.status_code in {408, 429})
     )
 
 

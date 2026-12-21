@@ -142,6 +142,20 @@ def test_is_transient_http_error():
     )
     assert is_transient_http_error(
         httpx.HTTPStatusError(
+            "request timeout",
+            request=request,
+            response=httpx.Response(408, request=request),
+        )
+    )
+    assert is_transient_http_error(
+        httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(429, request=request),
+        )
+    )
+    assert is_transient_http_error(
+        httpx.HTTPStatusError(
             "internal error",
             request=request,
             response=httpx.Response(500, request=request),
