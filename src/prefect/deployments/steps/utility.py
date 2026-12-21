@@ -114,7 +114,7 @@ class RunShellScriptResult(TypedDict):
 async def run_shell_script(
     script: str,
     directory: Optional[str] = None,
-    env: Optional[Dict[str, str]] = None,
+    env: Optional[Dict[str, Any]] = None,
     stream_output: bool = True,
     expand_env_vars: bool = False,
     shell: bool = False,
@@ -127,7 +127,9 @@ async def run_shell_script(
         script: The script to run
         directory: The directory to run the script in. Defaults to the current
             working directory.
-        env: A dictionary of environment variables to set for the script
+        env: A dictionary of environment variables to set for the script.
+            Non-string values are converted with `str()`, and `None` values
+            are skipped.
         stream_output: Whether to stream the output of the script to
             stdout/stderr
         expand_env_vars: Whether to expand environment variables in the script
@@ -217,7 +219,11 @@ async def run_shell_script(
     expand_env_vars = boolean.validate_python(expand_env_vars)
 
     current_env = os.environ.copy()
-    current_env.update(env or {})
+    # YAML loads unquoted values like `PORT: 8080` as numbers or booleans,
+    # but subprocess environments only accept strings.
+    current_env.update(
+        {key: str(value) for key, value in (env or {}).items() if value is not None}
+    )
 
     commands = script.splitlines()
     stdout_sink = io.StringIO()

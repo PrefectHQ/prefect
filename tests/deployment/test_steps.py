@@ -1463,6 +1463,33 @@ class TestRunShellScript:
         assert out.strip() == expected
         assert err == ""
 
+    async def test_run_shell_script_with_non_string_env_values(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("TEST_INHERITED", "inherited")
+        script = (
+            f'"{sys.executable}" -c "import os; print(os.environ['
+            "'TEST_PORT'], os.environ['TEST_FLAG'], os.environ['TEST_RATIO'], "
+            "os.environ['TEST_INHERITED'])\""
+        )
+        # Unquoted YAML values such as `PORT: 8080` reach the step as non-strings
+        result = await run_step(
+            {
+                "prefect.deployments.steps.run_shell_script": {
+                    "script": script,
+                    "env": {
+                        "TEST_PORT": 8080,
+                        "TEST_FLAG": True,
+                        "TEST_RATIO": 0.5,
+                        "TEST_INHERITED": None,
+                    },
+                    "stream_output": False,
+                }
+            }
+        )
+        assert result["stdout"] == "8080 True 0.5 inherited"
+        assert result["stderr"] == ""
+
     @pytest.mark.parametrize(
         "script",
         [
