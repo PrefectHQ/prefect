@@ -1659,6 +1659,154 @@ async def test_compound_all_run_deployment_deduplicates_when_first_child_replace
     assert created_runs[0].idempotency_key == first_action.idempotency_key()
 
 
+async def test_compound_all_run_deployment_deduplicates_when_completing_child_changes_after_expiry(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    advance_time: Callable[[timedelta], DateTime],
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression test: with a compound `all` trigger, if child B is already pending
+    when an event matches both A and B, A completes the trigger first. If A's commit
+    times out and B's pending firing expires before redelivery, B completes the
+    trigger on retry. Both deliveries must still produce the same invocation ID and
+    create only one flow run."""
+    start = advance_time(timedelta(0))
+
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-compound-switch-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-compound-switch-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-compound-all-switch-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="all",
+                within=timedelta(seconds=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.both", "repro.only_1"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                    ),
+                    EventTrigger(
+                        expect={"repro.both", "repro.only_2"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                    ),
+                ],
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    assert isinstance(automation.trigger, CompoundTrigger)
+    child_1, child_2 = automation.trigger.triggers
+
+    event = ReceivedEvent(
+        occurred=start + timedelta(seconds=1),
+        event="repro.both",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=start + timedelta(seconds=1),
+    )
+
+    # Seed the second-evaluated child ("B") as pending so the first-evaluated child
+    # ("A") completes the `all` trigger on the initial delivery.
+    ordered = list(triggers.find_interested_triggers(event))
+    assert len(ordered) == 2
+    second_child = ordered[1]
+    seed_event_name = (
+        "repro.only_2" if second_child.id == child_2.id else "repro.only_1"
+    )
+    seed_event = ReceivedEvent(
+        occurred=start,
+        event=seed_event_name,
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=start,
+    )
+    await triggers.reactive_evaluation(seed_event)
+    assert actions_publish.await_count == 0
+
+    original_automations_session = triggers.automations_session
+    fail_completing_commit = True
+
+    @asynccontextmanager
+    async def flaky_automations_session(*args: Any, **kwargs: Any):
+        nonlocal fail_completing_commit
+        async with original_automations_session(*args, **kwargs) as tx_session:
+            yield tx_session
+            if fail_completing_commit and actions_publish.await_count == 1:
+                fail_completing_commit = False
+                raise TimeoutError("Simulated Postgres commit timeout")
+
+    monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
+
+    with pytest.raises(TimeoutError, match="Simulated Postgres commit timeout"):
+        await triggers.reactive_evaluation(event)
+
+    assert actions_publish.await_count == 1
+
+    # Advance past the compound trigger's `within` horizon so B's pending firing
+    # expires; on redelivery A records first and B completes the trigger.
+    advance_time(timedelta(seconds=10))
+    await triggers.reactive_evaluation(event)
+
+    assert actions_publish.await_count == 2
+
+    published_payloads = [call.args[0] for call in actions_publish.await_args_list]
+    first_action = TriggeredAction.model_validate_json(published_payloads[0])
+    second_action = TriggeredAction.model_validate_json(published_payloads[1])
+    assert first_action.firing is not None
+    assert second_action.firing is not None
+    assert {
+        f.triggering_event.id
+        for f in first_action.firing.triggering_firings
+        if f.triggering_event is not None
+    } == {seed_event.id, event.id}
+    assert {
+        f.triggering_event.id
+        for f in second_action.firing.triggering_firings
+        if f.triggering_event is not None
+    } == {event.id}
+    assert first_action.id == second_action.id
+    assert first_action.idempotency_key() == second_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=published_payloads[0], attributes={}))
+        actions._recent_actions.clear()
+        await action_handler(MemoryMessage(data=published_payloads[1], attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 1
+    assert created_runs[0].idempotency_key == first_action.idempotency_key()
+
+
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
     cleared_buckets: None,
     cleared_automations: None,

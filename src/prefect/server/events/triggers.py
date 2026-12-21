@@ -331,33 +331,19 @@ async def evaluate(
             )
 
 
-async def fire(
-    session: AsyncSession,
-    firing: Firing,
-    *,
-    completing_trigger_id: UUID | None = None,
-) -> None:
-    completing_trigger_id = completing_trigger_id or firing.trigger.id
+async def fire(session: AsyncSession, firing: Firing) -> None:
     if isinstance(firing.trigger.parent, Automation):
-        await act(firing, completing_trigger_id=completing_trigger_id)
+        await act(firing)
     elif isinstance(firing.trigger.parent, CompositeTrigger):
-        await evaluate_composite_trigger(
-            session, firing, completing_trigger_id=completing_trigger_id
-        )
+        await evaluate_composite_trigger(session, firing)
     else:
         raise NotImplementedError(
             f"Cannot fire {firing} with parent trigger type {type(firing.trigger.parent)}"
         )
 
 
-async def evaluate_composite_trigger(
-    session: AsyncSession,
-    firing: Firing,
-    *,
-    completing_trigger_id: UUID | None = None,
-) -> None:
+async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> None:
     automation = firing.trigger.automation
-    completing_trigger_id = completing_trigger_id or firing.trigger.id
 
     assert isinstance(firing.trigger.parent, CompositeTrigger)
     trigger: CompositeTrigger = firing.trigger.parent
@@ -387,7 +373,6 @@ async def evaluate_composite_trigger(
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=completing_trigger_id,
         )
         return
 
@@ -463,45 +448,36 @@ async def evaluate_composite_trigger(
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=completing_trigger_id,
         )
 
 
-def _completing_trigger_id(firing: Firing) -> UUID:
-    """Walk composite `triggering_firings` to find the leaf trigger that completed
-    `firing` when `act()` is called without an explicit `completing_trigger_id`."""
+def _idempotency_trigger_id(firing: Firing) -> UUID:
+    """Return the trigger ID that identifies a firing for idempotency.
+
+    Multi-child composite triggers (`num_expected_firings > 1`) use the
+    composite trigger's own ID so the key stays stable across redelivery even
+    if sibling child firings expire or are replaced and a different child
+    completes the trigger. Single-firing composite triggers (such as
+    `CompoundTrigger(require="any")`) descend to the single child firing so
+    distinct children matching the same event keep distinct keys.
+    """
     current = firing
-    triggering_event_id = (
-        firing.triggering_event.id if firing.triggering_event is not None else None
-    )
-    while current.triggering_firings:
-        matching = [
-            child
-            for child in current.triggering_firings
-            if triggering_event_id is not None
-            and child.triggering_event is not None
-            and child.triggering_event.id == triggering_event_id
-        ]
-        if not matching:
-            break
-        current = max(
-            enumerate(matching), key=lambda pair: (pair[1].triggered, pair[0])
-        )[1]
+    while (
+        isinstance(current.trigger, CompositeTrigger)
+        and current.trigger.num_expected_firings == 1
+        and len(current.triggering_firings) == 1
+    ):
+        current = current.triggering_firings[0]
     return current.trigger.id
 
 
-def _triggered_action_id(
-    firing: Firing,
-    action_index: int,
-    *,
-    completing_trigger_id: UUID | None = None,
-) -> UUID:
+def _triggered_action_id(firing: Firing, action_index: int) -> UUID:
     """Derive a deterministic invocation ID for event-driven firings so that
     redelivered events produce the same `TriggeredAction.id` and idempotency key."""
     if firing.triggering_event is None:
         return uuid7()
 
-    trigger_id = completing_trigger_id or _completing_trigger_id(firing)
+    trigger_id = _idempotency_trigger_id(firing)
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
     return uuid5(
         NAMESPACE_URL,
@@ -510,11 +486,7 @@ def _triggered_action_id(
     )
 
 
-async def act(
-    firing: Firing,
-    *,
-    completing_trigger_id: UUID | None = None,
-) -> None:
+async def act(firing: Firing) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
     (if there was one), publish an action for the `actions` service to process."""
     automation = firing.trigger.automation
@@ -564,9 +536,7 @@ async def act(
 
     actions = [
         TriggeredAction(
-            id=_triggered_action_id(
-                firing, index, completing_trigger_id=completing_trigger_id
-            ),
+            id=_triggered_action_id(firing, index),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,
