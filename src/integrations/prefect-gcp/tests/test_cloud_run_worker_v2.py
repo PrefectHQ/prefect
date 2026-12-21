@@ -1620,7 +1620,8 @@ class TestCloudRunWorkerV2SubmitJobRecovery:
                         )
 
         assert mock_run.call_count == 2
-        assert mock_job_get.call_count == 2
+        # baseline snapshot (1) + post-error recovery lookup (1) + pre-resubmit recovery lookup (1)
+        assert mock_job_get.call_count == 3
         mock_sleep.assert_called_once()
         mock_exec_get.assert_called_once()
         assert mock_exec_get.call_args.kwargs["execution_id"] == "test-execution"
@@ -1656,7 +1657,11 @@ class TestCloudRunWorkerV2SubmitJobRecovery:
 
         with mock.patch(
             "prefect_gcp.workers.cloud_run_v2.JobV2.get",
-            side_effect=[lookup_error, self._job_with_execution(None)],
+            side_effect=[
+                lookup_error,
+                self._job_with_execution(None),
+                self._job_with_execution(None),
+            ],
         ):
             with mock.patch(
                 "prefect_gcp.workers.cloud_run_v2.JobV2.run",
@@ -1921,6 +1926,77 @@ class TestCloudRunWorkerV2SubmitJobRecovery:
         # baseline snapshot (1) + recovery lookup retried once (2)
         assert mock_job_get.call_count == 3
         mock_sleep.assert_called()
+        mock_exec_get.assert_called_once()
+        assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
+        assert result is mock_exec_get.return_value
+        warning_messages = [call.args[0] for call in mock_logger.warning.call_args_list]
+        assert any("duplicate run" in msg for msg in warning_messages)
+
+    @pytest.mark.parametrize(
+        "submission_error",
+        [
+            pytest.param(
+                ssl.SSLError("unexpected eof while reading"),
+                id="ssl-error",
+            ),
+            pytest.param(
+                HttpError(
+                    resp=MagicMock(status=503),
+                    content=b"Service unavailable",
+                ),
+                id="http-503",
+            ),
+        ],
+    )
+    def test_adopts_execution_that_becomes_visible_during_backoff(
+        self, cloud_run_worker_v2_job_config, mock_credentials, submission_error
+    ):
+        # If the initial recovery lookup still sees the baseline execution,
+        # the worker sleeps for retry backoff, then checks JobV2.get again
+        # immediately before resubmitting so a late-appearing execution is
+        # adopted instead of starting a duplicate run.
+        worker = CloudRunWorkerV2("my-work-pool")
+        mock_client = MagicMock()
+        mock_logger = MagicMock(spec=PrefectLogAdapter)
+
+        baseline_name = "projects/p/locations/l/jobs/j/executions/exec-baseline"
+        new_name = "projects/p/locations/l/jobs/j/executions/exec-new"
+        latest_execution = baseline_name
+
+        def fake_job_get(*args, **kwargs):
+            return self._job_with_execution(latest_execution)
+
+        def fake_sleep(_delay):
+            nonlocal latest_execution
+            latest_execution = new_name
+
+        with (
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.get",
+                side_effect=fake_job_get,
+            ) as mock_job_get,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.JobV2.run",
+                side_effect=submission_error,
+            ) as mock_run,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.ExecutionV2.get"
+            ) as mock_exec_get,
+            mock.patch(
+                "prefect_gcp.workers.cloud_run_v2.time.sleep",
+                side_effect=fake_sleep,
+            ) as mock_sleep,
+        ):
+            result = worker._begin_job_execution(
+                cr_client=mock_client,
+                configuration=cloud_run_worker_v2_job_config,
+                logger=mock_logger,
+            )
+
+        assert mock_run.call_count == 1
+        assert mock_sleep.call_count == 1
+        # baseline snapshot (1) + immediate post-error lookup (1) + pre-resubmit lookup (1)
+        assert mock_job_get.call_count == 3
         mock_exec_get.assert_called_once()
         assert mock_exec_get.call_args.kwargs["execution_id"] == new_name
         assert result is mock_exec_get.return_value

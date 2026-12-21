@@ -1223,9 +1223,22 @@ class CloudRunWorkerV2(
                 logger=logger,
             )
             execution_name: Optional[str] = None
+            last_transient_error: Optional[Exception] = None
 
             for attempt in retrying:
                 with attempt:
+                    if last_transient_error is not None:
+                        recovered = self._recover_after_transient_error(
+                            cr_client=cr_client,
+                            configuration=configuration,
+                            baseline_execution_name=baseline_execution_name,
+                            exc=last_transient_error,
+                            logger=logger,
+                        )
+                        if recovered is not None:
+                            execution_name = recovered
+                            break
+                        last_transient_error = None
                     logger.info(
                         f"Submitting Cloud Run Job V2 {configuration.job_name} for execution..."
                     )
@@ -1249,6 +1262,7 @@ class CloudRunWorkerV2(
                             logger=logger,
                         )
                         if recovered is None:
+                            last_transient_error = exc
                             raise
                         execution_name = recovered
                         break
