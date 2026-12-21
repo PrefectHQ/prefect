@@ -45,7 +45,7 @@ Just add the keyword argument `cron`, `interval`, or `rrule`.
 | `rrule`     | An rrule schedule string of when to execute runs of this deployment. Also accepts an iterable of rrule schedule strings to create multiple schedules.                                                                                                 |
 | `schedules` | A list of schedule objects defining when to execute runs of this deployment. Used to define multiple schedules or additional scheduling options such as `timezone`.                                                                                   |
 | `schedule`  | A schedule object defining when to execute runs of this deployment. Used to define additional scheduling options such as `timezone`.                                                                                                                  |
-| `slug`      | An optional unique identifier for the schedule containing only lowercase letters, numbers, and hyphens. The UI shows the slug as the schedule's name. Without a slug, the UI shows a description of the schedule followed by its timezone.            |
+| `slug`      | An optional unique identifier for the schedule containing only lowercase letters, numbers, and hyphens. If not provided for a given schedule, the schedule will be unnamed.                                                                           |
 
 The `serve` method below will create a deployment of `my_flow` with a cron schedule that creates runs every minute of every day:
 

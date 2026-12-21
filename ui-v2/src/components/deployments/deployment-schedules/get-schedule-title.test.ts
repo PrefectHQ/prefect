@@ -151,34 +151,4 @@ describe("getScheduleTitle()", () => {
 			"At 02:30 AM, Monday through Friday",
 		);
 	});
-
-	it("returns the slug instead of the description when there is one", () => {
-		const mockDeploymentSchedule: DeploymentSchedule = {
-			...baseDeploymentSchedule,
-			slug: "chicago-schedule",
-			schedule: {
-				cron: "30 2 * * 1-5",
-				timezone: "America/Chicago",
-				day_or: true,
-			},
-		};
-
-		expect(getScheduleTitle(mockDeploymentSchedule)).toBe("chicago-schedule");
-	});
-
-	it("falls back to the description when the slug is empty or null", () => {
-		const schedule = {
-			cron: "30 2 * * 1-5",
-			timezone: "America/Chicago",
-			day_or: true,
-		};
-		const EXPECTED = "At 02:30 AM, Monday through Friday, America/Chicago";
-
-		expect(
-			getScheduleTitle({ ...baseDeploymentSchedule, slug: null, schedule }),
-		).toBe(EXPECTED);
-		expect(
-			getScheduleTitle({ ...baseDeploymentSchedule, slug: "", schedule }),
-		).toBe(EXPECTED);
-	});
 });

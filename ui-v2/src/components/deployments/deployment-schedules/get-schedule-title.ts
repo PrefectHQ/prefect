@@ -19,9 +19,6 @@ const getScheduleDescription = ({ schedule }: DeploymentSchedule) => {
 };
 
 export const getScheduleTitle = (deploymentSchedule: DeploymentSchedule) => {
-	if (deploymentSchedule.slug) {
-		return deploymentSchedule.slug;
-	}
 	const description = getScheduleDescription(deploymentSchedule);
 	const { timezone } = deploymentSchedule.schedule;
 	return timezone ? `${description}, ${timezone}` : description;
