@@ -153,21 +153,35 @@ describe("rrule-builder mapper", () => {
 		});
 	});
 	it.each([
-		["Asia/Kathmandu", "21:00"],
-		["America/Chicago", "00:15"],
-		["America/Chicago", "23:45"],
+		["Asia/Kathmandu", "21:00", "UNTIL=20260310T181459Z"],
+		["America/Chicago", "00:15", "UNTIL=20260311T045959Z"],
+		["America/Chicago", "23:45", "UNTIL=20260311T045959Z"],
 	])(
-		"uses server-local end-of-day clock fields for %s at %s",
-		(timezone, time) => {
+		"serializes local end-of-day UNTIL as UTC for %s at %s",
+		(timezone, time, expectedUntil) => {
 			const rule = serializeRule(
 				{ ...examples[0], time, end: "until", until: "2026-03-10" },
 				timezone,
 			);
-			expect(rule).toContain("UNTIL=20260310T235959Z");
+			expect(rule).toContain(expectedUntil);
 			const parsed = parseRule(rule, timezone);
 			expect(parsed.supported && parsed.value.until).toBe("2026-03-10");
 			if (parsed.supported)
 				expect(serializeRule(parsed.value, timezone)).toBe(rule);
+		},
+	);
+	it.each([
+		["America/Chicago", "23:45", "UNTIL=20260311T045959Z"],
+		["Asia/Kathmandu", "00:15", "UNTIL=20260310T181459Z"],
+	])(
+		"parses legacy T235959Z end-of-day UNTIL for %s at %s and upgrades on serialize",
+		(timezone, time, upgradedUntil) => {
+			const [hour, minute] = time.split(":").map(Number);
+			const legacyRule = `DTSTART;TZID=${timezone}:20260301T${time.replace(":", "")}00\nRRULE:FREQ=DAILY;INTERVAL=1;BYHOUR=${hour};BYMINUTE=${minute};BYSECOND=0;UNTIL=20260310T235959Z`;
+			const parsed = parseRule(legacyRule, timezone);
+			expect(parsed.supported && parsed.value.until).toBe("2026-03-10");
+			if (parsed.supported)
+				expect(serializeRule(parsed.value, timezone)).toContain(upgradedUntil);
 		},
 	);
 	it.each(["DAILY", "WEEKLY"] as const)(

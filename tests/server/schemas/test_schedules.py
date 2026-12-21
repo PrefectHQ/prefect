@@ -2273,3 +2273,56 @@ async def test_rrule_explicit_utc_until_during_dst_fallback():
     client_schedule = ClientRRuleSchedule(rrule=rrule_str, timezone="America/New_York")
     client_dates = list(client_schedule.to_rrule())
     assert [d.astimezone(timezone.utc) for d in client_dates] == expected
+
+
+@pytest.mark.parametrize("schedule_kind", ["server", "client"])
+@pytest.mark.parametrize(
+    ("tz", "rrule_str", "expected_utc"),
+    [
+        (
+            "America/Chicago",
+            "DTSTART;TZID=America/Chicago:20260309T234500\n"
+            "RRULE:FREQ=DAILY;INTERVAL=1;BYHOUR=23;BYMINUTE=45;BYSECOND=0;UNTIL=20260310T235959Z",
+            [
+                datetime(2026, 3, 10, 4, 45, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 3, 11, 4, 45, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+        (
+            "America/Chicago",
+            "DTSTART;TZID=America/Chicago:20260309T234500\n"
+            "RRULE:FREQ=DAILY;INTERVAL=1;BYHOUR=23;BYMINUTE=45;BYSECOND=0;UNTIL=20260311T045959Z",
+            [
+                datetime(2026, 3, 10, 4, 45, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 3, 11, 4, 45, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+        (
+            "Asia/Kathmandu",
+            "DTSTART;TZID=Asia/Kathmandu:20260309T001500\n"
+            "RRULE:FREQ=DAILY;INTERVAL=1;BYHOUR=0;BYMINUTE=15;BYSECOND=0;UNTIL=20260310T235959Z",
+            [
+                datetime(2026, 3, 8, 18, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 3, 9, 18, 30, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+        (
+            "Asia/Kathmandu",
+            "DTSTART;TZID=Asia/Kathmandu:20260309T001500\n"
+            "RRULE:FREQ=DAILY;INTERVAL=1;BYHOUR=0;BYMINUTE=15;BYSECOND=0;UNTIL=20260310T181459Z",
+            [
+                datetime(2026, 3, 8, 18, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2026, 3, 9, 18, 30, tzinfo=ZoneInfo("UTC")),
+            ],
+        ),
+    ],
+)
+def test_rrule_ui_end_date_preserved_for_legacy_and_utc_until(
+    schedule_kind: str, tz: str, rrule_str: str, expected_utc: list[datetime]
+):
+    from prefect.client.schemas.schedules import RRuleSchedule as ClientRRuleSchedule
+
+    schedule_cls = RRuleSchedule if schedule_kind == "server" else ClientRRuleSchedule
+    schedule = schedule_cls(rrule=rrule_str, timezone=tz)
+    actual_utc = [d.astimezone(ZoneInfo("UTC")) for d in schedule.to_rrule()]
+    assert actual_utc == expected_utc
