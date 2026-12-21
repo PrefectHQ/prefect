@@ -26,7 +26,10 @@ MAX_ITERATIONS = 1000
 MAX_RRULE_LENGTH = 6500
 
 
-def _find_iana_timezone_name(tzinfo: datetime.tzinfo) -> Optional[str]:
+def _find_iana_timezone_name(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> Optional[str]:
     """Return a valid IANA timezone name for *tzinfo*, or `None`."""
     # zoneinfo exposes `key`, pendulum `name`, pytz `zone`
     for attr in ("key", "name", "zone"):
@@ -49,26 +52,73 @@ def _find_iana_timezone_name(tzinfo: datetime.tzinfo) -> Optional[str]:
             # path into a zoneinfo directory.
             return normalized
 
+    # Map whole-hour fixed offsets to their exact IANA Etc/GMT* zone (POSIX sign
+    # inverted) so calendar recurrence rules never shift across month/day bounds.
+    if isinstance(tzinfo, (datetime.timezone, dateutil.tz.tzoffset)) and dt is not None:
+        offset = tzinfo.utcoffset(dt)
+        if offset is not None:
+            total_seconds = int(offset.total_seconds())
+            if total_seconds == 0:
+                return "UTC"
+            if total_seconds % 3600 == 0:
+                hours = total_seconds // 3600
+                if -12 <= hours <= 14:
+                    candidate = f"Etc/GMT{-hours:+d}"
+                    if is_valid_timezone(candidate):
+                        return candidate
+
     return None
 
 
-def _iana_timezone_name(tzinfo: datetime.tzinfo) -> str:
+def _iana_timezone_name(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> str:
     """Return a valid IANA timezone name for *tzinfo*, or `"UTC"`."""
-    return _find_iana_timezone_name(tzinfo) or "UTC"
+    return _find_iana_timezone_name(tzinfo, dt) or "UTC"
 
 
-def _normalize_rrule_non_iana_dtstart(
+def _normalize_rrule_dtstart(
     r: dateutil.rrule.rrule,
+    target_timezone: Optional[str] = None,
 ) -> dateutil.rrule.rrule:
-    """Convert non-IANA dtstart (fixed offset or tzlocal) to UTC so DTSTART wall-clock matches `timezone='UTC'`."""
+    """Normalize *r* into *target_timezone* (or UTC for non-IANA dtstarts).
+
+    Preserves exact wall-clock recurrence when the target zone matches the
+    source offset, and converts day-1 MONTHLY rules crossing backward over a
+    month boundary to ``bymonthday=-1`` so February is never skipped.
+    """
     dtstart = _rrule_dt(r)
+    if dtstart is None or dtstart.tzinfo is None:
+        return r
+    source_tz = _find_iana_timezone_name(dtstart.tzinfo, dtstart)
+    if target_timezone is None:
+        if source_tz is not None:
+            return r
+        target_timezone = "UTC"
+    elif source_tz == target_timezone:
+        return r
+
+    target_tz = dateutil.tz.gettz(target_timezone)
+    shifted = dtstart.astimezone(target_tz)
+    if shifted.replace(tzinfo=None) == dtstart.replace(tzinfo=None):
+        return r
+
+    kwargs: dict[str, Any] = {"dtstart": shifted}
+    if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
+        kwargs["until"] = until.astimezone(target_tz)
+
     if (
-        dtstart is not None
-        and dtstart.tzinfo is not None
-        and _find_iana_timezone_name(dtstart.tzinfo) is None
+        r._freq == dateutil.rrule.MONTHLY
+        and getattr(r, "_original_rule", {}).get("bymonthday") is None
+        and not r._byweekday
+        and not r._byyearday
+        and dtstart.day == 1
+        and shifted.date() < dtstart.date()
     ):
-        return r.replace(dtstart=dtstart.astimezone(datetime.timezone.utc))
-    return r
+        kwargs["bymonthday"] = -1
+
+    return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 
 
 def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
@@ -284,18 +334,18 @@ class RRuleSchedule(PrefectBaseModel):
         cls, rrule: Union[dateutil.rrule.rrule, dateutil.rrule.rruleset]
     ) -> "RRuleSchedule":
         if isinstance(rrule, dateutil.rrule.rrule):
-            rrule = _normalize_rrule_non_iana_dtstart(rrule)
+            rrule = _normalize_rrule_dtstart(rrule)
             dtstart = _rrule_dt(rrule)
             if dtstart and dtstart.tzinfo is not None:
-                timezone = _iana_timezone_name(dtstart.tzinfo)
+                timezone = _iana_timezone_name(dtstart.tzinfo, dtstart)
             else:
                 timezone = "UTC"
             return RRuleSchedule(rrule=str(rrule), timezone=timezone)
-        rrules = [_normalize_rrule_non_iana_dtstart(rr) for rr in _rrule(rrule)]
+        rrules = [_normalize_rrule_dtstart(rr) for rr in _rrule(rrule)]
         dtstarts = [dts for rr in rrules if (dts := _rrule_dt(rr)) is not None]
         unique_dstarts = set(d.astimezone(ZoneInfo("UTC")) for d in dtstarts)
         unique_tz_names = set(
-            _iana_timezone_name(d.tzinfo) for d in dtstarts if d.tzinfo is not None
+            _iana_timezone_name(d.tzinfo, d) for d in dtstarts if d.tzinfo is not None
         )
 
         if len(unique_tz_names) > 1:
@@ -315,7 +365,8 @@ class RRuleSchedule(PrefectBaseModel):
         if rrules:
             rruleset_string += "\n".join(str(r) for r in rrules)
         if exrule := [
-            _normalize_rrule_non_iana_dtstart(rr) for rr in _rrule(rrule, "_exrule")
+            _normalize_rrule_dtstart(rr, target_timezone=timezone)
+            for rr in _rrule(rrule, "_exrule")
         ]:
             rruleset_string += "\n" if rruleset_string else ""
             rruleset_string += "\n".join(str(r) for r in exrule).replace(

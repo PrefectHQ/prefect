@@ -491,16 +491,19 @@ class TestRRuleScheduleFromRRule:
         )
 
     @pytest.mark.parametrize(
-        "tzinfo",
+        ("tzinfo", "expected_timezone"),
         [
-            datetime.timezone(datetime.timedelta(hours=2)),
-            dateutil.tz.tzoffset(None, 7200),
-            dateutil.tz.tzlocal(),
+            (datetime.timezone(datetime.timedelta(hours=2)), "Etc/GMT-2"),
+            (dateutil.tz.tzoffset(None, 7200), "Etc/GMT-2"),
+            (dateutil.tz.tzlocal(), "UTC"),
         ],
         ids=["stdlib-offset", "dateutil-tzoffset", "dateutil-tzlocal"],
     )
     def test_single_rrule_normalizes_non_iana_timezone_to_utc(
-        self, monkeypatch: pytest.MonkeyPatch, tzinfo: datetime.tzinfo
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tzinfo: datetime.tzinfo,
+        expected_timezone: str,
     ) -> None:
         monkeypatch.setenv("TZ", "Europe/Berlin")
         if hasattr(time, "tzset"):
@@ -510,7 +513,7 @@ class TestRRuleScheduleFromRRule:
 
         schedule = RRuleSchedule.from_rrule(r)
 
-        assert schedule.timezone == "UTC"
+        assert schedule.timezone == expected_timezone
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
@@ -523,7 +526,54 @@ class TestRRuleScheduleFromRRule:
 
         schedule = RRuleSchedule.from_rrule(rset)
 
-        assert schedule.timezone == "UTC"
+        assert schedule.timezone == "Etc/GMT-2"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    @pytest.mark.parametrize(
+        "offset",
+        [
+            datetime.timedelta(hours=2),
+            datetime.timedelta(hours=5, minutes=30),
+        ],
+        ids=["whole-hour-offset", "fractional-offset"],
+    )
+    def test_monthly_rrule_crossing_month_boundary_preserves_occurrences(
+        self, offset: datetime.timedelta
+    ) -> None:
+        tzinfo = datetime.timezone(offset)
+        start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
+        r = dateutil.rrule.rrule(dateutil.rrule.MONTHLY, dtstart=start, count=4)
+
+        schedule = RRuleSchedule.from_rrule(r)
+
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]
+
+    def test_rruleset_exrule_fixed_offset_uses_schedule_timezone(self) -> None:
+        ny_tz = ZoneInfo("America/New_York")
+        fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=fixed_est),
+                count=1,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "America/New_York"
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
