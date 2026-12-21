@@ -236,14 +236,17 @@ async def delete(
 
         elif key is not None:
             artifact_filter = ArtifactFilter(key=ArtifactFilterKey(any_=[key]))
-            total = 0
+            artifact_ids: dict[UUID, None] = {}
+            offset = 0
             while page := await client.read_artifacts(
                 artifact_filter=artifact_filter,
-                offset=total,
+                offset=offset,
             ):
-                total += len(page)
+                for a in page:
+                    artifact_ids[a.id] = None
+                offset += len(page)
 
-            if total == 0:
+            if not artifact_ids:
                 exit_with_error(
                     f"Artifact with key {key!r} not found. You can also specify an"
                     " artifact id with the --id flag."
@@ -251,24 +254,20 @@ async def delete(
 
             if _cli.is_interactive() and not confirm(
                 (
-                    f"Are you sure you want to delete {total} artifact(s) with"
-                    f" key {key!r}?"
+                    f"Are you sure you want to delete {len(artifact_ids)} artifact(s)"
+                    f" with key {key!r}?"
                 ),
                 default=False,
                 console=_cli.console,
             ):
                 exit_with_error("Deletion aborted.")
 
-            # Always read from the start: deleting shifts later pages.
-            deleted = 0
-            while page := await client.read_artifacts(
-                artifact_filter=artifact_filter,
-            ):
-                for a in page:
-                    await client.delete_artifact(a.id)
-                deleted += len(page)
+            for id_to_delete in artifact_ids:
+                await client.delete_artifact(id_to_delete)
 
-            exit_with_success(f"Deleted {deleted} artifact(s) with key {key!r}.")
+            exit_with_success(
+                f"Deleted {len(artifact_ids)} artifact(s) with key {key!r}."
+            )
 
         else:
             exit_with_error("Please provide a key or an artifact_id.")
