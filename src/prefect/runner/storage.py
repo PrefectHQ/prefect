@@ -990,15 +990,21 @@ class BlockStorageAdapter:
         return self._storage_base_path / self._name
 
     async def pull_code(self) -> None:
-        if self.destination.exists():
-            for child in self.destination.iterdir():
-                if child.is_dir() and not child.is_symlink():
-                    shutil.rmtree(child)
-                else:
-                    child.unlink()
-        else:
-            self.destination.mkdir(parents=True, exist_ok=True)
-        await self._block.get_directory(local_path=str(self.destination))
+        lock_path = self.destination.parent / (self.destination.name + ".lock")
+        file_lock = FileLock(lock_path)
+        await file_lock.aacquire()
+        try:
+            if self.destination.exists():
+                for child in self.destination.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+            else:
+                self.destination.mkdir(parents=True, exist_ok=True)
+            await self._block.get_directory(local_path=str(self.destination))
+        finally:
+            file_lock.release()
 
     def to_pull_step(self) -> dict[str, Any]:
         # Give blocks the chance to implement their own pull step

@@ -2461,6 +2461,46 @@ class TestBlockStorageAdapter:
             if storage.destination.exists():
                 shutil.rmtree(storage.destination)
 
+    async def test_concurrent_pulls_are_serialized(self, tmp_path: Path) -> None:
+        first_pull_started = asyncio.Event()
+        finish_first_pull = asyncio.Event()
+        call_count = 0
+
+        class SlowStorageBlock(Block):
+            _block_type_slug = "slow-storage-block"
+
+            async def get_directory(self, local_path: str) -> None:
+                nonlocal call_count
+                call_count += 1
+                if call_count == 1:
+                    partial_dir = Path(local_path) / "partial"
+                    partial_dir.mkdir()
+                    first_pull_started.set()
+                    await finish_first_pull.wait()
+                    (partial_dir / "first.txt").write_text("first")
+                else:
+                    (Path(local_path) / "second.txt").write_text("second")
+
+        block = SlowStorageBlock()
+        await block.save("slow-storage-block")
+        first_storage = BlockStorageAdapter(block=block)
+        second_storage = BlockStorageAdapter(block=block)
+        first_storage.set_base_path(tmp_path)
+        second_storage.set_base_path(tmp_path)
+        assert first_storage.destination == second_storage.destination
+
+        first_pull = asyncio.create_task(first_storage.pull_code())
+        await first_pull_started.wait()
+        second_pull = asyncio.create_task(second_storage.pull_code())
+        await asyncio.sleep(0)
+        second_pull_started_early = call_count > 1
+        finish_first_pull.set()
+        results = await asyncio.gather(first_pull, second_pull, return_exceptions=True)
+
+        assert not second_pull_started_early
+        assert results == [None, None]
+        assert (first_storage.destination / "second.txt").read_text() == "second"
+
     async def test_to_pull_step(self, test_block: Block):
         await test_block.save("test-block")
         storage = BlockStorageAdapter(block=test_block)
