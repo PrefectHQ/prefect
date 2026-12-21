@@ -1,16 +1,18 @@
 import datetime
 import json
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
 
 import prefect.types._datetime
+from prefect.client.orchestration import PrefectClient
 from prefect.server import models, schemas
 from prefect.server.database.orm_models import Artifact
 from prefect.settings import PREFECT_CLI_WRAP_LINES, temporary_settings
 from prefect.testing.cli import invoke_and_assert
+from prefect.utilities.asyncutils import run_sync_in_worker_thread
 
 pytestmark = pytest.mark.clear_db
 
@@ -397,6 +399,92 @@ def test_deleting_artifact_by_key_succeeds(
         expected_output_contains="Deleted 2 artifact(s) with key 'voltaic'.",
         expected_code=0,
     )
+
+
+async def test_deleting_artifact_by_key_across_pages(
+    session: "AsyncSession",
+    prefect_client: PrefectClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    for i in range(5):
+        await models.artifacts.create_artifact(
+            session=session,
+            artifact=schemas.core.Artifact(
+                key="voltaic", data=i, description="opens many doors", type="table"
+            ),
+        )
+    other = await models.artifacts.create_artifact(
+        session=session,
+        artifact=schemas.core.Artifact(
+            key="lotus", data="keep", description="opens many doors", type="markdown"
+        ),
+    )
+    await session.commit()
+
+    original_read_artifacts = PrefectClient.read_artifacts
+
+    async def paged_read_artifacts(self: PrefectClient, **kwargs: Any):
+        if kwargs.get("limit") is None:
+            kwargs["limit"] = 2
+        return await original_read_artifacts(self, **kwargs)
+
+    monkeypatch.setattr(PrefectClient, "read_artifacts", paged_read_artifacts)
+
+    await run_sync_in_worker_thread(
+        invoke_and_assert,
+        ["artifact", "delete", "voltaic"],
+        prompts_and_responses=[
+            (
+                "Are you sure you want to delete 5 artifact(s) with key 'voltaic'?",
+                "y",
+            ),
+        ],
+        expected_output_contains="Deleted 5 artifact(s) with key 'voltaic'.",
+        expected_code=0,
+    )
+
+    remaining = await prefect_client.read_artifacts(limit=100)
+    assert [a.id for a in remaining] == [other.id]
+
+
+async def test_deleting_artifact_by_key_across_pages_aborted(
+    session: "AsyncSession",
+    prefect_client: PrefectClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    for i in range(5):
+        await models.artifacts.create_artifact(
+            session=session,
+            artifact=schemas.core.Artifact(
+                key="voltaic", data=i, description="opens many doors", type="table"
+            ),
+        )
+    await session.commit()
+
+    original_read_artifacts = PrefectClient.read_artifacts
+
+    async def paged_read_artifacts(self: PrefectClient, **kwargs: Any):
+        if kwargs.get("limit") is None:
+            kwargs["limit"] = 2
+        return await original_read_artifacts(self, **kwargs)
+
+    monkeypatch.setattr(PrefectClient, "read_artifacts", paged_read_artifacts)
+
+    await run_sync_in_worker_thread(
+        invoke_and_assert,
+        ["artifact", "delete", "voltaic"],
+        prompts_and_responses=[
+            (
+                "Are you sure you want to delete 5 artifact(s) with key 'voltaic'?",
+                "n",
+            ),
+        ],
+        expected_output_contains="Deletion aborted.",
+        expected_code=1,
+    )
+
+    remaining = await prefect_client.read_artifacts(limit=100)
+    assert len(remaining) == 5
 
 
 def test_inspecting_artifact_with_json_output(
