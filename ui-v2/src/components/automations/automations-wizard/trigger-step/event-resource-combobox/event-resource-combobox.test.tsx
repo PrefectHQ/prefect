@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FlowsFilter } from "@/api/flows";
 import { createFakeAutomation } from "@/mocks/create-fake-automation";
 import { createFakeBlockDocument } from "@/mocks/create-fake-block-document";
 import { createFakeDeployment } from "@/mocks/create-fake-deployment";
@@ -150,37 +151,59 @@ describe("EventResourceCombobox", () => {
 		});
 	});
 
-	it("distinguishes same-named deployments by flow and selects by ID", async () => {
-		const user = userEvent.setup();
-		const onToggleResource = vi.fn();
-		render(
-			<EventResourceCombobox
-				selectedResourceIds={[]}
-				onToggleResource={onToggleResource}
-			/>,
-			{ wrapper: createWrapper() },
-		);
+	it.each([
+		{ scenario: "both", firstPage: MOCK_FLOWS, lookups: [] },
+		{ scenario: "one", firstPage: [MOCK_FLOWS[0]], lookups: [["flow-2"]] },
+		{
+			scenario: "neither",
+			firstPage: [createFakeFlow({ id: "flow-3", name: "Recent Flow" })],
+			lookups: [["flow-1", "flow-2"]],
+		},
+	])(
+		"distinguishes same-named deployments with $scenario of their flows on the first page",
+		async ({ firstPage, lookups }) => {
+			const requestedIds: string[][] = [];
+			server.use(
+				http.post(buildApiUrl("/flows/filter"), async ({ request }) => {
+					const filter = (await request.json()) as FlowsFilter;
+					const ids = filter.flows?.id?.any_;
+					if (!ids) return HttpResponse.json(firstPage);
+					requestedIds.push(ids);
+					return HttpResponse.json(
+						MOCK_FLOWS.filter((flow) => ids.includes(flow.id)),
+					);
+				}),
+			);
 
-		const trigger = await screen.findByRole("button");
-		await user.click(trigger);
+			const user = userEvent.setup();
+			const onToggleResource = vi.fn();
+			render(
+				<EventResourceCombobox
+					selectedResourceIds={[]}
+					onToggleResource={onToggleResource}
+				/>,
+				{ wrapper: createWrapper() },
+			);
 
-		await waitFor(() => {
+			await user.click(screen.getByRole("button"));
 			expect(
-				screen.getByRole("option", { name: "Test Automation 1" }),
+				await screen.findByRole("option", { name: "Test Automation 1" }),
 			).toBeInTheDocument();
 			expect(
-				screen.getByRole("option", { name: "Test Flow 1" }),
+				await screen.findByRole("option", { name: firstPage[0].name }),
 			).toBeInTheDocument();
 			expect(
-				screen.getByRole("option", { name: "Test Flow 1/prod" }),
+				await screen.findByRole("option", { name: "Test Flow 1/prod" }),
 			).toBeInTheDocument();
-		});
-
-		await user.click(screen.getByRole("option", { name: "Test Flow 2/prod" }));
-		expect(onToggleResource).toHaveBeenCalledWith(
-			"prefect.deployment.deployment-2",
-		);
-	});
+			await user.click(
+				await screen.findByRole("option", { name: "Test Flow 2/prod" }),
+			);
+			expect(onToggleResource).toHaveBeenCalledWith(
+				"prefect.deployment.deployment-2",
+			);
+			expect(requestedIds).toEqual(lookups);
+		},
+	);
 
 	it("filters options based on search", async () => {
 		const user = userEvent.setup();

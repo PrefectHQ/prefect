@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { buildListAutomationsQuery } from "@/api/automations";
 import { buildListFilterBlockDocumentsQuery } from "@/api/block-documents";
@@ -39,6 +39,25 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		],
 	});
 
+	// Deployments and flows are paged independently by creation time.
+	const missingFlowIds = useMemo(() => {
+		if (!deployments || !flows) return [];
+		const ids = new Set(deployments.map((d) => d.flow_id));
+		for (const flow of flows) ids.delete(flow.id);
+		return [...ids];
+	}, [deployments, flows]);
+
+	const { data: missingFlows } = useQuery(
+		buildListFlowsQuery(
+			{
+				flows: { operator: "and_", id: { any_: missingFlowIds } },
+				offset: 0,
+				sort: "NAME_ASC",
+			},
+			{ enabled: missingFlowIds.length > 0 },
+		),
+	);
+
 	const resourceOptions = useMemo(() => {
 		const options: ResourceOption[] = [];
 
@@ -60,7 +79,12 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 			});
 		}
 
-		const flowNames = new Map(flows?.map((flow) => [flow.id, flow.name]));
+		const flowNames = new Map(
+			[...(missingFlows ?? []), ...(flows ?? [])].map((flow) => [
+				flow.id,
+				flow.name,
+			]),
+		);
 		for (const d of deployments ?? []) {
 			const flowName = flowNames.get(d.flow_id);
 			options.push({
@@ -99,7 +123,15 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		}
 
 		return options;
-	}, [automations, blocks, deployments, flows, workPools, workQueues]);
+	}, [
+		automations,
+		blocks,
+		deployments,
+		flows,
+		missingFlows,
+		workPools,
+		workQueues,
+	]);
 
 	return { resourceOptions };
 };
