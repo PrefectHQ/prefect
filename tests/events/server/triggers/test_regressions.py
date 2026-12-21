@@ -1887,6 +1887,68 @@ async def test_compound_partial_threshold_preserves_multiple_completions_for_one
     assert len(created_runs) == 2
 
 
+async def test_single_child_compound_all_wrapper_preserves_inner_any_completions(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """A single-child `CompoundTrigger(require='all')` wrapping a
+    `CompoundTrigger(require='any')` with two matching leaves must forward both
+    distinct completing child IDs so both actions keep distinct invocation IDs."""
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-nested-wrapper-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="all",
+                within=timedelta(minutes=5),
+                triggers=[
+                    CompoundTrigger(
+                        require="any",
+                        within=timedelta(minutes=5),
+                        triggers=[
+                            EventTrigger(
+                                expect={"repro.nested"},
+                                posture=Posture.Reactive,
+                                threshold=1,
+                            ),
+                            EventTrigger(
+                                expect={"repro.nested"},
+                                posture=Posture.Reactive,
+                                threshold=1,
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            actions=[actions.DoNothing()],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.nested",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 2
+
+    first_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first_action.id != second_action.id
+    assert first_action.idempotency_key() != second_action.idempotency_key()
+
+
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
     cleared_buckets: None,
     cleared_automations: None,

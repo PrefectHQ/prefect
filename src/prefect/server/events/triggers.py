@@ -378,11 +378,6 @@ async def evaluate_composite_trigger(
                 "firings": firing.id,
             },
         )
-        child_idempotency_id = (
-            completing_trigger_id
-            if trigger.num_expected_firings < len(trigger.triggers)
-            else trigger.id
-        )
         await fire(
             session,
             Firing(
@@ -392,7 +387,7 @@ async def evaluate_composite_trigger(
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
-            completing_trigger_id=child_idempotency_id,
+            completing_trigger_id=completing_trigger_id,
         )
         return
 
@@ -481,15 +476,15 @@ def _idempotency_trigger_id(firing: Firing) -> UUID:
     """Return the trigger ID that identifies a firing for idempotency when
     `act()` is called without an explicit `completing_trigger_id`.
 
-    Composite triggers that require all of their children
-    (`num_expected_firings >= len(triggers)`, such as `require="all"` or
-    `SequenceTrigger`) use the composite trigger's own ID so the key stays
-    stable across redelivery even if sibling child firings expire or are
-    replaced and a different child completes the trigger. Partial-threshold
-    composite triggers (`num_expected_firings < len(triggers)`, such as
-    `require="any"` or `require=2` with 4 children) descend to the completing
-    child so distinct completions within a single event delivery keep distinct
-    keys.
+    Multi-child composite triggers that require all of their children
+    (`num_expected_firings > 1` and `num_expected_firings >= len(triggers)`,
+    such as `require="all"` with multiple children or `SequenceTrigger`) use
+    the composite trigger's own ID so the key stays stable across redelivery
+    even if sibling child firings expire or are replaced and a different child
+    completes the trigger. Single-firing (`num_expected_firings == 1`) and
+    partial-threshold (`num_expected_firings < len(triggers)`) composite
+    triggers descend to the completing child so distinct completions within a
+    single event delivery keep distinct keys.
     """
     current = firing
     triggering_event_id = (
@@ -497,7 +492,10 @@ def _idempotency_trigger_id(firing: Firing) -> UUID:
     )
     while (
         isinstance(current.trigger, CompositeTrigger)
-        and current.trigger.num_expected_firings < len(current.trigger.triggers)
+        and (
+            current.trigger.num_expected_firings == 1
+            or current.trigger.num_expected_firings < len(current.trigger.triggers)
+        )
         and current.triggering_firings
     ):
         matching = [
