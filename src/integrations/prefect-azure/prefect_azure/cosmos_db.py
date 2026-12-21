@@ -1,7 +1,7 @@
 """Tasks for interacting with Azure Cosmos DB"""
 
 from functools import partial
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Union
 
 from anyio import to_thread
 
@@ -22,7 +22,7 @@ async def cosmos_db_query_items(
     parameters: Optional[List[Dict[str, object]]] = None,
     partition_key: Optional[Any] = None,
     **kwargs: Any,
-) -> List[Union[str, dict]]:
+) -> Iterable[Union[str, dict]]:
     """
     Return all results matching the given query.
 
@@ -44,7 +44,7 @@ async def cosmos_db_query_items(
         **kwargs: Additional keyword arguments to pass.
 
     Returns:
-        An `list` of results.
+        An iterable of results. The Azure SDK pages results lazily.
 
     Example:
         Query SampleDB Persons container where age >= 44

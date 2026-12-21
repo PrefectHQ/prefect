@@ -3,7 +3,7 @@ import contextlib
 import multiprocessing
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import List, Optional
 from unittest.mock import ANY, MagicMock, call
 
@@ -12,6 +12,7 @@ import pytest
 from prefect._internal.concurrency.api import create_call, from_async, from_sync
 from prefect._internal.concurrency.services import (
     BatchedQueueService,
+    FutureQueueService,
     QueueService,
     drain_on_exit,
     drain_on_exit_async,
@@ -115,6 +116,34 @@ def reset_mock_services():
 
     # Shutdown the global loop
     wait_for_global_loop_exit()
+
+
+def test_future_queue_skips_cancelled_acquisitions():
+    release_first = threading.Event()
+    acquired = []
+
+    class RecordingService(FutureQueueService[int, int]):
+        async def acquire(self, item: int) -> int:
+            if item == 1:
+                await asyncio.to_thread(release_first.wait)
+            acquired.append(item)
+            return item
+
+    service = RecordingService.instance()
+    with drain_on_exit(service):
+        try:
+            first = service.send((1,))
+            cancelled = service.send((2,))
+            assert cancelled.cancel()
+            last = service.send((3,))
+        finally:
+            release_first.set()
+
+        assert first.result(timeout=5) == 1
+        assert last.result(timeout=5) == 3
+        assert cancelled in wait([cancelled], timeout=0).done
+
+    assert acquired == [1, 3]
 
 
 def test_instance_returns_instance():

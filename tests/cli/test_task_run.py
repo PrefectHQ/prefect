@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
@@ -464,6 +464,58 @@ class TestTaskRunLogs:
                 for i in range(LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS)
             ],
         )
+
+    async def test_without_head_tail_or_num_logs_shows_all_logs(
+        self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
+    ):
+        # Given
+        task_run = await task_run_factory(LOGS_DEFAULT_PAGE_SIZE + 1)
+
+        # When
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=["task-run", "logs", str(task_run.id), "-o", "json"],
+            expected_code=0,
+        )
+
+        # Then
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(LOGS_DEFAULT_PAGE_SIZE + 1)
+        ]
+
+    async def test_without_limit_lets_server_choose_page_size(
+        self,
+        task_run_factory: Callable[[int], Awaitable[TaskRun]],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Without --head/--tail/--num-logs the CLI must not send its own page
+        size: a server with a lowered `PREFECT_SERVER_API_DEFAULT_LIMIT` rejects
+        any larger `limit` with a 422."""
+        # Given
+        task_run = await task_run_factory(LOGS_DEFAULT_PAGE_SIZE + 1)
+        read_log_limits: list[int | None] = []
+        original_read_logs = PrefectClient.read_logs
+
+        async def read_logs_spy(self: PrefectClient, *args: Any, **kwargs: Any):
+            read_log_limits.append(kwargs.get("limit"))
+            return await original_read_logs(self, *args, **kwargs)
+
+        monkeypatch.setattr(PrefectClient, "read_logs", read_logs_spy)
+
+        # When
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=["task-run", "logs", str(task_run.id), "-o", "json"],
+            expected_code=0,
+        )
+
+        # Then
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(LOGS_DEFAULT_PAGE_SIZE + 1)
+        ]
+        assert read_log_limits and all(limit is None for limit in read_log_limits)
 
     async def test_when_task_run_not_found_then_exit_with_error(self):
         # Given

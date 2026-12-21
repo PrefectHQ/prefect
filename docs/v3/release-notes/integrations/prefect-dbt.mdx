@@ -1,7 +1,31 @@
 ---
 title: prefect-dbt release notes
 sidebarTitle: prefect-dbt
-description: Release notes for prefect-dbt 0.7.7 through 0.8.1, including dbt Cloud asset materializations and dbt unit test support in PrefectDbtRunner.
+description: Release notes for prefect-dbt 0.7.7 through 0.8.2, including safer compiled SQL handling in asset descriptions.
+---
+
+## 0.8.3
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Require regular `profiles.yml` and `manifest.json` files while allowing links to regular files [#24495](https://github.com/PrefectHQ/prefect/pull/24495) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.8.2
+
+_Released on December 14, 2026_
+
+**Bug Fixes**
+
+- Omit compiled SQL outside the resolved compiled directory, including escaping symlinks, from opt-in asset descriptions without failing runs [#24365](https://github.com/PrefectHQ/prefect/pull/24365) and [#24377](https://github.com/PrefectHQ/prefect/pull/24377) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
 ---
 
 ## 0.8.1

@@ -1,8 +1,12 @@
+import asyncio
+import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
 
+import anyio
 import pytest
 
 import prefect.utilities.processutils
@@ -106,15 +110,17 @@ class TestCommandSerialization:
 
 
 class TestRunProcess:
+    echo_cmd = [sys.executable, "-c", "print('hello world')"]
+
     async def test_run_process_hides_output(self, capsys):
-        process = await run_process(["echo", "hello world"], stream_output=False)
+        process = await run_process(self.echo_cmd, stream_output=False)
         assert process.returncode == 0
         out, err = capsys.readouterr()
         assert out == ""
         assert err == ""
 
     async def test_run_process_captures_stdout(self, capsys):
-        process = await run_process(["echo", "hello world"], stream_output=True)
+        process = await run_process(self.echo_cmd, stream_output=True)
         assert process.returncode == 0
         out, err = capsys.readouterr()
         assert out.strip() == "hello world"
@@ -134,9 +140,7 @@ class TestRunProcess:
 
     async def test_run_process_allows_stdout_fd(self, tmp_path):
         with open(tmp_path / "output.txt", "wt") as fout:
-            process = await run_process(
-                ["echo", "hello world"], stream_output=(fout, None)
-            )
+            process = await run_process(self.echo_cmd, stream_output=(fout, None))
 
         assert process.returncode == 0
         assert (tmp_path / "output.txt").read_text().strip() == "hello world"
@@ -162,7 +166,7 @@ class TestRunProcess:
     async def test_run_process_allows_stdout_wrapper(self, tmp_path):
         with open(tmp_path / "output.txt", "wt") as fout:
             process = await run_process(
-                ["echo", "hello world"], stream_output=(self.DummyWrapper(fout), None)
+                self.echo_cmd, stream_output=(self.DummyWrapper(fout), None)
             )
 
         assert process.returncode == 0
@@ -228,7 +232,7 @@ class TestRunProcess:
 
 class TestOpenProcess:
     str_cmd = "ls -a"
-    list_cmd = ["ls", "-a"]
+    list_cmd = [sys.executable, "-c", "pass"]
 
     async def test_errors_if_cmd_is_not_list(self):
         with pytest.raises(TypeError):
@@ -239,8 +243,193 @@ class TestOpenProcess:
         async with open_process(self.list_cmd) as process:
             assert process
 
+    async def test_terminates_process_on_exception_during_yield(self):
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", "import time; time.sleep(60)"]
+                ) as process:
+                    raise RuntimeError("boom")
+
+        assert process.returncode is not None
+        assert process.returncode != 0
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_kills_sigterm_ignoring_process_on_exception_during_yield(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            0.2,
+        )
+        script = (
+            "import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); "
+            "time.sleep(60)"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_force_kills_sigterm_ignoring_process_on_cancellation(self):
+        script = (
+            "import signal, sys, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); "
+            "time.sleep(60)"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with anyio.CancelScope() as cancel_scope:
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    cancel_scope.cancel()
+                    await anyio.sleep(60)
+
+        assert cancel_scope.cancelled_caught
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_kills_sigterm_ignoring_process_when_task_cancelled_during_grace_wait(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            30.0,
+        )
+        script = (
+            "import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); "
+            "time.sleep(60)"
+        )
+        entering_cleanup = asyncio.Event()
+        process = None
+
+        async def run():
+            nonlocal process
+            async with open_process(
+                [sys.executable, "-c", script],
+                stdout=subprocess.PIPE,
+            ) as proc:
+                process = proc
+                assert proc.stdout is not None
+                chunk = await proc.stdout.receive()
+                assert b"ready" in chunk
+                entering_cleanup.set()
+                raise RuntimeError("boom")
+
+        task = asyncio.create_task(run())
+        with anyio.fail_after(10):
+            await entering_cleanup.wait()
+            # Yield briefly so the task enters open_process's grace-period wait
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_closes_stdin_before_grace_period_on_exception(self):
+        script = (
+            "import signal, sys, time\n"
+            "got_term = False\n"
+            "def on_term(sig, frame):\n"
+            "    global got_term\n"
+            "    got_term = True\n"
+            "signal.signal(signal.SIGTERM, on_term)\n"
+            "print('ready', flush=True)\n"
+            "while not got_term:\n"
+            "    time.sleep(0.01)\n"
+            "sys.stdin.read()\n"
+            "sys.exit(0)\n"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+        assert process is not None
+        assert process.returncode == 0
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_closes_stdout_pipe_when_child_writes_large_output_on_shutdown(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            0.2,
+        )
+        script = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('ready', flush=True)\n"
+            "try:\n"
+            "    sys.stdout.write('x' * 512_000)\n"
+            "    sys.stdout.flush()\n"
+            "except BrokenPipeError:\n"
+            "    pass\n"
+            "time.sleep(60)\n"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+            # Also verify asyncio.subprocess.Process.wait() (used by AnyIO <4.14.2)
+            # does not block on the unread stdout pipe.
+            inner_process = getattr(process, "_process", None)
+            if inner_process is not None:
+                await inner_process.wait()
+
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
     @pytest.mark.windows
-    async def test_windows_uses_list2cmdline_for_command_joining(self, monkeypatch):
+    async def test_windows_passes_argv_to_process_launcher(self, monkeypatch):
         command = [r"C:\Program Files\Python\python.exe", "-m", "prefect.engine"]
 
         mock_process = mock.AsyncMock()
@@ -254,7 +443,25 @@ class TestOpenProcess:
         async with open_process(command):
             pass
 
-        mock_open_process.assert_called_once_with(subprocess.list2cmdline(command))
+        mock_open_process.assert_called_once_with(command)
+
+    @pytest.mark.windows
+    async def test_windows_passes_arguments_literally(self, monkeypatch, capsys):
+        monkeypatch.setenv("PREFECT_PROCESS_TEST_VALUE", "expanded")
+        arguments = ["%PREFECT_PROCESS_TEST_VALUE%", "with spaces", '"quoted"', ""]
+        command = [
+            sys.executable,
+            "-c",
+            "import json, sys; print(json.dumps(sys.argv[1:]))",
+            *arguments,
+        ]
+
+        process = await run_process(command, stream_output=True)
+
+        assert process.returncode == 0
+        stdout, stderr = capsys.readouterr()
+        assert json.loads(stdout) == arguments
+        assert stderr == ""
 
     @pytest.mark.skipif(
         sys.platform != "win32",
@@ -289,7 +496,7 @@ class TestOpenProcess:
             self.list_cmd, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
         )
         mock_open_process.assert_called_once_with(
-            subprocess.list2cmdline(self.list_cmd),
+            self.list_cmd,
             stdout=mock.ANY,
             stderr=mock.ANY,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
