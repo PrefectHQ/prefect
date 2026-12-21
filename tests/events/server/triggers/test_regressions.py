@@ -13,8 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from prefect.server.database import PrefectDBInterface
 from prefect.server.events import actions, triggers
 from prefect.server.events.models import automations
+from prefect.server.events.models.composite_trigger_child_firing import (
+    get_child_firings,
+)
 from prefect.server.events.schemas.automations import (
     Automation,
+    CompoundTrigger,
     EventTrigger,
     Firing,
     Posture,
@@ -1509,6 +1513,150 @@ async def test_reactive_run_deployment_deduplicates_after_commit_failure_and_red
         deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment.id])),
     )
     assert len(created_runs) == 2
+
+
+async def test_compound_all_run_deployment_deduplicates_when_first_child_replaced_before_redelivery(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Regression test: with a compound `all` trigger where both children match the
+    same event, if the completing child's transaction fails to commit and another
+    event replaces the first child's persisted firing before redelivery, redelivering
+    the original event must still produce the same invocation ID and create only one
+    flow run."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-compound-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-compound-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-compound-all-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="all",
+                within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.event", "repro.replace_1"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=10),
+                    ),
+                    EventTrigger(
+                        expect={"repro.event", "repro.replace_2"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=10),
+                    ),
+                ],
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    assert isinstance(automation.trigger, CompoundTrigger)
+    child_1, child_2 = automation.trigger.triggers
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    original_automations_session = triggers.automations_session
+    fail_completing_commit = True
+
+    @asynccontextmanager
+    async def flaky_automations_session(*args: Any, **kwargs: Any):
+        nonlocal fail_completing_commit
+        async with original_automations_session(*args, **kwargs) as tx_session:
+            yield tx_session
+            if fail_completing_commit and actions_publish.await_count == 1:
+                fail_completing_commit = False
+                raise TimeoutError("Simulated Postgres commit timeout")
+
+    monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
+
+    with pytest.raises(TimeoutError, match="Simulated Postgres commit timeout"):
+        await triggers.reactive_evaluation(event)
+
+    assert actions_publish.await_count == 1
+
+    # One child committed its firing before the completing child's transaction rolled
+    # back. Replace that committed child's firing with a newer event before redelivery.
+    persisted = await get_child_firings(automations_session, automation.trigger)
+    assert len(persisted) == 1
+    committed_child_id = persisted[0].child_trigger_id
+    replacement_event_name = (
+        "repro.replace_1" if committed_child_id == child_1.id else "repro.replace_2"
+    )
+    replacement_event = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=10),
+        event=replacement_event_name,
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=10),
+    )
+    await triggers.reactive_evaluation(replacement_event)
+
+    automations_session.expire_all()
+    persisted_after_replace = await get_child_firings(
+        automations_session, automation.trigger
+    )
+    assert len(persisted_after_replace) == 1
+    assert persisted_after_replace[0].child_firing.triggering_event is not None
+    assert (
+        persisted_after_replace[0].child_firing.triggering_event.id
+        == replacement_event.id
+    )
+
+    # Redeliver the original event; the same completing child finishes the `all`
+    # trigger, now paired with the replacement firing for the other child.
+    await triggers.reactive_evaluation(event)
+    assert actions_publish.await_count == 2
+
+    published_payloads = [call.args[0] for call in actions_publish.await_args_list]
+    first_action = TriggeredAction.model_validate_json(published_payloads[0])
+    second_action = TriggeredAction.model_validate_json(published_payloads[1])
+    assert first_action.id == second_action.id
+    assert first_action.idempotency_key() == second_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=published_payloads[0], attributes={}))
+        actions._recent_actions.clear()
+        await action_handler(MemoryMessage(data=published_payloads[1], attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 1
+    assert created_runs[0].idempotency_key == first_action.idempotency_key()
 
 
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
