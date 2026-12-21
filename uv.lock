@@ -4698,7 +4698,7 @@ wheels = [
 
 [[package]]
 name = "prefect-gcp"
-version = "0.7.1"
+version = "0.7.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-api-python-client" },
@@ -4708,9 +4708,9 @@ dependencies = [
     { name = "python-slugify" },
     { name = "tenacity" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/70/73b9a58b665f6563d55b4087fee16ac726259048f670c865764a7c7b357c/prefect_gcp-0.7.1.tar.gz", hash = "sha256:8337b0a442f8fa7970aa975a792b0a17e4763f7ee11e1f39cb33316d7448f441", size = 115465, upload-time = "2026-12-04T15:12:25.903Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/6f/8f854985536a8a7a6356dd9c0ed68bd936e53995986c90f3091a712b6f86/prefect_gcp-0.7.2.tar.gz", hash = "sha256:41e259bfad491f252651e0bf0df5d784f2c5d90a9469ead4c3289e55bf34b5ed", size = 115996, upload-time = "2026-12-21T18:24:06.051Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/b2/9ef7f3c315a6b0653b9bb080425aa13059342643c08ef7fa55c031cc8a35/prefect_gcp-0.7.1-py3-none-any.whl", hash = "sha256:63e3258b8cf4e4a8c681df8bcbd29b568baa8d830e10f8800316025dfb043e12", size = 74776, upload-time = "2026-12-04T15:12:24.802Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/00/7fe038de44b82dea9d67d310d6485056e7ce93a3870260daa7f0a510b718/prefect_gcp-0.7.2-py3-none-any.whl", hash = "sha256:cf8ad4968b73e486f7dab20f472aff7c9558df0496e40b8b4d9e0f3ecdd4f17f", size = 74836, upload-time = "2026-12-21T18:24:04.922Z" },
 ]
 
 [[package]]
