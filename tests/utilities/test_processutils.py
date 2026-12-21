@@ -1,4 +1,5 @@
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -242,13 +243,46 @@ class TestOpenProcess:
             assert process
 
     async def test_terminates_process_on_exception_during_yield(self):
-        with pytest.raises(RuntimeError, match="boom"):
-            async with open_process(
-                [sys.executable, "-c", "import time; time.sleep(60)"]
-            ) as process:
-                raise RuntimeError("boom")
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", "import time; time.sleep(60)"]
+                ) as process:
+                    raise RuntimeError("boom")
 
         assert process.returncode is not None
+        assert process.returncode != 0
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_kills_sigterm_ignoring_process_on_exception_during_yield(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            0.2,
+        )
+        script = (
+            "import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); "
+            "time.sleep(60)"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
     async def test_force_kills_sigterm_ignoring_process_on_cancellation(self):
@@ -259,21 +293,22 @@ class TestOpenProcess:
             "time.sleep(60)"
         )
         process = None
-        with anyio.CancelScope() as cancel_scope:
-            async with open_process(
-                [sys.executable, "-c", script],
-                stdout=subprocess.PIPE,
-            ) as proc:
-                process = proc
-                assert proc.stdout is not None
-                chunk = await proc.stdout.receive()
-                assert b"ready" in chunk
-                cancel_scope.cancel()
-                await anyio.sleep(60)
+        with anyio.fail_after(10):
+            with anyio.CancelScope() as cancel_scope:
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    cancel_scope.cancel()
+                    await anyio.sleep(60)
 
         assert cancel_scope.cancelled_caught
         assert process is not None
-        assert process.returncode == -9
+        assert process.returncode == -signal.SIGKILL
 
     @pytest.mark.windows
     async def test_windows_passes_argv_to_process_launcher(self, monkeypatch):

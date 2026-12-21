@@ -265,11 +265,13 @@ class TestHostedApiServerStartupFailure:
             unused_tcp_port_factory=lambda: 8000,
             test_database_connection_url=None,
         )
-        with pytest.raises(
-            RuntimeError,
-            match="Timed out while attempting to connect to hosted test Prefect API",
-        ):
-            await gen.__anext__()
+        with anyio.fail_after(10):
+            with pytest.raises(
+                RuntimeError,
+                match="Timed out while attempting to connect to hosted test Prefect API",
+            ):
+                await gen.__anext__()
 
         assert started_process is not None
         assert started_process.returncode is not None
+        assert started_process.returncode != 0

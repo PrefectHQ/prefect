@@ -274,6 +274,9 @@ def command_from_string(command: str) -> list[str]:
     return shlex.split(command, posix=True)
 
 
+_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS = 5.0
+
+
 @asynccontextmanager
 async def open_process(
     command: list[str], **kwargs: Any
@@ -321,14 +324,25 @@ async def open_process(
                 # Terminate before Process.__aexit__ calls aclose(), which waits
                 # for the subprocess to exit and would otherwise hang on a
                 # still-running process when a non-cancellation exception occurs.
-                # Keep `async with process` so cancellation still reaches
-                # Process.aclose() unshielded and force-kills processes that
-                # ignore SIGTERM.
-                try:
-                    process.terminate()
-                except OSError:
-                    # Occurs if the process is already terminated
-                    pass
+                # Give the child a brief grace period to exit on SIGTERM, then
+                # force-kill it if it is still running. Keep `async with process`
+                # so cancellation still reaches Process.aclose() unshielded.
+                if process.returncode is None:
+                    try:
+                        process.terminate()
+                    except OSError:
+                        # Occurs if the process is already terminated
+                        pass
+                    else:
+                        with anyio.move_on_after(
+                            _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS
+                        ):
+                            await process.wait()
+                        if process.returncode is None:
+                            try:
+                                process.kill()
+                            except OSError:
+                                pass
                 raise
     finally:
         try:
