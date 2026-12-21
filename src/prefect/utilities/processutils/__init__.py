@@ -354,14 +354,16 @@ async def open_process(
                         # Occurs if the process is already terminated
                         pass
                     else:
-                        # Close stdio streams and underlying pipe transports
-                        # before waiting: children waiting on stdin EOF during
-                        # SIGTERM cleanup can finish cleanly, and children that
-                        # fill stdout/stderr pipes cannot block wait() on older
-                        # AnyIO / Python 3.11-3.12.
-                        with anyio.CancelScope(shield=True):
-                            await _close_process_pipes(process)
+                        pipes_closed = False
                         try:
+                            # Close stdio streams and underlying pipe transports
+                            # before waiting: children waiting on stdin EOF during
+                            # SIGTERM cleanup can finish cleanly, and children that
+                            # fill stdout/stderr pipes cannot block wait() on older
+                            # AnyIO / Python 3.11-3.12.
+                            with anyio.CancelScope(shield=True):
+                                await _close_process_pipes(process)
+                            pipes_closed = True
                             with anyio.move_on_after(
                                 _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS
                             ):
@@ -377,6 +379,8 @@ async def open_process(
                                 # transport.close() -> Popen.poll(), which would
                                 # otherwise race with waitpid() and report 255.
                                 with anyio.CancelScope(shield=True):
+                                    if not pipes_closed:
+                                        await _close_process_pipes(process)
                                     await process.wait()
                 raise
     finally:
