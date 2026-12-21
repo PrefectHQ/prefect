@@ -143,7 +143,12 @@ def test_deploy_init_field_without_equals_exits_with_error(tmp_path: Path):
 @pytest.fixture
 def project_dir(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         prefect_home = tmp_path / ".prefect"
         prefect_home.mkdir(exist_ok=True, mode=0o0700)
         initialize_project()
@@ -153,7 +158,12 @@ def project_dir(tmp_path: Path):
 @pytest.fixture
 def project_dir_with_single_deployment_format(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         prefect_home = tmp_path / ".prefect"
         prefect_home.mkdir(exist_ok=True, mode=0o0700)
         initialize_project()
