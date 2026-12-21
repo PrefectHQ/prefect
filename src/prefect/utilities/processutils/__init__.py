@@ -277,6 +277,26 @@ def command_from_string(command: str) -> list[str]:
 _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS = 5.0
 
 
+async def _close_process_pipes(process: anyio.abc.Process) -> None:
+    """Close stdio streams and underlying asyncio pipe transports."""
+    transport = getattr(process, "_transport", None)
+    if not isinstance(transport, asyncio.SubprocessTransport):
+        inner_process = getattr(process, "_process", None)
+        transport = getattr(inner_process, "_transport", None)
+
+    for fd, stream in (
+        (0, process.stdin),
+        (1, process.stdout),
+        (2, process.stderr),
+    ):
+        if stream is not None:
+            await stream.aclose()
+            if isinstance(transport, asyncio.SubprocessTransport) and (
+                pipe := transport.get_pipe_transport(fd)
+            ):
+                pipe.close()
+
+
 @asynccontextmanager
 async def open_process(
     command: list[str], **kwargs: Any
@@ -334,6 +354,13 @@ async def open_process(
                         # Occurs if the process is already terminated
                         pass
                     else:
+                        # Close stdio streams and underlying pipe transports
+                        # before waiting: children waiting on stdin EOF during
+                        # SIGTERM cleanup can finish cleanly, and children that
+                        # fill stdout/stderr pipes cannot block wait() on older
+                        # AnyIO / Python 3.11-3.12.
+                        with anyio.CancelScope(shield=True):
+                            await _close_process_pipes(process)
                         try:
                             with anyio.move_on_after(
                                 _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS
@@ -349,11 +376,7 @@ async def open_process(
                                 # watcher before Process.aclose() can call
                                 # transport.close() -> Popen.poll(), which would
                                 # otherwise race with waitpid() and report 255.
-                                # Close stdin first so helpers waiting on EOF can
-                                # exit on Python 3.11-3.12 / older AnyIO.
                                 with anyio.CancelScope(shield=True):
-                                    if process.stdin is not None:
-                                        await process.stdin.aclose()
                                     await process.wait()
                 raise
     finally:

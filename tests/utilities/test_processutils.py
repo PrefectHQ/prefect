@@ -354,6 +354,80 @@ class TestOpenProcess:
         assert process is not None
         assert process.returncode == -signal.SIGKILL
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_closes_stdin_before_grace_period_on_exception(self):
+        script = (
+            "import signal, sys, time\n"
+            "got_term = False\n"
+            "def on_term(sig, frame):\n"
+            "    global got_term\n"
+            "    got_term = True\n"
+            "signal.signal(signal.SIGTERM, on_term)\n"
+            "print('ready', flush=True)\n"
+            "while not got_term:\n"
+            "    time.sleep(0.01)\n"
+            "sys.stdin.read()\n"
+            "sys.exit(0)\n"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+        assert process is not None
+        assert process.returncode == 0
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_closes_stdout_pipe_when_child_writes_large_output_on_shutdown(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            0.2,
+        )
+        script = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('ready', flush=True)\n"
+            "try:\n"
+            "    sys.stdout.write('x' * 512_000)\n"
+            "    sys.stdout.flush()\n"
+            "except BrokenPipeError:\n"
+            "    pass\n"
+            "time.sleep(60)\n"
+        )
+        process = None
+        with anyio.fail_after(10):
+            with pytest.raises(RuntimeError, match="boom"):
+                async with open_process(
+                    [sys.executable, "-c", script],
+                    stdout=subprocess.PIPE,
+                ) as proc:
+                    process = proc
+                    assert proc.stdout is not None
+                    chunk = await proc.stdout.receive()
+                    assert b"ready" in chunk
+                    raise RuntimeError("boom")
+
+            # Also verify asyncio.subprocess.Process.wait() (used by AnyIO <4.14.2)
+            # does not block on the unread stdout pipe.
+            inner_process = getattr(process, "_process", None)
+            if inner_process is not None:
+                await inner_process.wait()
+
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
     @pytest.mark.windows
     async def test_windows_passes_argv_to_process_launcher(self, monkeypatch):
         command = [r"C:\Program Files\Python\python.exe", "-m", "prefect.engine"]
