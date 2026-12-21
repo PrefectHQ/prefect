@@ -211,7 +211,7 @@ async def evaluate(
             triggering_event=triggering_event or bucket.last_event,
         )
 
-        await fire(session, firing)
+        await fire(session, firing, is_reactive=triggering_event is not None)
 
         # when acting, remove the current bucket from the database immediately to avoid
         # potentially double-acting in the case of a crash between now and the next
@@ -333,19 +333,42 @@ async def evaluate(
             )
 
 
-async def fire(session: AsyncSession, firing: Firing) -> None:
+async def fire(
+    session: AsyncSession,
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+    is_reactive: bool = True,
+) -> None:
+    completing_trigger_id = completing_trigger_id or firing.trigger.id
     if isinstance(firing.trigger.parent, Automation):
-        await act(firing)
+        await act(
+            firing,
+            completing_trigger_id=completing_trigger_id,
+            is_reactive=is_reactive,
+        )
     elif isinstance(firing.trigger.parent, CompositeTrigger):
-        await evaluate_composite_trigger(session, firing)
+        await evaluate_composite_trigger(
+            session,
+            firing,
+            completing_trigger_id=completing_trigger_id,
+            is_reactive=is_reactive,
+        )
     else:
         raise NotImplementedError(
             f"Cannot fire {firing} with parent trigger type {type(firing.trigger.parent)}"
         )
 
 
-async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> None:
+async def evaluate_composite_trigger(
+    session: AsyncSession,
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+    is_reactive: bool = True,
+) -> None:
     automation = firing.trigger.automation
+    completing_trigger_id = completing_trigger_id or firing.trigger.id
 
     assert isinstance(firing.trigger.parent, CompositeTrigger)
     trigger: CompositeTrigger = firing.trigger.parent
@@ -375,6 +398,8 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
+            completing_trigger_id=completing_trigger_id,
+            is_reactive=is_reactive,
         )
         return
 
@@ -441,6 +466,11 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
             )
             return
 
+        child_idempotency_id = (
+            completing_trigger_id
+            if trigger.num_expected_firings < len(trigger.triggers)
+            else trigger.id
+        )
         await fire(
             session,
             Firing(
@@ -450,40 +480,81 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),
+            completing_trigger_id=child_idempotency_id,
+            is_reactive=is_reactive,
         )
 
 
-# Counts how many times a given `(automation_id, root_trigger_id, trigger_states)`
+# Counts how many times a given `(automation_id, idempotency_trigger_id, trigger_states)`
 # has fired during a single `reactive_evaluation(event)` delivery so that multiple
-# legitimate completions from one event (e.g. `require="any"`, `require=2` with 4
-# matching children, or nested `any`-inside-`all` composites) receive distinct
-# deterministic invocation IDs while redeliveries produce the same sequence.
+# legitimate completions sharing the same trigger ID (such as interleaved
+# `require="any"` subtrees inside a multi-child `require="all"` composite) receive
+# distinct deterministic invocation IDs while redeliveries produce the same sequence.
 _reactive_firing_counts: ContextVar[Optional[Dict[Tuple[UUID, UUID, str], int]]] = (
     ContextVar("_reactive_firing_counts", default=None)
 )
+
+
+def _idempotency_trigger_id(firing: Firing) -> UUID:
+    """Return the trigger ID that identifies a firing for idempotency when
+    `act()` is called without an explicit `completing_trigger_id`."""
+    current = firing
+    triggering_event_id = (
+        firing.triggering_event.id if firing.triggering_event is not None else None
+    )
+    while (
+        isinstance(current.trigger, CompositeTrigger)
+        and (
+            current.trigger.num_expected_firings == 1
+            or current.trigger.num_expected_firings < len(current.trigger.triggers)
+        )
+        and current.triggering_firings
+    ):
+        matching = [
+            child
+            for child in current.triggering_firings
+            if triggering_event_id is not None
+            and child.triggering_event is not None
+            and child.triggering_event.id == triggering_event_id
+        ]
+        if not matching:
+            break
+        current = max(
+            enumerate(matching), key=lambda pair: (pair[1].triggered, pair[0])
+        )[1]
+    return current.trigger.id
 
 
 def _triggered_action_id(
     firing: Firing,
     action_index: int,
     *,
+    trigger_id: UUID | None = None,
     occurrence: int = 0,
+    is_reactive: bool = True,
 ) -> UUID:
-    """Derive a deterministic invocation ID for event-driven firings so that
-    redelivered events produce the same `TriggeredAction.id` and idempotency key."""
-    if firing.triggering_event is None:
+    """Derive a deterministic invocation ID for reactive event-driven firings so
+    that redelivered events produce the same `TriggeredAction.id` and idempotency
+    key. Proactive firings always receive a fresh `uuid7()`."""
+    if not is_reactive or firing.triggering_event is None:
         return uuid7()
 
+    effective_trigger_id = trigger_id or _idempotency_trigger_id(firing)
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
     return uuid5(
         NAMESPACE_URL,
         f"prefect:triggered-action:{firing.trigger.automation.id}:"
-        f"{firing.trigger.id}:{trigger_states}:{firing.triggering_event.id}:"
+        f"{effective_trigger_id}:{trigger_states}:{firing.triggering_event.id}:"
         f"{occurrence}:{action_index}",
     )
 
 
-async def act(firing: Firing) -> None:
+async def act(
+    firing: Firing,
+    *,
+    completing_trigger_id: UUID | None = None,
+    is_reactive: bool = True,
+) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
     (if there was one), publish an action for the `actions` service to process."""
     automation = firing.trigger.automation
@@ -531,18 +602,25 @@ async def act(firing: Firing) -> None:
             for action in automation.actions_on_resolve
         ]
 
+    trigger_id = completing_trigger_id or _idempotency_trigger_id(firing)
     occurrence = 0
-    if firing.triggering_event is not None:
+    if is_reactive and firing.triggering_event is not None:
         counts = _reactive_firing_counts.get()
         if counts is not None:
             trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
-            key = (automation.id, firing.trigger.id, trigger_states)
+            key = (automation.id, trigger_id, trigger_states)
             occurrence = counts[key]
             counts[key] = occurrence + 1
 
     actions = [
         TriggeredAction(
-            id=_triggered_action_id(firing, index, occurrence=occurrence),
+            id=_triggered_action_id(
+                firing,
+                index,
+                trigger_id=trigger_id,
+                occurrence=occurrence,
+                is_reactive=is_reactive,
+            ),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,

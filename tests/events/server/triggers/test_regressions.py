@@ -2045,6 +2045,187 @@ async def test_multi_child_compound_all_with_inner_any_preserves_multiple_comple
     assert (retry_first.id, retry_second.id) == (first_action.id, second_action.id)
 
 
+async def test_proactive_compound_any_with_shared_after_event_produces_distinct_ids(
+    cleared_buckets: None,
+    cleared_automations: None,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    advance_time: Callable[[timedelta], DateTime],
+    actions_publish: mock.AsyncMock,
+):
+    """Two proactive children under `CompoundTrigger(require='any')` whose windows
+    start from the same `after` event both carry `bucket.last_event` when they
+    expire; both proactive completions must receive distinct `uuid7()` IDs."""
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-proactive-any-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="any",
+                within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        after={"repro.started"},
+                        expect={"repro.finished"},
+                        posture=Posture.Proactive,
+                        threshold=1,
+                        within=timedelta(seconds=10),
+                    ),
+                    EventTrigger(
+                        after={"repro.started"},
+                        expect={"repro.finished"},
+                        posture=Posture.Proactive,
+                        threshold=1,
+                        within=timedelta(seconds=10),
+                    ),
+                ],
+            ),
+            actions=[actions.DoNothing()],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    start_event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.started",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(start_event)
+    assert actions_publish.await_count == 0
+
+    advance_time(timedelta(seconds=15))
+    await triggers.evaluate_proactive_triggers()
+    assert actions_publish.await_count == 2
+
+    first_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second_action = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first_action.triggering_event is not None
+    assert second_action.triggering_event is not None
+    assert first_action.triggering_event.id == start_event.id
+    assert second_action.triggering_event.id == start_event.id
+    assert first_action.id != second_action.id
+    assert first_action.idempotency_key() != second_action.idempotency_key()
+
+
+async def test_compound_any_partial_commit_redelivery_preserves_second_child_invocation(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When child 1 of a `CompoundTrigger(require='any')` commits its nonzero-window
+    bucket and child 2 fails before publishing, redelivery skips child 1 (whose
+    bucket already advanced) and fires child 2; child 2's invocation ID must remain
+    distinct from child 1's already-committed invocation."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-partial-any-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-partial-any-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"repro-partial-any-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="any",
+                within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.partial"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=30),
+                    ),
+                    EventTrigger(
+                        expect={"repro.partial"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=30),
+                    ),
+                ],
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    assert isinstance(automation.trigger, CompoundTrigger)
+    ordered_children = list(automation.trigger.triggers)
+    monkeypatch.setattr(
+        triggers, "find_interested_triggers", lambda _event: ordered_children
+    )
+
+    event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.partial",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    # First delivery: child 1 publishes and commits; child 2 fails during publish.
+    publish_calls = 0
+
+    async def fail_second_publish(*args: Any, **kwargs: Any) -> None:
+        nonlocal publish_calls
+        publish_calls += 1
+        if publish_calls == 2:
+            raise RuntimeError("transient broker error on child 2")
+
+    actions_publish.side_effect = fail_second_publish
+    with pytest.raises(RuntimeError, match="transient broker error on child 2"):
+        await triggers.reactive_evaluation(event)
+
+    # Redelivery: child 1 is skipped (its bucket advanced), child 2 succeeds.
+    actions_publish.side_effect = None
+    await triggers.reactive_evaluation(event)
+
+    # Call 0 = child 1 (succeeded), Call 1 = child 2 (raised), Call 2 = child 2 (retry)
+    assert actions_publish.await_count == 3
+    child_1_payload = actions_publish.await_args_list[0].args[0]
+    child_2_retry_payload = actions_publish.await_args_list[2].args[0]
+    child_1_action = TriggeredAction.model_validate_json(child_1_payload)
+    child_2_action = TriggeredAction.model_validate_json(child_2_retry_payload)
+    assert child_1_action.id != child_2_action.id
+    assert child_1_action.idempotency_key() != child_2_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=child_1_payload, attributes={}))
+        await action_handler(MemoryMessage(data=child_2_retry_payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 2
+
+
 async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
     cleared_buckets: None,
     cleared_automations: None,
