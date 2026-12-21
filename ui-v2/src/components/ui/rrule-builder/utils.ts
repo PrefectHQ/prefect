@@ -323,9 +323,7 @@ export function parseRule(rule: string, timezone = "UTC"): ParsedRule {
 		}
 		if (fields.UNTIL) {
 			if (!/^\d{8}T\d{6}Z$/.test(fields.UNTIL))
-				return unsupported(
-					"UNTIL must be a Z-suffixed end-of-day timestamp.",
-				);
+				return unsupported("UNTIL must be a Z-suffixed end-of-day timestamp.");
 			const until = RRule.parseString(`FREQ=DAILY;UNTIL=${fields.UNTIL}`).until;
 			if (!until) return unsupported("Invalid end date.");
 			const local = localDateTimeParts(until, timezone);
