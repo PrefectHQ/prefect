@@ -1256,3 +1256,54 @@ class TestCancellationManagerCancelById:
 
         assert lookup_cancelled.is_set()
         process_manager.kill.assert_not_awaited()
+
+    async def test_cancel_event_emission_oserror_does_not_cancel_sibling_tasks(self):
+        """An OSError from event emission (e.g. events websocket still down) must not
+        escape into the runs task group and cancel sibling tasks.
+        """
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        flow_run.state.is_cancelled.return_value = True
+        flow_run.state.is_final.return_value = True
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(return_value=flow_run)
+
+        process_manager = MagicMock()
+        process_manager.get.return_value = _make_process_handle()
+        process_manager.kill = AsyncMock()
+
+        state_proposer = MagicMock()
+        state_proposer.propose_cancelled = AsyncMock()
+
+        event_emitter = MagicMock()
+        event_emitter.get_flow_and_deployment = AsyncMock(return_value=(None, None))
+        event_emitter.emit_flow_run_cancelled = AsyncMock(
+            side_effect=OSError("events websocket still down")
+        )
+
+        mgr = _make_manager(
+            process_manager=process_manager,
+            state_proposer=state_proposer,
+            event_emitter=event_emitter,
+            client=client,
+        )
+
+        sibling_done = False
+        release_sibling = asyncio.Event()
+
+        async def sibling_task() -> None:
+            nonlocal sibling_done
+            await release_sibling.wait()
+            sibling_done = True
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(sibling_task)
+            tg.start_soon(mgr.cancel_by_id, flow_run_id)
+            await asyncio.sleep(0.05)
+            release_sibling.set()
+
+        assert sibling_done is True
+        process_manager.kill.assert_awaited_once_with(flow_run_id, grace_seconds=30.0)
+        state_proposer.propose_cancelled.assert_awaited_once()
+        event_emitter.emit_flow_run_cancelled.assert_awaited_once()

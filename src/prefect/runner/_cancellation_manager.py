@@ -247,12 +247,19 @@ class CancellationManager:
         )
 
         if cancelled:
-            flow, deployment = await self._event_emitter.get_flow_and_deployment(
-                flow_run
-            )
-            await self._event_emitter.emit_flow_run_cancelled(
-                flow_run=flow_run, flow=flow, deployment=deployment
-            )
+            try:
+                flow, deployment = await self._event_emitter.get_flow_and_deployment(
+                    flow_run
+                )
+                await self._event_emitter.emit_flow_run_cancelled(
+                    flow_run=flow_run, flow=flow, deployment=deployment
+                )
+            except Exception:
+                self._logger.warning(
+                    "Failed to emit cancellation event for flow run '%s'.",
+                    flow_run.id,
+                    exc_info=True,
+                )
             self._logger.info("Cancelled flow run '%s'", flow_run.name)
 
     async def _run_interruptible(

@@ -2819,6 +2819,62 @@ class TestCancellationDispatch:
             recovered.send(cancelling_event(flow_run_id))
             await until(lambda: notified == [flow_run_id])
 
+    async def test_429_on_first_poll_after_api_recovery_keeps_monitoring(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """A 429 on the first poll after API recovery must not stop monitoring."""
+        stream.script = [ConnectionError("initial down"), ConnectionError("still down")]
+        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
+        too_many_requests = httpx.HTTPStatusError(
+            "429 Too Many Requests",
+            request=request,
+            response=httpx.Response(429, request=request),
+        )
+        # 3 polling failures -> UNAVAILABLE; next read is the recovery probe (succeeds);
+        # then the first poll back in POLLING raises 429, followed by normal polling.
+        api.failures = [unavailable(), unavailable(), unavailable()]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Each cancellation check issues 2 read_flow_runs calls (named + typed).
+            # Let the recovery probe succeed (2 reads), then inject 429 on the first
+            # poll back in POLLING.
+            original_read = api.read_flow_runs
+            probe_reads = 0
+
+            async def probe_then_429(flow_run_filter=None):
+                nonlocal probe_reads
+                result = await original_read(flow_run_filter=flow_run_filter)
+                probe_reads += 1
+                if probe_reads == 2:
+                    api.failures.append(too_many_requests)
+                return result
+
+            api.read_flow_runs = probe_then_429  # type: ignore[method-assign]
+
+            await timer.fire()
+            await until(lambda: probe_reads >= 2)
+            await until(lambda: not api.failures)
+
+            # Monitoring must still be active and catch the next cancellation.
+            api.cancelling.add(flow_run_id)
+            await until(lambda: notified == [flow_run_id])
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

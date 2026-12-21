@@ -99,6 +99,7 @@ async def critical_service_loop(
     backoff_count = 0
 
     while True:
+        retry_after: float | None = None
         try:
             workload_display_name = (
                 workload.__name__ if hasattr(workload, "__name__") else workload
@@ -127,12 +128,13 @@ async def critical_service_loop(
                 f"Run of {workload!r} failed with TransportError", exc_info=exc
             )
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code >= 500:
-                # 5XX codes indicate a potential outage of the Prefect API which is
-                # likely to be temporary and transient.  Don't quit over these unless
-                # it is prolonged.
+            if is_transient_http_error(exc):
+                # Transient HTTP errors (408, 429, 5xx) indicate temporary throttling
+                # or a potential outage of the Prefect API. Don't quit over these
+                # unless prolonged.
                 track_record.append(False)
                 failures.append((exc, exc.__traceback__))
+                retry_after = retry_after_seconds(exc)
                 logger.debug(
                     f"Run of {workload!r} failed with HTTPStatusError", exc_info=exc
                 )
@@ -201,6 +203,9 @@ async def critical_service_loop(
             )
         else:
             sleep = backed_off_interval
+
+        if retry_after is not None:
+            sleep = max(sleep, retry_after)
 
         await anyio.sleep(sleep)
 
