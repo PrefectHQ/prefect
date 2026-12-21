@@ -349,7 +349,11 @@ async def open_process(
                                 # watcher before Process.aclose() can call
                                 # transport.close() -> Popen.poll(), which would
                                 # otherwise race with waitpid() and report 255.
+                                # Close stdin first so helpers waiting on EOF can
+                                # exit on Python 3.11-3.12 / older AnyIO.
                                 with anyio.CancelScope(shield=True):
+                                    if process.stdin is not None:
+                                        await process.stdin.aclose()
                                     await process.wait()
                 raise
     finally:
