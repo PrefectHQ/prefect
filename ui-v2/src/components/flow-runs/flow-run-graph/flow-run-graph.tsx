@@ -29,6 +29,7 @@ import {
 	updateViewportFromDateRange,
 	type ViewportDateRange,
 } from "@/graphs";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { getStateColor } from "@/utils/state-colors";
 import { fetchFlowRunEvents, fetchFlowRunGraph } from "./api";
 import { getStateTypeShade } from "./consts";
@@ -76,6 +77,8 @@ export function FlowRunGraph({
 		null,
 	);
 	const { resolvedTheme } = useTheme();
+	const { timeFormat } = useTimeFormat();
+	const timeFormatRef = useRef(timeFormat);
 
 	const fullscreen = controlledFullscreen ?? internalFullscreen;
 	const selected = controlledSelected ?? internalSelected;
@@ -146,9 +149,13 @@ export function FlowRunGraph({
 		[flowRunId, resolvedTheme],
 	);
 
+	// The time format only affects the time axis labels, so it is applied with
+	// `setConfig` instead of being part of `config`, whose changes restart the
+	// graph and reset the viewport.
 	useEffect(() => {
-		setConfig(config);
-	}, [config]);
+		timeFormatRef.current = timeFormat;
+		setConfig({ ...config, timeFormat });
+	}, [config, timeFormat]);
 
 	useEffect(() => {
 		if (!stageRef.current) {
@@ -157,7 +164,7 @@ export function FlowRunGraph({
 
 		start({
 			stage: stageRef.current,
-			config,
+			config: { ...config, timeFormat: timeFormatRef.current },
 		});
 
 		return () => {

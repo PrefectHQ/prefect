@@ -1,4 +1,3 @@
-import { format } from "date-fns";
 import { forwardRef, useImperativeHandle, useMemo, useRef } from "react";
 import { Area, AreaChart, XAxis, YAxis } from "recharts";
 import type { EventsCount } from "@/api/events";
@@ -74,6 +73,7 @@ export const EventsLineChart = forwardRef<
 	{ data, className, showAxis = true, startDate, endDate, onCursorChange },
 	ref,
 ) {
+	const { timeFormat } = useTimeFormat();
 	const containerRef = useRef<HTMLDivElement>(null);
 
 	useImperativeHandle(ref, () => ({
@@ -153,7 +153,9 @@ export const EventsLineChart = forwardRef<
 					</defs>
 					<XAxis
 						dataKey="time"
-						tickFormatter={(value: number) => format(new Date(value), "HH:mm")}
+						tickFormatter={(value: number) =>
+							formatWithTimeFormat(value, "hh:mm a", timeFormat)
+						}
 						tick={{ fontSize: 12 }}
 						axisLine={false}
 						tickLine={false}

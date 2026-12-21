@@ -1,10 +1,12 @@
-import cronstrue from "cronstrue";
 import humanizeDuration from "humanize-duration";
 import { useRef } from "react";
 import { rrulestr } from "rrule";
 import type { components } from "@/api/prefect";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
-import { divergesFromServerCron } from "@/components/ui/cron-input";
+import {
+	describeCron,
+	divergesFromServerCron,
+} from "@/components/ui/cron-input";
 import {
 	HoverCard,
 	HoverCardContent,
@@ -96,9 +98,10 @@ const CronScheduleBadge = ({
 	active: boolean;
 	schedule: CronSchedule;
 }) => {
+	const { timeFormat } = useTimeFormat();
 	const scheduleText = divergesFromServerCron(schedule.cron)
 		? schedule.cron
-		: cronstrue.toString(schedule.cron);
+		: describeCron(schedule.cron, timeFormat);
 	const detailedScheduleText = `${active ? "" : "(Paused)"} ${scheduleText} (${schedule.timezone})`;
 	const badgeVariant = active ? "success" : "warning";
 

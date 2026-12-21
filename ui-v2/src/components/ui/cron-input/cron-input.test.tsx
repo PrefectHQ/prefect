@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { CronInput } from "./cron-input";
 
 describe("CronInput", () => {
@@ -107,5 +109,37 @@ describe("CronInput", () => {
 		await user.type(screen.getByRole("textbox"), "/15 * * * *");
 
 		expect(screen.getByText("Invalid expression")).toBeVisible();
+	});
+});
+
+describe("CronInput time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("describes execution times with the selected clock", () => {
+		render(<CronInput value="0 13 * * *" onChange={() => {}} />);
+
+		expect(screen.getByText("At 01:00 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("At 13:00")).toBeVisible();
 	});
 });

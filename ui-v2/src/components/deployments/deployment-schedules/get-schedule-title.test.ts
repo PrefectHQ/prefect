@@ -126,4 +126,18 @@ describe("getScheduleTitle()", () => {
 		const EXPECTED = "every day for 5 times";
 		expect(RESULT).toEqual(EXPECTED);
 	});
+
+	it("describes cron execution times with the given clock", () => {
+		const mockDeploymentSchedule: DeploymentSchedule = {
+			...baseDeploymentSchedule,
+			schedule: {
+				cron: "0 13 * * *",
+				timezone: "UTC",
+				day_or: true,
+			},
+		};
+
+		expect(getScheduleTitle(mockDeploymentSchedule, "12h")).toBe("At 01:00 PM");
+		expect(getScheduleTitle(mockDeploymentSchedule, "24h")).toBe("At 13:00");
+	});
 });

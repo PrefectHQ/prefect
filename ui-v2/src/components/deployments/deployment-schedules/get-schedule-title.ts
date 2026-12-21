@@ -1,11 +1,21 @@
-import cronstrue from "cronstrue";
 import humanizeDuration from "humanize-duration";
 import { rrulestr } from "rrule";
 import type { DeploymentSchedule } from "@/api/deployments";
-import { divergesFromServerCron } from "@/components/ui/cron-input";
+import {
+	describeCron,
+	divergesFromServerCron,
+} from "@/components/ui/cron-input";
 import { intervalToSeconds } from "@/utils";
+import { getTimeFormatPreference, type TimeFormat } from "@/utils/date";
 
-export const getScheduleTitle = (deploymentSchedule: DeploymentSchedule) => {
+/**
+ * A short description of the schedule. Pass `timeFormat` from
+ * `useTimeFormat()` so cron execution times follow the clock preference.
+ */
+export const getScheduleTitle = (
+	deploymentSchedule: DeploymentSchedule,
+	timeFormat: TimeFormat = getTimeFormatPreference(),
+) => {
 	const { schedule } = deploymentSchedule;
 	if ("interval" in schedule) {
 		return `Every ${humanizeDuration(intervalToSeconds(schedule.interval) * 1_000)}`;
@@ -14,7 +24,7 @@ export const getScheduleTitle = (deploymentSchedule: DeploymentSchedule) => {
 		if (divergesFromServerCron(schedule.cron)) {
 			return schedule.cron;
 		}
-		return cronstrue.toString(schedule.cron);
+		return describeCron(schedule.cron, timeFormat);
 	}
 	return rrulestr(schedule.rrule).toText();
 };

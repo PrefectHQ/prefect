@@ -348,4 +348,22 @@ describe("ScheduleBadge time format", () => {
 		);
 		expect(screen.getByRole("tooltip")).not.toHaveTextContent("PM");
 	});
+
+	it("describes cron execution times with the selected clock", () => {
+		const schedule = {
+			id: "test-id",
+			created: new Date().toISOString(),
+			updated: new Date().toISOString(),
+			active: true,
+			schedule: { cron: "0 0 * * *", timezone: "UTC", day_or: true },
+		};
+		render(<ScheduleBadge schedule={schedule} />);
+
+		expect(screen.getByText("At 12:00 AM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("At 00:00")).toBeVisible();
+		expect(screen.queryByText("At 12:00 AM")).not.toBeInTheDocument();
+	});
 });

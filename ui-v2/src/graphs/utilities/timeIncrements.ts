@@ -1,14 +1,17 @@
 import type { FormatDateFns } from "@/graphs/models/guides";
+import type { RunGraphTimeFormat } from "@/graphs/models/RunGraph";
 
-function formatDateBySeconds(date: Date): string {
-	return date.toLocaleTimeString();
+/**
+ * `Intl.DateTimeFormat` options for the given clock. Uses `hourCycle: "h23"`
+ * rather than `hour12: false`: with `hour12: false` some locales (including
+ * en-US in Chromium and Node) resolve to "h24" and show midnight as `24:05`.
+ */
+function getHourCycleOptions(
+	timeFormat: RunGraphTimeFormat,
+): Pick<Intl.DateTimeFormatOptions, "hour12" | "hourCycle"> {
+	return timeFormat === "24h" ? { hourCycle: "h23" } : { hour12: true };
 }
-function formatDateByMinutes(date: Date): string {
-	const currentLocale = navigator.language;
-	return new Intl.DateTimeFormat(currentLocale, { timeStyle: "short" }).format(
-		date,
-	);
-}
+
 function formatDate(date: Date): string {
 	const currentLocale = navigator.language;
 	return new Intl.DateTimeFormat(currentLocale, { dateStyle: "short" }).format(
@@ -16,19 +19,40 @@ function formatDate(date: Date): string {
 	);
 }
 
-function formatByMinutesWithDates(date: Date): string {
-	if (date.getHours() === 0 && date.getMinutes() === 0) {
-		return `${formatDateFns.date(date)}\n${formatDateByMinutes(date)}`;
+/**
+ * The guide label formatters for the given clock.
+ */
+export function getFormatDateFns(
+	timeFormat: RunGraphTimeFormat,
+): FormatDateFns {
+	const hourCycleOptions = getHourCycleOptions(timeFormat);
+
+	function formatDateBySeconds(date: Date): string {
+		return date.toLocaleTimeString(undefined, hourCycleOptions);
 	}
 
-	return formatDateByMinutes(date);
-}
+	function formatDateByMinutes(date: Date): string {
+		const currentLocale = navigator.language;
+		return new Intl.DateTimeFormat(currentLocale, {
+			timeStyle: "short",
+			...hourCycleOptions,
+		}).format(date);
+	}
 
-export const formatDateFns: FormatDateFns = {
-	timeBySeconds: formatDateBySeconds,
-	timeByMinutesWithDates: formatByMinutesWithDates,
-	date: formatDate,
-};
+	function formatByMinutesWithDates(date: Date): string {
+		if (date.getHours() === 0 && date.getMinutes() === 0) {
+			return `${formatDate(date)}\n${formatDateByMinutes(date)}`;
+		}
+
+		return formatDateByMinutes(date);
+	}
+
+	return {
+		timeBySeconds: formatDateBySeconds,
+		timeByMinutesWithDates: formatByMinutesWithDates,
+		date: formatDate,
+	};
+}
 
 export const labelFormats = {
 	seconds: "seconds",

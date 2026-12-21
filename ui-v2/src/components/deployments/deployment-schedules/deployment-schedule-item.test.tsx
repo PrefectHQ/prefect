@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createWrapper } from "@tests/utils";
-import { describe, expect, it } from "vitest";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY, type TimeFormat } from "@/utils/date";
 import { DeploymentScheduleItem } from "./deployment-schedule-item";
 
 const ACTIVE_SCHEDULE = {
@@ -124,5 +126,53 @@ describe("DeploymentScheduleItem", () => {
 
 		const toggle = screen.getByRole("switch");
 		expect(toggle).toBeEnabled();
+	});
+});
+
+describe("DeploymentScheduleItem time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("describes a cron schedule with the selected clock", () => {
+		render(
+			<DeploymentScheduleItem
+				deploymentSchedule={{
+					...ACTIVE_SCHEDULE,
+					schedule: { cron: "0 13 * * *", timezone: "UTC", day_or: true },
+				}}
+				disabled={false}
+				onEditSchedule={() => {}}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		expect(screen.getByText("At 01:00 PM")).toBeVisible();
+		expect(
+			screen.getByRole("switch", { name: "toggle At 01:00 PM" }),
+		).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("At 13:00")).toBeVisible();
+		expect(
+			screen.getByRole("switch", { name: "toggle At 13:00" }),
+		).toBeVisible();
 	});
 });
