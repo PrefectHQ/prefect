@@ -6,10 +6,7 @@ import time
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, TypeVar
 
-import httpx
-
 from prefect._internal._observation_delivery import reconnect_delay
-from prefect.client.base import _parse_retry_after
 from prefect.exceptions import ObjectNotFound
 from prefect.logging import get_logger
 from prefect.runner._cancel_finalizer import (
@@ -18,7 +15,7 @@ from prefect.runner._cancel_finalizer import (
 )
 from prefect.runner._control_channel import ControlSignalStatus
 from prefect.states import Cancelling
-from prefect.utilities.services import is_transient_http_error
+from prefect.utilities.services import is_transient_http_error, retry_after_seconds
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -44,12 +41,9 @@ async def _sleep(delay: float) -> None:
 
 def _retry_delay_for_error(exc: BaseException, attempt: int) -> float:
     delay = reconnect_delay(attempt)
-    if isinstance(exc, httpx.HTTPStatusError):
-        retry_after = exc.response.headers.get("Retry-After")
-        if retry_after is not None:
-            parsed = _parse_retry_after(retry_after)
-            if parsed is not None:
-                return max(delay, parsed)
+    retry_after = retry_after_seconds(exc)
+    if retry_after is not None:
+        return max(delay, retry_after)
     return delay
 
 

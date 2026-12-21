@@ -1,6 +1,9 @@
+import math
 import threading
 from collections import deque
 from collections.abc import Coroutine
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from logging import Logger
 from traceback import format_exception
 from types import TracebackType
@@ -28,6 +31,34 @@ def is_transient_http_error(exc: BaseException) -> bool:
         isinstance(exc, httpx.HTTPStatusError)
         and (exc.response.status_code >= 500 or exc.response.status_code in {408, 429})
     )
+
+
+def parse_retry_after(value: str) -> float | None:
+    """Parse an RFC 9110 `Retry-After` header value into seconds to wait."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+
+    if not math.isfinite(seconds):
+        return None
+
+    return max(0.0, seconds)
+
+
+def retry_after_seconds(exc: BaseException) -> float | None:
+    """Return the parsed `Retry-After` delay in seconds from an HTTPStatusError, if present."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        retry_after = exc.response.headers.get("Retry-After")
+        if retry_after is not None:
+            return parse_retry_after(retry_after)
+    return None
 
 
 async def critical_service_loop(
