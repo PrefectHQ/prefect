@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-import os
+from contextlib import AsyncExitStack, closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -13,8 +13,11 @@ import pytest
 import sqlalchemy as sa
 
 from prefect.server import models, schemas
-from prefect.server.database import dependencies as _db_deps
-from prefect.server.database.dependencies import provide_database_interface
+from prefect.server.database.dependencies import (
+    provide_database_interface,
+    temporary_database_interface,
+)
+from prefect.settings import PREFECT_SERVER_DATABASE_CONNECTION_URL, temporary_settings
 
 if TYPE_CHECKING:
     from pytest_benchmark.fixture import BenchmarkFixture
@@ -131,20 +134,11 @@ def count_flow_runs_env(tmp_path_factory: pytest.TempPathFactory):
     db_path: Path = tmp_path_factory.mktemp("bench_count_flow_runs") / "bench.db"
     db_url = f"sqlite+aiosqlite:///{db_path}"
 
-    prev_server_url = os.environ.get("PREFECT_SERVER_DATABASE_CONNECTION_URL")
-    prev_api_url = os.environ.get("PREFECT_API_DATABASE_CONNECTION_URL")
-    os.environ["PREFECT_SERVER_DATABASE_CONNECTION_URL"] = db_url
-    os.environ.pop("PREFECT_API_DATABASE_CONNECTION_URL", None)
-
-    for key in _db_deps.MODELS_DEPENDENCIES:
-        _db_deps.MODELS_DEPENDENCIES[key] = None
-
-    loop = asyncio.new_event_loop()
-
-    async def setup():
+    async def setup(stack: AsyncExitStack):
         db = provide_database_interface()
         await db.create_db()
         engine = await db.engine()
+        stack.push_async_callback(engine.dispose)
         async with engine.begin() as conn:
             for col in ("deployment_id", "work_queue_id", "flow_id"):
                 await conn.execute(
@@ -156,58 +150,47 @@ def count_flow_runs_env(tmp_path_factory: pytest.TempPathFactory):
             ids = await _setup_entities(session)
             await _seed(session, db, ids, N_TOTAL, N_MATCHING)
 
-        session_ctx = db.session_context()
-        session = await session_ctx.__aenter__()
-        return engine, session_ctx, session, ids
+        session = await stack.enter_async_context(db.session_context())
+        return session, ids
 
-    engine, session_ctx, session, ids = loop.run_until_complete(setup())
-    target_flow_id, target_dep_id, target_wp_id, target_wq_id = ids[:4]
+    with (
+        temporary_settings(updates={PREFECT_SERVER_DATABASE_CONNECTION_URL: db_url}),
+        temporary_database_interface(),
+        closing(asyncio.new_event_loop()) as loop,
+    ):
+        stack = AsyncExitStack()
+        try:
+            session, ids = loop.run_until_complete(setup(stack))
+            target_flow_id, target_dep_id, target_wp_id, target_wq_id = ids[:4]
 
-    dep_f = schemas.filters.DeploymentFilter(
-        id=schemas.filters.DeploymentFilterId(any_=[target_dep_id])
-    )
-    wq_f = schemas.filters.WorkQueueFilter(
-        id=schemas.filters.WorkQueueFilterId(any_=[target_wq_id])
-    )
-    wp_f = schemas.filters.WorkPoolFilter(
-        id=schemas.filters.WorkPoolFilterId(any_=[target_wp_id])
-    )
-    flow_f = schemas.filters.FlowFilter(
-        id=schemas.filters.FlowFilterId(any_=[target_flow_id])
-    )
+            dep_f = schemas.filters.DeploymentFilter(
+                id=schemas.filters.DeploymentFilterId(any_=[target_dep_id])
+            )
+            wq_f = schemas.filters.WorkQueueFilter(
+                id=schemas.filters.WorkQueueFilterId(any_=[target_wq_id])
+            )
+            wp_f = schemas.filters.WorkPoolFilter(
+                id=schemas.filters.WorkPoolFilterId(any_=[target_wp_id])
+            )
+            flow_f = schemas.filters.FlowFilter(
+                id=schemas.filters.FlowFilterId(any_=[target_flow_id])
+            )
 
-    filters: dict[str, dict[str, Any]] = {
-        "deployment": {"deployment_filter": dep_f},
-        "work_queue": {"work_queue_filter": wq_f},
-        "work_pool": {"work_pool_filter": wp_f},
-        "flow": {"flow_filter": flow_f},
-        "all_four": {
-            "deployment_filter": dep_f,
-            "work_queue_filter": wq_f,
-            "work_pool_filter": wp_f,
-            "flow_filter": flow_f,
-        },
-    }
-
-    try:
-        yield loop, session, filters
-    finally:
-
-        async def teardown():
-            await session_ctx.__aexit__(None, None, None)
-            await engine.dispose()
-
-        loop.run_until_complete(teardown())
-        loop.close()
-
-        for key in _db_deps.MODELS_DEPENDENCIES:
-            _db_deps.MODELS_DEPENDENCIES[key] = None
-        if prev_server_url is None:
-            os.environ.pop("PREFECT_SERVER_DATABASE_CONNECTION_URL", None)
-        else:
-            os.environ["PREFECT_SERVER_DATABASE_CONNECTION_URL"] = prev_server_url
-        if prev_api_url is not None:
-            os.environ["PREFECT_API_DATABASE_CONNECTION_URL"] = prev_api_url
+            filters: dict[str, dict[str, Any]] = {
+                "deployment": {"deployment_filter": dep_f},
+                "work_queue": {"work_queue_filter": wq_f},
+                "work_pool": {"work_pool_filter": wp_f},
+                "flow": {"flow_filter": flow_f},
+                "all_four": {
+                    "deployment_filter": dep_f,
+                    "work_queue_filter": wq_f,
+                    "work_pool_filter": wp_f,
+                    "flow_filter": flow_f,
+                },
+            }
+            yield loop, session, filters
+        finally:
+            loop.run_until_complete(stack.aclose())
 
 
 @pytest.mark.parametrize(
