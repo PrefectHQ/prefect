@@ -572,6 +572,27 @@ class TestFlowWithOptions:
             added_hook,
         ]
 
+    @pytest.mark.parametrize(
+        "hook_name",
+        ["on_completion", "on_failure", "on_cancellation", "on_crashed", "on_running"],
+    )
+    def test_with_options_can_clear_hooks_with_empty_list(self, hook_name: str):
+        """An explicit empty list clears inherited hooks instead of keeping them."""
+
+        def original_hook(flow, flow_run, state):
+            pass
+
+        @flow(**{hook_name: [original_hook]})
+        def initial_flow():
+            pass
+
+        cleared_flow = initial_flow.with_options(**{hook_name: []})
+        inherited_flow = initial_flow.with_options()
+
+        assert getattr(cleared_flow, f"{hook_name}_hooks") == []
+        assert getattr(inherited_flow, f"{hook_name}_hooks") == [original_hook]
+        assert getattr(initial_flow, f"{hook_name}_hooks") == [original_hook]
+
     def test_with_options_can_unset_timeout_seconds_with_zero(self):
         @flow(timeout_seconds=1)
         def initial_flow():

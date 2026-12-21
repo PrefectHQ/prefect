@@ -582,11 +582,25 @@ class Flow(Generic[P, R]):
                 else self.cache_result_in_memory
             ),
             log_prints=log_prints if log_prints is not NotSet else self.log_prints,
-            on_completion=on_completion or copy(self.on_completion_hooks),
-            on_failure=on_failure or copy(self.on_failure_hooks),
-            on_cancellation=on_cancellation or copy(self.on_cancellation_hooks),
-            on_crashed=on_crashed or copy(self.on_crashed_hooks),
-            on_running=on_running or copy(self.on_running_hooks),
+            on_completion=(
+                on_completion
+                if on_completion is not None
+                else copy(self.on_completion_hooks)
+            ),
+            on_failure=(
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
+            ),
+            on_cancellation=(
+                on_cancellation
+                if on_cancellation is not None
+                else copy(self.on_cancellation_hooks)
+            ),
+            on_crashed=(
+                on_crashed if on_crashed is not None else copy(self.on_crashed_hooks)
+            ),
+            on_running=(
+                on_running if on_running is not None else copy(self.on_running_hooks)
+            ),
         )
         new_flow._storage = self._storage
         new_flow._entrypoint = self._entrypoint
