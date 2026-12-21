@@ -1,6 +1,7 @@
 """Tests for the root CLI app in `prefect.cli._app`."""
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +29,34 @@ class TestUsageErrorExitCode:
         with pytest.raises(SystemExit) as exc_info:
             app()
         assert exc_info.value.code == 1
+
+
+class TestShellCompletion:
+    def test_install_completion_command_installs_script(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        completion_script = tmp_path / "completions" / "prefect"
+
+        invoke_and_assert(
+            [
+                "--install-completion",
+                "--shell",
+                "bash",
+                "--output",
+                str(completion_script),
+            ],
+            expected_output_contains="Completion script installed to",
+            echo=False,
+        )
+
+        script = completion_script.read_text()
+        assert "# Bash completion for prefect" in script
+        assert "deployment" in script
+        assert (
+            f'[ -f "{completion_script}" ] && . "{completion_script}"'
+            in (tmp_path / ".bashrc").read_text()
+        )
 
 
 class TestCommandNameMatching:
