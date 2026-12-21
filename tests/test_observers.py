@@ -3037,6 +3037,82 @@ class TestCancellationDispatch:
             stream._connection.send(cancelling_event(flow_run_id))
             await until(lambda: notified == [flow_run_id])
 
+    async def test_retry_after_from_fresh_reconcile_survives_websocket_disconnect(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """If a pre-connect REST probe finishes after websocket reconnect, the fresh
+        reconciliation check gets 429 with Retry-After, and the websocket then closes,
+        polling must NOT immediately make another API read before the Retry-After
+        deadline expires.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            ConnectionError("probe trigger"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+        api.failures = [unavailable(), unavailable(), unavailable()]
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Start the REST recovery probe and hold it in flight.
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            probe_gate = await held.next()
+
+            # Reconnect the websocket while the pre-connect probe is still in flight.
+            await until(lambda: timer.pending == 1)
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+
+            # Release the pre-connect probe with success, then fail the fresh
+            # reconciliation check that runs immediately after with 429 Retry-After: 600.
+            probe_gate.set_result(None)
+            fresh_gate = await held.next()
+            api.hold = None
+            fresh_gate.set_exception(rate_limited_600)
+            # Wait for the 600s retry sleep to be scheduled on the timer.
+            await until(lambda: timer.pending == 1)
+
+            # Close the websocket while the 600s Retry-After deadline is active.
+            reconnected.send(CLOSE)
+            await until(lambda: timer.pending == 1)
+
+            # Even across subsequent polling intervals and a failed websocket
+            # reconnect attempt in UNAVAILABLE, no REST API read may occur before
+            # the 600s Retry-After deadline expires.
+            reads_after_fresh_check = api.reads
+            await asyncio.sleep(0.05)
+            await timer.fire()
+            await until(lambda: stream.attempts == 4)
+            await asyncio.sleep(0.05)
+            assert api.reads == reads_after_fresh_check
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

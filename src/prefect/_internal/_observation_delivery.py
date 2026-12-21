@@ -363,13 +363,15 @@ class ObservationDelivery:
                             probe_predates_connection = False
                             if probe_error is None:
                                 next_api_probe_at = 0.0
-                                self._unavailability_reported = False
                                 if was_pre_connect:
                                     # The probe started before this websocket
                                     # subscribed; run one fresh check while
                                     # connected so no events are missed in the
-                                    # gap.
+                                    # gap. Keep unavailability reported until
+                                    # reconciliation completes so a disconnect
+                                    # does not bypass recovery or Retry-After.
                                     continue
+                                self._unavailability_reported = False
                                 had_poller = poller is not None
                                 if poller is not None:
                                     if poller.done():
@@ -513,7 +515,11 @@ class ObservationDelivery:
                             self._enter_unavailable(poll_error)
                             continue
                         return poll_error
-                    if self._unavailability_reported:
+                    if self._unavailability_reported or loop.time() < next_api_probe_at:
+                        if poller is not None:
+                            poller.cancel()
+                            await asyncio.wait([poller])
+                            poller = None
                         if probe is None and loop.time() >= next_api_probe_at:
                             probe = self._spawn(self._probe_api())
                         self._state = _DeliveryState.UNAVAILABLE
