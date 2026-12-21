@@ -1,3 +1,4 @@
+import asyncio
 import json
 import signal
 import subprocess
@@ -307,6 +308,49 @@ class TestOpenProcess:
                     await anyio.sleep(60)
 
         assert cancel_scope.cancelled_caught
+        assert process is not None
+        assert process.returncode == -signal.SIGKILL
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal test")
+    async def test_kills_sigterm_ignoring_process_when_task_cancelled_during_grace_wait(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "_PROCESS_TERMINATE_GRACE_PERIOD_SECONDS",
+            30.0,
+        )
+        script = (
+            "import signal, time; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('ready', flush=True); "
+            "time.sleep(60)"
+        )
+        entering_cleanup = asyncio.Event()
+        process = None
+
+        async def run():
+            nonlocal process
+            async with open_process(
+                [sys.executable, "-c", script],
+                stdout=subprocess.PIPE,
+            ) as proc:
+                process = proc
+                assert proc.stdout is not None
+                chunk = await proc.stdout.receive()
+                assert b"ready" in chunk
+                entering_cleanup.set()
+                raise RuntimeError("boom")
+
+        task = asyncio.create_task(run())
+        with anyio.fail_after(10):
+            await entering_cleanup.wait()
+            # Yield briefly so the task enters open_process's grace-period wait
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
         assert process is not None
         assert process.returncode == -signal.SIGKILL
 

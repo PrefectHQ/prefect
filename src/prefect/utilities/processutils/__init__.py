@@ -334,15 +334,17 @@ async def open_process(
                         # Occurs if the process is already terminated
                         pass
                     else:
-                        with anyio.move_on_after(
-                            _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS
-                        ):
-                            await process.wait()
-                        if process.returncode is None:
-                            try:
-                                process.kill()
-                            except OSError:
-                                pass
+                        try:
+                            with anyio.move_on_after(
+                                _PROCESS_TERMINATE_GRACE_PERIOD_SECONDS
+                            ):
+                                await process.wait()
+                        finally:
+                            if process.returncode is None:
+                                try:
+                                    process.kill()
+                                except OSError:
+                                    pass
                 raise
     finally:
         try:
