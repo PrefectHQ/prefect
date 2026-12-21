@@ -129,7 +129,8 @@ export type RunGraphStyles = {
 export type RunGraphTheme = "dark" | "light";
 
 /**
- * The clock used for the time axis labels: "12h" (with AM/PM) or "24h".
+ * The clock used for the time axis labels: "12h" (with AM/PM, the default) or
+ * "24h".
  */
 export type RunGraphTimeFormat = "12h" | "24h";
 
@@ -138,7 +139,7 @@ export type RunGraphConfig = {
 	fetch: RunGraphFetch;
 	fetchEvents?: RunGraphFetchEvents;
 	theme: RunGraphTheme;
-	timeFormat: RunGraphTimeFormat;
+	timeFormat?: RunGraphTimeFormat;
 	fetchEventsInterval?: number;
 	animationDuration?: number;
 	styles?: (theme: RunGraphTheme) => RunGraphStyles;
