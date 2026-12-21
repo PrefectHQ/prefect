@@ -588,9 +588,7 @@ class Flow(Generic[P, R]):
                 else copy(self.on_completion_hooks)
             ),
             on_failure=(
-                on_failure
-                if on_failure is not None
-                else copy(self.on_failure_hooks)
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
             ),
             on_cancellation=(
                 on_cancellation
@@ -598,14 +596,10 @@ class Flow(Generic[P, R]):
                 else copy(self.on_cancellation_hooks)
             ),
             on_crashed=(
-                on_crashed
-                if on_crashed is not None
-                else copy(self.on_crashed_hooks)
+                on_crashed if on_crashed is not None else copy(self.on_crashed_hooks)
             ),
             on_running=(
-                on_running
-                if on_running is not None
-                else copy(self.on_running_hooks)
+                on_running if on_running is not None else copy(self.on_running_hooks)
             ),
         )
         new_flow._storage = self._storage

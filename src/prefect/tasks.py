@@ -859,14 +859,10 @@ class Task(Generic[P, R]):
                 else copy(self.on_completion_hooks)
             ),
             on_failure=(
-                on_failure
-                if on_failure is not None
-                else copy(self.on_failure_hooks)
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
             ),
             on_running=(
-                on_running
-                if on_running is not None
-                else copy(self.on_running_hooks)
+                on_running if on_running is not None else copy(self.on_running_hooks)
             ),
             on_rollback=copy(self.on_rollback_hooks),
             on_commit=copy(self.on_commit_hooks),
