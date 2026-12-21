@@ -3090,9 +3090,11 @@ class TestCancellationDispatch:
             await timer.fire()
             await until(lambda: stream.connections == 1)
 
-            # Release the pre-connect probe with success, then fail the fresh
-            # reconciliation check that runs immediately after with 429 Retry-After: 600.
+            # Release both reads of the pre-connect cancellation check with success,
+            # then fail the fresh reconciliation check (third read) with 429 Retry-After: 600.
             probe_gate.set_result(None)
+            probe_gate_second = await held.next()
+            probe_gate_second.set_result(None)
             fresh_gate = await held.next()
             api.hold = None
             fresh_gate.set_exception(rate_limited_600)
@@ -3112,6 +3114,77 @@ class TestCancellationDispatch:
             await until(lambda: stream.attempts == 4)
             await asyncio.sleep(0.05)
             assert api.reads == reads_after_fresh_check
+
+    async def test_retry_after_during_reconciling_stops_poller_and_reports_failure_on_disconnect(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """When reconnecting while fallback polling is still running, a 429 with
+        Retry-After during RECONCILING must stop the fallback poller from continuing
+        to hit the API while the socket is open, and closing the socket must report
+        unavailability via on_failure without resuming polling before the deadline.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.05,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            # Initial connect fails -> POLLING with fallback poller running.
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+            assert not on_failure.called
+
+            # Reconnect while the fallback poller is still running; queue 429
+            # Retry-After: 600 so the reconciliation check hits it.
+            api.failures = [rate_limited_600]
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            # Wait for the 600s retry sleep to be scheduled in RECONCILING.
+            await until(lambda: timer.pending == 1)
+
+            # With the websocket open, the fallback poller must have been stopped
+            # so it does not keep making API requests during the Retry-After window.
+            reads_while_open = api.reads
+            await asyncio.sleep(0.15)
+            assert api.reads == reads_while_open
+            assert not on_failure.called
+
+            # Close the websocket: both transports are now unavailable, so
+            # on_failure must be called and no API reads may occur before the deadline.
+            reconnected.send(CLOSE)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+            assert on_failure.call_count == 1
+
+            reads_after_close = api.reads
+            await asyncio.sleep(0.15)
+            await timer.fire()
+            await until(lambda: stream.attempts == 3)
+            await asyncio.sleep(0.15)
+            assert api.reads == reads_after_close
 
 
 @pytest.mark.usefixtures("timer")
