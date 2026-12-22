@@ -38,6 +38,24 @@ const getStatusIndicator = (container: HTMLElement) => {
 };
 
 describe("DeploymentScheduleItem", () => {
+	it("shows the schedule timezone so identical cron schedules can be told apart", () => {
+		const cronSchedule = (timezone: string) => ({
+			...ACTIVE_SCHEDULE,
+			schedule: { cron: "30 2 * * 1-5", timezone, day_or: true },
+		});
+
+		render(
+			<DeploymentScheduleItem
+				deploymentSchedule={cronSchedule("America/Chicago")}
+				disabled={false}
+				onEditSchedule={() => {}}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		expect(screen.getByText(/, America\/Chicago$/)).toBeVisible();
+	});
+
 	it("shows active status when schedule is active and controls are not disabled", async () => {
 		const user = userEvent.setup();
 
@@ -147,7 +165,9 @@ describe("DeploymentScheduleItem", () => {
 		);
 
 		const title = screen.getByText((_, element) => {
-			return element?.tagName === "P" && element.textContent === rawRRule;
+			return (
+				element?.tagName === "P" && element.textContent === `${rawRRule}, UTC`
+			);
 		});
 		expect(title).toHaveClass("min-w-0", "wrap-anywhere");
 	});
