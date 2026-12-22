@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -21,6 +22,17 @@ _JSON_KEY_TYPES = (str, int, float, bool, type(None))
 _TAGGED_PAYLOAD_PREFIX = b"\x00"
 
 
+def _contains_iterator(obj: Any) -> bool:
+    """Whether `obj` is, or holds in a built-in container, an iterator."""
+    if isinstance(obj, Iterator):
+        return True
+    if isinstance(obj, (tuple, list, set, frozenset)):
+        return any(_contains_iterator(item) for item in obj)
+    if isinstance(obj, dict):
+        return any(_contains_iterator(value) for value in obj.values())
+    return False
+
+
 def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     """
     Recursively tag tuples, sets and dicts with non-string keys so that values JSON
@@ -37,6 +49,12 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
         items = [_tag_json_lossy_types(item) for item in obj]
         return [item for item, _ in items], any(lossy for _, lossy in items)
     if isinstance(obj, (set, frozenset)):
+        if _contains_iterator(obj):
+            # Encoding the items here would read iterators before the rest of the
+            # input is known to be JSON-serializable, and the pickle fallback would
+            # then hash them exhausted. Leave such sets to the serializer, which
+            # only reads them if it gets that far.
+            return obj, False
         # Set iteration order depends on the process's hash seed for str and bytes
         # items, so sort by each item's JSON encoding to keep the hash stable
         # across processes. Each item is encoded only once, so items that can only

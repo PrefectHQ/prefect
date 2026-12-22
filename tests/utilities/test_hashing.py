@@ -123,6 +123,13 @@ class TestHashObjects:
         # the exhausted generator and make different inputs collide
         assert hash_objects({(x for x in [1])}) != hash_objects({(x for x in [2])})
 
+    def test_hash_objects_leaves_set_iterators_for_pickle_fallback(self):
+        # `a` can't be JSON-encoded, so these are hashed with cloudpickle, which
+        # must still see each iterator unread
+        assert hash_objects({"a": object(), "z": {iter([1])}}) != hash_objects(
+            {"a": object(), "z": {iter([2])}}
+        )
+
     def test_hash_objects_sets_are_stable_across_hash_seeds(self):
         # Str set iteration order changes with PYTHONHASHSEED, so a set input must
         # not make the cache key depend on which process computed it
