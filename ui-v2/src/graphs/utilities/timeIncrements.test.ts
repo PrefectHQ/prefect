@@ -8,9 +8,9 @@ describe("getFormatDateFns", () => {
 		const formatDateFns = getFormatDateFns("12h");
 
 		expect(formatDateFns.timeByMinutesWithDates(afternoon)).toMatch(
-			/^1:30\sPM$/,
+			/^1:30\sPM$/i,
 		);
-		expect(formatDateFns.timeBySeconds(afternoon)).toMatch(/^1:30:45\sPM$/);
+		expect(formatDateFns.timeBySeconds(afternoon)).toMatch(/^1:30:45\sPM$/i);
 	});
 
 	it("formats guide labels with a 24-hour clock", () => {

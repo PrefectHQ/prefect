@@ -137,7 +137,7 @@ describe("FlowRunTooltip", () => {
 	it("shows the start time on a 12-hour clock by default", async () => {
 		renderTooltip();
 
-		expect(await screen.findByText(/1:30:00\sPM/)).toBeInTheDocument();
+		expect(await screen.findByText(/1:30:00\sPM/i)).toBeInTheDocument();
 	});
 
 	it("shows the start time on a 24-hour clock when preferred", async () => {
@@ -145,16 +145,16 @@ describe("FlowRunTooltip", () => {
 
 		renderTooltip();
 
-		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/);
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/i);
 	});
 
 	it("updates the start time when the time format changes", async () => {
 		renderTooltip();
-		expect(await screen.findByText(/1:30:00\sPM/)).toBeInTheDocument();
+		expect(await screen.findByText(/1:30:00\sPM/i)).toBeInTheDocument();
 
 		changeTimeFormat("24h");
 
-		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/);
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/i);
 	});
 });
 
@@ -361,7 +361,8 @@ describe("createXAxisTickFormatter", () => {
 
 		it("formats minutes past midnight as 00:mm, not 24:mm", () => {
 			const date = new Date(2024, 0, 15, 0, 30);
-			expect(formatter(date.getTime())).toBe("00:30");
+			// en-US pads the hour ("00:30"), en-GB doesn't ("0:30").
+			expect(formatter(date.getTime())).toMatch(/^0?0:30$/);
 		});
 
 		// `hour12: false` resolves to the "h24" cycle on some ICU versions
@@ -398,7 +399,9 @@ describe("createXAxisTickFormatter", () => {
 		it("uses the given time format instead of the saved preference", () => {
 			const date = new Date(2024, 0, 15, 13, 0);
 			expect(createXAxisTickFormatter("24h")(date.getTime())).toBe("13");
-			expect(createXAxisTickFormatter("12h")(date.getTime())).toBe("1 PM");
+			expect(createXAxisTickFormatter("12h")(date.getTime())).toMatch(
+				/^1\sPM$/i,
+			);
 		});
 	});
 
@@ -413,7 +416,7 @@ describe("createXAxisTickFormatter", () => {
 
 		it("formats afternoon hours with AM/PM", () => {
 			const date = new Date(2024, 0, 15, 13, 0);
-			expect(formatter(date.getTime())).toBe("1 PM");
+			expect(formatter(date.getTime())).toMatch(/^1\sPM$/i);
 		});
 
 		// en-GB defaults to a 24-hour clock, so minute ticks must request the

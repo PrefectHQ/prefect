@@ -47,6 +47,7 @@ import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
 import { formatWithTimeFormat, type TimeFormat } from "@/utils/date";
 import { mapValueToRange } from "./date-range-utils";
+import { TimeInput } from "./time-input";
 
 // Types mirrored from legacy Vue `prefect-design/src/types/dateRange.ts`
 export type DateRangeSelectSpanValue = { type: "span"; seconds: number };
@@ -805,17 +806,13 @@ function RangeView({
 							}))
 						}
 					/>
-					<Input
-						type="time"
-						step={60}
+					<TimeInput
+						label="From"
 						value={toTimeInputValue(range.from)}
-						onChange={(e) =>
+						onValueChange={(time) =>
 							setRange((prev) => ({
 								...prev,
-								from: setTimePart(
-									prev.from ?? startOfDay(new Date()),
-									e.target.value || toTimeInputValue(prev.from),
-								),
+								from: setTimePart(prev.from ?? startOfDay(new Date()), time),
 							}))
 						}
 					/>
@@ -848,17 +845,13 @@ function RangeView({
 							}))
 						}
 					/>
-					<Input
-						type="time"
-						step={60}
+					<TimeInput
+						label="To"
 						value={toTimeInputValue(range.to)}
-						onChange={(e) =>
+						onValueChange={(time) =>
 							setRange((prev) => ({
 								...prev,
-								to: setTimePart(
-									prev.to ?? endOfDay(new Date()),
-									e.target.value || toTimeInputValue(prev.to),
-								),
+								to: setTimePart(prev.to ?? endOfDay(new Date()), time),
 							}))
 						}
 					/>

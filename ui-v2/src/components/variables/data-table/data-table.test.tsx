@@ -57,11 +57,11 @@ describe("VariablesDataTable time format", () => {
 			{ wrapper: createWrapper() },
 		);
 
-		expect(screen.getByText(/1:30:05\sPM/)).toBeVisible();
+		expect(screen.getByText(/1:30:05\sPM/i)).toBeVisible();
 
 		changeTimeFormat("24h");
 
 		expect(screen.getByText(/13:30:05/)).toBeVisible();
-		expect(screen.queryByText(/1:30:05\sPM/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/1:30:05\sPM/i)).not.toBeInTheDocument();
 	});
 });
