@@ -184,6 +184,8 @@ def validate_set_T_from_delim_string(
 
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429,502,503` -> `{429, 502, 503}`
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429` -> `{429}`
+
+    Empty items, e.g. from a trailing comma in `429,502,`, are ignored.
     """
     if not value:
         return set()
@@ -191,7 +193,11 @@ def validate_set_T_from_delim_string(
     T_adapter = TypeAdapter(type_)
     delim = delim or ","
     if isinstance(value, str):
-        return {T_adapter.validate_strings(s.strip()) for s in value.split(delim)}
+        return {
+            T_adapter.validate_strings(s.strip())
+            for s in value.split(delim)
+            if s.strip()
+        }
     errors: list[pydantic.ValidationError] = []
     try:
         return {T_adapter.validate_python(value)}
