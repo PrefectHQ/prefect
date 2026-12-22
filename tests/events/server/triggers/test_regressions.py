@@ -2613,6 +2613,92 @@ async def test_reactive_threshold_zero_late_expected_event_preserves_inferred_de
     assert len(runs_b) == 1
 
 
+async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_runs(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """For a standalone reactive trigger with `threshold=0`, nonzero `within`,
+    and no `after`, an earlier firing leaves an empty next bucket. When the next
+    event arrives after that bucket expires, both the expired empty bucket and
+    the new bucket fire with distinct action IDs and produce separate runs."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"reactive-zero-two-window-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"reactive-zero-two-window-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"reactive-zero-two-window-{uuid4().hex[:8]}",
+            trigger=EventTrigger(
+                expect={"repro.window_event"},
+                posture=Posture.Reactive,
+                threshold=0,
+                within=timedelta(seconds=5),
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event_1 = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.window_event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(event_1)
+    assert actions_publish.await_count == 1
+
+    # event_1 opened the next empty bucket [T+5s, T+10s). event_2 at T+12s arrives
+    # after that bucket expires, firing both the expired empty bucket and the new bucket.
+    event_2 = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=12),
+        event="repro.window_event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=12),
+    )
+    await triggers.reactive_evaluation(event_2)
+    assert actions_publish.await_count == 3
+
+    payloads = [call.args[0] for call in actions_publish.await_args_list]
+    triggered_actions = [TriggeredAction.model_validate_json(p) for p in payloads]
+    assert len({a.id for a in triggered_actions}) == 3
+    assert len({a.idempotency_key() for a in triggered_actions}) == 3
+
+    async with actions.consumer() as action_handler:
+        for payload in payloads:
+            await action_handler(MemoryMessage(data=payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 3
+
+
 async def test_reactive_evaluation_commits_bucket_on_after_only_continue(
     cleared_buckets: None,
     cleared_automations: None,

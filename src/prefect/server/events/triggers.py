@@ -222,7 +222,9 @@ async def evaluate(
             session,
             firing,
             is_reactive=(
-                trigger.posture == Posture.Reactive and triggering_event is not None
+                trigger.posture == Posture.Reactive
+                and triggering_event is not None
+                and bucket.count > 0
             ),
         )
 
