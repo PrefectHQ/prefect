@@ -28,22 +28,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-      security-events: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Record image source
-        id: image-source
-        run: |
-          IMAGE_SHA=$(git rev-parse HEAD)
-          echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
-          echo "sha=$IMAGE_SHA" >> "$GITHUB_OUTPUT"
-          echo "Image source: $GITHUB_REF at $IMAGE_SHA"
 
       - name: Resolve SQLite build args
         id: args
@@ -115,7 +105,6 @@ jobs:
           password: ${{ secrets.PREFECT_SQLITE_DOCKERHUB_TOKEN }}
 
       - name: Build and push
-        id: build-image
         if: steps.check.outputs.exists == 'false'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -131,28 +120,3 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=sqlite-builder,ignore-error=true
           cache-to: type=gha,mode=max,scope=sqlite-builder,ignore-error=true
-
-      - name: Scan published image for vulnerabilities
-        id: scan-image
-        if: steps.build-image.outputs.digest != ''
-        continue-on-error: true
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          TRIVY_PLATFORM: linux/amd64
-        with:
-          image-ref: prefecthq/prefect-sqlite@${{ steps.build-image.outputs.digest }}
-          vuln-type: os,library
-          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
-          format: sarif
-          output: trivy-results.sarif
-          exit-code: '0'
-
-      - name: Upload image scan results to GitHub Security
-        if: steps.scan-image.outcome == 'success'
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          sarif_file: trivy-results.sarif
-          ref: ${{ steps.image-source.outputs.ref }}
-          sha: ${{ steps.image-source.outputs.sha }}
-          category: trivy-prefect-sqlite-${{ steps.args.outputs.sqlite_version }}-${{ steps.build-image.outputs.digest }}

@@ -145,10 +145,6 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [build-pypi-dists, publish-pypi-dists, get-prefect-version]
     if: needs.build-pypi-dists.outputs.PACKAGE_NAME == 'prefect-aws'
-    permissions:
-      contents: read
-      actions: read
-      security-events: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: aws
