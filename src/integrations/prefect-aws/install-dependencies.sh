@@ -8,6 +8,15 @@ fi
 
 prefect_version=$1
 prefect_aws_version=$2
+normalized_prefect_aws_version=$(python -c '
+from packaging.version import InvalidVersion, Version
+import sys
+
+try:
+    print(Version(sys.argv[1]))
+except InvalidVersion:
+    print(sys.argv[1])
+' "$prefect_aws_version")
 max_attempts=5
 attempt=1
 delay=15
@@ -30,7 +39,7 @@ while :; do
     fi
 
     cat "$install_log"
-    if [ "$attempt" -ge "$max_attempts" ] || ! grep -Fq "Because there is no version of prefect-aws==$prefect_aws_version" "$install_log"; then
+    if [ "$attempt" -ge "$max_attempts" ] || ! grep -Fq "Because there is no version of prefect-aws==$normalized_prefect_aws_version" "$install_log"; then
         exit "$install_status"
     fi
 
