@@ -311,7 +311,9 @@ async def bulk_increment_active_slots(
     ),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[MinimalConcurrencyLimitResponse]:
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         acquired_limits, acquired = await _acquire_concurrency_slots(
             session=session,
             names=names,
@@ -414,7 +416,9 @@ async def bulk_decrement_active_slots(
     ),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[MinimalConcurrencyLimitResponse]:
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         limits = await models.concurrency_limits_v2.bulk_read_concurrency_limits(
             session=session, names=names
         )
