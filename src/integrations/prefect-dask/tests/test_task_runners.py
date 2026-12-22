@@ -23,12 +23,13 @@ from prefect_dask.task_runners import PrefectDaskFuture, _CrashReconciler
 
 from prefect import flow, task
 from prefect.assets import Asset, materialize
-from prefect.client.orchestration import get_client
+from prefect.client.orchestration import SyncPrefectClient, get_client
 from prefect.context import SettingsContext, TaskRunContext, get_run_context
 from prefect.exceptions import ObjectNotFound
 from prefect.futures import as_completed
 from prefect.server.schemas.states import StateType
-from prefect.states import State, get_state_exception
+from prefect.states import Running, State, get_state_exception
+from prefect.utilities.asyncutils import run_coro_as_sync
 
 
 @pytest.fixture(scope="module")
@@ -1082,3 +1083,118 @@ class TestDaskWorkerCrashHandling:
                 assert task_run.state.type == StateType.CRASHED
             finally:
                 cb_gate.set()
+
+    def test_async_flow_under_run_coro_as_sync_does_not_deadlock_on_worker_crash(self):
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            async def async_flow() -> tuple[UUID, UUID, object]:
+                consumed_future = _kill_worker_after_running.submit()
+                deadline = time.monotonic() + 15.0
+                while (
+                    not consumed_future.wrapped_future.done()
+                    and time.monotonic() < deadline
+                ):
+                    await asyncio.sleep(0.05)
+
+                # Wait until the Dask callback claims reconciliation so .result()
+                # blocks RunSyncEventLoopThread while _crash_executor converts state.
+                reconciler = consumed_future._reconciler
+                assert reconciler is not None
+                while not reconciler._claimed and time.monotonic() < deadline:
+                    await asyncio.sleep(0.01)
+
+                result_exc = consumed_future.result(raise_on_failure=False)
+                unconsumed_future = _kill_worker_after_running.submit()
+                while (
+                    not unconsumed_future.wrapped_future.done()
+                    and time.monotonic() < deadline
+                ):
+                    await asyncio.sleep(0.05)
+
+                return (
+                    consumed_future.task_run_id,
+                    unconsumed_future.task_run_id,
+                    result_exc,
+                )
+
+            consumed_id, unconsumed_id, result_exc = run_coro_as_sync(async_flow())
+
+        assert isinstance(result_exc, KilledWorker)
+        with get_client(sync_client=True) as client:
+            consumed_run = client.read_task_run(task_run_id=consumed_id)
+            unconsumed_run = client.read_task_run(task_run_id=unconsumed_id)
+
+        assert consumed_run.state is not None
+        assert consumed_run.state.type == StateType.CRASHED
+        assert unconsumed_run.state is not None
+        assert unconsumed_run.state.type == StateType.CRASHED
+
+    def test_reconcile_retries_transient_object_not_found_during_event_ingestion(
+        self, monkeypatch
+    ):
+        @flow
+        def parent_flow() -> UUID:
+            return get_run_context().flow_run.id
+
+        flow_run_id = parent_flow()
+
+        @task
+        def sample_task() -> None:
+            return None
+
+        with get_client(sync_client=True) as client:
+            task_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="delayed-ingestion-test",
+                state=Running(),
+            )
+
+        real_read_task_run = SyncPrefectClient.read_task_run
+        attempts = 0
+
+        def flaky_read_task_run(self, task_run_id: UUID):
+            nonlocal attempts
+            if task_run_id == task_run.id:
+                attempts += 1
+                if attempts < 3:
+                    raise ObjectNotFound(http_exc=Exception("not ingested yet"))
+            return real_read_task_run(self, task_run_id=task_run_id)
+
+        monkeypatch.setattr(SyncPrefectClient, "read_task_run", flaky_read_task_run)
+        monkeypatch.setattr(
+            _CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (0.01, 0.01, 0.01)
+        )
+
+        with DaskTaskRunner() as runner:
+            reconciler = _CrashReconciler(
+                task_run_id=task_run.id,
+                dask_future=MagicMock(),
+                future_ref=weakref.ref(
+                    PrefectDaskFuture(
+                        task_run_id=task_run.id,
+                        wrapped_future=MagicMock(),
+                    )
+                ),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+            )
+            reconciler.reconcile(RuntimeError("worker lost before ingestion"))
+
+        assert attempts == 3
+        with get_client(sync_client=True) as client:
+            updated_run = client.read_task_run(task_run_id=task_run.id)
+        assert updated_run.state is not None
+        assert updated_run.state.type == StateType.CRASHED

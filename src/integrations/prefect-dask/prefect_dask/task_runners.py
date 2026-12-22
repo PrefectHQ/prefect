@@ -159,6 +159,8 @@ class _CrashReconciler:
     Coordinates one-shot crash reconciliation for a submitted Dask future.
     """
 
+    _OBJECT_NOT_FOUND_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8)
+
     def __init__(
         self,
         task_run_id: UUID,
@@ -180,49 +182,75 @@ class _CrashReconciler:
         self.runner_logger = runner_logger
         self._lock = threading.Lock()
         self._claimed = False
-        self._cancelled = False
+        self._cancel_event = threading.Event()
         self._done_event = threading.Event()
 
     def cancel(self) -> None:
         """Mark reconciliation skipped when the task or runner is cancelled."""
         with self._lock:
-            self._cancelled = True
+            self._cancel_event.set()
             self._claimed = True
         self._done_event.set()
 
     def claim(self) -> bool:
         """Claim ownership of reporting this crash; returns True once."""
         with self._lock:
-            if self._claimed or self._cancelled:
+            if self._claimed or self._cancel_event.is_set():
                 return False
             self._claimed = True
             return True
-
-    def _is_cancelled(self) -> bool:
-        with self._lock:
-            return self._cancelled
 
     def resolve(self, exc: BaseException, timeout: float | None = None) -> None:
         """
         Reconcile inline if unclaimed, or wait for an in-flight report to finish.
         """
         if self.claim():
-            self.reconcile(exc)
+            self.reconcile(exc, grace_timeout=timeout)
         else:
             self._done_event.wait(timeout=timeout)
+
+    def _read_task_run_with_grace(
+        self,
+        client: SyncPrefectClient,
+        grace_timeout: float | None = None,
+    ) -> Any:
+        """
+        Read a task run, briefly retrying 404s while initial events are ingested.
+        """
+        deadline = (
+            time.monotonic() + grace_timeout if grace_timeout is not None else None
+        )
+        for delay in self._OBJECT_NOT_FOUND_RETRY_DELAYS:
+            try:
+                return client.read_task_run(task_run_id=self.task_run_id)
+            except ObjectNotFound:
+                wait_time = delay
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    wait_time = min(delay, remaining)
+                if self._cancel_event.wait(wait_time):
+                    return None
+        try:
+            return client.read_task_run(task_run_id=self.task_run_id)
+        except ObjectNotFound:
+            return None
 
     def _propose_crashed_state(
         self,
         client: SyncPrefectClient,
         crashed_state: State[Any],
         exc: BaseException,
+        grace_timeout: float | None = None,
     ) -> State[Any] | None:
         """
         Read the task run and propose Crashed unless a final state is stored.
         """
-        try:
-            task_run = client.read_task_run(task_run_id=self.task_run_id)
-        except ObjectNotFound:
+        task_run = self._read_task_run_with_grace(
+            client=client, grace_timeout=grace_timeout
+        )
+        if task_run is None:
             return None
 
         if task_run.state and task_run.state.is_final():
@@ -235,11 +263,12 @@ class _CrashReconciler:
             force=False,
         )
         while (
-            not self._is_cancelled()
+            not self._cancel_event.is_set()
             and response.status == SetStateStatus.WAIT
             and isinstance(response.details, StateWaitDetails)
         ):
-            time.sleep(response.details.delay_seconds)
+            if self._cancel_event.wait(response.details.delay_seconds):
+                return None
             response = client.set_task_run_state(
                 task_run_id=self.task_run_id,
                 state=crashed_state,
@@ -286,12 +315,16 @@ class _CrashReconciler:
         except ObjectNotFound:
             return None
 
-    def reconcile(self, exc: BaseException) -> None:
+    def reconcile(
+        self,
+        exc: BaseException,
+        grace_timeout: float | None = None,
+    ) -> None:
         """
         Record a Crashed state and event unless the task run is already final.
         """
         try:
-            if self._is_cancelled():
+            if self._cancel_event.is_set():
                 return
 
             settings_cm = (
@@ -305,12 +338,17 @@ class _CrashReconciler:
                 else nullcontext()
             )
             with settings_cm, flow_run_cm:
-                crashed_state = run_coro_as_sync(exception_to_crashed_state(exc))
+                # Avoid RunSyncEventLoopThread, which may be blocked on _done_event
+                # or executor shutdown when an async flow waits synchronously.
+                crashed_state = run_coro_as_sync(
+                    exception_to_crashed_state(exc), force_new_thread=True
+                )
                 with _reconciliation_sync_client() as client:
                     resolved_state = self._propose_crashed_state(
                         client=client,
                         crashed_state=crashed_state,
                         exc=exc,
+                        grace_timeout=grace_timeout,
                     )
 
                 if (
@@ -366,7 +404,9 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         if self._reconciler is not None:
             self._reconciler.resolve(exc, timeout=timeout)
         if self._final_state is None and self._wrapped_future.cancelled() is not True:
-            self._final_state = run_coro_as_sync(exception_to_crashed_state(exc))
+            self._final_state = run_coro_as_sync(
+                exception_to_crashed_state(exc), force_new_thread=True
+            )
 
     @property
     def state(self) -> State:
