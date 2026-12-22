@@ -188,9 +188,6 @@ class _SuspensionWatch:
                 exc_info=error,
             )
 
-    def pending_confirmation_tasks(self) -> tuple[asyncio.Task[None], ...]:
-        return tuple(self._confirmation_tasks.values())
-
     def cancel(self) -> tuple[asyncio.Task[None], ...]:
         self._closed = True
         tasks = tuple(self._confirmation_tasks.values())
@@ -423,6 +420,7 @@ class FlowRunSuspendingObserver:
         self._is_shutting_down = False
         self._client: PrefectClient | None = None
         self._watches: dict[uuid.UUID, _SuspensionWatch] = {}
+        self._cancelling_confirmation_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def _in_flight_flow_run_ids(self) -> set[uuid.UUID]:
@@ -450,17 +448,18 @@ class FlowRunSuspendingObserver:
             logger=self.logger,
         )
 
-    def pending_confirmation_tasks(self) -> list[asyncio.Task[None]]:
-        return [
-            task
-            for watch in self._watches.values()
-            for task in watch.pending_confirmation_tasks()
-        ]
+    def _track_cancelling_confirmation_tasks(
+        self, tasks: tuple[asyncio.Task[None], ...]
+    ) -> None:
+        for task in tasks:
+            if not task.done():
+                self._cancelling_confirmation_tasks.add(task)
+                task.add_done_callback(self._cancelling_confirmation_tasks.discard)
 
     def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Removing in-flight flow run ID: %s", flow_run_id)
         if watch := self._watches.pop(flow_run_id, None):
-            watch.cancel()
+            self._track_cancelling_confirmation_tasks(watch.cancel())
 
     async def watch_flow_run_id(self, flow_run_id: uuid.UUID) -> None:
         if self._client is None:
@@ -471,7 +470,7 @@ class FlowRunSuspendingObserver:
         existing = self._watches.get(flow_run_id)
         if existing is None or existing.is_suspended:
             if existing is not None:
-                existing.cancel()
+                self._track_cancelling_confirmation_tasks(existing.cancel())
             self._watches[flow_run_id] = self._create_watch(flow_run_id)
         retry_interval = max(min(self.polling_interval, 1.0), 0.01)
         attempts = 0
@@ -609,6 +608,8 @@ class FlowRunSuspendingObserver:
         self._is_shutting_down = True
         tasks = [task for watch in self._watches.values() for task in watch.cancel()]
         self._watches.clear()
+        tasks.extend(self._cancelling_confirmation_tasks)
+        self._cancelling_confirmation_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._exit_stack.__aexit__(*exc_info)

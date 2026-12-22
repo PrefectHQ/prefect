@@ -1734,13 +1734,13 @@ class TestSharedFlowRunSuspensionObserver:
 
         assert attempts == 2
 
-    async def test_on_failure_callback_detaches_observer_and_allows_recovery(
+    async def test_shared_observer_stays_alive_across_outage_so_existing_runs_recover(
         self, monkeypatch: pytest.MonkeyPatch
     ):
         instances: list[Any] = []
         first_exited = threading.Event()
 
-        class FailingObserver:
+        class RecoveringObserver:
             def __init__(self, on_suspended, on_failure=None, **kwargs):
                 self.on_suspended = on_suspended
                 self.on_failure = on_failure
@@ -1759,28 +1759,31 @@ class TestSharedFlowRunSuspensionObserver:
 
         monkeypatch.setattr(
             "prefect._internal.observers.FlowRunSuspendingObserver",
-            FailingObserver,
+            RecoveringObserver,
         )
 
         flow_run_1 = uuid.uuid4()
         flow_run_2 = uuid.uuid4()
+        request_1 = FlowRunSuspensionRequest()
         request_2 = FlowRunSuspensionRequest()
-        suspended_state = Suspended()
+        suspended_state_1 = Suspended()
+        suspended_state_2 = Suspended()
 
-        async with observe_flow_run_suspension_async(
-            flow_run_1, FlowRunSuspensionRequest()
-        ):
+        async with observe_flow_run_suspension_async(flow_run_1, request_1):
             assert len(instances) == 1
-            assert instances[0].on_failure is not None
-            instances[0].on_failure({flow_run_1})
-            assert await asyncio.to_thread(first_exited.wait, 5)
+            # Do not pass an on_failure callback that shuts down the shared
+            # observer before ObservationDelivery can recover after an outage.
+            assert instances[0].on_failure is None
+            assert not first_exited.is_set()
 
-            # Even while flow_run_1 is still inside its context, a new flow run
-            # starts a fresh observer instead of attaching to the failed one.
             async with observe_flow_run_suspension_async(flow_run_2, request_2):
-                assert len(instances) == 2
-                instances[1].on_suspended(flow_run_2, suspended_state)
-                assert request_2.get_state() is suspended_state
+                assert len(instances) == 1
+                instances[0].on_suspended(flow_run_1, suspended_state_1)
+                instances[0].on_suspended(flow_run_2, suspended_state_2)
+                assert request_1.get_state() is suspended_state_1
+                assert request_2.get_state() is suspended_state_2
+
+        assert await asyncio.to_thread(first_exited.wait, 5)
 
     async def test_concurrent_initial_checks_do_not_block_each_other(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2557,10 +2560,10 @@ class TestSharedFlowRunSuspensionObserver:
             poll_failures += 1
             raise unavailable()
 
-        original_handle_failure = _SharedFlowRunSuspensionObserver._handle_failure
+        original_handle_unavailable = FlowRunSuspendingObserver._handle_unavailable
 
-        def recording_handle_failure(self, failed_flow_run_ids):
-            original_handle_failure(self, failed_flow_run_ids)
+        def recording_handle_unavailable(self, error):
+            original_handle_unavailable(self, error)
             failure_triggered.set()
 
         monkeypatch.setattr(
@@ -2571,9 +2574,9 @@ class TestSharedFlowRunSuspensionObserver:
         monkeypatch.setattr(PrefectClient, "read_flow_run", held_read_flow_run)
         monkeypatch.setattr(PrefectClient, "read_flow_runs", failing_read_flow_runs)
         monkeypatch.setattr(
-            _SharedFlowRunSuspensionObserver,
-            "_handle_failure",
-            recording_handle_failure,
+            FlowRunSuspendingObserver,
+            "_handle_unavailable",
+            recording_handle_unavailable,
         )
 
         run_task = asyncio.create_task(
@@ -2687,10 +2690,10 @@ class TestSharedFlowRunSuspensionObserver:
             poll_failures += 1
             raise unavailable()
 
-        original_handle_failure = _SharedFlowRunSuspensionObserver._handle_failure
+        original_handle_unavailable = FlowRunSuspendingObserver._handle_unavailable
 
-        def recording_handle_failure(self, failed_flow_run_ids):
-            original_handle_failure(self, failed_flow_run_ids)
+        def recording_handle_unavailable(self, error):
+            original_handle_unavailable(self, error)
             failure_triggered.set()
 
         monkeypatch.setattr(
@@ -2700,9 +2703,9 @@ class TestSharedFlowRunSuspensionObserver:
         monkeypatch.setattr(PrefectClient, "read_flow_run", fake_read_flow_run)
         monkeypatch.setattr(PrefectClient, "read_flow_runs", failing_read_flow_runs)
         monkeypatch.setattr(
-            _SharedFlowRunSuspensionObserver,
-            "_handle_failure",
-            recording_handle_failure,
+            FlowRunSuspendingObserver,
+            "_handle_unavailable",
+            recording_handle_unavailable,
         )
 
         suspension_request = FlowRunSuspensionRequest()
@@ -2734,6 +2737,154 @@ class TestSharedFlowRunSuspensionObserver:
             watch_ready.set()
             confirmation_entered.set()
             release_confirmation.set()
+
+    async def test_stopping_last_watch_cancels_initial_check_once_before_client_closes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        watch_entered = threading.Event()
+        observer_exited = threading.Event()
+        events_order: list[str] = []
+        cleanup_interrupted = False
+
+        class CleanupCheckingObserver:
+            def __init__(self, on_suspended, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                events_order.append("client_closed")
+                observer_exited.set()
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                nonlocal cleanup_interrupted
+                watch_entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    try:
+                        # Simulate async HTTP response cleanup on cancellation.
+                        await asyncio.sleep(0.05)
+                        events_order.append("initial_check_cleaned_up")
+                    except asyncio.CancelledError:
+                        cleanup_interrupted = True
+                        raise
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            CleanupCheckingObserver,
+        )
+
+        thread, ready_event, stop = _start_flow_run_suspension_observer(
+            uuid.uuid4(), FlowRunSuspensionRequest()
+        )
+        assert await asyncio.to_thread(watch_entered.wait, 5.0)
+
+        stop()
+
+        assert await asyncio.to_thread(observer_exited.wait, 5.0)
+        await asyncio.to_thread(thread.join, 5.0)
+        assert not thread.is_alive()
+        assert ready_event.is_set()
+        assert not cleanup_interrupted
+        assert events_order == ["initial_check_cleaned_up", "client_closed"]
+
+    async def test_stopping_last_watch_awaits_removed_watch_confirmation_cleanup_before_client_closes(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        flow_run_id = uuid.uuid4()
+        initial_ts = now("UTC")
+        suspended_occurred = initial_ts + timedelta(seconds=1)
+        suspended_state_id = uuid.uuid4()
+
+        watch_ready = threading.Event()
+        confirmation_entered = threading.Event()
+        events_order: list[str] = []
+        cleanup_interrupted = False
+        read_calls = 0
+
+        class OneEventSubscriber:
+            def __init__(self):
+                self._sent = False
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if not self._sent:
+                    self._sent = True
+                    await asyncio.to_thread(watch_ready.wait, 10.0)
+                    return Event(
+                        id=suspended_state_id,
+                        occurred=suspended_occurred,
+                        event="prefect.flow-run.Suspended",
+                        resource={
+                            "prefect.resource.id": f"prefect.flow-run.{flow_run_id}"
+                        },
+                    )
+                await asyncio.Event().wait()
+
+        async def fake_read_flow_run(self, requested_id: uuid.UUID):
+            nonlocal read_calls, cleanup_interrupted
+            assert requested_id == flow_run_id
+            read_calls += 1
+            if read_calls == 1:
+                return MagicMock(
+                    id=flow_run_id,
+                    state=Running(timestamp=initial_ts),
+                )
+            confirmation_entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                try:
+                    # Simulate async HTTP response cleanup on cancellation.
+                    await asyncio.sleep(0.05)
+                    events_order.append("confirmation_cleaned_up")
+                except asyncio.CancelledError:
+                    cleanup_interrupted = True
+                    raise
+
+        original_client_aexit = PrefectClient.__aexit__
+
+        async def recording_client_aexit(self, *exc_info):
+            events_order.append("client_closed")
+            return await original_client_aexit(self, *exc_info)
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.get_events_subscriber",
+            lambda **kwargs: OneEventSubscriber(),
+        )
+        monkeypatch.setattr(PrefectClient, "read_flow_run", fake_read_flow_run)
+        monkeypatch.setattr(PrefectClient, "__aexit__", recording_client_aexit)
+
+        thread, ready_event, stop = _start_flow_run_suspension_observer(
+            flow_run_id, FlowRunSuspensionRequest()
+        )
+        try:
+            await ready_event.wait_async()
+            watch_ready.set()
+            assert await asyncio.to_thread(confirmation_entered.wait, 5.0)
+
+            stop()
+
+            await asyncio.to_thread(thread.join, 5.0)
+            assert not thread.is_alive()
+        finally:
+            watch_ready.set()
+            stop()
+
+        assert not cleanup_interrupted
+        assert events_order == ["confirmation_cleaned_up", "client_closed"]
 
 
 CLOSE = object()

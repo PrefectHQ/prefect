@@ -145,6 +145,7 @@ class _SuspensionWatchEntry:
     stopped: bool = False
     started: bool = False
     initial_check_task: asyncio.Task[None] | None = None
+    initial_check_cancelled: bool = False
 
 
 class _SharedFlowRunSuspensionObserver:
@@ -253,19 +254,15 @@ class _SharedFlowRunSuspensionObserver:
         for watch in watches:
             watch.suspension_request.mark_requested(state)
 
-    def _handle_failure(self, failed_flow_run_ids: set[UUID]) -> None:
-        with _shared_observers_lock:
-            self._stopping = True
-            if _shared_observers.get(self._key) is self:
-                _shared_observers.pop(self._key, None)
-            loop = self._loop
-            shutdown_event = self._shutdown_event
-
-        if loop is not None and shutdown_event is not None:
-            try:
-                loop.call_soon_threadsafe(shutdown_event.set)
-            except RuntimeError:
-                pass
+    def _cancel_initial_check(self, watch: _SuspensionWatchEntry) -> None:
+        if (
+            not watch.initial_check_cancelled
+            and watch.initial_check_task is not None
+            and not watch.initial_check_task.done()
+            and not watch.ready_event.is_set()
+        ):
+            watch.initial_check_cancelled = True
+            watch.initial_check_task.cancel()
 
     def _start_pending_watches(self) -> None:
         if self._observer is None:
@@ -299,8 +296,8 @@ class _SharedFlowRunSuspensionObserver:
         # The first check retries until it reads the flow run, so a watch still
         # in it must be cancelled to exit. Checking `ready_event` on the loop
         # thread, where it is set, keeps a finished check from being cancelled.
-        if watch.initial_check_task is not None and not watch.ready_event.is_set():
-            watch.initial_check_task.cancel()
+        if watch.initial_check_task is not None:
+            self._cancel_initial_check(watch)
         elif not watch.started:
             self._mark_watch_ready(watch)
 
@@ -353,7 +350,6 @@ class _SharedFlowRunSuspensionObserver:
             async with self._observer_cls(
                 on_suspended=self._mark_suspended,
                 polling_interval=self._polling_interval,
-                on_failure=self._handle_failure,
             ) as observer:
                 self._observer = observer
                 self._start_pending_watches()
@@ -364,25 +360,16 @@ class _SharedFlowRunSuspensionObserver:
                     await shutdown_event.wait()
                 finally:
                     while True:
-                        self._start_pending_watches()
                         pending_watch_tasks = list(self._watch_tasks.items())
-                        for watch_task, watch in pending_watch_tasks:
-                            if watch.stopped and not watch_task.done():
-                                watch_task.cancel()
-
-                        pending_tasks: list[asyncio.Task[None]] = [
-                            watch_task for watch_task, _ in pending_watch_tasks
-                        ]
-                        get_confirmations = getattr(
-                            observer, "pending_confirmation_tasks", None
-                        )
-                        if get_confirmations is not None:
-                            pending_tasks.extend(get_confirmations())
-
-                        if not pending_tasks:
+                        if not pending_watch_tasks:
                             break
-
-                        await asyncio.gather(*pending_tasks, return_exceptions=True)
+                        for _, watch in pending_watch_tasks:
+                            if watch.stopped:
+                                self._cancel_initial_check(watch)
+                        await asyncio.gather(
+                            *(watch_task for watch_task, _ in pending_watch_tasks),
+                            return_exceptions=True,
+                        )
         except asyncio.CancelledError:
             if not self._stopping:
                 raise
