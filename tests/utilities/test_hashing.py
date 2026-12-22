@@ -105,6 +105,8 @@ class TestHashObjects:
             ({1, 2}, [1, 2]),
             (frozenset({"a"}), ["a"]),
             ({1, 2}, {"__set__": [1, 2]}),
+            ({1, 2}, frozenset({1, 2})),
+            (frozenset({1, 2}), {"__frozenset__": [1, 2]}),
         ],
     )
     def test_hash_objects_distinguishes_types_json_conflates(self, a, b):
@@ -113,7 +115,7 @@ class TestHashObjects:
 
     def test_hash_objects_sets_ignore_iteration_order(self):
         assert hash_objects({1, "b", None}) == hash_objects({None, "b", 1})
-        assert hash_objects({1, 2}) == hash_objects(frozenset({2, 1}))
+        assert hash_objects(frozenset({1, 2})) == hash_objects(frozenset({2, 1}))
         assert hash_objects({1, 2}) != hash_objects({1, 3})
 
     def test_hash_objects_reads_set_items_once(self):

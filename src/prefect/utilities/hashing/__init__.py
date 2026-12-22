@@ -14,6 +14,7 @@ _md5 = partial(hashlib.md5, usedforsecurity=False)
 _TUPLE_TAG = "__tuple__"
 _DICT_TAG = "__dict__"
 _SET_TAG = "__set__"
+_FROZENSET_TAG = "__frozenset__"
 _JSON_KEY_TYPES = (str, int, float, bool, type(None))
 # JSON payloads always start with `[`, so prefixed tagged payloads can never
 # collide with untagged ones
@@ -48,12 +49,18 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
             )
             for item in obj
         )
-        return {_SET_TAG: [json.loads(item) for item in encoded_items]}, True
+        tag = _FROZENSET_TAG if isinstance(obj, frozenset) else _SET_TAG
+        return {tag: [json.loads(item) for item in encoded_items]}, True
     if isinstance(obj, dict):
         if all(isinstance(key, str) for key in obj):
             tagged = {key: _tag_json_lossy_types(value) for key, value in obj.items()}
             lossy = any(lossy for _, lossy in tagged.values())
-            if len(obj) == 1 and next(iter(obj)) in (_TUPLE_TAG, _DICT_TAG, _SET_TAG):
+            if len(obj) == 1 and next(iter(obj)) in (
+                _TUPLE_TAG,
+                _DICT_TAG,
+                _SET_TAG,
+                _FROZENSET_TAG,
+            ):
                 # Escape dicts that look like tags so they can't collide with them
                 return {_DICT_TAG: [[key, v] for key, (v, _) in tagged.items()]}, lossy
             return {key: v for key, (v, _) in tagged.items()}, lossy
