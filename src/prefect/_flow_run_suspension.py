@@ -230,6 +230,9 @@ class _SharedFlowRunSuspensionObserver:
             except RuntimeError:
                 with _shared_observers_lock:
                     self._retiring_watches.discard(watch)
+                self._mark_watch_ready(watch)
+        else:
+            self._mark_watch_ready(watch)
 
     def _mark_watch_ready(self, watch: _SuspensionWatchEntry) -> None:
         with _shared_observers_lock:

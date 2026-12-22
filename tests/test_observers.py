@@ -2089,6 +2089,41 @@ class TestSharedFlowRunSuspensionObserver:
             assert len(shared._pending_ready) == 0
             assert all(w.ready_event.is_set() for w in cancelled_watches)
 
+    def test_stopping_watch_before_loop_published_marks_ready_and_clears_pending(self):
+        from prefect._flow_run_suspension import (
+            _get_shared_observer_key,
+            _SharedFlowRunSuspensionObserver,
+            _SuspensionWatchEntry,
+        )
+
+        key = _get_shared_observer_key(FlowRunSuspendingObserver, 10.0)
+        shared = _SharedFlowRunSuspensionObserver(
+            key=key,
+            observer_cls=FlowRunSuspendingObserver,
+            polling_interval=10.0,
+            context=contextvars.copy_context(),
+        )
+        sibling = _SuspensionWatchEntry(
+            flow_run_id=uuid.uuid4(),
+            suspension_request=FlowRunSuspensionRequest(),
+        )
+        watch = _SuspensionWatchEntry(
+            flow_run_id=uuid.uuid4(),
+            suspension_request=FlowRunSuspensionRequest(),
+        )
+        shared.add_watch_locked(sibling)
+        shared.add_watch_locked(watch)
+
+        assert shared._loop is None
+        assert watch in shared._pending_ready
+
+        shared.stop_watch(watch)
+
+        assert watch not in shared._pending_ready
+        assert watch.ready_event.is_set()
+        assert sibling in shared._pending_ready
+        assert not shared.is_stopping
+
     async def test_fork_resets_shared_observer_state(
         self, monkeypatch: pytest.MonkeyPatch
     ):
