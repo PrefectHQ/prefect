@@ -17,6 +17,7 @@ try:
 except InvalidVersion:
     print(sys.argv[1])
 ' "$prefect_aws_version")
+missing_version_diagnostic="Because there is no version of prefect-aws==$normalized_prefect_aws_version "
 max_attempts=5
 attempt=1
 delay=15
@@ -39,7 +40,7 @@ while :; do
     fi
 
     cat "$install_log"
-    if [ "$attempt" -ge "$max_attempts" ] || ! grep -Fq "Because there is no version of prefect-aws==$normalized_prefect_aws_version" "$install_log"; then
+    if [ "$attempt" -ge "$max_attempts" ] || ! grep -Fq "$missing_version_diagnostic" "$install_log"; then
         exit "$install_status"
     fi
 

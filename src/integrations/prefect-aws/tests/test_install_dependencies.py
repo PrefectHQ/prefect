@@ -139,6 +139,18 @@ def test_does_not_retry_when_uv_reports_a_different_missing_version(
     assert not sleep_file.exists()
 
 
+def test_does_not_retry_when_reported_version_extends_pinned_version(
+    tmp_path: Path,
+) -> None:
+    result, calls_file, _, sleep_file = run_install(
+        tmp_path, "mismatched", reported_missing_version="0.8.40"
+    )
+
+    assert result.returncode == 1
+    assert calls_file.read_text(encoding="utf-8") == "1"
+    assert not sleep_file.exists()
+
+
 def test_fails_after_bounded_retries_when_version_remains_missing(
     tmp_path: Path,
 ) -> None:
