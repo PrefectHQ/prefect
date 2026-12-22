@@ -155,15 +155,14 @@ def prefect_json_object_decoder(result: dict[str, Any]) -> Any:
             return exc_cls(result["message"])
         except Exception:
             pass
-        exc = BaseException.__new__(exc_cls)
-        exc.args = (result["message"],)
         try:
-            rendered = str(exc)
+            exc = BaseException.__new__(exc_cls)
+            exc.args = (result["message"],)
+            if str(exc) == result["message"]:
+                return exc
         except Exception:
-            rendered = None
-        if rendered != result["message"]:
-            return Exception(f"{exc_cls.__name__}: {result['message']}")
-        return exc
+            pass
+        return Exception(f"{exc_cls.__name__}: {result['message']}")
     else:
         return result
 

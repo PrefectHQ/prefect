@@ -92,6 +92,12 @@ class _CustomKwOnlyError(Exception):
         self.context = context
 
 
+class _CustomOSError(OSError):
+    def __init__(self, message: str, *, context: Any) -> None:
+        super().__init__(message)
+        self.context = context
+
+
 complex_str = """
 def dog(some_param: str) -> int:
     print('woof!' + some_param)
@@ -560,6 +566,32 @@ class TestJSONObjectDecoderSecurity:
         decoded_unicode_err = serializer.loads(serializer.dumps(exc_info.value))
         assert "UnicodeDecodeError" in str(decoded_unicode_err)
         assert "invalid start byte" in str(decoded_unicode_err)
+
+    def test_exception_rejected_by_base_exception_new_uses_generic_fallback(self):
+        serializer = JSONSerializer()
+        os_err = _CustomOSError("connect failed", context=object())
+        decoded = serializer.loads(serializer.dumps(os_err))
+        assert type(decoded) is Exception
+        assert str(decoded) == "_CustomOSError: connect failed"
+
+    def test_aiohttp_client_connector_error_falls_back_cleanly(self):
+        aiohttp = pytest.importorskip("aiohttp")
+        key = aiohttp.client_reqrep.ConnectionKey(
+            host="127.0.0.1",
+            port=12345,
+            is_ssl=True,
+            ssl=True,
+            proxy=None,
+            proxy_auth=None,
+            proxy_headers_hash=None,
+        )
+        err = aiohttp.ClientConnectorError(
+            key, ConnectionRefusedError(61, "Connect call failed")
+        )
+        serializer = JSONSerializer()
+        decoded = serializer.loads(serializer.dumps(err))
+        assert type(decoded) is Exception
+        assert str(decoded) == f"ClientConnectorError: {err}"
 
     def test_exc_type_raises_on_unimportable_class(self):
         with pytest.raises(ValueError, match="Invalid exception type"):
