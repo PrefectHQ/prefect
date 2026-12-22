@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass
 from unittest.mock import MagicMock
 
 import pytest
@@ -129,6 +130,18 @@ class TestHashObjects:
         assert hash_objects({"a": object(), "z": {iter([1])}}) != hash_objects(
             {"a": object(), "z": {iter([2])}}
         )
+
+    def test_hash_objects_set_subclass_keeps_its_own_state(self):
+        @dataclass(frozen=True)
+        class LabeledSet(frozenset):
+            label: str = ""
+
+        train = LabeledSet([1, 2])
+        object.__setattr__(train, "label", "train")
+        test = LabeledSet([1, 2])
+        object.__setattr__(test, "label", "test")
+
+        assert hash_objects(train) != hash_objects(test)
 
     def test_hash_objects_sets_are_stable_across_hash_seeds(self):
         # Str set iteration order changes with PYTHONHASHSEED, so a set input must

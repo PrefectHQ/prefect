@@ -48,7 +48,9 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     if isinstance(obj, list):
         items = [_tag_json_lossy_types(item) for item in obj]
         return [item for item, _ in items], any(lossy for _, lossy in items)
-    if isinstance(obj, (set, frozenset)):
+    # Only the built-in types: a subclass can carry state of its own that its
+    # encoder includes and its members alone would lose.
+    if type(obj) in (set, frozenset):
         if _contains_iterator(obj):
             # Encoding the items here would read iterators before the rest of the
             # input is known to be JSON-serializable, and the pickle fallback would
@@ -67,7 +69,7 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
             )
             for item in obj
         )
-        tag = _FROZENSET_TAG if isinstance(obj, frozenset) else _SET_TAG
+        tag = _FROZENSET_TAG if type(obj) is frozenset else _SET_TAG
         return {tag: [json.loads(item) for item in encoded_items]}, True
     if isinstance(obj, dict):
         if all(isinstance(key, str) for key in obj):
