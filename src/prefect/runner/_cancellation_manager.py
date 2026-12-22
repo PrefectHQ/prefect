@@ -77,6 +77,7 @@ class CancellationManager:
         self._closed = False
         self._stop_event = asyncio.Event()
         self._pending_lookup_events: dict[UUID, set[asyncio.Event]] = {}
+        self._pending_lookup_handles: set[int] = set()
         self._cancelling_process_handles: set[int] = set()
 
     def notify_process_removed(self, flow_run_id: UUID) -> None:
@@ -136,6 +137,8 @@ class CancellationManager:
             return
 
         self._cancelling_process_handles.add(handle_key)
+        if handle_key in self._pending_lookup_handles:
+            self.notify_process_removed(flow_run.id)
         try:
             await self._cancel_process(flow_run, handle, state_msg=state_msg)
         finally:
@@ -405,26 +408,24 @@ class CancellationManager:
             return
 
         handle_key = id(original_handle)
-        if handle_key in self._cancelling_process_handles:
+        if (
+            handle_key in self._pending_lookup_handles
+            or handle_key in self._cancelling_process_handles
+        ):
             return
 
-        self._cancelling_process_handles.add(handle_key)
+        self._pending_lookup_handles.add(handle_key)
         try:
             flow_run = await self._fetch_flow_run_for_cancellation(
                 flow_run_id, original_handle
             )
-            if flow_run is None:
-                return
-            if self._process_manager.get(flow_run.id) is not original_handle:
-                self._logger.debug(
-                    "Skipping cancellation for flow run '%s' because the tracked"
-                    " process exited or was replaced.",
-                    flow_run.id,
-                )
-                return
-            await self._cancel_process(flow_run, original_handle, state_msg=state_msg)
         finally:
-            self._cancelling_process_handles.discard(handle_key)
+            self._pending_lookup_handles.discard(handle_key)
+        if flow_run is None:
+            return
+        await self.cancel(
+            flow_run, state_msg=state_msg, expected_handle=original_handle
+        )
 
     async def cancel_all(self, state_msg: str = "Runner is shutting down.") -> None:
         """Cancel all currently tracked flow runs.

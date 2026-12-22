@@ -1423,3 +1423,53 @@ class TestCancellationManagerCancelById:
         release_first_lookup.set()
         await asyncio.wait_for(first_cancel, timeout=2.0)
         assert process_manager.kill.await_count == 1
+
+    async def test_cancel_all_takes_over_pending_cancel_by_id_lookup(self):
+        """If an observer-triggered cancel_by_id() is waiting on a transient
+        lookup retry (e.g. Retry-After: 600), cancel_all() during shutdown must
+        still cancel the process instead of being blocked by the pending lookup.
+        """
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        handle = _make_process_handle(pid=1001)
+        request = httpx.Request("GET", f"http://test/api/flow_runs/{flow_run_id}")
+        rate_limited = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+
+        first_attempt_failed = asyncio.Event()
+        calls = 0
+
+        async def read_flow_run(run_id):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_attempt_failed.set()
+                raise rate_limited
+            return flow_run
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=read_flow_run)
+
+        process_manager = MagicMock()
+        process_manager.flow_run_ids.return_value = [flow_run_id]
+        process_manager.get.return_value = handle
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+        mgr._finalize_cancelled_state = AsyncMock(return_value=True)
+
+        pending_lookup = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(first_attempt_failed.wait(), timeout=2.0)
+        await asyncio.sleep(0.02)
+
+        # Shutdown cancel_all() fetches the flow run and cancels it immediately,
+        # waking and superseding the sleeping cancel_by_id() lookup.
+        await asyncio.wait_for(mgr.cancel_all(), timeout=2.0)
+        await asyncio.wait_for(pending_lookup, timeout=2.0)
+
+        process_manager.kill.assert_awaited_once_with(flow_run_id, grace_seconds=30.0)
