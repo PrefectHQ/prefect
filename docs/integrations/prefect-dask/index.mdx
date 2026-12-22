@@ -312,6 +312,46 @@ if __name__ == "__main__":
 </Tab>
 </Tabs>
 
+### Configure task logging on workers
+
+Tasks submitted to a Dask cluster log from the worker process. A filter you add to `prefect.task_runs` in the flow process applies only to records created in that process.
+
+For an existing cluster, use a [Dask worker plugin](https://distributed.dask.org/en/stable/plugins.html#worker-plugins) to install the filter before submitting tasks.
+This example requires Dask Distributed 2023.9.2 or later. Replace the example address with your cluster's scheduler address.
+The filter applies to all tasks on each worker while the plugin is registered. It suppresses informational messages that match the hook status patterns.
+
+{/* pmd-metadata: notest */}
+```python
+import logging
+
+from distributed import Client, WorkerPlugin
+
+
+class HookStatusFilter(logging.Filter):
+    def filter(self, record):
+        message = record.getMessage()
+        return not (
+            record.levelno == logging.INFO
+            and (
+                message.startswith("Running hook '")
+                or (message.startswith("Hook '") and message.endswith("finished running successfully"))
+            )
+        )
+
+
+class TaskLogFilterPlugin(WorkerPlugin):
+    def setup(self, worker):
+        self.log_filter = HookStatusFilter()
+        logging.getLogger("prefect.task_runs").addFilter(self.log_filter)
+
+    def teardown(self, worker):
+        logging.getLogger("prefect.task_runs").removeFilter(self.log_filter)
+
+
+with Client("tcp://127.0.0.1:8786") as client:
+    client.register_plugin(TaskLogFilterPlugin(), name="prefect-task-log-filter")
+```
+
 ### Configure adaptive scaling
 
 A key feature of using a `DaskTaskRunner` is the ability to scale adaptively to the workload.
