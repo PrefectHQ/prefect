@@ -1358,6 +1358,27 @@ class TestCreateDeployment:
         assert response.status_code == 422, response.text
         assert "String should match pattern" in response.text
 
+    @pytest.mark.parametrize(
+        "work_queue_name",
+        [
+            "my/queue",
+            r"my%queue",
+        ],
+    )
+    async def test_create_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, flow: Flow, work_queue_name: str
+    ):
+        response = await client.post(
+            "/deployments/",
+            json=dict(
+                name="my-deployment",
+                flow_id=str(flow.id),
+                work_queue_name=work_queue_name,
+            ),
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
 
 class TestReadDeployment:
     async def test_read_deployment(
@@ -1925,6 +1946,15 @@ class TestUpdateDeployment:
         )
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert response.json()["detail"] == 'Work pool "imaginary-work-pool" not found.'
+
+    async def test_update_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.patch(
+            f"/deployments/{deployment.id}", json={"work_queue_name": "my/queue"}
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
 
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool
@@ -4213,6 +4243,16 @@ class TestScheduleDeployment:
 
 
 class TestCreateFlowRunFromDeployment:
+    async def test_create_flow_run_from_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.post(
+            f"/deployments/{deployment.id}/create_flow_run",
+            json={"work_queue_name": "my/queue"},
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
     async def test_create_flow_run_from_deployment_with_defaults(
         self, deployment, client
     ):

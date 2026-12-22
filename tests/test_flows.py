@@ -4,6 +4,7 @@ import datetime
 import enum
 import inspect
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -571,6 +572,27 @@ class TestFlowWithOptions:
             original_hook,
             added_hook,
         ]
+
+    @pytest.mark.parametrize(
+        "hook_name",
+        ["on_completion", "on_failure", "on_cancellation", "on_crashed", "on_running"],
+    )
+    def test_with_options_can_clear_hooks_with_empty_list(self, hook_name: str):
+        """An explicit empty list clears inherited hooks instead of keeping them."""
+
+        def original_hook(flow, flow_run, state):
+            pass
+
+        @flow(**{hook_name: [original_hook]})
+        def initial_flow():
+            pass
+
+        cleared_flow = initial_flow.with_options(**{hook_name: []})
+        inherited_flow = initial_flow.with_options()
+
+        assert getattr(cleared_flow, f"{hook_name}_hooks") == []
+        assert getattr(inherited_flow, f"{hook_name}_hooks") == [original_hook]
+        assert getattr(initial_flow, f"{hook_name}_hooks") == [original_hook]
 
     def test_with_options_can_unset_timeout_seconds_with_zero(self):
         @flow(timeout_seconds=1)
@@ -5959,6 +5981,74 @@ class TestFlowDeployAsyncDispatch:
 
 
 class TestLoadFlowFromFlowRun:
+    async def test_load_flow_from_file_entrypoint_logs_slow_storage_retrieval(
+        self,
+        prefect_client: "PrefectClient",
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "flow.py").write_text("def pretend_flow(): pass\n")
+        destination = tmp_path / "destination"
+        destination.mkdir()
+        monkeypatch.chdir(destination)
+
+        copy_started = threading.Event()
+        finish_copy = threading.Event()
+        original_copytree = shutil.copytree
+
+        def slow_copytree(*args: Any, **kwargs: Any) -> Any:
+            copy_started.set()
+            if not finish_copy.wait(timeout=1):
+                raise TimeoutError("The test did not release the blocked copy")
+            return original_copytree(*args, **kwargs)
+
+        monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS", 0.01
+        )
+        logger = MagicMock()
+        logger.warning.side_effect = lambda *args, **kwargs: finish_copy.set()
+        monkeypatch.setattr("prefect.flows.flow_run_logger", lambda flow_run: logger)
+
+        @flow
+        def pretend_flow():
+            pass
+
+        load_flow_from_entrypoint = mock.MagicMock(return_value=pretend_flow)
+        monkeypatch.setattr(
+            "prefect.flows.load_flow_from_entrypoint", load_flow_from_entrypoint
+        )
+
+        flow_id = await prefect_client.create_flow_from_name(pretend_flow.__name__)
+        deployment_id = await prefect_client.create_deployment(
+            name="File Storage Deployment",
+            entrypoint="flow.py:pretend_flow",
+            flow_id=flow_id,
+            path=str(source),
+        )
+        flow_run = await prefect_client.create_flow_run_from_deployment(
+            deployment_id=deployment_id
+        )
+
+        result = await load_flow_from_flow_run(flow_run)
+
+        assert result == pretend_flow
+        assert copy_started.is_set()
+        assert (destination / "flow.py").is_file()
+        logger.warning.assert_called_once()
+        assert logger.warning.call_args.args[0].startswith(
+            "Deployment code retrieval from storage has been running for more than one minute"
+        )
+        assert any(
+            call.args[0] == "Downloaded flow code from storage in %.2f seconds"
+            for call in logger.info.call_args_list
+        )
+        load_flow_from_entrypoint.assert_called_once_with(
+            "flow.py:pretend_flow", use_placeholder_flow=True
+        )
+
     async def test_load_flow_from_module_entrypoint(
         self, prefect_client: "PrefectClient", monkeypatch
     ):
@@ -6308,6 +6398,25 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from uuid import uuid4
+
+                version = str(uuid4())
+
+                @flow(name=f"report-{version}", version=version)
+                def report():
+                    pass
+                """
+            )
+        )
+        arguments = load_flow_arguments_from_entrypoint(f"{path}:report")
+        assert arguments["name"] == f"report-{arguments['version']}"
+
     def test_load_flow_name_from_entrypoint(self, tmp_path: Path):
         flow_source = dedent(
             """
@@ -6524,6 +6633,96 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                version = "old"
+
+                @flow(version=(version := "new"))
+                async def sample(x: str = version):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["default"] == "new"
+
+    def test_default_initializes_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x=(Result := str)("value")) -> Result:
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.fn.__annotations__["return"] == "Result"
+
+    @pytest.mark.skipif(
+        sys.version_info >= (3, 14), reason="Requires eager annotations"
+    )
+    def test_unavailable_assignment_in_return_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                @flow
+                async def sample(x: str = "value") -> (Result := missing):
+                    return x
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert "return" not in result.fn.__annotations__
+        assert result.parameters.properties["x"]["default"] == "value"
+
+    @pytest.mark.parametrize("prefix", ["", "async "])
+    async def test_reuses_computed_defaults_after_missing_import(
+        self, tmp_path: Path, prefix: str
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                from prefect import flow
+                from missing_dependency import missing
+
+                calls = []
+
+                def make_default(label):
+                    calls.append(label)
+                    return [label]
+
+                @flow
+                {prefix}def sample(x=missing, y=make_default("y"), *, z=make_default("z")):
+                    return x, y, z, calls
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        values = result.fn()
+        if prefix:
+            values = await values
+        assert values == (None, ["y"], ["z"], ["y", "z"])
+
     def test_flow_not_found(self, tmp_path: Path):
         source_code = dedent(
             """

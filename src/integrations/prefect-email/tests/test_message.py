@@ -2,6 +2,7 @@ import base64
 import email
 import email.policy
 import pathlib
+from unittest.mock import MagicMock
 
 import pytest
 from prefect_email.message import email_send_message
@@ -86,6 +87,28 @@ async def test_email_send_message(
         if isinstance(val, list):
             val = ", ".join(val)
         assert message[key] == val
+
+
+async def test_attachment_uses_same_path_for_contents_and_name(
+    tmp_path, email_server_credentials
+):
+    attachment = tmp_path / "report.txt"
+    attachment.write_bytes(b"report")
+    path = MagicMock(spec=pathlib.Path)
+    path.__fspath__.return_value = str(attachment)
+
+    message = await email_send_message.fn(
+        email_server_credentials=email_server_credentials,
+        subject="Report",
+        msg="Report attached",
+        attachments=[path],
+        email_to="someone@email.com",
+    )
+
+    part = message.get_payload()[-1]
+    assert part.get_filename() == attachment.name
+    assert part.get_payload(decode=True) == b"report"
+    path.__fspath__.assert_called_once_with()
 
 
 @pytest.mark.parametrize("filename", ["Q3 report.txt", "résumé.txt"])

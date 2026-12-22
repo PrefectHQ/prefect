@@ -107,73 +107,90 @@ async def hosted_api_server(
 
     print(f"Running hosted API server on port {port}")
 
-    async with open_process(
-        command=[
-            "uvicorn",
-            "--factory",
-            "prefect.server.api.server:create_app",
-            *bind_options,
-            "--log-level",
-            "info",
-        ],
-        stdout=sys.stdout,
-        stderr=sys.stderr,
-        env={
-            **os.environ,
-            **settings,
-        },
-        **kwargs,
-    ) as process:
+    try:
+        async with open_process(
+            command=[
+                "uvicorn",
+                "--factory",
+                "prefect.server.api.server:create_app",
+                *bind_options,
+                "--log-level",
+                "info",
+            ],
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+            env={
+                **os.environ,
+                **settings,
+            },
+            **kwargs,
+        ) as process:
+            if listener is not None:
+                # The server process holds its own copy of the socket
+                listener.close()
+                listener = None
+
+            api_url = f"http://localhost:{port}/api"
+
+            # Wait for the server to be ready. Under parallel xdist runs on CI,
+            # multiple workers cold-starting uvicorn simultaneously can exceed 20s.
+            async with httpx.AsyncClient() as client:
+                response = None
+                with anyio.move_on_after(60):
+                    while True:
+                        try:
+                            response = await client.get(api_url + "/health")
+                        except (
+                            httpx.ConnectError,
+                            httpx.RemoteProtocolError,
+                            httpx.ReadError,
+                            httpx.TimeoutException,
+                        ):
+                            if process.returncode is not None:
+                                break
+                        else:
+                            if response.status_code == 200:
+                                break
+                        await anyio.sleep(0.1)
+                if response:
+                    response.raise_for_status()
+                if not response:
+                    if process.returncode is not None:
+                        raise RuntimeError(
+                            "Hosted test Prefect API exited prematurely with code "
+                            f"{process.returncode}."
+                        )
+                    raise RuntimeError(
+                        "Timed out while attempting to connect to hosted test Prefect API."
+                    )
+
+            # Yield to the consuming tests
+            yield api_url
+
+            # Then shutdown the process
+            try:
+                # In a non-windows environment first send a SIGTERM via terminate().
+                # In Windows we use CTRL_BREAK_EVENT as SIGTERM is useless:
+                # https://bugs.python.org/issue26350
+                if sys.platform == "win32":
+                    os.kill(process.pid, signal.CTRL_BREAK_EVENT)
+                else:
+                    process.terminate()
+
+                # Give the process a 10 second grace period to shutdown
+                for _ in range(10):
+                    if process.returncode is not None:
+                        break
+                    await anyio.sleep(1)
+                else:
+                    # Kill the process if it is not shutdown in time
+                    process.kill()
+
+            except ProcessLookupError:
+                pass
+    finally:
         if listener is not None:
-            # The server process holds its own copy of the socket
             listener.close()
-
-        api_url = f"http://localhost:{port}/api"
-
-        # Wait for the server to be ready
-        async with httpx.AsyncClient() as client:
-            response = None
-            with anyio.move_on_after(20):
-                while True:
-                    try:
-                        response = await client.get(api_url + "/health")
-                    except httpx.ConnectError:
-                        pass
-                    else:
-                        if response.status_code == 200:
-                            break
-                    await anyio.sleep(0.1)
-            if response:
-                response.raise_for_status()
-            if not response:
-                raise RuntimeError(
-                    "Timed out while attempting to connect to hosted test Prefect API."
-                )
-
-        # Yield to the consuming tests
-        yield api_url
-
-        # Then shutdown the process
-        try:
-            # In a non-windows environment first send a SIGTERM via terminate().
-            # In Windows we use CTRL_BREAK_EVENT as SIGTERM is useless:
-            # https://bugs.python.org/issue26350
-            if sys.platform == "win32":
-                os.kill(process.pid, signal.CTRL_BREAK_EVENT)
-            else:
-                process.terminate()
-
-            # Give the process a 10 second grace period to shutdown
-            for _ in range(10):
-                if process.returncode is not None:
-                    break
-                await anyio.sleep(1)
-            else:
-                # Kill the process if it is not shutdown in time
-                process.kill()
-
-        except ProcessLookupError:
-            pass
 
 
 @pytest.fixture(autouse=True)
