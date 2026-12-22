@@ -93,37 +93,38 @@ async def _read_stream(
     """Read from an asyncio stream, write to sinks, and optionally emit log lines."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     pending_parts: list[str] = []
-    while True:
-        data = await stream.read(4096)
-        if not data:
-            break
-        text = decoder.decode(data)
-        for sink in sinks:
-            sink.write(text)
-            if hasattr(sink, "flush"):
-                sink.flush()
-        if log_fn is not None and text:
-            if "\n" in text:
-                lines = text.split("\n")
-                pending_parts.append(lines[0])
-                _emit_log_line(log_fn, "".join(pending_parts))
-                for line in lines[1:-1]:
-                    _emit_log_line(log_fn, line)
-                pending_parts = [lines[-1]] if lines[-1] else []
-            else:
-                pending_parts.append(text)
+    try:
+        while True:
+            data = await stream.read(4096)
+            if not data:
+                break
+            text = decoder.decode(data)
+            for sink in sinks:
+                sink.write(text)
+                if hasattr(sink, "flush"):
+                    sink.flush()
+            if log_fn is not None and text:
+                if "\n" in text:
+                    lines = text.split("\n")
+                    pending_parts.append(lines[0])
+                    _emit_log_line(log_fn, "".join(pending_parts))
+                    for line in lines[1:-1]:
+                        _emit_log_line(log_fn, line)
+                    pending_parts = [lines[-1]] if lines[-1] else []
+                else:
+                    pending_parts.append(text)
+    finally:
+        trailing = decoder.decode(b"", final=True)
+        if trailing:
+            for sink in sinks:
+                sink.write(trailing)
+                if hasattr(sink, "flush"):
+                    sink.flush()
+            if log_fn is not None:
+                pending_parts.append(trailing)
 
-    trailing = decoder.decode(b"", final=True)
-    if trailing:
-        for sink in sinks:
-            sink.write(trailing)
-            if hasattr(sink, "flush"):
-                sink.flush()
-        if log_fn is not None:
-            pending_parts.append(trailing)
-
-    if log_fn is not None and pending_parts:
-        _emit_log_line(log_fn, "".join(pending_parts))
+        if log_fn is not None and pending_parts:
+            _emit_log_line(log_fn, "".join(pending_parts))
 
 
 async def _stream_capture_shell_process_output(

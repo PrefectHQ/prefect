@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import io
 import logging
@@ -1868,6 +1869,35 @@ class TestRunShellScriptLogging:
         expected_long_line = "a" * (4096 * chunk_count)
         assert sink.getvalue() == f"{expected_long_line}\r\nafter"
         assert logged == [expected_long_line, "after"]
+
+    async def test_read_stream_flushes_pending_output_on_cancellation(self):
+        first_chunk_delivered = asyncio.Event()
+
+        class HangingStream:
+            def __init__(self) -> None:
+                self._yielded = False
+
+            async def read(self, _n: int = -1) -> bytes:
+                if not self._yielded:
+                    self._yielded = True
+                    return b"waiting on step\r"
+                first_chunk_delivered.set()
+                await asyncio.Future()
+                return b""
+
+        sink = io.StringIO()
+        logged: list[str] = []
+        reader_task = asyncio.create_task(
+            _read_stream(HangingStream(), sink, log_fn=logged.append)  # type: ignore[arg-type]
+        )
+        await first_chunk_delivered.wait()
+        reader_task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await reader_task
+
+        assert sink.getvalue() == "waiting on step\r"
+        assert logged == ["waiting on step"]
 
     @pytest.mark.parametrize("shell_mode", [True, False])
     async def test_both_shell_and_exec_paths_log_to_step_logger(
