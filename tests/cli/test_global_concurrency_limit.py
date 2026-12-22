@@ -4,10 +4,12 @@ from typing import Generator
 from unittest import mock
 from uuid import UUID
 
+import httpx
 import pytest
 
 from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
+from prefect.exceptions import PrefectHTTPStatusError
 from prefect.server import models
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.testing.cli import invoke_and_assert
@@ -552,6 +554,27 @@ def test_update_gcl_not_found():
         expected_output_contains="Global concurrency limit 'not-found' not found.",
         expected_code=1,
     )
+
+
+@pytest.mark.parametrize("status_code", [403, 409, 500])
+def test_update_gcl_server_error(status_code: int):
+    request = httpx.Request("PATCH", "http://test")
+    response = httpx.Response(status_code, request=request)
+    error = PrefectHTTPStatusError("Server error", request=request, response=response)
+
+    with mock.patch(
+        "prefect.client.orchestration.PrefectClient.update_global_concurrency_limit",
+        side_effect=error,
+    ):
+        invoke_and_assert(
+            ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
+            expected_output_contains=[
+                "Error updating global concurrency limit",
+                "Server error",
+            ],
+            expected_output_does_not_contain="Updated global concurrency limit",
+            expected_code=1,
+        )
 
 
 def test_update_gcl_no_fields():
