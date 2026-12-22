@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
 from logging import Logger
 from types import ModuleType
-from typing import AsyncGenerator, NoReturn, Sequence
+from typing import AsyncGenerator, Awaitable, Callable, NoReturn, Sequence
 
 from typing_extensions import Self
 
@@ -101,14 +101,25 @@ class Service(ABC):
             await asyncio.gather(*service_tasks.values(), return_exceptions=True)
 
     @classmethod
-    async def run_services(cls) -> NoReturn:
-        """Run enabled services until cancelled."""
+    async def run_services(
+        cls, on_shutdown: Callable[[], Awaitable[None]] | None = None
+    ) -> NoReturn:
+        """Run enabled services until cancelled.
+
+        Args:
+            on_shutdown: An optional async callback to run after cancellation is
+                received and before the enabled services are stopped. Callers can use
+                this to finish in-flight work and drain publications while consumers
+                are still running.
+        """
         async with cls.running():
             heat_death_of_the_universe = asyncio.get_running_loop().create_future()
             try:
                 await heat_death_of_the_universe
             except asyncio.CancelledError:
                 logger.info("Received cancellation, stopping services...")
+                if on_shutdown is not None:
+                    await on_shutdown()
 
     @abstractmethod
     async def start(self) -> NoReturn:

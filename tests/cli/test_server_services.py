@@ -1,9 +1,15 @@
+import asyncio
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 
 from prefect import settings
+from prefect.cli import _server_utils
+from prefect.server.orchestration.instrumentation_policies import (
+    run_coro_after_commit,
+)
 from prefect.server.services.base import Service
 from prefect.settings import PREFECT_HOME
 from prefect.settings.context import temporary_settings
@@ -181,3 +187,62 @@ class TestBackgroundServices:
             expected_code=1,
             expected_output_contains="Only 'json' output format is supported.",
         )
+
+
+async def test_run_all_services_finishes_in_flight_work_and_drains_publications(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    published: list[str] = []
+    services_started = asyncio.Event()
+    consumer_running = False
+
+    class FakeDocket:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+    @asynccontextmanager
+    async def fake_background_worker(docket, ephemeral=False, webserver_only=False):
+        try:
+            yield
+        finally:
+            # Simulate an in-flight background job that commits while shutting down.
+            await asyncio.sleep(0.01)
+            run_coro_after_commit(publish())
+
+    @asynccontextmanager
+    async def fake_running(cls):
+        nonlocal consumer_running
+        consumer_running = True
+        services_started.set()
+        try:
+            yield
+        finally:
+            consumer_running = False
+
+    async def publish():
+        # Hold up the publication so a shutdown that stopped consumers before
+        # draining would drop the event instead of delivering it to them.
+        await asyncio.sleep(0.01)
+        assert consumer_running, "publication drained after consumers stopped"
+        published.append("published")
+
+    monkeypatch.setattr("docket.Docket", FakeDocket)
+    monkeypatch.setattr(
+        "prefect.server.api.background_workers.background_worker",
+        fake_background_worker,
+    )
+    monkeypatch.setattr(Service, "running", classmethod(fake_running))
+
+    task = asyncio.create_task(_server_utils._run_all_services())
+    await services_started.wait()
+    task.cancel()
+
+    await task
+
+    assert published == ["published"]

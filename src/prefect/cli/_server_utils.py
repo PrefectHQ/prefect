@@ -419,9 +419,14 @@ def _cleanup_pid_file(path: Path) -> None:
 
 async def _run_all_services() -> None:
     """Run Service-based services and docket-based perpetual services."""
+    from contextlib import AsyncExitStack
+
     from docket import Docket
 
     from prefect.server.api.background_workers import background_worker
+    from prefect.server.orchestration.instrumentation_policies import (
+        drain_after_commit_tasks,
+    )
     from prefect.server.services.base import Service
     from prefect.settings.context import get_current_settings
 
@@ -430,6 +435,19 @@ async def _run_all_services() -> None:
     async with Docket(
         name="prefect", url=docket_url, execution_ttl=timedelta(0)
     ) as docket:
-        async with background_worker(docket, ephemeral=False, webserver_only=False):
+        async with AsyncExitStack() as worker_stack:
+            await worker_stack.enter_async_context(
+                background_worker(docket, ephemeral=False, webserver_only=False)
+            )
+
+            async def finish_in_flight_work() -> None:
+                # Stop accepting new background jobs and let in-flight jobs finish
+                # committing, then drain their publications while the consumer
+                # services are still running. They stop when run_services exits.
+                try:
+                    await worker_stack.aclose()
+                finally:
+                    await drain_after_commit_tasks()
+
             # Run Service-based services (will block until shutdown)
-            await Service.run_services()
+            await Service.run_services(on_shutdown=finish_in_flight_work)
