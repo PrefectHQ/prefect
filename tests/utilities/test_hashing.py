@@ -116,6 +116,11 @@ class TestHashObjects:
         assert hash_objects({1, 2}) == hash_objects(frozenset({2, 1}))
         assert hash_objects({1, 2}) != hash_objects({1, 3})
 
+    def test_hash_objects_reads_set_items_once(self):
+        # A generator can only be consumed once; encoding it twice would hash
+        # the exhausted generator and make different inputs collide
+        assert hash_objects({(x for x in [1])}) != hash_objects({(x for x in [2])})
+
     def test_hash_objects_sets_are_stable_across_hash_seeds(self):
         # Str set iteration order changes with PYTHONHASHSEED, so a set input must
         # not make the cache key depend on which process computed it

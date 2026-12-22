@@ -38,14 +38,17 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     if isinstance(obj, (set, frozenset)):
         # Set iteration order depends on the process's hash seed for str and bytes
         # items, so sort by each item's JSON encoding to keep the hash stable
-        # across processes
-        tagged_items = [_tag_json_lossy_types(item)[0] for item in obj]
-        tagged_items.sort(
-            key=lambda item: json.dumps(
-                item, sort_keys=True, default=prefect_json_object_encoder
+        # across processes. Each item is encoded only once, so items that can only
+        # be read once (e.g. generators) are not serialized again after exhaustion.
+        encoded_items = sorted(
+            json.dumps(
+                _tag_json_lossy_types(item)[0],
+                sort_keys=True,
+                default=prefect_json_object_encoder,
             )
+            for item in obj
         )
-        return {_SET_TAG: tagged_items}, True
+        return {_SET_TAG: [json.loads(item) for item in encoded_items]}, True
     if isinstance(obj, dict):
         if all(isinstance(key, str) for key in obj):
             tagged = {key: _tag_json_lossy_types(value) for key, value in obj.items()}
