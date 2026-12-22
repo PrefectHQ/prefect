@@ -4581,7 +4581,7 @@ type-checking = [
 
 [[package]]
 name = "prefect-aws"
-version = "0.8.3"
+version = "0.8.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiobotocore" },
@@ -4593,9 +4593,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/67/97c99ba56694f539b6d4a76b7aab6c8c3f28df4292b3c112f414128e090c/prefect_aws-0.8.3.tar.gz", hash = "sha256:cf720264ca73a1eed79dee901724526d2c451d6e9e6d04bd2f28221e2c1ede36", size = 200531, upload-time = "2026-12-17T15:30:16.64Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/56/2736d78ca47da15a356bc5f61084efcf153edbf40e883b83953babc24254/prefect_aws-0.8.4.tar.gz", hash = "sha256:eba5d1ad8642a3c418de55d8aa63cb5721c8eb0e4bdc29097b93d0f2c17f3d30", size = 201055, upload-time = "2026-12-22T14:31:34.747Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/09/db6dd6eee0bb017950a929809ae21ab5c5841b94b0ea4388f8ff5da82c03/prefect_aws-0.8.3-py3-none-any.whl", hash = "sha256:a0b042909cc2001aefd0017171b46792e6137752361e9c38a35b2f963c0c97a4", size = 109147, upload-time = "2026-12-17T15:30:15.272Z" },
+    { url = "https://files.pythonhosted.org/packages/64/78/bde3fb70bac6adbd1badf65078c028c77c928436898cc7ce9004189818c3/prefect_aws-0.8.4-py3-none-any.whl", hash = "sha256:9a7476b8c60831799ca9b5cd1c05fb2f57f9cc6e2aa40a5c3330cf9e452cc3bb", size = 109218, upload-time = "2026-12-22T14:31:33.08Z" },
 ]
 
 [[package]]
