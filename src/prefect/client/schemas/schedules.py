@@ -78,6 +78,63 @@ def _iana_timezone_name(
     return _find_iana_timezone_name(tzinfo, dt) or "UTC"
 
 
+def _shift_rrule_clock_filters(
+    r: dateutil.rrule.rrule,
+    offset_seconds: int,
+) -> dict[str, tuple[int, ...]]:
+    """Shift explicit BYHOUR/BYMINUTE/BYSECOND filters by *offset_seconds*.
+
+    Returns replacement keyword arguments only when the shifted time-of-day set
+    is exactly representable as a Cartesian product of RFC 5545 clock filters.
+    """
+    orig: dict[str, Any] = getattr(r, "_original_rule", {})
+    if not any(orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")):
+        return {}
+
+    raw_hours: Any = getattr(r, "_byhour", None)
+    raw_minutes: Any = getattr(r, "_byminute", None)
+    raw_seconds: Any = getattr(r, "_bysecond", None)
+
+    if raw_hours is not None and raw_minutes is not None and raw_seconds is not None:
+        shifted_triples = {
+            (
+                ((h * 3600 + m * 60 + s + offset_seconds) % 86400) // 3600,
+                (((h * 3600 + m * 60 + s + offset_seconds) % 86400) % 3600) // 60,
+                (h * 3600 + m * 60 + s + offset_seconds) % 60,
+            )
+            for h in raw_hours
+            for m in raw_minutes
+            for s in raw_seconds
+        }
+        new_h = tuple(sorted({t[0] for t in shifted_triples}))
+        new_m = tuple(sorted({t[1] for t in shifted_triples}))
+        new_s = tuple(sorted({t[2] for t in shifted_triples}))
+        if len(shifted_triples) == len(new_h) * len(new_m) * len(new_s):
+            return {"byhour": new_h, "byminute": new_m, "bysecond": new_s}
+        return {}
+
+    if raw_hours is None and raw_minutes is not None and raw_seconds is not None:
+        shifted_pairs = {
+            (
+                ((m * 60 + s + offset_seconds) % 3600) // 60,
+                (m * 60 + s + offset_seconds) % 60,
+            )
+            for m in raw_minutes
+            for s in raw_seconds
+        }
+        new_m = tuple(sorted({t[0] for t in shifted_pairs}))
+        new_s = tuple(sorted({t[1] for t in shifted_pairs}))
+        if len(shifted_pairs) == len(new_m) * len(new_s):
+            return {"byminute": new_m, "bysecond": new_s}
+        return {}
+
+    if raw_hours is None and raw_minutes is None and raw_seconds is not None:
+        new_s = tuple(sorted({(s + offset_seconds) % 60 for s in raw_seconds}))
+        return {"bysecond": new_s}
+
+    return {}
+
+
 def _normalize_rrule_dtstart(
     r: dateutil.rrule.rrule,
     target_timezone: Optional[str] = None,
@@ -85,8 +142,9 @@ def _normalize_rrule_dtstart(
     """Normalize *r* into *target_timezone* (or UTC for non-IANA dtstarts).
 
     Preserves exact wall-clock recurrence when the target zone matches the
-    source offset, and converts day-1 MONTHLY rules crossing backward over a
-    month boundary to `bymonthday=-1` so February is never skipped.
+    source offset, shifts explicit clock filters alongside the bounds, and
+    converts day-1 MONTHLY rules crossing backward over a month boundary to
+    `bymonthday=-1` so February is never skipped.
     """
     dtstart = _rrule_dt(r)
     if dtstart is None or dtstart.tzinfo is None:
@@ -101,12 +159,17 @@ def _normalize_rrule_dtstart(
 
     target_tz = dateutil.tz.gettz(target_timezone)
     shifted = dtstart.astimezone(target_tz)
-    if shifted.replace(tzinfo=None) == dtstart.replace(tzinfo=None):
+    offset_seconds = int(
+        (shifted.replace(tzinfo=None) - dtstart.replace(tzinfo=None)).total_seconds()
+    )
+    if offset_seconds == 0:
         return r
 
     kwargs: dict[str, Any] = {"dtstart": shifted}
     if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
         kwargs["until"] = until.astimezone(target_tz)
+
+    kwargs.update(_shift_rrule_clock_filters(r, offset_seconds))
 
     if (
         getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
@@ -116,6 +179,7 @@ def _normalize_rrule_dtstart(
         and not getattr(r, "_byyearday", None)
         and not getattr(r, "_byweekno", None)
         and not getattr(r, "_bymonth", None)
+        and not getattr(r, "_byeaster", None)
         and dtstart.day == 1
         and shifted.date() < dtstart.date()
     ):

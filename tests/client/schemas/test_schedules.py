@@ -634,3 +634,74 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc),
             datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc),
         ]
+
+    def test_explicit_clock_filters_shifted_with_bounds(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+
+        # Single occurrence with UNTIL equal to start
+        r_until = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=start,
+            byhour=9,
+            until=start,
+        )
+        s_until = RRuleSchedule.from_rrule(r_until)
+        assert [dt.astimezone(datetime.timezone.utc) for dt in s_until.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r_until
+        ]
+
+        # Multiple BYHOUR values
+        r_multi = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=start,
+            byhour=(9, 17),
+            count=4,
+        )
+        s_multi = RRuleSchedule.from_rrule(r_multi)
+        assert [dt.astimezone(datetime.timezone.utc) for dt in s_multi.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r_multi
+        ]
+
+        # HOURLY with explicit BYMINUTE
+        hourly_start = datetime.datetime(2026, 1, 5, 9, 15, tzinfo=tzinfo)
+        r_hourly = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            dtstart=hourly_start,
+            byminute=15,
+            count=3,
+        )
+        s_hourly = RRuleSchedule.from_rrule(r_hourly)
+        assert [dt.astimezone(datetime.timezone.utc) for dt in s_hourly.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r_hourly
+        ]
+
+    def test_monthly_byeaster_not_rewritten_to_month_end(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=start,
+            byeaster=0,
+            count=2,
+        )
+
+        schedule = RRuleSchedule.from_rrule(r)
+
+        assert "BYMONTHDAY=-1" not in schedule.rrule
+        occurrences = list(schedule.to_rrule())
+        assert [(dt.year, dt.month) for dt in occurrences] == [(2026, 4), (2027, 3)]
+
+        whole_hour_start = datetime.datetime(
+            2026, 1, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+        )
+        r_whole = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=whole_hour_start,
+            byeaster=0,
+            count=2,
+        )
+        schedule_whole = RRuleSchedule.from_rrule(r_whole)
+        assert [
+            dt.astimezone(datetime.timezone.utc) for dt in schedule_whole.to_rrule()
+        ] == [dt.astimezone(datetime.timezone.utc) for dt in r_whole]
