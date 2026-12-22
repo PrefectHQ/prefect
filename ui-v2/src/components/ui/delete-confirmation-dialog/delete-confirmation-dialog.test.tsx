@@ -23,6 +23,26 @@ describe("DeleteConfirmationDialog", () => {
 		expect(screen.getByText("Test Description")).toBeInTheDocument();
 	});
 
+	it("wraps and scrolls long unbroken descriptions so actions stay visible", () => {
+		const longDescription =
+			"Are you sure you want to delete DTSTART:20240101T000000Z RRULE:FREQ=DAILY EXDATE:20240102T000000Z,20240103T000000Z,20240104T000000Z,20240105T000000Z,20240106T000000Z,20240107T000000Z schedule?";
+		render(
+			<DeleteConfirmationDialog
+				{...defaultProps}
+				description={longDescription}
+			/>,
+		);
+
+		const description = screen.getByText(longDescription);
+		expect(description).toHaveClass(
+			"max-h-60",
+			"overflow-y-auto",
+			"wrap-anywhere",
+		);
+		expect(description.parentElement).toHaveClass("min-w-0");
+		expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
+	});
+
 	it("calls onClose when Cancel button is clicked", () => {
 		render(<DeleteConfirmationDialog {...defaultProps} />);
 
