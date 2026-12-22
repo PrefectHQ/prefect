@@ -141,4 +141,16 @@ jobs:
         env:
           IMAGE: docker.io/prefecthq/prefect-${{ env.INTEGRATION }}
           DIGEST: ${{ steps.push-image.outputs.digest }}
-        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+        run: |
+          for attempt in 1 2 3; do
+            if cosign sign --yes "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep "$((attempt * 10))"
+            fi
+          done
+
+          echo "Cosign signing failed after 3 attempts" >&2
+          exit 1

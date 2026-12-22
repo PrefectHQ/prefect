@@ -42,13 +42,13 @@ For more information, see the Docker topic about [Networking using the host netw
 
 Prefect signs Docker Hub images with Sigstore keyless signing. The official images include `prefect`, `prefect-client`, `prefect-aws`, `prefect-azure`, and `prefect-gcp`. The AWS MicroVM image uses the `prefect-aws` repository with a `-microvm` tag.
 
-Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and verify an image by tag:
+Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3 or later and verify an image by tag:
 
 {/* pmd-metadata: notest */}
 ```bash
 cosign verify \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp='^https://github\.com/PrefectHQ/prefect/\.github/workflows/(docker-images|integration-docker-images|prefect-aws-microvm-docker-images|integration-package-release)\.yaml@refs/(tags/.+|heads/main)$' \
+  --certificate-identity-regexp='^https://github\.com/PrefectHQ/prefect/\.github/workflows/(docker-images|integration-docker-images|prefect-aws-microvm-docker-images)\.yaml@refs/(tags/.+|heads/main)$' \
   docker.io/prefecthq/prefect:3-latest
 ```
 
