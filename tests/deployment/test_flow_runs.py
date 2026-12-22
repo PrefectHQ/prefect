@@ -833,7 +833,7 @@ class TestArunDeployment:
 
     async def test_arun_deployment_negative_poll_interval_raises(
         self,
-        test_deployment,
+        test_deployment: "tuple[Deployment, str]",
         prefect_client: PrefectClient,
     ):
         """Test that arun_deployment raises on negative poll_interval."""
@@ -982,8 +982,8 @@ class TestRunDeploymentSyncContext:
 
     def test_run_deployment_sync_negative_poll_interval_raises(
         self,
-        sync_prefect_client,
-        test_deployment_sync,
+        sync_prefect_client: "SyncPrefectClient",
+        test_deployment_sync: "tuple[Deployment, str]",
     ):
         """Test that run_deployment in sync context raises on negative poll_interval."""
         deployment, flow_name = test_deployment_sync
