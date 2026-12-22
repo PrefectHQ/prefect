@@ -221,8 +221,13 @@ async def run_shell_script(
     current_env = os.environ.copy()
     # YAML loads unquoted values like `PORT: 8080` as numbers or booleans,
     # but subprocess environments only accept strings.
+    # Strings, including string enum members, are passed through unchanged.
     current_env.update(
-        {key: str(value) for key, value in (env or {}).items() if value is not None}
+        {
+            key: value if isinstance(value, str) else str(value)
+            for key, value in (env or {}).items()
+            if value is not None
+        }
     )
 
     commands = script.splitlines()

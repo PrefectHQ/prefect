@@ -17,6 +17,7 @@ from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
 from prefect.blocks.core import Block
 from prefect.blocks.system import Secret
 from prefect.client.orchestration import PrefectClient, get_client
+from prefect.client.schemas.objects import StateType
 from prefect.deployments.steps import run_step
 from prefect.deployments.steps.core import (
     StepExecutionError,
@@ -1488,6 +1489,16 @@ class TestRunShellScript:
             }
         )
         assert result["stdout"] == "8080 True 0.5 inherited"
+        assert result["stderr"] == ""
+
+    async def test_run_shell_script_with_string_enum_env_value(self):
+        # `str(StateType.RUNNING)` is "StateType.RUNNING", but the subprocess
+        # should get the member's string value
+        script = f'"{sys.executable}" -c "import os; print(os.environ[\'TEST_STATE\'])"'
+        result = await run_shell_script(
+            script, env={"TEST_STATE": StateType.RUNNING}, stream_output=False
+        )
+        assert result["stdout"] == "RUNNING"
         assert result["stderr"] == ""
 
     @pytest.mark.parametrize(
