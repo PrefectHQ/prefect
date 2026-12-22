@@ -94,18 +94,27 @@ def _shift_rrule_clock_filters(
     raw_hours: Any = getattr(r, "_byhour", None)
     raw_minutes: Any = getattr(r, "_byminute", None)
     raw_seconds: Any = getattr(r, "_bysecond", None)
+    interval = int(getattr(r, "_interval", 1) or 1)
 
     if raw_hours is not None and raw_minutes is not None and raw_seconds is not None:
-        shifted_triples = {
+        shifted_with_carry = {
             (
-                ((h * 3600 + m * 60 + s + offset_seconds) % 86400) // 3600,
-                (((h * 3600 + m * 60 + s + offset_seconds) % 86400) % 3600) // 60,
-                (h * 3600 + m * 60 + s + offset_seconds) % 60,
+                (total := h * 3600 + m * 60 + s + offset_seconds) // 86400,
+                (total % 86400) // 3600,
+                ((total % 86400) % 3600) // 60,
+                total % 60,
             )
             for h in raw_hours
             for m in raw_minutes
             for s in raw_seconds
         }
+        carries = {t[0] for t in shifted_with_carry}
+        if interval > 1 and len(carries) > 1:
+            raise ValueError(
+                "Cannot normalize interval-based rrule with explicit clock filters "
+                "that cross a recurrence-period boundary in a non-IANA timezone"
+            )
+        shifted_triples = {(t[1], t[2], t[3]) for t in shifted_with_carry}
         new_h = tuple(sorted({t[0] for t in shifted_triples}))
         new_m = tuple(sorted({t[1] for t in shifted_triples}))
         new_s = tuple(sorted({t[2] for t in shifted_triples}))
@@ -114,14 +123,22 @@ def _shift_rrule_clock_filters(
         return {}
 
     if raw_hours is None and raw_minutes is not None and raw_seconds is not None:
-        shifted_pairs = {
+        shifted_with_carry = {
             (
-                ((m * 60 + s + offset_seconds) % 3600) // 60,
-                (m * 60 + s + offset_seconds) % 60,
+                (total := m * 60 + s + offset_seconds) // 3600,
+                (total % 3600) // 60,
+                total % 60,
             )
             for m in raw_minutes
             for s in raw_seconds
         }
+        carries = {t[0] for t in shifted_with_carry}
+        if interval > 1 and len(carries) > 1:
+            raise ValueError(
+                "Cannot normalize interval-based rrule with explicit clock filters "
+                "that cross a recurrence-period boundary in a non-IANA timezone"
+            )
+        shifted_pairs = {(t[1], t[2]) for t in shifted_with_carry}
         new_m = tuple(sorted({t[0] for t in shifted_pairs}))
         new_s = tuple(sorted({t[1] for t in shifted_pairs}))
         if len(shifted_pairs) == len(new_m) * len(new_s):
@@ -129,7 +146,20 @@ def _shift_rrule_clock_filters(
         return {}
 
     if raw_hours is None and raw_minutes is None and raw_seconds is not None:
-        new_s = tuple(sorted({(s + offset_seconds) % 60 for s in raw_seconds}))
+        shifted_with_carry = {
+            (
+                (total := s + offset_seconds) // 60,
+                total % 60,
+            )
+            for s in raw_seconds
+        }
+        carries = {t[0] for t in shifted_with_carry}
+        if interval > 1 and len(carries) > 1:
+            raise ValueError(
+                "Cannot normalize interval-based rrule with explicit clock filters "
+                "that cross a recurrence-period boundary in a non-IANA timezone"
+            )
+        new_s = tuple(sorted({t[1] for t in shifted_with_carry}))
         return {"bysecond": new_s}
 
     return {}
@@ -158,16 +188,42 @@ def _normalize_rrule_dtstart(
         return r
 
     target_tz = dateutil.tz.gettz(target_timezone)
-    shifted = dtstart.astimezone(target_tz)
+    # Convert to plain stdlib datetime so Pendulum-backed DateTime subclasses
+    # never drop tzinfo on astimezone() or emit deprecated .replace() warnings.
+    plain_dtstart = datetime.datetime(
+        dtstart.year,
+        dtstart.month,
+        dtstart.day,
+        dtstart.hour,
+        dtstart.minute,
+        dtstart.second,
+        dtstart.microsecond,
+        tzinfo=dtstart.tzinfo,
+        fold=dtstart.fold,
+    )
+    shifted = plain_dtstart.astimezone(target_tz)
     offset_seconds = int(
-        (shifted.replace(tzinfo=None) - dtstart.replace(tzinfo=None)).total_seconds()
+        (
+            shifted.replace(tzinfo=None) - plain_dtstart.replace(tzinfo=None)
+        ).total_seconds()
     )
     if offset_seconds == 0:
         return r
 
     kwargs: dict[str, Any] = {"dtstart": shifted}
     if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
-        kwargs["until"] = until.astimezone(target_tz)
+        plain_until = datetime.datetime(
+            until.year,
+            until.month,
+            until.day,
+            until.hour,
+            until.minute,
+            until.second,
+            until.microsecond,
+            tzinfo=until.tzinfo,
+            fold=until.fold,
+        )
+        kwargs["until"] = plain_until.astimezone(target_tz)
 
     kwargs.update(_shift_rrule_clock_filters(r, offset_seconds))
 

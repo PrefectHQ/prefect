@@ -705,3 +705,80 @@ class TestRRuleScheduleFromRRule:
         assert [
             dt.astimezone(datetime.timezone.utc) for dt in schedule_whole.to_rrule()
         ] == [dt.astimezone(datetime.timezone.utc) for dt in r_whole]
+
+    def test_interval_rrule_split_carry_fails_closed(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        hourly_start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+        r_hourly = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            interval=2,
+            dtstart=hourly_start,
+            byminute=(0, 45),
+            count=4,
+        )
+        with pytest.raises(ValueError, match="recurrence-period boundary"):
+            RRuleSchedule.from_rrule(r_hourly)
+
+        # DAILY interval=2 crossing midnight with split day carry
+        daily_start = datetime.datetime(2026, 1, 5, 2, 0, tzinfo=tzinfo)
+        r_daily = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            interval=2,
+            dtstart=daily_start,
+            byhour=(2, 10),
+            count=4,
+        )
+        with pytest.raises(ValueError, match="recurrence-period boundary"):
+            RRuleSchedule.from_rrule(r_daily)
+
+        # Non-carrying interval=2 preserves exact UTC instants
+        r_same_period = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            interval=2,
+            dtstart=hourly_start,
+            byminute=(0, 15),
+            count=4,
+        )
+        s_same_period = RRuleSchedule.from_rrule(r_same_period)
+        assert [
+            dt.astimezone(datetime.timezone.utc) for dt in s_same_period.to_rrule()
+        ] == [dt.astimezone(datetime.timezone.utc) for dt in r_same_period]
+
+        # Whole-hour offset uses Etc/GMT* so interval=2 split minutes stay exact
+        whole_start = datetime.datetime(
+            2026, 1, 5, 9, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+        )
+        r_whole = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            interval=2,
+            dtstart=whole_start,
+            byminute=(0, 45),
+            count=4,
+        )
+        s_whole = RRuleSchedule.from_rrule(r_whole)
+        assert [dt.astimezone(datetime.timezone.utc) for dt in s_whole.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r_whole
+        ]
+
+    def test_pendulum_datetime_normalization_emits_no_schedules_warning(self) -> None:
+        import warnings
+
+        from prefect.types._datetime import DateTime
+
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        start = DateTime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+        r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            schedule = RRuleSchedule.from_rrule(r)
+
+        assert not [
+            w
+            for w in caught
+            if issubclass(w.category, DeprecationWarning)
+            and w.filename.endswith("schedules.py")
+        ]
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]
