@@ -78,17 +78,24 @@ class TimeUnit(AutoEnum):
                 f"time range to produce {MAX_ALLOWED_BUCKETS} buckets or fewer."
             )
 
-        # Lay out the spans, which the bucket limit above keeps to a small
-        # number, to check that all of their boundaries are valid datetimes.
-        # Checking here, before any query runs, keeps the database from
-        # overflowing on them first.
+    def validate_spans(
+        self,
+        start_datetime: datetime.datetime,
+        end_datetime: datetime.datetime,
+        interval: float,
+    ) -> None:
+        """Check that the boundaries of all of the time spans are valid datetimes.
+
+        Only counts by time divide the range into spans, so only they need this.
+        Call it after `validate_buckets`, which keeps the spans to a small number.
+        """
         try:
             for _ in self._interval_spans(start_datetime, end_datetime, interval):
                 pass
         except OverflowError:
             raise InvalidEventCountParameters(
-                "The given interval is too large: the time spans would end after"
-                " the latest supported date."
+                "The given interval is too large: the time spans would fall outside"
+                " the supported dates."
             )
 
     def get_interval_spans(
@@ -99,6 +106,7 @@ class TimeUnit(AutoEnum):
     ) -> Generator[int | tuple[datetime.datetime, datetime.datetime], None, None]:
         """Divide the given range of dates into evenly-sized spans of interval units"""
         self.validate_buckets(start_datetime, end_datetime, interval)
+        self.validate_spans(start_datetime, end_datetime, interval)
         yield from self._interval_spans(start_datetime, end_datetime, interval)
 
     def _interval_spans(

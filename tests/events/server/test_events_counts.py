@@ -941,27 +941,86 @@ async def test_counting_rejects_interval_too_large_for_a_timedelta(
         )
 
 
-@pytest.mark.parametrize("countable", list(Countable))
-async def test_counting_rejects_spans_past_latest_date(
+YEAR_ONE = datetime.datetime(1, 1, 1, tzinfo=ZoneInfo("UTC"))
+
+# Intervals that fit in a `timedelta`, but whose time spans would fall outside
+# the supported dates
+SPANS_OUTSIDE_SUPPORTED_DATES = [
+    # the span starting at the pivot date would end after the year 9999
+    pytest.param(
+        now("UTC") - datetime.timedelta(days=7),
+        now("UTC"),
+        TimeUnit.week,
+        1e8,
+        id="past-latest-date",
+    ),
+    # the span containing the start of the range would begin before the year 1
+    pytest.param(
+        YEAR_ONE,
+        YEAR_ONE + datetime.timedelta(days=1000),
+        TimeUnit.day,
+        1000,
+        id="before-earliest-date",
+    ),
+]
+
+
+@pytest.mark.parametrize("countable", [Countable.day, Countable.time])
+@pytest.mark.parametrize(
+    "since,until,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_by_time_rejects_spans_outside_supported_dates(
     events_query_session: AsyncSession,
     countable: Countable,
+    since: datetime.datetime,
+    until: datetime.datetime,
+    time_unit: TimeUnit,
+    time_interval: float,
 ):
-    # 100 million weeks fits in a `timedelta`, but the span starting at the
-    # pivot date would end after the year 9999. With events stored, PostgreSQL
-    # would overflow on this in the query, so it must be rejected before that.
+    # With events stored, PostgreSQL would overflow on these spans in the
+    # query, so they must be rejected before that.
     with pytest.raises(InvalidEventCountParameters, match="too large"):
         await count_events(
             session=events_query_session,
             filter=EventFilter(
-                occurred=EventOccurredFilter(
-                    since=now("UTC") - datetime.timedelta(days=7),
-                    until=now("UTC"),
-                ),
+                occurred=EventOccurredFilter(since=since, until=until),
             ),
             countable=countable,
-            time_unit=TimeUnit.week,
-            time_interval=1e8,
+            time_unit=time_unit,
+            time_interval=time_interval,
         )
+
+
+@pytest.mark.parametrize("countable", [Countable.event, Countable.resource])
+@pytest.mark.parametrize(
+    "since,until,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_by_event_or_resource_does_not_check_time_spans(
+    events_query_session: AsyncSession,
+    countable: Countable,
+    since: datetime.datetime,
+    until: datetime.datetime,
+    time_unit: TimeUnit,
+    time_interval: float,
+):
+    # These counts don't build time spans, so the interval doesn't change them
+    filter = EventFilter(occurred=EventOccurredFilter(since=since, until=until))
+
+    counts = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=countable,
+        time_unit=time_unit,
+        time_interval=time_interval,
+    )
+
+    assert counts == await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=countable,
+        time_unit=TimeUnit.day,
+        time_interval=1.0,
+    )
 
 
 async def test_counting_by_time_with_large_interval_within_supported_dates(
