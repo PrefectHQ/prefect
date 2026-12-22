@@ -22,6 +22,9 @@ jobs:
   publish-docker-images:
     name: Build and publish to DockerHub
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     environment: ${{ github.event_name == 'release' && github.event.release.prerelease && 'pre-release' || github.event_name == 'release' && 'prod' || 'dev' }}
     strategy:
       fail-fast: false
@@ -125,6 +128,7 @@ jobs:
           echo "NODE_VERSION=$(cat .nvmrc)" >> $GITHUB_OUTPUT
 
       - name: Build and push image
+        id: push-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -143,6 +147,27 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.python-version }}${{ matrix.flavor }},ignore-error=true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image
+        env:
+          IMAGE: docker.io/${{ matrix.image }}
+          DIGEST: ${{ steps.push-image.outputs.digest }}
+        run: |
+          for attempt in 1 2 3; do
+            if cosign sign --yes "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep "$((attempt * 10))"
+            fi
+          done
+
+          echo "Cosign signing failed after 3 attempts" >&2
+          exit 1
 
   check-latest-release:
     # Check after approval and publishing, once for the entire image matrix.
@@ -208,6 +233,9 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [publish-docker-images, get-prefect-aws-version]
     if: github.event_name == 'release' && needs.get-prefect-aws-version.outputs.PREFECT_AWS_VERSION != ''
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: aws
@@ -220,6 +248,9 @@ jobs:
     needs: [publish-docker-images, get-prefect-aws-version, check-latest-release]
     # A nightly would put a dev Prefect into the <aws>-python3.12-microvm tag; a release on an older line would point latest-microvm at an older Prefect.
     if: github.event_name == 'release' && !github.event.release.prerelease && needs.check-latest-release.outputs.is_latest == 'true' && needs.get-prefect-aws-version.outputs.PREFECT_AWS_FINAL_VERSION != ''
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/prefect-aws-microvm-docker-images.yaml
     with:
       prefect_version: ${{ github.ref_name }}
@@ -250,6 +281,9 @@ jobs:
     name: Build prefect-azure Docker images
     needs: [publish-docker-images, get-prefect-azure-version]
     if: github.event_name == 'release' && needs.get-prefect-azure-version.outputs.PREFECT_AZURE_VERSION != ''
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: azure
@@ -281,6 +315,9 @@ jobs:
     name: Build prefect-gcp Docker images
     needs: [publish-docker-images, get-prefect-gcp-version]
     if: github.event_name == 'release' && needs.get-prefect-gcp-version.outputs.PREFECT_GCP_VERSION != ''
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: gcp
