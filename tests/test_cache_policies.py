@@ -13,6 +13,7 @@ from prefect import task
 from prefect.cache_policies import (
     DEFAULT,
     INPUTS,
+    NO_CACHE,
     CachePolicy,
     CompoundCachePolicy,
     Inputs,
@@ -421,6 +422,14 @@ class TestCompoundPolicy:
             task_ctx=None, inputs=dict(z=[1, 2]), flow_parameters=fparams
         )
         assert compound_key is None
+
+    def test_adding_none_policy_is_a_noop(self):
+        compound = CompoundCachePolicy(policies=[Inputs(), TaskSource()])
+        result = compound + _None()
+        assert result == compound
+        assert not any(isinstance(p, _None) for p in result.policies)
+        assert (DEFAULT + NO_CACHE) == DEFAULT
+        assert (NO_CACHE + DEFAULT) == DEFAULT
 
     def test_adding_two_compound_policies_merges_policies(self):
         one = CompoundCachePolicy(policies=[Inputs(), TaskSource()])
