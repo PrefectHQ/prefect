@@ -152,9 +152,25 @@ async def ls(
         [StateType(st.upper()) for st in state_type] if state_type else None
     )
 
+    # Prefect state names that `str.capitalize()` would mangle
+    multi_word_state_names = {
+        name.upper(): name
+        for name in (
+            "AwaitingRetry",
+            "AwaitingConcurrencySlot",
+            "NotReady",
+            "RolledBack",
+            "TimedOut",
+        )
+    }
+
     if state or parsed_state_types:
         state_filter = TaskRunFilterState(
-            name=TaskRunFilterStateName(any_=[s.capitalize() for s in state])
+            name=TaskRunFilterStateName(
+                any_=[
+                    multi_word_state_names.get(s.upper(), s.capitalize()) for s in state
+                ]
+            )
             if state
             else None,
             type=TaskRunFilterStateType(any_=parsed_state_types)
