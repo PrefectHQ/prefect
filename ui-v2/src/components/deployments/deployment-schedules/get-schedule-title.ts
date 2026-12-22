@@ -1,8 +1,8 @@
 import cronstrue from "cronstrue";
 import humanizeDuration from "humanize-duration";
-import { rrulestr } from "rrule";
 import type { DeploymentSchedule } from "@/api/deployments";
 import { divergesFromServerCron } from "@/components/ui/cron-input";
+import { describeRule } from "@/components/ui/rrule-builder";
 import { intervalToSeconds } from "@/utils";
 
 export const getScheduleTitle = (deploymentSchedule: DeploymentSchedule) => {
@@ -16,5 +16,5 @@ export const getScheduleTitle = (deploymentSchedule: DeploymentSchedule) => {
 		}
 		return cronstrue.toString(schedule.cron);
 	}
-	return rrulestr(schedule.rrule).toText();
+	return describeRule(schedule.rrule);
 };
