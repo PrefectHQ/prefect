@@ -24,7 +24,12 @@ from prefect_dask.task_runners import PrefectDaskFuture, _CrashReconciler
 from prefect import flow, task
 from prefect.assets import Asset, materialize
 from prefect.client.orchestration import SyncPrefectClient, get_client
-from prefect.context import SettingsContext, TaskRunContext, get_run_context
+from prefect.context import (
+    FlowRunContext,
+    SettingsContext,
+    TaskRunContext,
+    get_run_context,
+)
 from prefect.exceptions import ObjectNotFound
 from prefect.futures import as_completed
 from prefect.server.schemas.states import StateType
@@ -1198,3 +1203,254 @@ class TestDaskWorkerCrashHandling:
             updated_run = client.read_task_run(task_run_id=task_run.id)
         assert updated_run.state is not None
         assert updated_run.state.type == StateType.CRASHED
+
+    def test_fallback_crashed_state_preserves_task_identity_and_allows_flow_retry(
+        self, monkeypatch
+    ):
+        task_run_id = uuid4()
+        flow_run_id = uuid4()
+        broken_wrapped = MagicMock()
+        broken_wrapped.cancelled.return_value = False
+        broken_wrapped.result.side_effect = RuntimeError("worker lost")
+
+        deserialized_future = cloudpickle.loads(
+            cloudpickle.dumps(
+                PrefectDaskFuture(
+                    task_run_id=task_run_id,
+                    wrapped_future=MagicMock(),
+                    _flow_run_id=flow_run_id,
+                )
+            )
+        )
+        deserialized_future._wrapped_future = broken_wrapped
+        deserialized_future.wait()
+
+        assert deserialized_future._final_state is not None
+        assert deserialized_future._final_state.type == StateType.CRASHED
+        assert deserialized_future._final_state.state_details.task_run_id == task_run_id
+        assert deserialized_future._final_state.state_details.flow_run_id == flow_run_id
+        assert isinstance(
+            get_state_exception(deserialized_future._final_state), RuntimeError
+        )
+
+        # Returning a future whose API reconciliation returned None must still
+        # resolve the parent flow to Failed (retriable) rather than Crashed.
+        monkeypatch.setattr(
+            _CrashReconciler, "_propose_crashed_state", lambda *a, **kw: None
+        )
+        attempts = {"count": 0}
+
+        @task
+        def recover_task() -> str:
+            return "recovered"
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+
+            @flow(
+                task_runner=DaskTaskRunner(address=cluster.scheduler_address),
+                retries=1,
+                retry_delay_seconds=0,
+            )
+            def retryable_flow():
+                attempts["count"] += 1
+                if attempts["count"] == 1:
+                    future = _kill_worker_after_running.submit()
+                    future.wait()
+                    return future
+                return recover_task.submit().result()
+
+            state = retryable_flow(return_state=True)
+
+        assert attempts["count"] == 2
+        assert state.type == StateType.COMPLETED
+        assert state.result() == "recovered"
+
+    def test_completed_futures_release_captured_flow_contexts(self):
+        class _LargePayload:
+            pass
+
+        @task
+        def ok_task() -> int:
+            return 42
+
+        payload = _LargePayload()
+        retained_futures: list[PrefectDaskFuture[int]] = []
+
+        with LocalCluster(
+            n_workers=1,
+            processes=True,
+            threads_per_worker=1,
+            dashboard_address=None,
+        ) as cluster:
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def context_flow(data: _LargePayload) -> int:
+                future = ok_task.submit()
+                retained_futures.append(future)
+                return future.result()
+
+            assert context_flow(payload) == 42
+
+        completed_future = retained_futures[0]
+        assert completed_future._reconciler is not None
+        assert completed_future._reconciler.flow_run_context is None
+        assert completed_future._reconciler.settings_context is None
+        assert completed_future._reconciler.task is None
+        assert completed_future._reconciler.dask_future is None
+        assert completed_future._reconciler.runner_logger is None
+        assert completed_future._reconciler._runner_ref is None
+        assert completed_future._reconciler._pending_reconcilers == {}
+
+        # Verify no strong reference remains from _reconciler to payload or contexts
+        assert payload not in gc.get_referents(completed_future._reconciler)
+
+        # Verify _CrashReconciler strips parameters immediately and releases copied contexts
+        with DaskTaskRunner() as runner:
+            flow_ctx_payload = _LargePayload()
+            flow_ctx_payload_ref = weakref.ref(flow_ctx_payload)
+            synthetic_ctx = FlowRunContext.model_construct(
+                flow_run=None,
+                flow=None,
+                task_runner=runner,
+                parameters={"big": flow_ctx_payload},
+                run_results={},
+            )
+            reconciler = _CrashReconciler(
+                task_run_id=uuid4(),
+                dask_future=MagicMock(),
+                future_ref=weakref.ref(
+                    PrefectDaskFuture(
+                        task_run_id=uuid4(),
+                        wrapped_future=MagicMock(),
+                    )
+                ),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=ok_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=synthetic_ctx,
+                runner_logger=runner.logger,
+            )
+            del synthetic_ctx, flow_ctx_payload
+            gc.collect()
+            assert flow_ctx_payload_ref() is None
+            assert reconciler.flow_run_context is not None
+            copied_ctx_ref = weakref.ref(reconciler.flow_run_context)
+            reconciler.cancel()
+            gc.collect()
+            assert reconciler.flow_run_context is None
+            assert copied_ctx_ref() is None
+
+    def test_timed_future_waits_bound_slow_reconciliation(self, monkeypatch):
+        cb_started = threading.Event()
+        cb_gate = threading.Event()
+        reconcile_started = threading.Event()
+        api_gate = threading.Event()
+        slow_calls: list[UUID] = []
+        original_propose = _CrashReconciler._propose_crashed_state
+
+        def slow_propose(self, *args, **kwargs):
+            slow_calls.append(self.task_run_id)
+            reconcile_started.set()
+            api_gate.wait(timeout=1.5)
+            return original_propose(self, *args, **kwargs)
+
+        monkeypatch.setattr(_CrashReconciler, "_propose_crashed_state", slow_propose)
+
+        try:
+            with (
+                dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+                LocalCluster(
+                    n_workers=1,
+                    processes=True,
+                    threads_per_worker=1,
+                    dashboard_address=None,
+                ) as cluster,
+            ):
+                with distributed.Client(cluster.scheduler_address) as blocker_client:
+                    blocker = blocker_client.submit(lambda: None)
+
+                    def hold_callback_thread(_: object) -> None:
+                        cb_started.set()
+                        cb_gate.wait(timeout=15.0)
+
+                    blocker.add_done_callback(hold_callback_thread)
+                    assert cb_started.wait(timeout=5.0)
+
+                    @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+                    def timed_flow() -> tuple[float, float, UUID, UUID, bool]:
+                        wait_future = _kill_worker_after_running.submit()
+                        deadline = time.monotonic() + 15.0
+                        while (
+                            not wait_future.wrapped_future.done()
+                            and time.monotonic() < deadline
+                        ):
+                            time.sleep(0.05)
+
+                        t0 = time.monotonic()
+                        wait_future.wait(timeout=0)
+                        wait_elapsed = time.monotonic() - t0
+
+                        result_future = _kill_worker_after_running.submit()
+                        deadline = time.monotonic() + 15.0
+                        while (
+                            not result_future.wrapped_future.done()
+                            and time.monotonic() < deadline
+                        ):
+                            time.sleep(0.05)
+
+                        t1 = time.monotonic()
+                        raised_killed_worker = False
+                        try:
+                            result_future.result(timeout=0.05)
+                        except KilledWorker:
+                            raised_killed_worker = True
+                        result_elapsed = time.monotonic() - t1
+
+                        assert wait_future._final_state is not None
+                        assert (
+                            wait_future._final_state.state_details.task_run_id
+                            == wait_future.task_run_id
+                        )
+                        assert result_future._final_state is not None
+                        assert (
+                            result_future._final_state.state_details.task_run_id
+                            == result_future.task_run_id
+                        )
+
+                        return (
+                            wait_elapsed,
+                            result_elapsed,
+                            wait_future.task_run_id,
+                            result_future.task_run_id,
+                            raised_killed_worker,
+                        )
+
+                    (
+                        wait_elapsed,
+                        result_elapsed,
+                        wait_id,
+                        result_id,
+                        raised_killed_worker,
+                    ) = timed_flow()
+
+                assert raised_killed_worker
+                assert wait_elapsed < 0.5
+                assert result_elapsed < 0.5
+                assert reconcile_started.is_set()
+                assert set(slow_calls) >= {wait_id, result_id}
+                with get_client(sync_client=True) as client:
+                    assert client.read_task_run(wait_id).state.type == StateType.CRASHED
+                    assert (
+                        client.read_task_run(result_id).state.type == StateType.CRASHED
+                    )
+        finally:
+            api_gate.set()
+            cb_gate.set()
