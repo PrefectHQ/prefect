@@ -89,6 +89,9 @@ type SetFlowRunStateParams = {
  * count	=>	['flowRuns', 'count', {...filters}]
  * lateness	=>	['flowRuns', 'lateness']
  * latenessWithFilter	=>	['flowRuns', 'lateness', {...filters}]
+ * history	=>	['flowRuns', 'history']
+ * historyWithFilter	=>	['flowRuns', 'history', {...filters}]
+ * historyRelative	=>	['flowRuns', 'history', {...filters}, range]
  * details	=>	['flowRuns', 'details']
  * detail	=>	['flowRuns', 'details', id]
  * ```
@@ -111,6 +114,8 @@ export const queryKeyFactory = {
 	history: () => [...queryKeyFactory.all(), "history"] as const,
 	historyWithFilter: (filter: FlowRunHistoryFilter) =>
 		[...queryKeyFactory.history(), filter] as const,
+	historyRelative: (filter: FlowRunHistoryFilter, range?: string) =>
+		[...queryKeyFactory.history(), filter, range] as const,
 	details: () => [...queryKeyFactory.all(), "details"] as const,
 	detail: (id: string) => [...queryKeyFactory.details(), id] as const,
 	input: (id: string, key: string) =>
@@ -358,19 +363,37 @@ export const buildFlowRunHistoryQuery = (
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.historyWithFilter(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST(
-				"/ui/flow_runs/history",
-				{
-					body: filter,
-				},
-			);
-			return res.data ?? ([] satisfies SimpleFlowRun[]);
-		},
+		queryFn: () => fetchFlowRunHistory(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+
+/**
+ * Like `buildFlowRunHistoryQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildFlowRunHistoryRelativeQuery = (
+	filter: FlowRunHistoryFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunHistoryFilter,
+	refetchInterval = 30_000,
+) =>
+	queryOptions({
+		queryKey: queryKeyFactory.historyRelative(filter, range),
+		queryFn: () => fetchFlowRunHistory(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval,
+	});
+
+const fetchFlowRunHistory = async (filter: FlowRunHistoryFilter) => {
+	const res = await (await getQueryService()).POST("/ui/flow_runs/history", {
+		body: filter,
+	});
+	return res.data ?? ([] satisfies SimpleFlowRun[]);
+};
 
 // ----- ✍🏼 Mutations 🗄️
 // ----------------------------

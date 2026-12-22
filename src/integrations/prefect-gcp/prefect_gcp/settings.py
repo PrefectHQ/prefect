@@ -18,7 +18,8 @@ class CloudRunV2WorkerSettings(PrefectBaseSettings):
         description=(
             "The maximum number of attempts to create a Cloud Run V2 job. "
             "Increase this value to allow more retries when job creation fails "
-            "due to transient issues like HTTP 429/500/503 from the Cloud Run API."
+            "due to transient issues like HTTP 429/500/503 or network/TLS "
+            "transport errors from the Cloud Run API."
         ),
     )
 
@@ -46,8 +47,8 @@ class CloudRunV2WorkerSettings(PrefectBaseSettings):
         description=(
             "The maximum number of attempts to submit a Cloud Run V2 job for "
             "execution. Increase this value to allow more retries when execution "
-            "submission fails due to transient issues like HTTP 429/500/503 from "
-            "the Cloud Run API."
+            "submission fails due to transient issues like HTTP 429/500/503 or "
+            "network/TLS transport errors from the Cloud Run API."
         ),
     )
 
@@ -77,7 +78,8 @@ class CloudRunV2WorkerSettings(PrefectBaseSettings):
             "read-only Cloud Run V2 API calls (job readiness polling, execution "
             "watching, and the submission baseline, recovery, and fetch lookups). "
             "Increase this value to allow more retries when a read fails due to "
-            "transient issues like HTTP 429/500/503 from the Cloud Run API."
+            "transient issues like HTTP 429/500/503 or network/TLS transport "
+            "errors from the Cloud Run API."
         ),
     )
 

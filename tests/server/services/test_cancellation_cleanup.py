@@ -343,6 +343,15 @@ async def test_monitor_cancelled_flow_runs_pages_past_first_batch(
                     flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
                 ),
             )
+            await models.task_runs.create_task_run(
+                session=session,
+                task_run=schemas.core.TaskRun(
+                    flow_run_id=flow_run.id,
+                    task_key="a task",
+                    dynamic_key="a dynamic key",
+                    state=states.Running(),
+                ),
+            )
             flow_run_ids.append(flow_run.id)
 
     async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
@@ -355,6 +364,36 @@ async def test_monitor_cancelled_flow_runs_pages_past_first_batch(
 
     scheduled_ids = [execution.args[0] for execution in snapshot.future]
     assert sorted(scheduled_ids) == sorted(flow_run_ids)
+
+
+async def test_monitor_cancelled_flow_runs_skips_runs_without_unfinished_task_runs(
+    session: AsyncSession,
+    flow: Flow,
+    orphaned_task_run_maker: Callable[..., Any],
+):
+    """Runs cancelled before they started (e.g. CANCEL_NEW collisions) have no task
+    runs to cancel and must not get a cleanup task on every pass."""
+    async with session.begin():
+        runs = [
+            await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+                ),
+            )
+            for _ in range(3)
+        ]
+    with_open_task, with_finished_task, never_started = runs
+    await orphaned_task_run_maker(with_open_task, states.Running)
+    await orphaned_task_run_maker(with_finished_task, states.Completed)
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        await monitor_cancelled_flow_runs(
+            docket=docket, db=provide_database_interface()
+        )
+        snapshot = await docket.snapshot()
+
+    assert [execution.args[0] for execution in snapshot.future] == [with_open_task.id]
 
 
 async def test_monitor_subflow_runs_pages_past_first_batch(
