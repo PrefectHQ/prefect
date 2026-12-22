@@ -21,12 +21,12 @@ _JSON_KEY_TYPES = (str, int, float, bool, type(None))
 _TAGGED_PAYLOAD_PREFIX = b"\x00"
 
 
-_PLAIN_SCALAR_TYPES = (str, int, float, bool, type(None))
+_PLAIN_SCALAR_TYPES = (str, bytes, int, float, bool, type(None))
 
 
 def _is_plain(obj: Any) -> bool:
     """
-    Whether `obj` is a JSON scalar, or a built-in tuple, list, set, frozenset or dict
+    Whether `obj` is a JSON scalar or bytes, or a built-in tuple, list, set, frozenset or dict
     made only of them. Exact types only: a subclass or any other object may carry
     state, or iterators, that only its own encoder knows how to read.
     """

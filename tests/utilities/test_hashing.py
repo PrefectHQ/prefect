@@ -171,7 +171,8 @@ class TestHashObjects:
         code = (
             "from prefect.utilities.hashing import hash_objects; "
             "print(hash_objects({'alpha', 'beta', 'gamma', 'delta'}), "
-            "hash_objects(x=[frozenset({'alpha', 'beta', 'gamma'})]))"
+            "hash_objects(x=[frozenset({'alpha', 'beta', 'gamma'})]), "
+            "hash_objects({b'alpha', b'beta', b'gamma', b'delta'}))"
         )
         hashes = {
             subprocess.check_output(
