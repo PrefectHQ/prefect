@@ -19,6 +19,7 @@ from prefect.cli._prompts import (
 )
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.filters import WorkerFilter
+from prefect.client.schemas.objects import ConcurrencyLimitStrategy
 from prefect.deployments.base import (
     _deployment_already_saved_to_prefect_file,
     _save_deployment_to_prefect_file,
@@ -363,6 +364,7 @@ async def _run_single_deploy(
             "collision_strategy": get_from_dict(
                 deploy_config, "concurrency_limit.collision_strategy"
             )
+            or ConcurrencyLimitStrategy.ENQUEUE
         }
         grace_period_seconds = get_from_dict(
             deploy_config, "concurrency_limit.grace_period_seconds"

@@ -5531,6 +5531,81 @@ class TestDeployPattern:
         saved_limit = saved_config["deployments"][0]["concurrency_limit"]
         assert "grace_period_seconds" not in saved_limit
 
+    @pytest.mark.parametrize(
+        "concurrency_limit_config",
+        [
+            pytest.param({"limit": 42}, id="limit-only"),
+            pytest.param(
+                {"limit": 42, "grace_period_seconds": 120}, id="with-grace-period"
+            ),
+            pytest.param({"limit": 42, "collision_strategy": None}, id="null-strategy"),
+        ],
+    )
+    @pytest.mark.usefixtures("project_dir")
+    async def test_concurrency_limit_without_collision_strategy_deployment_yaml(
+        self,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+        concurrency_limit_config: dict[str, Any],
+    ):
+        """`collision_strategy` is documented to default to `ENQUEUE`."""
+        prefect_yaml = Path("prefect.yaml")
+        contents = yaml.safe_load(prefect_yaml.read_text())
+        contents["deployments"][0]["name"] = "test-name"
+        contents["deployments"][0]["concurrency_limit"] = concurrency_limit_config
+        prefect_yaml.write_text(yaml.safe_dump(contents))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=f"deploy ./flows/hello.py:my_flow --pool {work_pool.name}",
+            expected_code=0,
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.global_concurrency_limit is not None
+        assert deployment.global_concurrency_limit.limit == 42
+        assert deployment.concurrency_options is not None
+        assert deployment.concurrency_options.collision_strategy == "ENQUEUE"
+        assert (
+            deployment.concurrency_options.grace_period_seconds
+            == concurrency_limit_config.get("grace_period_seconds")
+        )
+
+    @pytest.mark.usefixtures("interactive_console", "project_dir")
+    async def test_save_concurrency_limit_without_collision_strategy(
+        self, work_pool: WorkPool
+    ):
+        prefect_yaml = Path("prefect.yaml")
+        contents = yaml.safe_load(prefect_yaml.read_text())
+        contents["deployments"] = [
+            {
+                "name": "test-name",
+                "entrypoint": "flows/hello.py:my_flow",
+                "work_pool": {"name": work_pool.name},
+                "schedules": [],
+                "concurrency_limit": {"limit": 42},
+            }
+        ]
+        prefect_yaml.write_text(yaml.safe_dump(contents))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            # The entrypoint differs from the saved one, so the CLI offers to save
+            command="deploy ./flows/hello.py:my_flow -n test-name",
+            user_input=(
+                # Accept saving the deployment configuration
+                "y" + readchar.key.ENTER
+            ),
+            expected_code=0,
+            expected_output_contains="Deployment configuration saved",
+        )
+
+        saved = yaml.safe_load(prefect_yaml.read_text())["deployments"]
+        assert len(saved) == 2
+        assert saved[1]["concurrency_limit"] == {"limit": 42}
+
     @pytest.mark.usefixtures("interactive_console", "project_dir")
     async def test_deploy_select_from_existing_deployments(
         self, work_pool, prefect_client
