@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import asyncio
 import os
 import urllib.parse
 from pathlib import Path
@@ -338,11 +339,26 @@ async def _get_directory_for_deployment(
         await storage_block.aget_directory(from_path=from_path, local_path=local_path)
         return
 
-    await anyio.to_thread.run_sync(
-        lambda: storage_block.get_directory(
-            from_path=from_path, local_path=local_path, _sync=True
+    copy_task = asyncio.create_task(
+        anyio.to_thread.run_sync(
+            lambda: storage_block.get_directory(
+                from_path=from_path, local_path=local_path, _sync=True
+            )
         )
     )
+    try:
+        await asyncio.shield(copy_task)
+    except asyncio.CancelledError:
+        while not copy_task.done():
+            try:
+                await asyncio.shield(copy_task)
+            except BaseException:
+                pass
+        try:
+            copy_task.result()
+        except BaseException:
+            pass
+        raise
 
 
 class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):

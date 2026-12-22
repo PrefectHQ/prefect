@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
@@ -15,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
+from prefect.deployments.steps.core import _pull_deployment_code_from_storage
 from prefect.filesystems import LocalFileSystem, _get_directory_for_deployment
 from prefect.runner._workspace_resolver import (
     PreparedWorkspaceResult,
@@ -150,6 +152,83 @@ async def test_deployment_copy_respects_local_filesystem_get_directory_override(
     await _get_directory_for_deployment(storage_block, ".", str(workspace))
 
     assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
+
+
+@pytest.mark.parametrize("failure", ["cancellation", "warning logger"])
+async def test_deployment_retrieval_finishes_local_copy_before_propagating_error(
+    failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+    workspace = tmp_path / "workspace"
+
+    copy_started = threading.Event()
+    copy_finished = threading.Event()
+    allow_copy_to_finish = threading.Event()
+    original_copytree = shutil.copytree
+
+    def slow_copytree(*args: Any, **kwargs: Any) -> Path:
+        copy_started.set()
+        if not allow_copy_to_finish.wait(timeout=5):
+            raise TimeoutError("The test did not release the blocked copy")
+        try:
+            return original_copytree(*args, **kwargs)
+        finally:
+            copy_finished.set()
+
+    monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+    monkeypatch.setattr(
+        "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS",
+        0.01 if failure == "warning logger" else 60,
+    )
+    logger = MagicMock()
+    warning_raised = asyncio.Event()
+
+    def fail_warning(*args: Any, **kwargs: Any) -> None:
+        warning_raised.set()
+        raise RuntimeError("logger failed")
+
+    if failure == "warning logger":
+        logger.warning.side_effect = fail_warning
+
+    retrieval = asyncio.create_task(
+        _pull_deployment_code_from_storage(
+            LocalFileSystem(basepath=str(source_directory)), ".", str(workspace), logger
+        )
+    )
+
+    try:
+        assert await asyncio.to_thread(copy_started.wait, 1)
+        if failure == "cancellation":
+            retrieval.cancel()
+        else:
+            await asyncio.wait_for(warning_raised.wait(), timeout=1)
+
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(retrieval), timeout=0.1)
+
+        allow_copy_to_finish.set()
+        if failure == "cancellation":
+            with pytest.raises(asyncio.CancelledError):
+                await retrieval
+        else:
+            with pytest.raises(RuntimeError, match="logger failed"):
+                await retrieval
+
+        assert copy_finished.is_set()
+        assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
+    finally:
+        allow_copy_to_finish.set()
+        if not copy_finished.is_set():
+            await asyncio.to_thread(copy_finished.wait, 1)
+        if not retrieval.done():
+            try:
+                await retrieval
+            except BaseException:
+                pass
 
 
 @pytest.mark.timeout(60)
