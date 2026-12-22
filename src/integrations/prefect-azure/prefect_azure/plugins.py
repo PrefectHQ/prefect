@@ -61,17 +61,32 @@ def set_database_connection_params(
     token_lock = asyncio.Lock()
     refresh_margin_seconds = 300
 
+    retry_after = 0.0
+
     async def get_token() -> str:
-        nonlocal token
+        nonlocal token, retry_after
         async with token_lock:
-            if (
-                token is None
-                or token.expires_on <= time.time() + refresh_margin_seconds
+            now = time.time()
+            if token is not None and (
+                token.expires_on > now + refresh_margin_seconds or now < retry_after
             ):
-                async with DefaultAzureCredential(
-                    managed_identity_client_id=mi_settings.client_id
-                ) as credential:
+                return token.token
+
+            async with DefaultAzureCredential(
+                managed_identity_client_id=mi_settings.client_id
+            ) as credential:
+                try:
                     token = await credential.get_token(OSSRDBMS_SCOPE)
+                except Exception:
+                    # An attempted refresh can outlast the cached token.
+                    now = time.time()
+                    if token is None or now >= token.expires_on:
+                        raise
+                    # Let waiting connections share the fallback, but never
+                    # postpone acquisition past the token's actual expiry.
+                    retry_after = min(now + 30, token.expires_on)
+                    return token.token
+            retry_after = 0.0
             return token.token
 
     # Microsoft Entra authentication requires SSL.

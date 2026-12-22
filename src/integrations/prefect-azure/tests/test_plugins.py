@@ -109,3 +109,33 @@ async def test_client_id_forwarded_to_credential(mock_mi_enabled, mock_credentia
     factory.assert_called_once_with(
         managed_identity_client_id="user-assigned-client-id"
     )
+
+
+@pytest.mark.parametrize("now", [1760, 1999])
+async def test_failed_refresh_shares_valid_token_until_retry_or_expiry(
+    monkeypatch, mock_mi_enabled, mock_credential, now
+):
+    _, credential = mock_credential
+    credential.get_token.side_effect = [
+        AccessToken("cached", 2000),
+        RuntimeError("outage"),
+        RuntimeError("still down"),
+        AccessToken("new", 5000),
+    ]
+    get_token = set_database_connection_params("postgresql://user@host/db", None)[
+        "password"
+    ]
+    assert await get_token() == "cached"
+    monkeypatch.setattr("prefect_azure.plugins.time.time", lambda: now)
+    assert await asyncio.gather(*(get_token() for _ in range(3))) == ["cached"] * 3
+    assert credential.get_token.await_count == credential.__aexit__.await_count == 2
+
+    now += 1 if now == 1999 else 30
+    if now == 2000:
+        with pytest.raises(RuntimeError, match="still down"):
+            await get_token()
+    else:
+        assert await get_token() == "cached"
+        now += 30
+    assert await get_token() == "new"
+    assert credential.get_token.await_count == credential.__aexit__.await_count == 4
