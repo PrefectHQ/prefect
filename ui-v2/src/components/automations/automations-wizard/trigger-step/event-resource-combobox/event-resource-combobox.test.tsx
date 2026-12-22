@@ -202,6 +202,14 @@ describe("EventResourceCombobox", () => {
 				expect(screen.queryAllByRole("option", { name: "prod" })).toHaveLength(
 					0,
 				);
+				const search = screen.getByRole("combobox");
+				await user.type(search, "Automation 2");
+				await waitFor(() => {
+					expect(
+						screen.getAllByRole("option").map((option) => option.textContent),
+					).toEqual(["Test Automation 2"]);
+				});
+				await user.clear(search);
 			} finally {
 				releaseLookup();
 			}
@@ -217,6 +225,38 @@ describe("EventResourceCombobox", () => {
 			expect(requestedIds).toEqual(lookups);
 		},
 	);
+
+	it("keeps options usable when the missing-flow lookup fails", async () => {
+		server.use(
+			http.post(buildApiUrl("/flows/filter"), async ({ request }) => {
+				const filter = (await request.json()) as FlowsFilter;
+				return filter.flows?.id?.any_
+					? HttpResponse.json({ detail: "Unavailable" }, { status: 503 })
+					: HttpResponse.json([MOCK_FLOWS[0]]);
+			}),
+		);
+
+		const user = userEvent.setup();
+		const onToggleResource = vi.fn();
+		render(
+			<EventResourceCombobox
+				selectedResourceIds={[]}
+				onToggleResource={onToggleResource}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		await user.click(screen.getByRole("button"));
+		await user.click(
+			await screen.findByRole("option", { name: "prod (deployment-2)" }),
+		);
+		expect(onToggleResource).toHaveBeenCalledWith(
+			"prefect.deployment.deployment-2",
+		);
+		for (const name of ["Test Flow 1/prod", "Test Automation 1"]) {
+			expect(await screen.findByRole("option", { name })).toBeInTheDocument();
+		}
+	});
 
 	it("filters options based on search", async () => {
 		const user = userEvent.setup();

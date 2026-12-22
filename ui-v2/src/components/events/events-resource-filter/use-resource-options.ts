@@ -1,5 +1,5 @@
-import { useQueries, useSuspenseQueries } from "@tanstack/react-query";
-import { useDeferredValue, useMemo } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { buildListAutomationsQuery } from "@/api/automations";
 import { buildListFilterBlockDocumentsQuery } from "@/api/block-documents";
 import { buildFilterDeploymentsQuery } from "@/api/deployments";
@@ -25,7 +25,7 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		{ data: automations },
 		{ data: blocks },
 		{ data: deployments },
-		{ data: flows, isPending: flowsPending },
+		{ data: flows, isFetched: flowsFetched },
 		{ data: workPools },
 		{ data: workQueues },
 	] = useQueries({
@@ -40,26 +40,30 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 	});
 
 	// Deployments and flows are paged independently by creation time.
-	const missingFlowQueries = useMemo(() => {
+	const missingFlowIds = useMemo(() => {
 		if (!deployments || !flows) return [];
 		const ids = new Set(deployments.map((d) => d.flow_id));
 		for (const flow of flows) ids.delete(flow.id);
-		if (!ids.size) return [];
-		return [
-			buildListFlowsQuery({
-				flows: { operator: "and_", id: { any_: [...ids] } },
+		return [...ids].sort();
+	}, [deployments, flows]);
+	const needsLookup = missingFlowIds.length > 0;
+
+	// The names are optional, so a slow or failed lookup must not suspend or
+	// throw and take the surrounding form down with it.
+	const { data: missingFlows, isFetched: lookupFetched } = useQuery(
+		buildListFlowsQuery(
+			{
+				flows: { operator: "and_", id: { any_: missingFlowIds } },
 				offset: 0,
 				sort: "NAME_ASC",
-			}),
-		];
-	}, [deployments, flows]);
+			},
+			{ enabled: needsLookup },
+		),
+	);
 
-	// Keep the other options usable while the missing names load.
-	const deferredQueries = useDeferredValue(missingFlowQueries, []);
-	const [lookup] = useSuspenseQueries({ queries: deferredQueries });
-	const missingFlows = lookup?.data;
-	const waitingForFlows =
-		flowsPending || deferredQueries !== missingFlowQueries;
+	// Unlike `isPending`, `isFetched` is false for placeholder data and stays true
+	// when a failed query refetches.
+	const waitingForFlows = !flowsFetched || (needsLookup && !lookupFetched);
 
 	const resourceOptions = useMemo(() => {
 		const options: ResourceOption[] = [];
@@ -88,12 +92,19 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 				flow.name,
 			]),
 		);
+		const nameCounts = new Map<string, number>();
+		for (const d of deployments ?? []) {
+			nameCounts.set(d.name, (nameCounts.get(d.name) ?? 0) + 1);
+		}
 		for (const d of deployments ?? []) {
 			const flowName = flowNames.get(d.flow_id);
 			if (!flowName && waitingForFlows) continue;
+			// Without a flow name, only the ID can tell same-named deployments apart.
+			const fallbackName =
+				nameCounts.get(d.name) === 1 ? d.name : `${d.name} (${d.id})`;
 			options.push({
 				id: d.id,
-				name: flowName ? `${flowName}/${d.name}` : d.name,
+				name: flowName ? `${flowName}/${d.name}` : fallbackName,
 				type: "deployment",
 				resourceId: `prefect.deployment.${d.id}`,
 			});
