@@ -37,6 +37,23 @@ if TYPE_CHECKING:
     from prefect.types import KeyValueLabelsField
 
 
+def _resume_flow_run_json(
+    run_input: dict[str, Any] | None = None,
+    *,
+    pause_key: str | None = None,
+    state_id: "UUID | None" = None,
+    run_input_keyset: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"run_input": run_input}
+    if pause_key is not None:
+        payload["pause_key"] = pause_key
+    if state_id is not None:
+        payload["state_id"] = str(state_id)
+    if run_input_keyset is not None:
+        payload["run_input_keyset"] = run_input_keyset
+    return payload
+
+
 class FlowRunClient(BaseClient):
     def create_flow_run(
         self,
@@ -230,7 +247,13 @@ class FlowRunClient(BaseClient):
         return FlowRun.model_validate(response.json())
 
     def resume_flow_run(
-        self, flow_run_id: "UUID", run_input: dict[str, Any] | None = None
+        self,
+        flow_run_id: "UUID",
+        run_input: dict[str, Any] | None = None,
+        *,
+        pause_key: str | None = None,
+        state_id: "UUID | None" = None,
+        run_input_keyset: dict[str, str] | None = None,
     ) -> "OrchestrationResult[Any]":
         """
         Resumes a paused flow run.
@@ -238,6 +261,9 @@ class FlowRunClient(BaseClient):
         Args:
             flow_run_id: the flow run ID of interest
             run_input: the input to resume the flow run with
+            pause_key: if provided, resume only the pause with this key
+            state_id: if provided, resume only the paused state with this ID
+            run_input_keyset: if provided, resume only the pause waiting for this keyset
 
         Returns:
             an OrchestrationResult model representation of state orchestration output
@@ -247,7 +273,12 @@ class FlowRunClient(BaseClient):
                 "POST",
                 "/flow_runs/{id}/resume",
                 path_params={"id": flow_run_id},
-                json={"run_input": run_input},
+                json=_resume_flow_run_json(
+                    run_input,
+                    pause_key=pause_key,
+                    state_id=state_id,
+                    run_input_keyset=run_input_keyset,
+                ),
             )
         except httpx.HTTPStatusError:
             raise
@@ -759,7 +790,13 @@ class FlowRunAsyncClient(BaseAsyncClient):
         return FlowRun.model_validate(response.json())
 
     async def resume_flow_run(
-        self, flow_run_id: "UUID", run_input: dict[str, Any] | None = None
+        self,
+        flow_run_id: "UUID",
+        run_input: dict[str, Any] | None = None,
+        *,
+        pause_key: str | None = None,
+        state_id: "UUID | None" = None,
+        run_input_keyset: dict[str, str] | None = None,
     ) -> "OrchestrationResult[Any]":
         """
         Resumes a paused flow run.
@@ -767,6 +804,9 @@ class FlowRunAsyncClient(BaseAsyncClient):
         Args:
             flow_run_id: the flow run ID of interest
             run_input: the input to resume the flow run with
+            pause_key: if provided, resume only the pause with this key
+            state_id: if provided, resume only the paused state with this ID
+            run_input_keyset: if provided, resume only the pause waiting for this keyset
 
         Returns:
             an OrchestrationResult model representation of state orchestration output
@@ -776,7 +816,12 @@ class FlowRunAsyncClient(BaseAsyncClient):
                 "POST",
                 "/flow_runs/{id}/resume",
                 path_params={"id": flow_run_id},
-                json={"run_input": run_input},
+                json=_resume_flow_run_json(
+                    run_input,
+                    pause_key=pause_key,
+                    state_id=state_id,
+                    run_input_keyset=run_input_keyset,
+                ),
             )
         except httpx.HTTPStatusError:
             raise

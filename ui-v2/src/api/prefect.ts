@@ -5165,6 +5165,23 @@ export interface components {
             run_input?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Pause Key
+             * @description If provided, resume only when the current pause has this pause key.
+             */
+            pause_key?: string | null;
+            /**
+             * State Id
+             * @description If provided, resume only when the current paused state's ID matches. Unlike pause keys, state IDs stay unique across flow-run retries.
+             */
+            state_id?: string | null;
+            /**
+             * Run Input Keyset
+             * @description If provided, resume only when the current pause is waiting for this run input keyset.
+             */
+            run_input_keyset?: {
+                [key: string]: string;
+            } | null;
         };
         /** Body_schedule_deployment */
         Body_schedule_deployment: {

@@ -81,6 +81,10 @@ resume_flow_run(flow_run_id, run_input={"value": "Alice"})
 To use a different field name, pass a `RunInput` or `BaseModel` class to `wait_for_input` instead of a built-in type.
 </Note>
 
+<Note>
+A flow run can pause more than once. `resume_flow_run()` resumes whichever pause is current unless you pass `pause_key`, `run_input_keyset`, or `state_id` for the pause you intend to answer. `state_id` is the identifier that stays unique if the flow run retries and reuses pause keys.
+</Note>
+
 Instead of a built-in type, you can pass in a `pydantic.BaseModel` class. This is useful if you already have a `BaseModel` you want to use:
 
 ```python
