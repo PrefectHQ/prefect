@@ -188,6 +188,9 @@ class _SuspensionWatch:
                 exc_info=error,
             )
 
+    def pending_confirmation_tasks(self) -> tuple[asyncio.Task[None], ...]:
+        return tuple(self._confirmation_tasks.values())
+
     def cancel(self) -> tuple[asyncio.Task[None], ...]:
         self._closed = True
         tasks = tuple(self._confirmation_tasks.values())
@@ -446,6 +449,13 @@ class FlowRunSuspendingObserver:
             on_suspended=self.on_suspended,
             logger=self.logger,
         )
+
+    def pending_confirmation_tasks(self) -> list[asyncio.Task[None]]:
+        return [
+            task
+            for watch in self._watches.values()
+            for task in watch.pending_confirmation_tasks()
+        ]
 
     def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Removing in-flight flow run ID: %s", flow_run_id)

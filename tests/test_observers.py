@@ -2610,6 +2610,131 @@ class TestSharedFlowRunSuspensionObserver:
             and server_run.state.name == "Suspended"
         )
 
+    async def test_pending_confirmation_survives_shared_observer_failure_and_raises_pause(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from prefect._flow_run_suspension import _SharedFlowRunSuspensionObserver
+
+        flow_run_id = uuid.uuid4()
+        initial_ts = now("UTC")
+        suspended_occurred = initial_ts + timedelta(seconds=1)
+        resumed_ts = initial_ts + timedelta(seconds=2)
+        suspended_state_id = uuid.uuid4()
+
+        stream_connections = 0
+        watch_ready = threading.Event()
+        confirmation_entered = threading.Event()
+        release_confirmation = threading.Event()
+        failure_triggered = threading.Event()
+        poll_failures = 0
+        read_calls = 0
+
+        class ScriptedDisconnectSubscriber:
+            def __init__(self, index: int):
+                self._index = index
+
+            async def __aenter__(self):
+                if self._index > 0:
+                    raise ConnectionError("event stream disconnected")
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._index == 0:
+                    self._index = -1
+                    await asyncio.to_thread(watch_ready.wait, 10.0)
+                    return Event(
+                        id=suspended_state_id,
+                        occurred=suspended_occurred,
+                        event="prefect.flow-run.Suspended",
+                        resource={
+                            "prefect.resource.id": f"prefect.flow-run.{flow_run_id}"
+                        },
+                    )
+                await asyncio.to_thread(confirmation_entered.wait, 10.0)
+                raise ConnectionError("event stream disconnected")
+
+        def subscriber_factory(**kwargs):
+            nonlocal stream_connections
+            idx = stream_connections
+            stream_connections += 1
+            return ScriptedDisconnectSubscriber(idx)
+
+        async def fake_read_flow_run(self, requested_id: uuid.UUID):
+            nonlocal read_calls
+            assert requested_id == flow_run_id
+            read_calls += 1
+            if read_calls == 1:
+                return MagicMock(
+                    id=flow_run_id,
+                    state=Running(timestamp=initial_ts),
+                )
+            confirmation_entered.set()
+            await asyncio.to_thread(release_confirmation.wait, 10.0)
+            return MagicMock(
+                id=flow_run_id,
+                state=Running(timestamp=resumed_ts),
+            )
+
+        async def failing_read_flow_runs(self, *args, **kwargs):
+            nonlocal poll_failures
+            poll_failures += 1
+            raise unavailable()
+
+        original_handle_failure = _SharedFlowRunSuspensionObserver._handle_failure
+
+        def recording_handle_failure(self, failed_flow_run_ids):
+            original_handle_failure(self, failed_flow_run_ids)
+            failure_triggered.set()
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.get_events_subscriber",
+            subscriber_factory,
+        )
+        monkeypatch.setattr(PrefectClient, "read_flow_run", fake_read_flow_run)
+        monkeypatch.setattr(PrefectClient, "read_flow_runs", failing_read_flow_runs)
+        monkeypatch.setattr(
+            _SharedFlowRunSuspensionObserver,
+            "_handle_failure",
+            recording_handle_failure,
+        )
+
+        suspension_request = FlowRunSuspensionRequest()
+        try:
+            async with observe_flow_run_suspension_async(
+                flow_run_id,
+                suspension_request,
+                polling_interval=0.05,
+            ):
+                watch_ready.set()
+                assert await asyncio.to_thread(confirmation_entered.wait, 10.0)
+                assert await asyncio.to_thread(failure_triggered.wait, 10.0)
+                assert poll_failures >= 3
+
+                release_confirmation.set()
+
+                async for attempt in retry_asserts(max_attempts=20, delay=0.05):
+                    with attempt:
+                        assert suspension_request.is_requested()
+
+                with pytest.raises(Pause) as exc_info:
+                    suspension_request.raise_if_requested()
+
+                assert exc_info.value.state is not None
+                assert exc_info.value.state.id == suspended_state_id
+                assert exc_info.value.state.is_paused()
+                assert exc_info.value.state.name == "Suspended"
+        finally:
+            watch_ready.set()
+            confirmation_entered.set()
+            release_confirmation.set()
+
 
 CLOSE = object()
 HANG = object()

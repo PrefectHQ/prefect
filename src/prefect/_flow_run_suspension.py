@@ -365,16 +365,24 @@ class _SharedFlowRunSuspensionObserver:
                 finally:
                     while True:
                         self._start_pending_watches()
-                        pending = list(self._watch_tasks.items())
-                        if not pending:
-                            break
-                        for watch_task, watch in pending:
+                        pending_watch_tasks = list(self._watch_tasks.items())
+                        for watch_task, watch in pending_watch_tasks:
                             if watch.stopped and not watch_task.done():
                                 watch_task.cancel()
-                        await asyncio.gather(
-                            *(watch_task for watch_task, _ in pending),
-                            return_exceptions=True,
+
+                        pending_tasks: list[asyncio.Task[None]] = [
+                            watch_task for watch_task, _ in pending_watch_tasks
+                        ]
+                        get_confirmations = getattr(
+                            observer, "pending_confirmation_tasks", None
                         )
+                        if get_confirmations is not None:
+                            pending_tasks.extend(get_confirmations())
+
+                        if not pending_tasks:
+                            break
+
+                        await asyncio.gather(*pending_tasks, return_exceptions=True)
         except asyncio.CancelledError:
             if not self._stopping:
                 raise
