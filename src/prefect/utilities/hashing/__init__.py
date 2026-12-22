@@ -7,12 +7,13 @@ from typing import Any, Callable, Optional, Union
 import cloudpickle  # type: ignore  # no stubs available
 
 from prefect.exceptions import HashError
-from prefect.serializers import JSONSerializer
+from prefect.serializers import JSONSerializer, prefect_json_object_encoder
 
 _md5 = partial(hashlib.md5, usedforsecurity=False)
 
 _TUPLE_TAG = "__tuple__"
 _DICT_TAG = "__dict__"
+_SET_TAG = "__set__"
 _JSON_KEY_TYPES = (str, int, float, bool, type(None))
 # JSON payloads always start with `[`, so prefixed tagged payloads can never
 # collide with untagged ones
@@ -21,11 +22,12 @@ _TAGGED_PAYLOAD_PREFIX = b"\x00"
 
 def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     """
-    Recursively tag tuples and dicts with non-string keys so that values JSON would
-    otherwise conflate (e.g. `(1, 2)` and `[1, 2]`, `{1: "a"}` and `{"1": "a"}`)
+    Recursively tag tuples, sets and dicts with non-string keys so that values JSON
+    would otherwise conflate (e.g. `(1, 2)` and `[1, 2]`, `{1: "a"}` and `{"1": "a"}`)
     serialize differently.
 
-    Returns the tagged value and whether any tuple or non-string-key dict was found.
+    Returns the tagged value and whether any tuple, set or non-string-key dict was
+    found.
     """
     if isinstance(obj, tuple):
         items = [_tag_json_lossy_types(item) for item in obj]
@@ -33,11 +35,22 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     if isinstance(obj, list):
         items = [_tag_json_lossy_types(item) for item in obj]
         return [item for item, _ in items], any(lossy for _, lossy in items)
+    if isinstance(obj, (set, frozenset)):
+        # Set iteration order depends on the process's hash seed for str and bytes
+        # items, so sort by each item's JSON encoding to keep the hash stable
+        # across processes
+        tagged_items = [_tag_json_lossy_types(item)[0] for item in obj]
+        tagged_items.sort(
+            key=lambda item: json.dumps(
+                item, sort_keys=True, default=prefect_json_object_encoder
+            )
+        )
+        return {_SET_TAG: tagged_items}, True
     if isinstance(obj, dict):
         if all(isinstance(key, str) for key in obj):
             tagged = {key: _tag_json_lossy_types(value) for key, value in obj.items()}
             lossy = any(lossy for _, lossy in tagged.values())
-            if len(obj) == 1 and next(iter(obj)) in (_TUPLE_TAG, _DICT_TAG):
+            if len(obj) == 1 and next(iter(obj)) in (_TUPLE_TAG, _DICT_TAG, _SET_TAG):
                 # Escape dicts that look like tags so they can't collide with them
                 return {_DICT_TAG: [[key, v] for key, (v, _) in tagged.items()]}, lossy
             return {key: v for key, (v, _) in tagged.items()}, lossy

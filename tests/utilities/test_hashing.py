@@ -1,4 +1,7 @@
 import hashlib
+import os
+import subprocess
+import sys
 import threading
 from unittest.mock import MagicMock
 
@@ -99,11 +102,37 @@ class TestHashObjects:
             ({1: "a"}, {"__dict__": [[1, "a"]]}),
             (((1, 2),), ({"__tuple__": [1, 2]},)),
             ({1: {"__dict__": [[1, "a"]]}}, {1: {1: "a"}}),
+            ({1, 2}, [1, 2]),
+            (frozenset({"a"}), ["a"]),
+            ({1, 2}, {"__set__": [1, 2]}),
         ],
     )
     def test_hash_objects_distinguishes_types_json_conflates(self, a, b):
         assert hash_objects(a) != hash_objects(b)
         assert hash_objects(x=a) != hash_objects(x=b)
+
+    def test_hash_objects_sets_ignore_iteration_order(self):
+        assert hash_objects({1, "b", None}) == hash_objects({None, "b", 1})
+        assert hash_objects({1, 2}) == hash_objects(frozenset({2, 1}))
+        assert hash_objects({1, 2}) != hash_objects({1, 3})
+
+    def test_hash_objects_sets_are_stable_across_hash_seeds(self):
+        # Str set iteration order changes with PYTHONHASHSEED, so a set input must
+        # not make the cache key depend on which process computed it
+        code = (
+            "from prefect.utilities.hashing import hash_objects; "
+            "print(hash_objects({'alpha', 'beta', 'gamma', 'delta'}), "
+            "hash_objects(x=[frozenset({'alpha', 'beta', 'gamma'})]))"
+        )
+        hashes = {
+            subprocess.check_output(
+                [sys.executable, "-c", code],
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                text=True,
+            ).strip()
+            for seed in ("1", "2", "3", "4")
+        }
+        assert len(hashes) == 1
 
     def test_hash_objects_non_string_key_dicts_ignore_insertion_order(self):
         assert hash_objects({1: "a", "b": 2, None: 3}) == hash_objects(
