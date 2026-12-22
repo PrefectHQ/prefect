@@ -64,7 +64,8 @@ prefect deployment run my-flow/my-deployment --tag production --tag critical
 
 ## Run a deployment from Python
 
-Use the `run_deployment` function for programmatic control:
+Use the `run_deployment` function for programmatic control.
+To schedule a run for later, pass a timezone-aware `scheduled_time`.
 
 {/* pmd-metadata: notest */}
 ```python
@@ -104,11 +105,11 @@ flow_run = run_deployment(
 )
 
 # Schedule for later
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 flow_run = run_deployment(
     name="my-flow/my-deployment",
-    scheduled_time=datetime.now() + timedelta(hours=2)
+    scheduled_time=datetime.now(timezone.utc) + timedelta(hours=2)
 )
 
 # With custom tags
