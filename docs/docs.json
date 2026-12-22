@@ -1159,6 +1159,7 @@
               {
                 "group": "CLI Reference",
                 "pages": [
+                  "v3/api-ref/cli/--install-completion",
                   "v3/api-ref/cli/artifact",
                   "v3/api-ref/cli/automation",
                   "v3/api-ref/cli/block",
