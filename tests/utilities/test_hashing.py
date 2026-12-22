@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import dataclass
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -142,6 +143,27 @@ class TestHashObjects:
         object.__setattr__(test, "label", "test")
 
         assert hash_objects(train) != hash_objects(test)
+
+    def test_hash_objects_set_members_keep_their_own_state(self):
+        @dataclass(frozen=True)
+        class Batch:
+            items: Any
+
+        class Point(tuple):
+            def __new__(cls, x, label):
+                point = super().__new__(cls, (x,))
+                point.label = label
+                return point
+
+            def __hash__(self):
+                return hash((tuple(self), self.label))
+
+        # `a` can't be JSON-encoded, so these are hashed with cloudpickle, which
+        # must still see the iterator inside each member unread
+        assert hash_objects({"a": object(), "z": {Batch(iter([1]))}}) != hash_objects(
+            {"a": object(), "z": {Batch(iter([2]))}}
+        )
+        assert hash_objects({Point(1, "train")}) == hash_objects({Point(1, "train")})
 
     def test_hash_objects_sets_are_stable_across_hash_seeds(self):
         # Str set iteration order changes with PYTHONHASHSEED, so a set input must

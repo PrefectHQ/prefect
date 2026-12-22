@@ -1,6 +1,5 @@
 import hashlib
 import json
-from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
@@ -22,14 +21,21 @@ _JSON_KEY_TYPES = (str, int, float, bool, type(None))
 _TAGGED_PAYLOAD_PREFIX = b"\x00"
 
 
-def _contains_iterator(obj: Any) -> bool:
-    """Whether `obj` is, or holds in a built-in container, an iterator."""
-    if isinstance(obj, Iterator):
+_PLAIN_SCALAR_TYPES = (str, int, float, bool, type(None))
+
+
+def _is_plain(obj: Any) -> bool:
+    """
+    Whether `obj` is a JSON scalar, or a built-in tuple, list, set, frozenset or dict
+    made only of them. Exact types only: a subclass or any other object may carry
+    state, or iterators, that only its own encoder knows how to read.
+    """
+    if type(obj) in _PLAIN_SCALAR_TYPES:
         return True
-    if isinstance(obj, (tuple, list, set, frozenset)):
-        return any(_contains_iterator(item) for item in obj)
-    if isinstance(obj, dict):
-        return any(_contains_iterator(value) for value in obj.values())
+    if type(obj) in (tuple, list, set, frozenset):
+        return all(_is_plain(item) for item in obj)
+    if type(obj) is dict:
+        return all(_is_plain(key) and _is_plain(value) for key, value in obj.items())
     return False
 
 
@@ -51,11 +57,11 @@ def _tag_json_lossy_types(obj: Any) -> tuple[Any, bool]:
     # Only the built-in types: a subclass can carry state of its own that its
     # encoder includes and its members alone would lose.
     if type(obj) in (set, frozenset):
-        if _contains_iterator(obj):
-            # Encoding the items here would read iterators before the rest of the
-            # input is known to be JSON-serializable, and the pickle fallback would
-            # then hash them exhausted. Leave such sets to the serializer, which
-            # only reads them if it gets that far.
+        if not _is_plain(obj):
+            # Encoding other items here could lose state their own encoder keeps,
+            # or read iterators before the rest of the input is known to be
+            # JSON-serializable, so the pickle fallback would hash them exhausted.
+            # Leave such sets to the serializer, as before.
             return obj, False
         # Set iteration order depends on the process's hash seed for str and bytes
         # items, so sort by each item's JSON encoding to keep the hash stable
