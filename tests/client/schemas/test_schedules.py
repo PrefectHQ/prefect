@@ -577,3 +577,60 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
+
+    def test_monthly_ordinal_byweekday_not_rewritten_to_month_end(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=start,
+            byweekday=dateutil.rrule.MO(1),
+            count=4,
+        )
+
+        schedule = RRuleSchedule.from_rrule(r)
+
+        assert "BYMONTHDAY=-1" not in schedule.rrule
+        assert len(list(schedule.to_rrule())) == 4
+
+        whole_hour_start = datetime.datetime(
+            2026, 1, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+        )
+        r_whole = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=whole_hour_start,
+            byweekday=dateutil.rrule.MO(1),
+            count=4,
+        )
+        schedule_whole = RRuleSchedule.from_rrule(r_whole)
+        assert [
+            dt.astimezone(datetime.timezone.utc) for dt in schedule_whole.to_rrule()
+        ] == [dt.astimezone(datetime.timezone.utc) for dt in r_whole]
+
+    def test_rruleset_iana_exrule_preserves_inclusion_anchor(self) -> None:
+        utc_tz = ZoneInfo("UTC")
+        berlin_tz = ZoneInfo("Europe/Berlin")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_tz),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=berlin_tz),
+                byweekday=dateutil.rrule.SU,
+                count=1,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc),
+        ]

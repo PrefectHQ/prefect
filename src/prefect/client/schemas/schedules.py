@@ -86,7 +86,7 @@ def _normalize_rrule_dtstart(
 
     Preserves exact wall-clock recurrence when the target zone matches the
     source offset, and converts day-1 MONTHLY rules crossing backward over a
-    month boundary to ``bymonthday=-1`` so February is never skipped.
+    month boundary to `bymonthday=-1` so February is never skipped.
     """
     dtstart = _rrule_dt(r)
     if dtstart is None or dtstart.tzinfo is None:
@@ -109,10 +109,13 @@ def _normalize_rrule_dtstart(
         kwargs["until"] = until.astimezone(target_tz)
 
     if (
-        r._freq == dateutil.rrule.MONTHLY
+        getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
         and getattr(r, "_original_rule", {}).get("bymonthday") is None
-        and not r._byweekday
-        and not r._byyearday
+        and not getattr(r, "_byweekday", None)
+        and not getattr(r, "_bynweekday", None)
+        and not getattr(r, "_byyearday", None)
+        and not getattr(r, "_byweekno", None)
+        and not getattr(r, "_bymonth", None)
         and dtstart.day == 1
         and shifted.date() < dtstart.date()
     ):
@@ -366,6 +369,12 @@ class RRuleSchedule(PrefectBaseModel):
             rruleset_string += "\n".join(str(r) for r in rrules)
         if exrule := [
             _normalize_rrule_dtstart(rr, target_timezone=timezone)
+            if (
+                (ex_dt := _rrule_dt(rr)) is not None
+                and ex_dt.tzinfo is not None
+                and _find_iana_timezone_name(ex_dt.tzinfo) is None
+            )
+            else rr
             for rr in _rrule(rrule, "_exrule")
         ]:
             rruleset_string += "\n" if rruleset_string else ""
