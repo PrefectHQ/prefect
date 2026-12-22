@@ -2505,6 +2505,114 @@ async def test_proactive_late_expected_event_preserves_inferred_deployment(
     assert len(runs_b) == 1
 
 
+async def test_reactive_threshold_zero_late_expected_event_preserves_inferred_deployment(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """For a reactive trigger with `after`, `expect`, `threshold=0`, and a 10s
+    window, an expected event arriving at 11s fires the expired bucket (which has
+    counted 0 expected events) and must keep the late expected event as
+    `triggering_event` so inferred `RunDeployment` targets its deployment."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"reactive-zero-late-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment_a = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"reactive-zero-late-deployment-a-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_b = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"reactive-zero-late-deployment-b-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_a_id = deployment_a.id
+    deployment_b_id = deployment_b.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"reactive-zero-late-event-{uuid4().hex[:8]}",
+            trigger=EventTrigger(
+                after={"repro.started"},
+                expect={"repro.finished"},
+                posture=Posture.Reactive,
+                threshold=0,
+                within=timedelta(seconds=10),
+            ),
+            actions=[actions.RunDeployment(source="inferred")],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    started_event = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.started",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        related=[
+            {
+                "prefect.resource.id": f"prefect.deployment.{deployment_a_id}",
+                "prefect.resource.role": "deployment",
+            }
+        ],
+        id=uuid4(),
+        received=frozen_time,
+    )
+    await triggers.reactive_evaluation(started_event)
+    assert actions_publish.await_count == 0
+
+    late_finished_event = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=11),
+        event="repro.finished",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        related=[
+            {
+                "prefect.resource.id": f"prefect.deployment.{deployment_b_id}",
+                "prefect.resource.role": "deployment",
+            }
+        ],
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=11),
+    )
+    await triggers.reactive_evaluation(late_finished_event)
+    assert actions_publish.await_count == 1
+
+    payload = actions_publish.await_args_list[0].args[0]
+    triggered_action = TriggeredAction.model_validate_json(payload)
+    assert triggered_action.triggering_event is not None
+    assert triggered_action.triggering_event.id == late_finished_event.id
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=payload, attributes={}))
+
+    runs_a = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(
+            id=DeploymentFilterId(any_=[deployment_a_id])
+        ),
+    )
+    runs_b = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(
+            id=DeploymentFilterId(any_=[deployment_b_id])
+        ),
+    )
+    assert len(runs_a) == 0
+    assert len(runs_b) == 1
+
+
 async def test_reactive_evaluation_commits_bucket_on_after_only_continue(
     cleared_buckets: None,
     cleared_automations: None,
