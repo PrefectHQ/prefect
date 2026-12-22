@@ -982,6 +982,9 @@ class ConcurrencyLimitV2(Base):
     slot_decay_per_second: Mapped[float] = mapped_column(default=0.0)
     avg_slot_occupancy_seconds: Mapped[float] = mapped_column(default=2.0)
 
+    # Leases created before this no longer count toward `active_slots`
+    slots_reset_at: Mapped[Optional[DateTime]]
+
     __table_args__: Any = (sa.UniqueConstraint("name"),)
 
 

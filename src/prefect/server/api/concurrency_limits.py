@@ -256,42 +256,31 @@ async def reset_concurrency_limit_by_tag(
         model = await cl_v2_models.read_concurrency_limit(session=session, name=v2_name)
 
         if model:
+            await cl_v2_models.reset_active_slots(
+                session=session, concurrency_limit_id=model.id
+            )
+
+            # Revoke existing leases, except those another limit still counts
             lease_storage = get_concurrency_lease_storage()
-
-            # Include expired leases, or the repossessor would release them again
-            lease_ids = set(await lease_storage.read_expired_lease_ids(limit=10_000))
+            lease_ids: list[UUID] = []
             batch_size = 100
-            offset = 0
             while batch := await lease_storage.read_active_lease_ids(
-                limit=batch_size, offset=offset
+                limit=batch_size, offset=len(lease_ids)
             ):
-                lease_ids.update(batch)
-                offset += batch_size
+                lease_ids.extend(batch)
 
-            leases = [
-                lease
-                for lease_id in lease_ids
-                if (lease := await lease_storage.read_lease(lease_id))
-                and model.id in lease.resource_ids
-            ]
-
-            # Without a lease the holder can't release its slots, so return them
-            # for every limit the lease covers
-            for lease in leases:
-                await cl_v2_models.bulk_decrement_active_slots(
-                    session=session,
-                    concurrency_limit_ids=lease.resource_ids,
-                    slots=lease.metadata.slots if lease.metadata else 0,
-                )
-
-            # Clear any slots that were not backed by a lease
-            await session.refresh(model)
-            model.active_slots = 0
-            await session.flush()
-
-            # Revoke last, so a failed reset can be retried
-            for lease in leases:
-                await lease_storage.revoke_lease(lease.id)
+            for lease_id in lease_ids:
+                lease = await lease_storage.read_lease(lease_id)
+                if (
+                    lease
+                    and model.id in lease.resource_ids
+                    and not await cl_v2_models.is_lease_counted(
+                        session=session,
+                        concurrency_limit_ids=lease.resource_ids,
+                        acquired_at=lease.created_at,
+                    )
+                ):
+                    await lease_storage.revoke_lease(lease_id)
 
             # Create new leases for slot_override if provided
             if slot_override:
@@ -465,7 +454,9 @@ async def increment_concurrency_limits_v1(
     results = []
     v2_names = [f"tag:{tag}" for tag in names]
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         # Get V2 limits
         v2_limits = await cl_v2_models.bulk_read_concurrency_limits(
             session=session, names=v2_names
@@ -568,17 +559,17 @@ async def increment_concurrency_limits_v1(
                 )
             )
 
-    # Create lease for V2 limits
-    if acquired_v2_ids:
-        lease_storage = get_concurrency_lease_storage()
-        await lease_storage.create_lease(
-            resource_ids=acquired_v2_ids,
-            ttl=V1_LEASE_TTL,
-            metadata=ConcurrencyLimitLeaseMetadata(
-                slots=1,
-                holder=ConcurrencyLeaseHolder(type="task_run", id=task_run_id),
-            ),
-        )
+        # Create lease for V2 limits before committing, so a reset sees both or neither
+        if acquired_v2_ids:
+            lease_storage = get_concurrency_lease_storage()
+            await lease_storage.create_lease(
+                resource_ids=acquired_v2_ids,
+                ttl=V1_LEASE_TTL,
+                metadata=ConcurrencyLimitLeaseMetadata(
+                    slots=1,
+                    holder=ConcurrencyLeaseHolder(type="task_run", id=task_run_id),
+                ),
+            )
 
     return results
 
@@ -601,7 +592,9 @@ async def decrement_concurrency_limits_v1(
     lease_storage = get_concurrency_lease_storage()
     v2_names = [f"tag:{tag}" for tag in names]
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         # Bulk read V2 limits
         v2_limits = await cl_v2_models.bulk_read_concurrency_limits(
             session=session, names=v2_names
@@ -627,6 +620,7 @@ async def decrement_concurrency_limits_v1(
                         session=session,
                         concurrency_limit_ids=lease.resource_ids,
                         slots=lease.metadata.slots if lease.metadata else 0,
+                        acquired_at=lease.created_at,
                     )
                     await lease_storage.revoke_lease(lease.id)
                 else:
