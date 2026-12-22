@@ -25,5 +25,10 @@ CVE](https://github.com/advisories/GHSA-93gm-qmq6-w238) with `starlette<0.36.2`.
 change in that version is simply to set a lower-bound on `python-multipart`, which we
 have also done in `requirements-client.txt`
 
+The vendored copy also carries a local backport of the `Host` header validation in
+`starlette.datastructures.URL` from starlette 1.0.1, which fixes
+[CVE-2026-48710](https://github.com/advisories/GHSA-86qp-5c8j-p5mr).  If you re-run
+`vendor-starlette`, re-apply that patch.
+
 We can remove our vendored FastAPI and Starlette and move to the latest version after
 the deprecation period for pydantic v1 support has passed.
