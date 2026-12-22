@@ -163,12 +163,17 @@ describe("EventResourceCombobox", () => {
 		"distinguishes same-named deployments with $scenario of their flows on the first page",
 		async ({ firstPage, lookups }) => {
 			const requestedIds: string[][] = [];
+			let releaseLookup!: () => void;
+			const lookup = new Promise<void>((resolve) => {
+				releaseLookup = resolve;
+			});
 			server.use(
 				http.post(buildApiUrl("/flows/filter"), async ({ request }) => {
 					const filter = (await request.json()) as FlowsFilter;
 					const ids = filter.flows?.id?.any_;
 					if (!ids) return HttpResponse.json(firstPage);
-					requestedIds.push(ids);
+					requestedIds.push([...ids].sort());
+					await lookup;
 					return HttpResponse.json(
 						MOCK_FLOWS.filter((flow) => ids.includes(flow.id)),
 					);
@@ -192,6 +197,14 @@ describe("EventResourceCombobox", () => {
 			expect(
 				await screen.findByRole("option", { name: firstPage[0].name }),
 			).toBeInTheDocument();
+			try {
+				await waitFor(() => expect(requestedIds).toEqual(lookups));
+				expect(screen.queryAllByRole("option", { name: "prod" })).toHaveLength(
+					0,
+				);
+			} finally {
+				releaseLookup();
+			}
 			expect(
 				await screen.findByRole("option", { name: "Test Flow 1/prod" }),
 			).toBeInTheDocument();

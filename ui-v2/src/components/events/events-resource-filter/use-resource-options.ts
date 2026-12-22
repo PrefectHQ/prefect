@@ -1,5 +1,5 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useQueries, useSuspenseQueries } from "@tanstack/react-query";
+import { useDeferredValue, useMemo } from "react";
 import { buildListAutomationsQuery } from "@/api/automations";
 import { buildListFilterBlockDocumentsQuery } from "@/api/block-documents";
 import { buildFilterDeploymentsQuery } from "@/api/deployments";
@@ -25,7 +25,7 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		{ data: automations },
 		{ data: blocks },
 		{ data: deployments },
-		{ data: flows },
+		{ data: flows, isPending: flowsPending },
 		{ data: workPools },
 		{ data: workQueues },
 	] = useQueries({
@@ -40,23 +40,26 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 	});
 
 	// Deployments and flows are paged independently by creation time.
-	const missingFlowIds = useMemo(() => {
+	const missingFlowQueries = useMemo(() => {
 		if (!deployments || !flows) return [];
 		const ids = new Set(deployments.map((d) => d.flow_id));
 		for (const flow of flows) ids.delete(flow.id);
-		return [...ids];
-	}, [deployments, flows]);
-
-	const { data: missingFlows } = useQuery(
-		buildListFlowsQuery(
-			{
-				flows: { operator: "and_", id: { any_: missingFlowIds } },
+		if (!ids.size) return [];
+		return [
+			buildListFlowsQuery({
+				flows: { operator: "and_", id: { any_: [...ids] } },
 				offset: 0,
 				sort: "NAME_ASC",
-			},
-			{ enabled: missingFlowIds.length > 0 },
-		),
-	);
+			}),
+		];
+	}, [deployments, flows]);
+
+	// Keep the other options usable while the missing names load.
+	const deferredQueries = useDeferredValue(missingFlowQueries, []);
+	const [lookup] = useSuspenseQueries({ queries: deferredQueries });
+	const missingFlows = lookup?.data;
+	const waitingForFlows =
+		flowsPending || deferredQueries !== missingFlowQueries;
 
 	const resourceOptions = useMemo(() => {
 		const options: ResourceOption[] = [];
@@ -87,6 +90,7 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		);
 		for (const d of deployments ?? []) {
 			const flowName = flowNames.get(d.flow_id);
+			if (!flowName && waitingForFlows) continue;
 			options.push({
 				id: d.id,
 				name: flowName ? `${flowName}/${d.name}` : d.name,
@@ -129,6 +133,7 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		deployments,
 		flows,
 		missingFlows,
+		waitingForFlows,
 		workPools,
 		workQueues,
 	]);
