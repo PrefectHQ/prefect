@@ -655,13 +655,14 @@ def prestart_flow_run_suspension_observer(
         yield stop
     finally:
         stopped_early = stopped.is_set()
+        was_ready = ready_event.is_set()
         stop()
         # A thread cancelled during its first check, or stopped early for a run
         # without a deployment, can take time to close its client. Joining it
         # would delay the caller, and no engine uses it.
         if (
             not stopped_early
-            and ready_event.is_set()
+            and was_ready
             and thread.ident is not None
             and (not isinstance(stop_observer, _StopWatch) or stop_observer.should_join)
         ):

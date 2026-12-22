@@ -1243,6 +1243,36 @@ class TestPrestartFlowRunSuspensionObserver:
 
         assert time.monotonic() - started < 1
 
+    def test_exit_does_not_wait_when_stop_marks_unready_observer_ready(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        release_thread = threading.Event()
+        ready_event = ObserverReadyEvent()
+        thread = threading.Thread(target=release_thread.wait, daemon=True)
+        thread.start()
+
+        monkeypatch.setattr(
+            "prefect._flow_run_suspension._start_flow_run_suspension_observer",
+            lambda flow_run_id, suspension_request: (
+                thread,
+                ready_event,
+                ready_event.set,
+            ),
+        )
+
+        try:
+            prestart = prestart_flow_run_suspension_observer(uuid.uuid4())
+            prestart.__enter__()
+
+            started = time.monotonic()
+            prestart.__exit__(None, None, None)
+
+            assert time.monotonic() - started < 1
+            assert ready_event.is_set()
+        finally:
+            release_thread.set()
+            thread.join(timeout=2)
+
     def test_no_observer_is_prestarted_without_an_api_url(self):
         flow_run_id = uuid.uuid4()
 
