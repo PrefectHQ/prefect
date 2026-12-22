@@ -1659,8 +1659,7 @@
                           {
                             "group": "schemas",
                             "pages": [
-                              "v3/api-ref/python/prefect-server-utilities-schemas-bases",
-                              "v3/api-ref/python/prefect-server-utilities-schemas-serializers"
+                              "v3/api-ref/python/prefect-server-utilities-schemas-bases"
                             ]
                           },
                           "v3/api-ref/python/prefect-server-utilities-server",
@@ -1751,13 +1750,6 @@
                       "v3/api-ref/python/prefect-testing-cli",
                       "v3/api-ref/python/prefect-testing-docker",
                       "v3/api-ref/python/prefect-testing-fixtures",
-                      {
-                        "group": "standard_test_suites",
-                        "pages": [
-                          "v3/api-ref/python/prefect-testing-standard_test_suites-blocks",
-                          "v3/api-ref/python/prefect-testing-standard_test_suites-worker_cleanup_queue"
-                        ]
-                      },
                       "v3/api-ref/python/prefect-testing-utilities"
                     ]
                   },
@@ -2217,6 +2209,18 @@
     {
       "destination": "/v3/api-ref/index",
       "source": "/v3/api-ref/python/prefect-testing-__init__"
+    },
+    {
+      "destination": "/v3/api-ref/index",
+      "source": "/v3/api-ref/python/prefect-server-utilities-schemas-serializers"
+    },
+    {
+      "destination": "/v3/api-ref/index",
+      "source": "/v3/api-ref/python/prefect-testing-standard_test_suites-blocks"
+    },
+    {
+      "destination": "/v3/api-ref/index",
+      "source": "/v3/api-ref/python/prefect-testing-standard_test_suites-worker_cleanup_queue"
     },
     {
       "destination": "/v3/api-ref/index",

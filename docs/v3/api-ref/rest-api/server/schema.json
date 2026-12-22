@@ -18648,7 +18648,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -19248,7 +19249,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -20079,7 +20081,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -28169,7 +28172,7 @@
                         "type": "string",
                         "format": "path",
                         "title": "Memo Store Path",
-                        "description": "Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml",
+                        "description": "Deprecated and unused. Block auto-registration memoization is stored in the server database.",
                         "supported_environment_variables": [
                             "PREFECT_SERVER_MEMO_STORE_PATH",
                             "PREFECT_MEMO_STORE_PATH"
