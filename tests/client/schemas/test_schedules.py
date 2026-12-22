@@ -588,10 +588,8 @@ class TestRRuleScheduleFromRRule:
             count=4,
         )
 
-        schedule = RRuleSchedule.from_rrule(r)
-
-        assert "BYMONTHDAY=-1" not in schedule.rrule
-        assert len(list(schedule.to_rrule())) == 4
+        with pytest.raises(ValueError, match="calendar selectors"):
+            RRuleSchedule.from_rrule(r)
 
         whole_hour_start = datetime.datetime(
             2026, 1, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
@@ -686,11 +684,8 @@ class TestRRuleScheduleFromRRule:
             count=2,
         )
 
-        schedule = RRuleSchedule.from_rrule(r)
-
-        assert "BYMONTHDAY=-1" not in schedule.rrule
-        occurrences = list(schedule.to_rrule())
-        assert [(dt.year, dt.month) for dt in occurrences] == [(2026, 4), (2027, 3)]
+        with pytest.raises(ValueError, match="calendar selectors"):
+            RRuleSchedule.from_rrule(r)
 
         whole_hour_start = datetime.datetime(
             2026, 1, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
@@ -716,7 +711,7 @@ class TestRRuleScheduleFromRRule:
             byminute=(0, 45),
             count=4,
         )
-        with pytest.raises(ValueError, match="recurrence-period boundary"):
+        with pytest.raises(ValueError, match="period boundary"):
             RRuleSchedule.from_rrule(r_hourly)
 
         # DAILY interval=2 crossing midnight with split day carry
@@ -728,7 +723,7 @@ class TestRRuleScheduleFromRRule:
             byhour=(2, 10),
             count=4,
         )
-        with pytest.raises(ValueError, match="recurrence-period boundary"):
+        with pytest.raises(ValueError, match="period boundary"):
             RRuleSchedule.from_rrule(r_daily)
 
         # Non-carrying interval=2 preserves exact UTC instants
@@ -782,3 +777,53 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
+
+    def test_non_iana_unsupported_selector_and_phase_cases_fail_closed(self) -> None:
+        tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+
+        # WEEKLY BYDAY crossing backward over midnight
+        weekly_start = datetime.datetime(2026, 1, 5, 0, 30, tzinfo=tzinfo)
+        r_weekly = dateutil.rrule.rrule(
+            dateutil.rrule.WEEKLY,
+            dtstart=weekly_start,
+            byweekday=dateutil.rrule.MO,
+            until=weekly_start,
+        )
+        with pytest.raises(ValueError, match="calendar selectors"):
+            RRuleSchedule.from_rrule(r_weekly)
+
+        # Non-Cartesian shifted clock filters
+        daily_start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+        r_non_cart = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=daily_start,
+            byhour=9,
+            byminute=(15, 45),
+            until=datetime.datetime(2026, 1, 5, 9, 45, tzinfo=tzinfo),
+        )
+        with pytest.raises(ValueError, match="RFC 5545"):
+            RRuleSchedule.from_rrule(r_non_cart)
+
+        # Single clock-filter carry mismatch against DTSTART phase
+        phase_start = datetime.datetime(2026, 1, 5, 2, 0, tzinfo=tzinfo)
+        r_phase = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            interval=2,
+            dtstart=phase_start,
+            byhour=10,
+            until=datetime.datetime(2026, 1, 5, 10, 0, tzinfo=tzinfo),
+        )
+        with pytest.raises(ValueError, match="recurrence phase"):
+            RRuleSchedule.from_rrule(r_phase)
+
+        # BYSETPOS across shifted day boundary
+        bysetpos_start = datetime.datetime(2026, 1, 5, 0, 0, tzinfo=tzinfo)
+        r_bysetpos = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=bysetpos_start,
+            byhour=(2, 10),
+            bysetpos=1,
+            count=2,
+        )
+        with pytest.raises(ValueError, match="BYSETPOS"):
+            RRuleSchedule.from_rrule(r_bysetpos)
