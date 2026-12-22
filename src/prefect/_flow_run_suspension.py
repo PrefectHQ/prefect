@@ -174,13 +174,20 @@ class _SharedFlowRunSuspensionObserver:
         self._run_task: asyncio.Task[None] | None = None
         self._shutdown_event: asyncio.Event | None = None
         self._observer: Any = None
-        self._watch_tasks: set[asyncio.Task[None]] = set()
+        self._watch_tasks: dict[asyncio.Task[None], _SuspensionWatchEntry] = {}
         self.thread = threading.Thread(target=self._observer_thread, daemon=True)
 
     @property
     def is_stopping(self) -> bool:
         with _shared_observers_lock:
             return self._stopping
+
+    @property
+    def should_join_thread(self) -> bool:
+        with _shared_observers_lock:
+            return (
+                self._stopping and not self._watches and self.thread.ident is not None
+            )
 
     def accepts_watches_locked(self) -> bool:
         return not self._stopping and self._pid == os.getpid()
@@ -264,16 +271,14 @@ class _SharedFlowRunSuspensionObserver:
         if self._observer is None:
             return
         with _shared_observers_lock:
-            if self._stopping:
-                return
-            to_start = [w for w in self._watches if not w.started]
+            to_start = [w for w in self._watches if not w.started and not w.stopped]
             for w in to_start:
                 w.started = True
 
         for watch in to_start:
             task = asyncio.create_task(self._watch_flow_run(watch))
             watch.initial_check_task = task
-            self._watch_tasks.add(task)
+            self._watch_tasks[task] = watch
             task.add_done_callback(
                 lambda done_task, w=watch: self._on_watch_task_done(w, done_task)
             )
@@ -283,7 +288,7 @@ class _SharedFlowRunSuspensionObserver:
         watch: _SuspensionWatchEntry,
         task: asyncio.Task[None],
     ) -> None:
-        self._watch_tasks.discard(task)
+        self._watch_tasks.pop(task, None)
         self._mark_watch_ready(watch)
 
     def _on_watch_stopped(
@@ -318,7 +323,7 @@ class _SharedFlowRunSuspensionObserver:
         try:
             await self._observer.watch_flow_run_id(watch.flow_run_id)
         except asyncio.CancelledError:
-            if not watch.stopped and not self._stopping:
+            if not watch.stopped:
                 raise
         except Exception:
             self._logger.debug(
@@ -330,7 +335,7 @@ class _SharedFlowRunSuspensionObserver:
             self._mark_watch_ready(watch)
             current_task = asyncio.current_task()
             if current_task is not None:
-                self._watch_tasks.discard(current_task)
+                self._watch_tasks.pop(current_task, None)
 
     async def _run(self) -> None:
         task = asyncio.current_task()
@@ -358,10 +363,18 @@ class _SharedFlowRunSuspensionObserver:
                 try:
                     await shutdown_event.wait()
                 finally:
-                    for watch_task in list(self._watch_tasks):
-                        watch_task.cancel()
-                    if self._watch_tasks:
-                        await asyncio.gather(*self._watch_tasks, return_exceptions=True)
+                    while True:
+                        self._start_pending_watches()
+                        pending = list(self._watch_tasks.items())
+                        if not pending:
+                            break
+                        for watch_task, watch in pending:
+                            if watch.stopped and not watch_task.done():
+                                watch_task.cancel()
+                        await asyncio.gather(
+                            *(watch_task for watch_task, _ in pending),
+                            return_exceptions=True,
+                        )
         except asyncio.CancelledError:
             if not self._stopping:
                 raise
@@ -428,7 +441,7 @@ class _StopWatch:
 
     @property
     def should_join(self) -> bool:
-        return self._shared.is_stopping and self._shared.thread.ident is not None
+        return self._shared.should_join_thread
 
 
 _shared_observers: dict[_SharedObserverKey, _SharedFlowRunSuspensionObserver] = {}

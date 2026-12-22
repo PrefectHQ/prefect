@@ -33,6 +33,7 @@ from prefect._internal.observers import (
     FlowRunSuspendingObserver,
 )
 from prefect._internal.testing import retry_asserts
+from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.filters import FlowRunFilter
 from prefect.client.schemas.objects import State, StateType
 from prefect.events import Event, Resource
@@ -2497,6 +2498,117 @@ class TestSharedFlowRunSuspensionObserver:
             and state_1.name == "Suspended"
         )
         assert isinstance(state_2, State) and state_2.is_completed()
+
+    async def test_suspended_run_stays_suspended_when_shared_observer_fails_during_first_check(
+        self,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        from prefect._flow_run_suspension import _SharedFlowRunSuspensionObserver
+
+        body_ran = False
+
+        @flow
+        async def suspended_flow():
+            nonlocal body_ran
+            body_ran = True
+            return "ran"
+
+        flow_id = await prefect_client.create_flow(suspended_flow)
+        deployment_id = await prefect_client.create_deployment(
+            flow_id=flow_id, name=f"suspended-failure-{uuid.uuid4()}"
+        )
+        flow_run = await prefect_client.create_flow_run_from_deployment(deployment_id)
+        await prefect_client.set_flow_run_state(flow_run.id, Suspended(), force=True)
+        flow_run = await prefect_client.read_flow_run(flow_run.id)
+
+        first_check_entered = threading.Event()
+        release_first_check = threading.Event()
+        failure_triggered = threading.Event()
+        poll_failures = 0
+
+        class DisconnectingSubscriber:
+            async def __aenter__(self):
+                raise ConnectionError("event stream disconnected")
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+        original_init = FlowRunSuspendingObserver.__init__
+
+        def fast_polling_init(self, *args, **kwargs):
+            kwargs["polling_interval"] = 0.05
+            original_init(self, *args, **kwargs)
+
+        original_read_flow_run = PrefectClient.read_flow_run
+
+        async def held_read_flow_run(self, flow_run_id: uuid.UUID):
+            if (
+                flow_run_id == flow_run.id
+                and not first_check_entered.is_set()
+                and threading.current_thread() is not threading.main_thread()
+            ):
+                first_check_entered.set()
+                await asyncio.to_thread(release_first_check.wait, 10.0)
+            return await original_read_flow_run(self, flow_run_id)
+
+        async def failing_read_flow_runs(self, *args, **kwargs):
+            nonlocal poll_failures
+            poll_failures += 1
+            raise unavailable()
+
+        original_handle_failure = _SharedFlowRunSuspensionObserver._handle_failure
+
+        def recording_handle_failure(self, failed_flow_run_ids):
+            original_handle_failure(self, failed_flow_run_ids)
+            failure_triggered.set()
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.get_events_subscriber",
+            lambda **kwargs: DisconnectingSubscriber(),
+        )
+        monkeypatch.setattr(FlowRunSuspendingObserver, "__init__", fast_polling_init)
+        monkeypatch.setattr(PrefectClient, "read_flow_run", held_read_flow_run)
+        monkeypatch.setattr(PrefectClient, "read_flow_runs", failing_read_flow_runs)
+        monkeypatch.setattr(
+            _SharedFlowRunSuspensionObserver,
+            "_handle_failure",
+            recording_handle_failure,
+        )
+
+        run_task = asyncio.create_task(
+            run_flow_async(suspended_flow, flow_run=flow_run, return_type="state")
+        )
+        try:
+            assert await asyncio.to_thread(first_check_entered.wait, 10.0)
+            assert await asyncio.to_thread(failure_triggered.wait, 10.0)
+            assert poll_failures >= 3
+
+            # The shared observer's failure shutdown must not cancel the active
+            # run's pending first check or unblock it to transition to Running.
+            await asyncio.sleep(0.1)
+            assert not run_task.done()
+
+            release_first_check.set()
+            with pytest.raises(Pause) as exc_info:
+                await asyncio.wait_for(run_task, timeout=10.0)
+        finally:
+            release_first_check.set()
+            if not run_task.done():
+                run_task.cancel()
+
+        assert not body_ran
+        assert (
+            exc_info.value.state is not None
+            and exc_info.value.state.is_paused()
+            and exc_info.value.state.name == "Suspended"
+        )
+        server_run = await original_read_flow_run(prefect_client, flow_run.id)
+        assert (
+            server_run.state is not None
+            and server_run.state.is_paused()
+            and server_run.state.name == "Suspended"
+        )
 
 
 CLOSE = object()
