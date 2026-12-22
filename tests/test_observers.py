@@ -2507,7 +2507,6 @@ class TestSharedFlowRunSuspensionObserver:
         prefect_client: PrefectClient,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        from prefect._flow_run_suspension import _SharedFlowRunSuspensionObserver
 
         body_ran = False
 
@@ -2617,7 +2616,6 @@ class TestSharedFlowRunSuspensionObserver:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        from prefect._flow_run_suspension import _SharedFlowRunSuspensionObserver
 
         flow_run_id = uuid.uuid4()
         initial_ts = now("UTC")
