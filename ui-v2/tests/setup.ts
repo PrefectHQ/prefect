@@ -59,8 +59,15 @@ function restoreDomGlobals() {
 	}
 }
 
+function resetDocumentBody() {
+	for (const { name } of Array.from(document.body.attributes)) {
+		document.body.removeAttribute(name);
+	}
+}
+
 beforeAll(() => {
 	restoreDomGlobals();
+	resetDocumentBody();
 	server.listen({
 		onUnhandledFrame: ({ frame }) => {
 			if (frame instanceof HttpNetworkFrame) {
@@ -80,13 +87,13 @@ afterEach(() => {
 	server.resetHandlers();
 	// Reset the UI settings singleton to ensure tests don't share cached state
 	uiSettings.reset();
-	document.body.removeAttribute("data-scroll-locked");
-	document.body.style.pointerEvents = "";
+	resetDocumentBody();
 	window.history.replaceState({}, "", "/");
 });
 afterAll(() => {
 	server.close();
 	vi.useRealTimers();
+	resetDocumentBody();
 	restoreDomGlobals();
 });
 
