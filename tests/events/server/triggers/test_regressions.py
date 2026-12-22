@@ -1450,10 +1450,18 @@ async def test_reactive_run_deployment_deduplicates_after_commit_failure_and_red
     async def flaky_automations_session(*args: Any, **kwargs: Any):
         nonlocal fail_next_commit
         async with original_automations_session(*args, **kwargs) as tx_session:
-            yield tx_session
             if fail_next_commit:
-                fail_next_commit = False
-                raise TimeoutError("Simulated Postgres commit timeout")
+                original_commit = tx_session.commit
+
+                async def failing_commit() -> None:
+                    nonlocal fail_next_commit
+                    if fail_next_commit:
+                        fail_next_commit = False
+                        raise TimeoutError("Simulated Postgres commit timeout")
+                    await original_commit()
+
+                monkeypatch.setattr(tx_session, "commit", failing_commit)
+            yield tx_session
 
     monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
 
@@ -2170,48 +2178,109 @@ async def test_compound_2_of_4_partial_commit_redelivery_preserves_second_deploy
     assert len(created_runs) == 2
 
 
-async def test_reactive_evaluation_rolls_back_bucket_when_act_fails(
+async def test_compound_all_lost_broker_ack_retry_preserves_single_deployment_run(
     cleared_buckets: None,
     cleared_automations: None,
+    session: AsyncSession,
     automations_session: AsyncSession,
     frozen_time: DateTime,
-    act: mock.AsyncMock,
+    actions_publish: mock.AsyncMock,
 ):
+    """For `all(A, B)` with A pending, if B completes the trigger and the broker
+    accepts `RunDeployment` before losing the acknowledgment, `reactive_evaluation`
+    still commits the consumed child firing A so retrying B does not fire a second
+    deployment run."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"repro-lost-ack-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"repro-lost-ack-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
     automation = await automations.create_automation(
         automations_session,
         Automation(
-            name="rollback-on-act-failure",
-            trigger=EventTrigger(
-                expect={"repro.event"},
-                posture=Posture.Reactive,
-                threshold=1,
+            name=f"repro-lost-ack-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="all",
                 within=timedelta(minutes=5),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.child_a"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                    ),
+                    EventTrigger(
+                        expect={"repro.child_b"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                    ),
+                ],
             ),
-            actions=[actions.DoNothing()],
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
         ),
     )
     await automations_session.commit()
     triggers.load_automation(automation)
 
-    event = ReceivedEvent(
+    event_a = ReceivedEvent(
         occurred=frozen_time,
-        event="repro.event",
+        event="repro.child_a",
         resource={"prefect.resource.id": "repro.resource.1"},
         id=uuid4(),
         received=frozen_time,
     )
+    await triggers.reactive_evaluation(event_a)
+    assert actions_publish.await_count == 0
 
-    act.side_effect = RuntimeError("broker unavailable")
-    with pytest.raises(RuntimeError, match="broker unavailable"):
-        await triggers.reactive_evaluation(event)
+    event_b = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=1),
+        event="repro.child_b",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=1),
+    )
 
-    trigger = triggers.triggers[automation.trigger.id]
-    assert await triggers.read_bucket(automations_session, trigger, ()) is None
+    accepted_payloads: list[bytes] = []
 
-    # Redelivery succeeds and fires once the broker recovers.
-    act.side_effect = None
-    await triggers.reactive_evaluation(event)
-    assert act.await_count == 2
+    async def accept_then_lose_ack(data: bytes, attributes: dict[str, str]) -> None:
+        accepted_payloads.append(data)
+        if len(accepted_payloads) == 1:
+            raise TimeoutError("simulated lost broker ack")
+
+    actions_publish.side_effect = accept_then_lose_ack
+
+    with pytest.raises(TimeoutError, match="simulated lost broker ack"):
+        await triggers.reactive_evaluation(event_b)
+    assert len(accepted_payloads) == 1
+
+    # Retrying B must not re-fire `all(A, B)` because A's child firing was
+    # already committed as consumed.
+    await triggers.reactive_evaluation(event_b)
+    assert len(accepted_payloads) == 1
+
+    async with actions.consumer() as action_handler:
+        for payload in accepted_payloads:
+            await action_handler(MemoryMessage(data=payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 1
 
 
 async def test_reactive_evaluation_commits_bucket_on_after_only_continue(

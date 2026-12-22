@@ -700,83 +700,90 @@ async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
             async with automations_session(
                 begin_transaction=True, with_for_update=True
             ) as session:
-                bucket: Optional["ORMAutomationBucket"] = None
+                try:
+                    bucket: Optional["ORMAutomationBucket"] = None
 
-                if automation_held_events.holds_expect_events(trigger):
-                    await automation_held_events.acquire_bucketing_key_lock(
-                        session, trigger, bucketing_key
-                    )
-
-                if trigger.after and trigger.starts_after(event.event):
-                    # When an event matches both the after and expect, each event
-                    # can both start a new bucket and increment the bucket that was
-                    # started by the previous event.  Here we offset the bucket to
-                    # start at -1 so that the first event will leave the bucket at 0
-                    # after evaluation.  See the tests:
-                    #
-                    #   test_same_event_in_expect_and_after_never_reacts_immediately
-                    #   test_same_event_in_expect_and_after_reacts_after_threshold_is_met
-                    #   test_same_event_in_expect_and_after_proactively_does_not_fire
-                    #   test_same_event_in_expect_and_after_proactively_fires
-                    #
-                    # in test_triggers_regressions.py for examples of how we expect
-                    # this to behave.
-                    #
-                    # https://github.com/PrefectHQ/nebula/issues/4201
-                    initial_count = -1 if trigger.expects(event.event) else 0
-                    bucket = await ensure_bucket(
-                        session,
-                        trigger,
-                        bucketing_key,
-                        start=event.occurred,
-                        end=event.occurred + trigger.within,
-                        last_event=event,
-                        initial_count=initial_count,
-                    )
-
-                if not bucket and not trigger.after and trigger.expects(event.event):
-                    # When ensuring a bucket and _creating it for the first time_,
-                    # use an old time so that we can catch any other events flowing
-                    # through the system at the same time even if they are out of
-                    # order.  After the trigger fires and creates its next bucket,
-                    # time will start from that point forward.  We'll use our
-                    # preceding event lookback variable as the horizon that we'll
-                    # accept these older events.
-                    #
-                    # https://github.com/PrefectHQ/nebula/issues/7230
-                    start = event.occurred - PRECEDING_EVENT_LOOKBACK
-
-                    bucket = await ensure_bucket(
-                        session,
-                        trigger,
-                        bucketing_key=bucketing_key,
-                        start=start,
-                        end=event.occurred + trigger.within,
-                        last_event=event,
-                    )
-
-                if not trigger.expects(event.event):
-                    continue
-
-                if not bucket:
                     if automation_held_events.holds_expect_events(trigger):
-                        # Only an `expect`-only event reaches this point.  It
-                        # is held for any bucket that opens later over it.
-                        bucket = await hold_expect_event(
-                            session, trigger, bucketing_key, event
+                        await automation_held_events.acquire_bucketing_key_lock(
+                            session, trigger, bucketing_key
                         )
-                    else:
-                        bucket = await read_bucket(session, trigger, bucketing_key)
-                    if not bucket:
+
+                    if trigger.after and trigger.starts_after(event.event):
+                        # When an event matches both the after and expect, each event
+                        # can both start a new bucket and increment the bucket that was
+                        # started by the previous event.  Here we offset the bucket to
+                        # start at -1 so that the first event will leave the bucket at 0
+                        # after evaluation.  See the tests:
+                        #
+                        #   test_same_event_in_expect_and_after_never_reacts_immediately
+                        #   test_same_event_in_expect_and_after_reacts_after_threshold_is_met
+                        #   test_same_event_in_expect_and_after_proactively_does_not_fire
+                        #   test_same_event_in_expect_and_after_proactively_fires
+                        #
+                        # in test_triggers_regressions.py for examples of how we expect
+                        # this to behave.
+                        #
+                        # https://github.com/PrefectHQ/nebula/issues/4201
+                        initial_count = -1 if trigger.expects(event.event) else 0
+                        bucket = await ensure_bucket(
+                            session,
+                            trigger,
+                            bucketing_key,
+                            start=event.occurred,
+                            end=event.occurred + trigger.within,
+                            last_event=event,
+                            initial_count=initial_count,
+                        )
+
+                    if (
+                        not bucket
+                        and not trigger.after
+                        and trigger.expects(event.event)
+                    ):
+                        # When ensuring a bucket and _creating it for the first time_,
+                        # use an old time so that we can catch any other events flowing
+                        # through the system at the same time even if they are out of
+                        # order.  After the trigger fires and creates its next bucket,
+                        # time will start from that point forward.  We'll use our
+                        # preceding event lookback variable as the horizon that we'll
+                        # accept these older events.
+                        #
+                        # https://github.com/PrefectHQ/nebula/issues/7230
+                        start = event.occurred - PRECEDING_EVENT_LOOKBACK
+
+                        bucket = await ensure_bucket(
+                            session,
+                            trigger,
+                            bucketing_key=bucketing_key,
+                            start=start,
+                            end=event.occurred + trigger.within,
+                            last_event=event,
+                        )
+
+                    if not trigger.expects(event.event):
                         continue
 
-                await evaluate(
-                    session,
-                    trigger,
-                    bucket,
-                    event.occurred,
-                    triggering_event=event,
-                )
+                    if not bucket:
+                        if automation_held_events.holds_expect_events(trigger):
+                            # Only an `expect`-only event reaches this point.  It
+                            # is held for any bucket that opens later over it.
+                            bucket = await hold_expect_event(
+                                session, trigger, bucketing_key, event
+                            )
+                        else:
+                            bucket = await read_bucket(session, trigger, bucketing_key)
+                        if not bucket:
+                            continue
+
+                    await evaluate(
+                        session,
+                        trigger,
+                        bucket,
+                        event.occurred,
+                        triggering_event=event,
+                    )
+                finally:
+                    await session.commit()
 
 
 # retry on operational errors to account for db flakiness with sqlite
