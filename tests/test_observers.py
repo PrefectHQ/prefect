@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import queue
 import signal
 import threading
@@ -1854,6 +1855,39 @@ class TestSharedFlowRunSuspensionObserver:
         assert calls == 2
         assert set(notified) == {flow_run_1, flow_run_2}
 
+    async def test_polling_dispatches_each_page_before_subsequent_page_fails(self):
+        notified: list[uuid.UUID] = []
+        observer = FlowRunSuspendingObserver(
+            on_suspended=lambda flow_run_id, _state: notified.append(flow_run_id)
+        )
+        flow_run_1 = uuid.uuid4()
+        flow_run_2 = uuid.uuid4()
+        suspended_state = Suspended()
+        calls = 0
+        first_returned_id: uuid.UUID | None = None
+
+        async def read_flow_runs(*, flow_run_filter: FlowRunFilter):
+            nonlocal calls, first_returned_id
+            calls += 1
+            assert flow_run_filter.id is not None
+            assert flow_run_filter.id.any_ is not None
+            if calls == 1:
+                first_returned_id = next(iter(flow_run_filter.id.any_))
+                return [MagicMock(id=first_returned_id, state=suspended_state)]
+            raise RuntimeError("page 2 failed")
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_1)
+            observer.add_in_flight_flow_run_id(flow_run_2)
+
+            with patch.object(observer._client, "read_flow_runs", read_flow_runs):
+                with pytest.raises(RuntimeError, match="page 2 failed"):
+                    await observer._check_for_suspended_flow_runs()
+
+        assert calls == 2
+        assert first_returned_id is not None
+        assert notified == [first_returned_id]
+
     async def test_thread_start_failure_cleans_up_registry_and_releases_waiters(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1919,6 +1953,141 @@ class TestSharedFlowRunSuspensionObserver:
             assert request_2.get_state() is suspended_state
 
         assert len(instances) == 1
+
+    async def test_thread_start_failure_sync_sibling_exits_cleanly(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from prefect._flow_run_suspension import _shared_observers
+
+        class FakeObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeObserver,
+        )
+
+        sibling_attached = threading.Event()
+        sibling_errors: list[BaseException] = []
+        sibling_entered = threading.Event()
+
+        def run_sibling() -> None:
+            try:
+                with observe_flow_run_suspension(
+                    uuid.uuid4(), FlowRunSuspensionRequest()
+                ):
+                    sibling_entered.set()
+            except BaseException as exc:
+                sibling_errors.append(exc)
+
+        original_start = threading.Thread.start
+        caller_context = contextvars.copy_context()
+        sibling_thread = threading.Thread(
+            target=caller_context.run, args=(run_sibling,), daemon=True
+        )
+
+        def failing_start(self: threading.Thread) -> None:
+            original_start(sibling_thread)
+            # Wait until sibling attaches to the unstarted shared observer
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if _shared_observers:
+                    shared = next(iter(_shared_observers.values()))
+                    if len(shared._watches) == 2:
+                        sibling_attached.set()
+                        break
+                time.sleep(0.005)
+            assert sibling_attached.is_set()
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", failing_start)
+
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            with observe_flow_run_suspension(uuid.uuid4(), FlowRunSuspensionRequest()):
+                pass
+
+        sibling_thread.join(timeout=5)
+        assert not sibling_thread.is_alive()
+        assert sibling_entered.is_set()
+        assert sibling_errors == []
+        assert len(_shared_observers) == 0
+
+    async def test_cancelling_initial_check_before_start_cleans_up_tasks_and_pending_watches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from prefect._flow_run_suspension import (
+            _shared_observers,
+            _SuspensionWatchEntry,
+        )
+
+        class FakeObserver:
+            def __init__(self, on_suspended, **kwargs):
+                self.on_suspended = on_suspended
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            async def watch_flow_run_id(self, flow_run_id: uuid.UUID):
+                pass
+
+            def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID) -> None:
+                pass
+
+        monkeypatch.setattr(
+            "prefect._internal.observers.FlowRunSuspendingObserver",
+            FakeObserver,
+        )
+
+        async with observe_flow_run_suspension_async(
+            uuid.uuid4(), FlowRunSuspensionRequest()
+        ):
+            shared = next(iter(_shared_observers.values()))
+            loop = shared._loop
+            assert loop is not None
+
+            cancelled_watches: list[_SuspensionWatchEntry] = []
+            done = threading.Event()
+
+            def cancel_before_first_step() -> None:
+                for _ in range(100):
+                    watch = _SuspensionWatchEntry(
+                        flow_run_id=uuid.uuid4(),
+                        suspension_request=FlowRunSuspensionRequest(),
+                    )
+                    shared.add_watch_locked(watch)
+                    shared._start_pending_watches()
+                    shared._watches.discard(watch)
+                    watch.stopped = True
+                    # Cancel immediately in the same loop turn before the
+                    # coroutine takes its first step.
+                    shared._on_watch_stopped(watch, should_shutdown=False)
+                    cancelled_watches.append(watch)
+                loop.call_soon(done.set)
+
+            loop.call_soon_threadsafe(cancel_before_first_step)
+            assert await asyncio.to_thread(done.wait, 5.0)
+
+            # Yield once more on the observer loop so all done callbacks run.
+            drained = threading.Event()
+            loop.call_soon_threadsafe(lambda: loop.call_soon(drained.set))
+            assert await asyncio.to_thread(drained.wait, 5.0)
+
+            assert len(shared._watch_tasks) == 0
+            assert len(shared._pending_ready) == 0
+            assert all(w.ready_event.is_set() for w in cancelled_watches)
 
     async def test_fork_resets_shared_observer_state(
         self, monkeypatch: pytest.MonkeyPatch

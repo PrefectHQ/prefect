@@ -271,6 +271,17 @@ class _SharedFlowRunSuspensionObserver:
             task = asyncio.create_task(self._watch_flow_run(watch))
             watch.initial_check_task = task
             self._watch_tasks.add(task)
+            task.add_done_callback(
+                lambda done_task, w=watch: self._on_watch_task_done(w, done_task)
+            )
+
+    def _on_watch_task_done(
+        self,
+        watch: _SuspensionWatchEntry,
+        task: asyncio.Task[None],
+    ) -> None:
+        self._watch_tasks.discard(task)
+        self._mark_watch_ready(watch)
 
     def _on_watch_stopped(
         self,
@@ -282,7 +293,7 @@ class _SharedFlowRunSuspensionObserver:
         # thread, where it is set, keeps a finished check from being cancelled.
         if watch.initial_check_task is not None and not watch.ready_event.is_set():
             watch.initial_check_task.cancel()
-        elif not watch.started and self._observer is not None:
+        elif not watch.started:
             self._mark_watch_ready(watch)
 
         if self._observer is not None:
@@ -414,7 +425,7 @@ class _StopWatch:
 
     @property
     def should_join(self) -> bool:
-        return self._shared.is_stopping
+        return self._shared.is_stopping and self._shared.thread.ident is not None
 
 
 _shared_observers: dict[_SharedObserverKey, _SharedFlowRunSuspensionObserver] = {}
@@ -550,7 +561,9 @@ def observe_flow_run_suspension(
         yield
     finally:
         stop()
-        if not isinstance(stop, _StopWatch) or stop.should_join:
+        if thread.ident is not None and (
+            not isinstance(stop, _StopWatch) or stop.should_join
+        ):
             thread.join(timeout=2)
 
 
@@ -646,6 +659,7 @@ def prestart_flow_run_suspension_observer(
         if (
             not stopped_early
             and ready_event.is_set()
+            and thread.ident is not None
             and (not isinstance(stop_observer, _StopWatch) or stop_observer.should_join)
         ):
             thread.join(timeout=2)

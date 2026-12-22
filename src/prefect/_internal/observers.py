@@ -536,7 +536,6 @@ class FlowRunSuspendingObserver:
         watch_ids = list(watches)
         self.logger.debug("Checking for suspended flow runs")
         batch_size = 200
-        suspended_flow_runs = []
         for start in range(0, len(watch_ids), batch_size):
             remaining = watch_ids[start : start + batch_size]
             while remaining:
@@ -553,7 +552,15 @@ class FlowRunSuspendingObserver:
                 )
                 if not page:
                     break
-                suspended_flow_runs.extend(page)
+                self.logger.info("Found %s flow runs awaiting suspension.", len(page))
+                for flow_run in page:
+                    watch = watches.get(flow_run.id)
+                    if (
+                        flow_run.state
+                        and watch is not None
+                        and self._watches.get(flow_run.id) is watch
+                    ):
+                        watch.notify_if_suspended(flow_run.state)
                 returned_ids = {flow_run.id for flow_run in page}
                 next_remaining = [
                     flow_run_id
@@ -563,20 +570,6 @@ class FlowRunSuspendingObserver:
                 if len(next_remaining) == len(remaining):
                     break
                 remaining = next_remaining
-
-        if suspended_flow_runs:
-            self.logger.info(
-                "Found %s flow runs awaiting suspension.", len(suspended_flow_runs)
-            )
-
-        for flow_run in suspended_flow_runs:
-            watch = watches.get(flow_run.id)
-            if (
-                flow_run.state
-                and watch is not None
-                and self._watches.get(flow_run.id) is watch
-            ):
-                watch.notify_if_suspended(flow_run.state)
 
     async def __aenter__(self):
         try:
