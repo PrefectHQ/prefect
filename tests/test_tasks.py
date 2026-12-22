@@ -24,6 +24,7 @@ import regex as re
 
 import prefect
 from prefect import flow, tags
+from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
 from prefect.blocks.core import Block
 from prefect.cache_policies import (
     DEFAULT,
@@ -802,7 +803,11 @@ class TestTaskSubmit:
             assert isinstance(state, State)
             return state
 
-        task_state = bar()
+        with pytest.warns(
+            PrefectDeprecationWarning,
+            match="The parameter 'return_state' for 'submit' has been deprecated",
+        ):
+            task_state = bar()
         assert await task_state.result() == 1
 
     async def test_async_task_with_return_state_true(self):
@@ -816,7 +821,11 @@ class TestTaskSubmit:
             assert isinstance(state, State)
             return state
 
-        task_state = await bar()
+        with pytest.warns(
+            PrefectDeprecationWarning,
+            match="The parameter 'return_state' for 'submit' has been deprecated",
+        ):
+            task_state = await bar()
         assert await task_state.result() == 1
 
     async def test_async_task_submitted_inside_async_flow(self):
@@ -1793,7 +1802,10 @@ class TestTaskCaching:
         def my_flow():
             future = foo.submit("something")
             # Mix run/submit to cover both cases
-            return bar(future, return_state=True), bar.submit(future, return_state=True)
+            first_state = bar(future, return_state=True)
+            submitted = bar.submit(future)
+            submitted.wait()
+            return first_state, submitted.state
 
         first_state, second_state = my_flow()
         assert first_state.name == "Completed"
@@ -4258,6 +4270,24 @@ class TestTaskWithOptions:
             original_hook,
             added_hook,
         ]
+
+    @pytest.mark.parametrize("hook_name", ["on_completion", "on_failure", "on_running"])
+    def test_with_options_can_clear_hooks_with_empty_list(self, hook_name: str):
+        """An explicit empty list clears inherited hooks instead of keeping them."""
+
+        def original_hook(task, task_run, state):
+            pass
+
+        @task(**{hook_name: [original_hook]})
+        def initial_task():
+            pass
+
+        cleared_task = initial_task.with_options(**{hook_name: []})
+        inherited_task = initial_task.with_options()
+
+        assert getattr(cleared_task, f"{hook_name}_hooks") == []
+        assert getattr(inherited_task, f"{hook_name}_hooks") == [original_hook]
+        assert getattr(initial_task, f"{hook_name}_hooks") == [original_hook]
 
     def test_with_options_signature_aligns_with_task_signature(self):
         task_params = set(inspect.signature(task).parameters.keys())

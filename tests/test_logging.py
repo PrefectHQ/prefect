@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import pickle
 import subprocess
 import sys
 import threading
@@ -10,7 +11,7 @@ import time
 import uuid
 from collections import ChainMap
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
@@ -21,6 +22,7 @@ from unittest.mock import ANY, MagicMock, patch
 import httpx
 import pytest
 import respx
+from pydantic_core import to_json
 from rich.color import Color, ColorType
 from rich.console import Console
 from rich.highlighter import NullHighlighter, ReprHighlighter
@@ -69,6 +71,7 @@ from prefect.logging.loggers import (
     task_run_logger,
 )
 from prefect.runtime import deployment as runtime_deployment
+from prefect.serializers import JSONSerializer
 from prefect.settings import (
     PREFECT_API_KEY,
     PREFECT_API_URL,
@@ -89,6 +92,7 @@ from prefect.settings import (
 )
 from prefect.testing.cli import temporary_console_width
 from prefect.types._datetime import from_timestamp, now
+from prefect.utilities.collections import visit_collection
 from prefect.utilities.names import obfuscate
 from prefect.workers.base import BaseJobConfiguration, BaseWorker
 
@@ -1023,7 +1027,8 @@ class TestAPILogHandler:
         log_size = len(json.dumps(dict_log, separators=(",", ":")).encode())
         assert log_size == 200
         handler = APILogHandler()
-        assert handler._get_payload_size(dict_log) == log_size  # type: ignore[reportPrivateUsage]
+        serialized_log = handler._serialize_log(dict_log)  # type: ignore[reportPrivateUsage]
+        assert serialized_log["__payload_size__"] == log_size
 
     @pytest.mark.usefixtures("disable_hosted_api_server")
     def test_max_log_size_defaults_to_cloud_value(self):
@@ -1230,6 +1235,53 @@ class TestAPILogWorker:
             timestamp=now("UTC"),
             message="hello",
         ).model_dump(mode="json")
+
+    @pytest.mark.parametrize("transform", [False, True])
+    async def test_send_reuses_prepared_json_unless_payload_changes(
+        self,
+        worker: APILogWorker,
+        monkeypatch: pytest.MonkeyPatch,
+        transform: bool,
+    ):
+        handler = APILogHandler()
+        record = logging.LogRecord(
+            name="test.logger",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="test-message",
+            args=(),
+            exc_info=None,
+        )
+        record.flow_run_id = str(uuid.uuid4())
+
+        queued: list[bytes] = []
+
+        def capture_send(_worker: Any, item: bytes) -> None:
+            queued.append(item)
+
+        monkeypatch.setattr(
+            "prefect.logging.handlers.BatchedQueueService.send", capture_send
+        )
+
+        with patch("prefect.logging.handlers.to_json", wraps=to_json) as serialize:
+            log = handler.prepare(record)
+            process_pool_log = pickle.loads(pickle.dumps(log))
+            if transform:
+                process_pool_log = visit_collection(
+                    process_pool_log,
+                    visit_fn=lambda value: (
+                        "transformed-message" if value == "test-message" else value
+                    ),
+                    return_data=True,
+                )
+            worker.send(process_pool_log)
+
+        assert serialize.call_count == (2 if transform else 1)
+        assert len(queued) == 1
+        assert json.loads(queued[0])["message"] == (
+            "transformed-message" if transform else "test-message"
+        )
 
     async def test_send_logs_single_record(
         self,
@@ -2167,6 +2219,45 @@ except ValueError:
 
 
 class TestJsonFormatter:
+    @pytest.mark.parametrize(
+        "extra,expected", [("ok", "ok"), (object(), "<non-serializable: object>")]
+    )
+    def test_uses_custom_serializer(self, extra: object, expected: str):
+        formatter = JsonFormatter("default", None, "%")
+        formatter.serializer = JSONSerializer(
+            object_encoder=None, dumps_kwargs={"indent": 4}
+        )
+        record = logging.makeLogRecord({"msg": "custom formatting", "extra": extra})
+
+        formatted = formatter.format(record)
+
+        assert '\n    "msg": "custom formatting"' in formatted
+        assert json.loads(formatted)["extra"] == expected
+
+    @pytest.mark.parametrize("fmt", ["default", "pretty"])
+    def test_serializes_structured_log_fields(self, fmt):
+        record = logging.makeLogRecord(
+            {
+                "msg": "Réussi",
+                "timestamp": datetime(2025, 1, 1, tzinfo=UTC),
+                "reading": float("nan"),
+                "error": ValueError("missing"),
+            }
+        )
+        formatted = JsonFormatter(fmt, None, "%").format(record)
+
+        decoded = json.loads(formatted)
+        assert decoded["timestamp"] == "2025-01-01T00:00:00+00:00"
+        assert decoded["reading"] is None
+        assert decoded["error"] == {
+            "__exc_type__": "builtins.ValueError",
+            "message": "missing",
+        }
+        if fmt == "pretty":
+            assert '\n  "msg": "Réussi"' in formatted
+        else:
+            assert '"msg":"Réussi"' in formatted
+
     def test_json_log_formatter(self):
         formatter = JsonFormatter("default", None, "%")
         record = logging.LogRecord(
@@ -2822,6 +2913,9 @@ def test_prepare_truncates_oversized_log():
 
     # Check size does not exceed max_log_size
     assert log["__payload_size__"] <= max_log_size
+    serialized_log = log.get_serialized_log()
+    assert serialized_log is not None
+    assert len(serialized_log) <= max_log_size
 
     # flow_run_id should match
     assert log["flow_run_id"] == record.flow_run_id

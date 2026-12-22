@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import cyclopts
-import orjson
 from rich.table import Table
 from rich.text import Text
 
@@ -23,6 +22,7 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
     print_verbatim,
     with_cli_exception_handling,
 )
@@ -596,7 +596,7 @@ def list_services(
                     "description": description,
                 }
             )
-        print_verbatim(orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode())
+        print_verbatim(format_json(payload))
         return
 
     table = Table(title="Available Services", expand=True)

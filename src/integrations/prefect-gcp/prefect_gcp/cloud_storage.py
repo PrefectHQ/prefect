@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import stat
 from enum import Enum
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -1288,7 +1289,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
             included_files = filter_files(local_path, ignore_patterns)
 
@@ -1299,7 +1300,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = str(
                     PurePosixPath(to_path, local_file_path.relative_to(local_path))
                 )
@@ -1368,7 +1369,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
             included_files = filter_files(local_path, ignore_patterns)
 
@@ -1379,7 +1380,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = str(
                     PurePosixPath(to_path, local_file_path.relative_to(local_path))
                 )
@@ -2286,7 +2287,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
         async_coros = []
         for from_path in from_folder.rglob("**/*"):
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
             self.logger.info(
@@ -2342,7 +2343,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         bucket = self.get_bucket()
 
         for from_path in from_folder.rglob("**/*"):
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
             blob = bucket.blob(bucket_path)

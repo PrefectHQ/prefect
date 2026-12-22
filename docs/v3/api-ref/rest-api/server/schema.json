@@ -18492,6 +18492,7 @@
                 "properties": {
                     "name": {
                         "type": "string",
+                        "pattern": "^[^/%&><]*$",
                         "title": "Name",
                         "description": "The name of the deployment.",
                         "examples": [
@@ -18933,6 +18934,19 @@
                         ],
                         "title": "Not Any",
                         "description": "A list of deployment ids to exclude"
+                    },
+                    "lt_": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "uuid"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Lt",
+                        "description": "Only include deployment ids less than this id"
                     }
                 },
                 "additionalProperties": false,
@@ -19929,6 +19943,7 @@
             "DeploymentSort": {
                 "type": "string",
                 "enum": [
+                    "ID_DESC",
                     "CREATED_DESC",
                     "UPDATED_DESC",
                     "NAME_ASC",
@@ -21456,6 +21471,19 @@
                         ],
                         "title": "Not Any",
                         "description": "A list of flow ids to exclude"
+                    },
+                    "lt_": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "uuid"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Lt",
+                        "description": "Only include flow ids less than this id"
                     }
                 },
                 "additionalProperties": false,
@@ -23988,6 +24016,7 @@
             "FlowSort": {
                 "type": "string",
                 "enum": [
+                    "ID_DESC",
                     "CREATED_DESC",
                     "UPDATED_DESC",
                     "NAME_ASC",
@@ -32738,7 +32767,8 @@
                     "name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]+$"
                             },
                             {
                                 "type": "null"

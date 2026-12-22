@@ -17,9 +17,10 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
+from anyio import CancelScope
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
 from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
@@ -30,6 +31,7 @@ from websockets.exceptions import (
 )
 
 import prefect.types._datetime
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
 from prefect._internal.websockets import websocket_connect
 from prefect.events.schemas.events import Event
@@ -327,36 +329,48 @@ class PrefectEventsClient(EventsClient):
         self._checkpoint_task: Optional[asyncio.Task[None]] = None
 
     async def __aenter__(self) -> Self:
-        await super().__aenter__()
         # Lets one task at a time send, checkpoint or reconnect, so tasks that
         # share this client don't each replace the connection after it drops.
         self._lock = asyncio.Lock()
-        await check_server_version(self._api_url, logger, raise_on_error=False)
-        # Ensure at least one connection attempt even if reconnection_attempts is negative
-        max_attempts = max(1, self._reconnection_attempts + 1)
-        for i in range(max_attempts):
-            try:
-                await self._reconnect()
-                break
-            except RETRYABLE_EXCEPTIONS as e:
-                logger.debug(
-                    "Initial connection attempt %s/%s failed: %s",
-                    i + 1,
-                    max_attempts,
-                    str(e),
-                )
-                if i == max_attempts - 1:
+        try:
+            await check_server_version(self._api_url, logger, raise_on_error=False)
+            # Ensure at least one connection attempt even if reconnection_attempts is negative
+            max_attempts = max(1, self._reconnection_attempts + 1)
+            for i in range(max_attempts):
+                try:
+                    await self._reconnect()
+                    break
+                except RETRYABLE_EXCEPTIONS as e:
+                    logger.debug(
+                        "Initial connection attempt %s/%s failed: %s",
+                        i + 1,
+                        max_attempts,
+                        str(e),
+                    )
+                    if i == max_attempts - 1:
+                        self._log_connection_error(e)
+                        raise
+                    if i > 2:
+                        await asyncio.sleep(1)
+                except Exception as e:
+                    # Non-retryable exceptions (config/permission issues) should
+                    # propagate immediately with a warning
                     self._log_connection_error(e)
                     raise
-                if i > 2:
-                    await asyncio.sleep(1)
-            except Exception as e:
-                # Non-retryable exceptions (config/permission issues) should
-                # propagate immediately with a warning
-                self._log_connection_error(e)
-                raise
+        except BaseException:
+            if self._websocket is not None:
+                self._websocket = None
+                with CancelScope(shield=True):
+                    try:
+                        await self._connect.__aexit__(None, None, None)
+                    except Exception:
+                        logger.debug(
+                            "Closing event websocket after failed setup failed.",
+                            exc_info=True,
+                        )
+            raise
         self._start_checkpoint_task()
-        return self
+        return await super().__aenter__()
 
     async def __aexit__(
         self,
@@ -405,11 +419,11 @@ class PrefectEventsClient(EventsClient):
 
         logger.debug("Authenticating...")
         await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": self._auth_token}).decode()
+            to_json({"type": "auth", "token": self._auth_token}).decode()
         )
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("Auth result: %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -803,12 +817,10 @@ class PrefectEventSubscriber:
         logger.debug("  authenticating...")
         # Use the API key (for Cloud) OR the auth token (for self-hosted with auth string)
         token = self._api_key or self._auth_token
-        await self._websocket.send(
-            orjson.dumps({"type": "auth", "token": token}).decode()
-        )
+        await self._websocket.send(to_json({"type": "auth", "token": token}).decode())
 
         try:
-            message: Dict[str, Any] = orjson.loads(await self._websocket.recv())
+            message: Dict[str, Any] = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -840,7 +852,7 @@ class PrefectEventSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -882,7 +894,7 @@ class PrefectEventSubscriber:
                     consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     event: Event = Event.model_validate(message["event"])
 
                     if event.id in self._seen_events:

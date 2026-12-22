@@ -1,0 +1,49 @@
+---
+title: prefect_aws.sns
+sidebarTitle: sns
+description: "Notification blocks for Amazon Simple Notification Service (SNS)."
+---
+
+
+Notification blocks for Amazon Simple Notification Service (SNS).
+
+## Classes
+
+### `SNS` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-aws/prefect_aws/sns.py#L13" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+
+Publish notification messages to an Amazon SNS topic.
+
+**Args:**
+- `topic_arn`: ARN of the SNS topic to publish notifications to.
+- `aws_credentials`: AWS credentials to use when publishing notifications.
+
+**Examples:**
+
+Send a notification:
+
+```python
+from prefect_aws import AwsCredentials
+from prefect_aws.sns import SNS
+
+sns = SNS(
+    topic_arn="arn:aws:sns:us-east-1:123456789012:prefect-notifications",
+    aws_credentials=AwsCredentials(region_name="us-east-1"),
+)
+sns.notify("The flow completed.", subject="Flow complete")
+```
+
+
+**Methods:**
+
+#### `notify` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-aws/prefect_aws/sns.py#L67" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+```python
+notify(self, body: str, subject: str | None = None) -> None
+```
+
+Publish a message to the configured SNS topic.
+
+**Args:**
+- `body`: The message body to publish.
+- `subject`: Optional subject for the SNS message.

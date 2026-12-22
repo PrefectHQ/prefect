@@ -31,7 +31,8 @@ define the push and pull steps for a specific deployment.
 For more information about using deployment steps, check out out the Prefect [docs](https://www.prefect.io/docs/v3/concepts/deployments).
 """  # noqa
 
-from pathlib import Path, PurePosixPath
+import stat
+from pathlib import Path
 from typing import Dict, Optional, Union
 
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
@@ -144,7 +145,7 @@ def push_to_azure_blob_storage(
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(folder) / local_file_path.relative_to(
                     local_path
                 )
@@ -196,7 +197,7 @@ def pull_from_azure_blob_storage(
                     account_url: https://myaccount.blob.core.windows.net/
         ```
     """  # noqa
-    local_path = Path.cwd()
+    local_path = Path.cwd().resolve()
     if credentials.get("connection_string") is not None:
         container_client = ContainerClient.from_connection_string(
             credentials["connection_string"], container_name=container
@@ -220,12 +221,17 @@ def pull_from_azure_blob_storage(
             if blob_metadata.get("hdi_isfolder") == "true":
                 continue
 
-            target = PurePosixPath(
+            target = (
                 local_path
                 / relative_path_to_current_platform(blob.name).relative_to(folder)
-            )
-            Path.mkdir(Path(target.parent), parents=True, exist_ok=True)
-            with open(target, "wb") as f:
+            ).resolve()
+            if target == local_path or not target.is_relative_to(local_path):
+                raise ValueError(
+                    "Azure blob destination must be inside the working directory"
+                )
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as f:
                 client.download_blob(blob).readinto(f)
 
     return {

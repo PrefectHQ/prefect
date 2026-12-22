@@ -5,6 +5,7 @@ import pathlib
 import socket
 import sqlite3
 import sys
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -14,7 +15,6 @@ import httpx
 import jsonschema
 import pytest
 import sqlalchemy as sa
-import toml
 from fastapi import Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -41,12 +41,15 @@ from prefect.server.api.server import (
     is_client_retryable_exception,
 )
 from prefect.server.database import PrefectDBInterface, orm_models
+from prefect.server.models.block_registration import (
+    read_block_auto_registration_hash,
+    write_block_auto_registration_hash,
+)
 from prefect.server.utilities.server import method_paths_from_routes
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_LOG_RETRYABLE_ERRORS,
     PREFECT_API_URL,
-    PREFECT_MEMO_STORE_PATH,
     PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION,
     PREFECT_SERVER_CORS_ALLOWED_HEADERS,
     PREFECT_SERVER_CORS_ALLOWED_METHODS,
@@ -549,11 +552,15 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
         {
             PREFECT_UI_ENABLED: True,
             PREFECT_UI_STATIC_DIRECTORY: str(static_root),
+            "server.services.scheduler.min_runs": 5,
+            "server.services.scheduler.min_scheduled_time": timedelta(hours=2),
+            "server.services.scheduler.max_runs": 25,
+            "server.services.scheduler.max_scheduled_time": timedelta(days=14),
         }
     ):
         ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
+        client = TestClient(ui_app)
+        settings_response = client.get("/ui-settings")
 
     v1_response = client.get("/dashboard", headers={"accept": "text/html"})
     assert v1_response.status_code == 200
@@ -565,12 +572,17 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
     assert "V2 UI" in v2_response.text
     assert "/v2" in v2_response.text
 
-    settings_response = client.get("/ui-settings")
     settings_response.raise_for_status()
     assert settings_response.json()["default_ui"] == "v2"
     assert settings_response.json()["available_uis"] == ["v1", "v2"]
     assert settings_response.json()["v1_base_url"] == "/"
     assert settings_response.json()["v2_base_url"] == "/v2"
+    assert settings_response.json()["scheduler_lookahead"] == {
+        "min_runs": 5,
+        "min_scheduled_time_seconds": 7200.0,
+        "max_runs": 25,
+        "max_scheduled_time_seconds": 1209600.0,
+    }
 
     assert (static_root / "v1" / "index.html").exists()
     assert (static_root / "v2" / "index.html").exists()
@@ -1348,35 +1360,40 @@ class TestCreateOrionAPI:
 
 class TestMemoizeBlockAutoRegistration:
     @pytest.fixture(autouse=True)
-    def enable_memoization(self, tmp_path):
+    def enable_memoization(self):
         with temporary_settings(
             {
                 PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION: True,
-                PREFECT_MEMO_STORE_PATH: tmp_path / "memo_store.toml",
             }
         ):
             yield
 
     @pytest.fixture
-    def memo_store_with_mismatched_key(self):
-        PREFECT_MEMO_STORE_PATH.value().write_text(
-            toml.dumps({"block_auto_registration": "not-a-real-key"})
-        )
+    async def memoized_mismatched_key(self, db: PrefectDBInterface):
+        async with db.session_context(begin_transaction=True) as session:
+            await write_block_auto_registration_hash(session, "not-a-real-key")
 
     @pytest.fixture
     def current_block_registry_hash(self):
         return "abcd1234"
 
     @pytest.fixture
-    def memo_store_with_accurate_key(self, current_block_registry_hash):
-        PREFECT_MEMO_STORE_PATH.value().write_text(
-            toml.dumps({"block_auto_registration": current_block_registry_hash})
-        )
+    async def memoized_accurate_key(
+        self, db: PrefectDBInterface, current_block_registry_hash
+    ):
+        async with db.session_context(begin_transaction=True) as session:
+            await write_block_auto_registration_hash(
+                session, current_block_registry_hash
+            )
+
+    async def read_memo_hash(self, db: PrefectDBInterface):
+        async with db.session_context() as session:
+            return await read_block_auto_registration_hash(session)
 
     async def test_runs_wrapped_function_on_missing_key(
-        self, current_block_registry_hash
+        self, db: PrefectDBInterface, current_block_registry_hash
     ):
-        assert not PREFECT_MEMO_STORE_PATH.value().exists()
+        assert await self.read_memo_hash(db) is None
         assert PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION.value(), (
             "Memoization is not enabled"
         )
@@ -1391,15 +1408,12 @@ class TestMemoizeBlockAutoRegistration:
 
         test_func.assert_called_once()
 
-        assert PREFECT_MEMO_STORE_PATH.value().exists(), "Memo store was not created"
-        assert (
-            toml.load(PREFECT_MEMO_STORE_PATH.value()).get("block_auto_registration")
-            == current_block_registry_hash
-        ), "Key was not added to memo store"
+        assert await self.read_memo_hash(db) == current_block_registry_hash
 
     async def test_runs_wrapped_function_on_mismatched_key(
         self,
-        memo_store_with_mismatched_key,
+        db: PrefectDBInterface,
+        memoized_mismatched_key,
         current_block_registry_hash,
     ):
         assert PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION.value(), (
@@ -1416,13 +1430,10 @@ class TestMemoizeBlockAutoRegistration:
 
         test_func.assert_called_once()
 
-        assert (
-            toml.load(PREFECT_MEMO_STORE_PATH.value()).get("block_auto_registration")
-            == current_block_registry_hash
-        ), "Key was not updated in memo store"
+        assert await self.read_memo_hash(db) == current_block_registry_hash
 
     async def test_runs_wrapped_function_when_memoization_disabled(
-        self, memo_store_with_accurate_key
+        self, memoized_accurate_key
     ):
         with temporary_settings(
             {
@@ -1436,7 +1447,7 @@ class TestMemoizeBlockAutoRegistration:
             test_func.assert_called_once()
 
     async def test_skips_wrapped_function_on_matching_key(
-        self, current_block_registry_hash, memo_store_with_accurate_key
+        self, current_block_registry_hash, memoized_accurate_key
     ):
         test_func = AsyncMock()
 
@@ -1449,7 +1460,10 @@ class TestMemoizeBlockAutoRegistration:
         test_func.assert_not_called()
 
     async def test_runs_wrapped_function_when_hashing_fails(
-        self, memo_store_with_accurate_key
+        self,
+        db: PrefectDBInterface,
+        current_block_registry_hash,
+        memoized_accurate_key,
     ):
         test_func = AsyncMock()
 
@@ -1458,35 +1472,59 @@ class TestMemoizeBlockAutoRegistration:
             await _memoize_block_auto_registration(test_func)()
 
         test_func.assert_called_once()
+        assert await self.read_memo_hash(db) == current_block_registry_hash
 
-    async def test_does_not_fail_on_read_only_filesystem(self, enable_memoization):
-        try:
-            PREFECT_MEMO_STORE_PATH.value().parent.chmod(744)
-
-            test_func = AsyncMock()
-
-            with patch("prefect.server.api.server.hash_objects") as mock:
-                mock.return_value = None
-                await _memoize_block_auto_registration(test_func)()
-
-            test_func.assert_called_once()
-
-            assert not PREFECT_MEMO_STORE_PATH.value().exists()
-        finally:
-            PREFECT_MEMO_STORE_PATH.value().parent.chmod(777)
-
-    async def test_changing_database_breaks_cache(self, enable_memoization):
+    async def test_runs_wrapped_function_when_memo_read_fails(
+        self, current_block_registry_hash
+    ):
         test_func = AsyncMock()
 
-        await _memoize_block_auto_registration(test_func)()
+        with (
+            patch("prefect.server.api.server.hash_objects") as mock_hash,
+            patch(
+                "prefect.server.models.block_registration.read_block_auto_registration_hash",
+                side_effect=RuntimeError("database unavailable"),
+            ),
+        ):
+            mock_hash.return_value = current_block_registry_hash
+            await _memoize_block_auto_registration(test_func)()
+
+        test_func.assert_called_once()
+
+    async def test_runs_wrapped_function_when_memo_write_fails(
+        self, current_block_registry_hash
+    ):
+        test_func = AsyncMock()
+
+        with (
+            patch("prefect.server.api.server.hash_objects") as mock_hash,
+            patch(
+                "prefect.server.models.block_registration.write_block_auto_registration_hash",
+                side_effect=RuntimeError("database unavailable"),
+            ),
+        ):
+            mock_hash.return_value = current_block_registry_hash
+            await _memoize_block_auto_registration(test_func)()
+
+        test_func.assert_called_once()
+
+    async def test_database_reset_breaks_cache(
+        self, db: PrefectDBInterface, current_block_registry_hash
+    ):
+        test_func = AsyncMock()
+
+        with patch("prefect.server.api.server.hash_objects") as mock:
+            mock.return_value = current_block_registry_hash
+            await _memoize_block_auto_registration(test_func)()
 
         assert test_func.call_count == 1
+        assert await self.read_memo_hash(db) == current_block_registry_hash
 
-        with temporary_settings(
-            {
-                PREFECT_API_DATABASE_CONNECTION_URL: "something else",
-            }
-        ):
+        async with db.session_context(begin_transaction=True) as session:
+            await session.execute(sa.delete(orm_models.Configuration))
+
+        with patch("prefect.server.api.server.hash_objects") as mock:
+            mock.return_value = current_block_registry_hash
             await _memoize_block_auto_registration(test_func)()
 
         assert test_func.call_count == 2

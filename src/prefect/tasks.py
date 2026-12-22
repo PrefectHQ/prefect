@@ -43,6 +43,7 @@ from typing_extensions import (
 import prefect.states
 from prefect._flow_run_suspension import raise_if_flow_run_suspension_requested
 from prefect._internal.compatibility.async_dispatch import async_dispatch
+from prefect._internal.compatibility.deprecated import deprecated_parameter
 from prefect._internal.uuid7 import uuid7
 from prefect.assets import Asset
 from prefect.cache_policies import DEFAULT, NO_CACHE, CachePolicy
@@ -852,9 +853,17 @@ class Task(Generic[P, R]):
             refresh_cache=(
                 refresh_cache if refresh_cache is not NotSet else self.refresh_cache
             ),
-            on_completion=on_completion or copy(self.on_completion_hooks),
-            on_failure=on_failure or copy(self.on_failure_hooks),
-            on_running=on_running or copy(self.on_running_hooks),
+            on_completion=(
+                on_completion
+                if on_completion is not None
+                else copy(self.on_completion_hooks)
+            ),
+            on_failure=(
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
+            ),
+            on_running=(
+                on_running if on_running is not None else copy(self.on_running_hooks)
+            ),
             on_rollback=copy(self.on_rollback_hooks),
             on_commit=copy(self.on_commit_hooks),
             retry_condition_fn=retry_condition_fn or self.retry_condition_fn,
@@ -1287,6 +1296,11 @@ class Task(Generic[P, R]):
         **kwargs: P.kwargs,
     ) -> State[R]: ...
 
+    @deprecated_parameter(
+        "return_state",
+        start_date=datetime.datetime(2026, 12, 10),
+        help="Submit without `return_state`, then call `wait()` on the returned future and use its `state` property instead.",
+    )
     def submit(
         self: "Union[Task[P, R], Task[P, Coroutine[Any, Any, R]]]",
         *args: Any,
@@ -1298,23 +1312,25 @@ class Task(Generic[P, R]):
         Submit a run of the task to the engine.
 
         Will create a new task run in the backing API and submit the task to the flow's
-        task runner. This call only blocks execution while the task is being submitted,
-        once it is submitted, the flow function will continue executing.
+        task runner. By default, this call only blocks execution while the task is
+        being submitted; once it is submitted, the flow function will continue
+        executing. If `return_state` is True, this call blocks until the task run
+        completes.
 
         This method is always synchronous, even if the underlying user function is asynchronous.
 
         Args:
             *args: Arguments to run the task with
-            return_state: Return the result of the flow run wrapped in a
-                Prefect State.
+            return_state: Return the final state of the task run. Deprecated;
+                submit without `return_state`, then use the returned future's
+                `wait()` method and `state` property instead.
             wait_for: Upstream task futures to wait for before starting the task
             **kwargs: Keyword arguments to run the task with
 
         Returns:
-            If `return_state` is False a future allowing asynchronous access to
-                the state of the task
-            If `return_state` is True a future wrapped in a Prefect State allowing asynchronous access to
-                the state of the task
+            If `return_state` is False, a future allowing asynchronous access to
+                the state of the task. If `return_state` is True, the final state
+                of the task after waiting for completion.
 
         Examples:
 
