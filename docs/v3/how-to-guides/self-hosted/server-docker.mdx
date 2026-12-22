@@ -52,7 +52,7 @@ cosign verify \
   docker.io/prefecthq/prefect:3-latest
 ```
 
-Replace the image reference with the repository and tag you want to verify. Images already published before the signing workflows were added are not signed retroactively; they must be rebuilt and published by a signing-enabled workflow before verification succeeds.
+Replace the image reference with the repository and tag you want to verify. Images published before the signing workflows were added are not signed until their publishing workflow runs again. The SQLite builder workflow can sign an existing tag without rebuilding it.
 
 ## Run as a non-root user
 

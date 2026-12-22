@@ -95,11 +95,9 @@ jobs:
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        if: steps.check.outputs.exists == 'false'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to DockerHub
-        if: steps.check.outputs.exists == 'false'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -123,13 +121,25 @@ jobs:
           cache-from: type=gha,scope=sqlite-builder,ignore-error=true
           cache-to: type=gha,mode=max,scope=sqlite-builder,ignore-error=true
 
+      - name: Resolve image digest
+        id: resolve-image-digest
+        env:
+          IMAGE: prefecthq/prefect-sqlite:${{ steps.args.outputs.sqlite_version }}
+          IMAGE_EXISTS: ${{ steps.check.outputs.exists }}
+          BUILT_DIGEST: ${{ steps.push-image.outputs.digest }}
+        run: |
+          if [[ "$IMAGE_EXISTS" == 'true' ]]; then
+            DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}')
+          else
+            DIGEST="$BUILT_DIGEST"
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
       - name: Install cosign
-        if: steps.check.outputs.exists == 'false'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign image
-        if: steps.check.outputs.exists == 'false'
         env:
           IMAGE: docker.io/prefecthq/prefect-sqlite
-          DIGEST: ${{ steps.push-image.outputs.digest }}
+          DIGEST: ${{ steps.resolve-image-digest.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
