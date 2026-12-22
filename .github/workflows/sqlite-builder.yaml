@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
 
     steps:
       - name: Checkout
@@ -106,6 +107,7 @@ jobs:
 
       - name: Build and push
         if: steps.check.outputs.exists == 'false'
+        id: push-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -120,3 +122,14 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=sqlite-builder,ignore-error=true
           cache-to: type=gha,mode=max,scope=sqlite-builder,ignore-error=true
+
+      - name: Install cosign
+        if: steps.check.outputs.exists == 'false'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image
+        if: steps.check.outputs.exists == 'false'
+        env:
+          IMAGE: docker.io/prefecthq/prefect-sqlite
+          DIGEST: ${{ steps.push-image.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

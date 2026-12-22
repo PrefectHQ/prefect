@@ -9,7 +9,7 @@ You can use the official Prefect Docker image to run a server in a container.
 
 If you're running a server in a Docker container, you need to:
 
-- Port forward the server to your local machine (e.g. `-p 4200:4200`)
+- Port forward the server to your local machine, for example, `-p 4200:4200`.
 - Set the `--host` flag on the `prefect server start` command to `0.0.0.0`
 - Set the API server address, `PREFECT_API_URL`, to use Prefect within a container.
 
@@ -20,7 +20,7 @@ docker run -p 4200:4200 -d --rm prefecthq/prefect:3-latest -- prefect server sta
 ```
 
 <Tip>
-The `-d` flag runs the container in detached mode (i.e. in the background) and the `--rm` flag removes the container once it is stopped.
+The `-d` flag runs the container in detached mode (that is, in the background) and the `--rm` flag removes the container once it is stopped.
 </Tip>
 
 
@@ -37,6 +37,22 @@ prefect dashboard open
 ```
 
 For more information, see the Docker topic about [Networking using the host network](https://docs.docker.com/engine/network/drivers/host/).
+
+## Verify an official Prefect image
+
+Prefect signs Docker Hub images with Sigstore keyless signing. The official images include `prefect`, `prefect-client`, `prefect-aws`, `prefect-azure`, `prefect-gcp`, and `prefect-sqlite`. The AWS MicroVM image uses the `prefect-aws` repository with a `-microvm` tag.
+
+Install [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and verify an image by tag:
+
+{/* pmd-metadata: notest */}
+```bash
+cosign verify \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp='^https://github\.com/PrefectHQ/prefect/\.github/workflows/(docker-images|integration-docker-images|prefect-aws-microvm-docker-images|integration-package-release|sqlite-builder)\.yaml@refs/(tags/.+|heads/main)$' \
+  docker.io/prefecthq/prefect:3-latest
+```
+
+Replace the image reference with the repository and tag you want to verify. Images already published before the signing workflows were added are not signed retroactively; they must be rebuilt and published by a signing-enabled workflow before verification succeeds.
 
 ## Run as a non-root user
 
