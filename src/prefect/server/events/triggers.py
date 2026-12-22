@@ -198,11 +198,12 @@ async def evaluate(
             extra=logging_context,
         )
 
-        # If `count > 0`, `triggering_event` falls after `bucket.end` and belongs to
-        # the next window, so preserve this window's own `bucket.last_event`.
+        # For a reactive trigger with `count > 0`, `triggering_event` falls after
+        # `bucket.end` and belongs to the next window, so preserve this window's own
+        # `bucket.last_event`.
         firing_event = (
             bucket.last_event or triggering_event
-            if count
+            if trigger.posture == Posture.Reactive and count
             else triggering_event or bucket.last_event
         )
         firing = Firing(
