@@ -3533,6 +3533,77 @@ class TestCancellationDispatch:
             await asyncio.sleep(0.05)
             assert api.reads == reads_after_close
 
+    @pytest.mark.parametrize("same_turn_close", [False, True])
+    async def test_expired_poller_retry_after_before_reconcile_completes_resumes_polling(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        same_turn_close: bool,
+    ):
+        """When the fallback poller's Retry-After deadline expires while
+        reconciliation is still in flight, completing reconciliation and
+        closing the websocket must resume polling without restarting the delay
+        or reporting a failure.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_short = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "0.05"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            held = HeldReads()
+            api.hold = held
+            poller_gate = await held.next()
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate = await held.next()
+
+            # Poller finishes with Retry-After: 0.05, then reconciliation stays
+            # open longer than the Retry-After window so the deadline expires
+            # before reconciliation finishes.
+            api.hold = None
+            poller_gate.set_exception(poller_429_short)
+            await asyncio.sleep(0.15)
+
+            reads_before_reconcile_end = api.reads
+            if same_turn_close:
+                reconcile_gate.set_result(None)
+                reconnected.send(CLOSE)
+            else:
+                reconcile_gate.set_result(None)
+                await asyncio.sleep(0.02)
+                reconnected.send(CLOSE)
+
+            # Because the poller's Retry-After already expired while
+            # reconciliation was in flight, closing the websocket should
+            # immediately resume polling without reporting a failure.
+            await until(lambda: api.reads > reads_before_reconcile_end)
+            assert not on_failure.called
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

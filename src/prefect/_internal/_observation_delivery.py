@@ -258,6 +258,7 @@ class ObservationDelivery:
         poller: asyncio.Task[None] | None = None
         had_poller = False
         poller_error: BaseException | None = None
+        poller_retry_after_recorded = False
         probe: asyncio.Task[BaseException | None] | None = None
         probe_predates_connection = False
         unavailable_delay: asyncio.Task[None] | None = None
@@ -272,19 +273,28 @@ class ObservationDelivery:
                 return retry_after
             return None
 
+        def record_poller_retry_after(task: asyncio.Task[None]) -> None:
+            nonlocal poller_retry_after_recorded
+            if task is not poller or poller_retry_after_recorded or task.cancelled():
+                return
+            poller_retry_after_recorded = True
+            error = _polling_error(task)
+            if _is_recoverable_polling_error(error):
+                record_api_retry_after(error)
+
         def consume_done_poller() -> BaseException | None:
-            nonlocal poller, poller_error
+            nonlocal poller, poller_error, poller_retry_after_recorded
             if poller is None or not poller.done():
                 return None
+            record_poller_retry_after(poller)
             error = _polling_error(poller)
             poller = None
             poller_error = error
-            if _is_recoverable_polling_error(error):
-                record_api_retry_after(error)
+            poller_retry_after_recorded = False
             return error
 
         async def stop_poller() -> None:
-            nonlocal poller
+            nonlocal poller, poller_retry_after_recorded
             if poller is None:
                 return
             if poller.done():
@@ -292,7 +302,9 @@ class ObservationDelivery:
                 return
             poller.cancel()
             await asyncio.wait([poller])
+            record_poller_retry_after(poller)
             poller = None
+            poller_retry_after_recorded = False
 
         while True:
             match self._state:
@@ -321,6 +333,8 @@ class ObservationDelivery:
                                 jitter_range=0.3,
                             )
                         )
+                        poller_retry_after_recorded = False
+                        poller.add_done_callback(record_poller_retry_after)
                         had_poller = True
                         poller_error = None
                     delay = self._spawn(_sleep(reconnect_delay(failed_attempts)))
