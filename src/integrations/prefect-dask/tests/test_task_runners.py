@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import weakref
+from pathlib import Path
 from typing import Generator, List
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -24,6 +25,7 @@ from prefect_dask.task_runners import PrefectDaskFuture, _CrashReconciler
 from prefect import flow, task
 from prefect.assets import Asset, materialize
 from prefect.client.orchestration import SyncPrefectClient, get_client
+from prefect.client.schemas.objects import StateDetails
 from prefect.context import (
     FlowRunContext,
     SettingsContext,
@@ -33,7 +35,7 @@ from prefect.context import (
 from prefect.exceptions import ObjectNotFound
 from prefect.futures import as_completed
 from prefect.server.schemas.states import StateType
-from prefect.states import Running, State, get_state_exception
+from prefect.states import Completed, Running, State, get_state_exception
 from prefect.utilities.asyncutils import run_coro_as_sync
 
 
@@ -1454,3 +1456,136 @@ class TestDaskWorkerCrashHandling:
         finally:
             api_gate.set()
             cb_gate.set()
+
+    def test_dependency_propagated_error_skips_reconciliation_for_dependents(
+        self, monkeypatch
+    ):
+        reconcile_attempts: list[UUID] = []
+        read_calls: list[UUID] = []
+        original_reconcile = _CrashReconciler.reconcile
+        original_read_task_run = SyncPrefectClient.read_task_run
+
+        def track_reconcile(self, *args, **kwargs):
+            reconcile_attempts.append(self.task_run_id)
+            return original_reconcile(self, *args, **kwargs)
+
+        def track_read_task_run(self, task_run_id: UUID):
+            read_calls.append(task_run_id)
+            return original_read_task_run(self, task_run_id=task_run_id)
+
+        monkeypatch.setattr(_CrashReconciler, "reconcile", track_reconcile)
+        monkeypatch.setattr(SyncPrefectClient, "read_task_run", track_read_task_run)
+
+        retained_futures: list[PrefectDaskFuture[object]] = []
+
+        @task
+        def downstream_task(value: str = "") -> str:
+            return value
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def fanout_flow() -> tuple[UUID, list[UUID], list[State]]:
+                upstream = _kill_worker_after_running.submit()
+                dependents = [
+                    downstream_task.submit(upstream),
+                    downstream_task.submit(wait_for=[upstream]),
+                    downstream_task.submit(upstream),
+                    downstream_task.submit(wait_for=[upstream]),
+                ]
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline and (
+                    not upstream.wrapped_future.done()
+                    or not all(dep.wrapped_future.done() for dep in dependents)
+                ):
+                    time.sleep(0.05)
+
+                # Consume one dependent explicitly to verify resolve() also skips API calls
+                dependents[0].wait()
+                dep_states = [dep.state for dep in dependents]
+                retained_futures.extend([upstream, *dependents])
+                return (
+                    upstream.task_run_id,
+                    [dep.task_run_id for dep in dependents],
+                    dep_states,
+                )
+
+            upstream_id, dependent_ids, dep_states = fanout_flow()
+
+        with get_client(sync_client=True) as client:
+            upstream_run = client.read_task_run(task_run_id=upstream_id)
+        assert upstream_run.state is not None
+        assert upstream_run.state.type == StateType.CRASHED
+
+        assert reconcile_attempts == [upstream_id]
+        assert not (set(read_calls) & set(dependent_ids))
+        for dep_id, dep_state in zip(dependent_ids, dep_states, strict=True):
+            assert dep_state.type == StateType.CRASHED
+            assert dep_state.state_details.task_run_id == dep_id
+        for fut in retained_futures:
+            assert fut._reconciler is not None
+            assert fut._reconciler._upstream_futures == ()
+
+    def test_provisional_timeout_state_is_replaced_when_reconciliation_completes(
+        self, monkeypatch, tmp_path
+    ):
+        gate_file = str(tmp_path / "release_reconcile")
+
+        def delayed_completed_propose(self, *args, **kwargs):
+            deadline = time.monotonic() + 5.0
+            while not Path(gate_file).exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            return Completed(
+                data="persisted",
+                state_details=StateDetails(
+                    task_run_id=self.task_run_id,
+                    flow_run_id=self.flow_run_id,
+                ),
+            )
+
+        monkeypatch.setattr(
+            _CrashReconciler, "_propose_crashed_state", delayed_completed_propose
+        )
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def persisted_flow() -> PrefectDaskFuture[str]:
+                future = _kill_worker_after_running.submit()
+                deadline = time.monotonic() + 15.0
+                while not future.wrapped_future.done() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+
+                future.wait(timeout=0)
+                assert future._final_state is not None
+                assert future._final_state.type == StateType.CRASHED
+                assert future._final_state_is_provisional is True
+
+                Path(gate_file).write_text("release")
+                assert future._reconciler is not None
+                assert future._reconciler._done_event.wait(timeout=5.0)
+                assert future._final_state_is_provisional is False
+                assert future.state.type == StateType.COMPLETED
+                assert future.result() == "persisted"
+                return future
+
+            flow_state = persisted_flow(return_state=True)
+
+        assert flow_state.type == StateType.COMPLETED
+        assert flow_state.result().result() == "persisted"

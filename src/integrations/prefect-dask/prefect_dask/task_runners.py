@@ -206,6 +206,7 @@ class _CrashReconciler:
         flow_run_context: FlowRunContext | None,
         runner_logger: Any,
         runner_ref: weakref.ref[DaskTaskRunner] | None = None,
+        upstream_futures: tuple[distributed.Future, ...] = (),
     ) -> None:
         self.task_run_id = task_run_id
         self.flow_run_id: UUID | None = (
@@ -225,6 +226,7 @@ class _CrashReconciler:
         )
         self.runner_logger = runner_logger
         self._runner_ref = runner_ref
+        self._upstream_futures = upstream_futures
         self._lock = threading.Lock()
         self._claimed = False
         self._cancel_event = threading.Event()
@@ -238,6 +240,14 @@ class _CrashReconciler:
         self.flow_run_context = None
         self.runner_logger = None
         self._runner_ref = None
+        self._upstream_futures = ()
+
+    def has_errored_upstream(self) -> bool:
+        """Return True when any upstream Dask dependency failed or was cancelled."""
+        return any(
+            upstream.cancelled() or upstream.status == "error"
+            for upstream in self._upstream_futures
+        )
 
     def _release_unsubmitted_claim(self) -> None:
         """Reset an ownership claim if background submission fails."""
@@ -268,6 +278,10 @@ class _CrashReconciler:
         """
         Reconcile inline when unbounded, or queue off-thread within `timeout`.
         """
+        if self._cancel_event.is_set() or self.has_errored_upstream():
+            self.cancel()
+            return
+
         if timeout is None:
             if self.claim():
                 self.reconcile(exc)
@@ -429,9 +443,11 @@ class _CrashReconciler:
                 if (
                     resolved_state is not None
                     and (fut := self.future_ref()) is not None
-                    and fut._final_state is None
                 ):
-                    fut._final_state = resolved_state
+                    with self._lock:
+                        if fut._final_state is None or fut._final_state_is_provisional:
+                            fut._final_state = resolved_state
+                            fut._final_state_is_provisional = False
         except Exception:
             if self.runner_logger is not None:
                 self.runner_logger.debug(
@@ -460,6 +476,7 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
     ) -> None:
         super().__init__(task_run_id=task_run_id, wrapped_future=wrapped_future)
         self._final_state: State[R] | None = None
+        self._final_state_is_provisional = False
         self._reconciler = _reconciler
         self._flow_run_id = _flow_run_id
 
@@ -474,40 +491,53 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         self.__dict__.update(state)
         self._reconciler = None
 
+    def _has_settled_final_state(self) -> bool:
+        """Return True when `_final_state` is authoritative or reconciliation ended."""
+        if self._final_state is None:
+            return False
+        if not self._final_state_is_provisional:
+            return True
+        return self._reconciler is None or self._reconciler._done_event.is_set()
+
     def _resolve_exception_state(
         self,
         exc: BaseException,
         timeout: float | None = None,
     ) -> None:
         """Reconcile crash state cleanly without deadlocking Dask callbacks."""
-        if self._reconciler is not None:
-            self._reconciler.resolve(exc, timeout=timeout)
-        if self._final_state is None and self._wrapped_future.cancelled() is not True:
-            self._final_state = _synthesize_crashed_state(
-                exc,
-                task_run_id=self.task_run_id,
-                flow_run_id=self._flow_run_id,
-            )
+        reconciler = self._reconciler
+        if reconciler is not None:
+            reconciler.resolve(exc, timeout=timeout)
+        if self._wrapped_future.cancelled() is True:
+            return
+        lock_cm = reconciler._lock if reconciler is not None else nullcontext()
+        with lock_cm:
+            if self._final_state is None:
+                self._final_state = _synthesize_crashed_state(
+                    exc,
+                    task_run_id=self.task_run_id,
+                    flow_run_id=self._flow_run_id,
+                )
+                self._final_state_is_provisional = True
 
     @property
     def state(self) -> State:
         """The current state of the task run associated with this future."""
         if (
-            not self._final_state
+            not self._has_settled_final_state()
             and self._wrapped_future.done() is True
             and self._wrapped_future.cancelled() is not True
             and self._wrapped_future.status == "error"
         ):
-            try:
-                exc = self._wrapped_future.exception()
-            except Exception:
-                exc = None
+            exc = _extract_error_for_reconciliation(self._wrapped_future)
             if exc is not None:
                 self._resolve_exception_state(exc)
         return super().state
 
     def wait(self, timeout: float | None = None) -> None:
         """Wait for the task run to complete."""
+        if self._has_settled_final_state():
+            return
         deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             result = self._wrapped_future.result(timeout=timeout)
@@ -547,6 +577,7 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
             self._reconciler.cancel()
         if isinstance(result, State):
             self._final_state = result
+            self._final_state_is_provisional = False
 
     def result(
         self,
@@ -554,7 +585,7 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         raise_on_failure: bool = True,
     ) -> R:
         """Get the result of the task run associated with this future."""
-        if not self._final_state:
+        if not self._has_settled_final_state():
             deadline = time.monotonic() + timeout if timeout is not None else None
             try:
                 future_result = self._wrapped_future.result(timeout=timeout)
@@ -581,9 +612,11 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
                 self._reconciler.cancel()
             if isinstance(future_result, State):
                 self._final_state = future_result
+                self._final_state_is_provisional = False
             else:
                 return future_result
 
+        assert self._final_state is not None
         return self._final_state.result(raise_on_failure=raise_on_failure, _sync=True)
 
 
@@ -881,6 +914,7 @@ class DaskTaskRunner(TaskRunner):
         # Convert both parameters and wait_for futures to Dask futures
         parameters = self._optimize_futures(parameters)
         wait_for = self._optimize_futures(wait_for) if wait_for else None
+        upstream_futures = tuple(distributed.futures_of((parameters, wait_for)))
 
         future = self.client.submit(
             task,
@@ -910,6 +944,7 @@ class DaskTaskRunner(TaskRunner):
             flow_run_context=flow_run_ctx,
             runner_logger=self.logger,
             runner_ref=weakref.ref(self),
+            upstream_futures=upstream_futures,
         )
         prefect_future._reconciler = reconciler
         self._pending_reconcilers[future.task_run_id] = reconciler
@@ -993,7 +1028,7 @@ class DaskTaskRunner(TaskRunner):
             return
 
         exc = _extract_error_for_reconciliation(dask_future)
-        if exc is None:
+        if exc is None or reconciler.has_errored_upstream():
             reconciler.cancel()
             return
 
@@ -1011,7 +1046,7 @@ class DaskTaskRunner(TaskRunner):
                 continue
             self._pending_reconcilers.pop(task_run_id, None)
             exc = _extract_error_for_reconciliation(dask_future)
-            if exc is None:
+            if exc is None or reconciler.has_errored_upstream():
                 reconciler.cancel()
                 continue
             self._submit_reconciler(reconciler, exc)
