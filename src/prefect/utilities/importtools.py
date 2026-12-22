@@ -301,10 +301,11 @@ class AliasedModuleFinder(MetaPathFinder):
         create a new spec for "phi.bar" that points to "foo.bar".
         """
         for alias, real, callback in self.aliases:
-            if fullname.startswith(alias):
+            if fullname == alias or fullname.startswith(f"{alias}."):
                 # Retrieve the spec of the real module
                 real_spec = importlib.util.find_spec(fullname.replace(alias, real, 1))
-                assert real_spec is not None
+                if real_spec is None:
+                    return None
                 # Create a new spec for the alias
                 return ModuleSpec(
                     fullname,

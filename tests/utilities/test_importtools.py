@@ -13,6 +13,8 @@ from prefect import __development_base_path__
 from prefect.exceptions import ScriptError
 from prefect.utilities.filesystem import tmpchdir
 from prefect.utilities.importtools import (
+    AliasedModuleDefinition,
+    AliasedModuleFinder,
     from_qualified_name,
     import_object,
     lazy_import,
@@ -550,3 +552,16 @@ def hello():
 
     module_names = [m.__name__ for m in loaded_modules]
     assert len(module_names) == len(set(module_names)), "Duplicate module names found"
+
+
+def test_aliased_module_finder_respects_module_boundaries():
+    finder = AliasedModuleFinder([AliasedModuleDefinition("foo", "json", None)])
+    assert finder.find_spec("foobar") is None
+    assert finder.find_spec("foo_bar") is None
+    assert finder.find_spec("foo") is not None
+    assert finder.find_spec("foo.decoder") is not None
+
+
+def test_aliased_module_finder_returns_none_when_target_missing():
+    finder = AliasedModuleFinder([AliasedModuleDefinition("foo", "json", None)])
+    assert finder.find_spec("foo.nonexistent_submod") is None
