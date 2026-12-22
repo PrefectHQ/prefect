@@ -466,6 +466,8 @@ async def resume_flow_run(
         begin_transaction=True, with_for_update=True
     ) as session:
         flow_run = await models.flow_runs.read_flow_run(session, flow_run_id)
+        if not flow_run:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Flow run not found")
         state = flow_run.state
 
         if state is None or state.type != schemas.states.StateType.PAUSED:
