@@ -105,3 +105,50 @@ async def test_background_jobs_finish_and_publish_before_services_stop(monkeypat
         "events published",
         "services stopped",
     ]
+
+
+async def test_background_worker_immediate_exit():
+    """Exiting before `run_forever` gets a chance to start must not raise
+    `AttributeError` on the worker's stopping event."""
+    docket = Docket(name=f"test-docket-{uuid4().hex[:8]}", url="memory://")
+    async with docket, background_worker(docket, ephemeral=True):
+        pass
+
+
+async def test_events_publish_before_services_stop_on_exceptional_exit(monkeypatch):
+    """An exception inside the lifespan must still drain deferred events
+    after the worker stops and before the consuming services stop."""
+    order: list[str] = []
+
+    async def fake_drain() -> None:
+        order.append("events published")
+
+    monkeypatch.setattr(
+        "prefect.server.orchestration.instrumentation_policies"
+        ".drain_pending_flow_run_state_events",
+        fake_drain,
+    )
+
+    class FakeServices:
+        async def __aenter__(self):
+            order.append("services started")
+            return self
+
+        async def __aexit__(self, *exc):
+            order.append("services stopped")
+
+    docket = Docket(name=f"test-docket-{uuid4().hex[:8]}", url="memory://")
+    async with docket:
+        try:
+            async with background_worker_with_services(
+                docket, FakeServices(), ephemeral=True
+            ):
+                raise RuntimeError("lifespan failed")
+        except RuntimeError:
+            pass
+
+    assert order == [
+        "services started",
+        "events published",
+        "services stopped",
+    ]

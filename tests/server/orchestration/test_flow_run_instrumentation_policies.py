@@ -1298,3 +1298,59 @@ async def test_flush_failure_on_client_exit_warns_with_event_ids(monkeypatch, ca
 
     assert str(event.id) in caplog.text
     assert "flush failed" in caplog.text
+
+
+async def test_batch_flush_failure_warns_with_all_buffered_event_ids(
+    monkeypatch, caplog
+):
+    """Buffering clients (e.g. Redis) flush when their batch fills; a
+    failure on that write drops the buffered events too, so the warning
+    must name every event in the batch, not just the triggering one."""
+    batch = [
+        Event(
+            occurred=now("UTC"),
+            event="prefect.flow-run.Late",
+            resource=Resource.model_validate(
+                {"prefect.resource.id": f"prefect.flow-run.{uuid4()}"}
+            ),
+            id=uuid4(),
+        )
+        for _ in range(5)
+    ]
+
+    class BatchFlushFailingClient:
+        def __init__(self):
+            self.buffered = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def emit(self, state_event):
+            self.buffered += 1
+            if self.buffered == 5:
+                raise ConnectionError("batch flush failed")
+
+        async def __aexit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(
+        instrumentation_policies,
+        "PrefectServerEventsClient",
+        BatchFlushFailingClient,
+    )
+
+    class FakeSyncSession:
+        def __init__(self):
+            self.info = {
+                instrumentation_policies._PENDING_FLOW_RUN_STATE_EVENTS: list(batch)
+            }
+
+    with caplog.at_level("WARNING"):
+        instrumentation_policies._emit_pending_flow_run_state_events(
+            FakeSyncSession()  # type: ignore[arg-type]
+        )
+        await drain_pending_flow_run_state_events()
+
+    for event in batch:
+        assert str(event.id) in caplog.text
+    assert "batch flush failed" in caplog.text

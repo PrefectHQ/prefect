@@ -90,13 +90,35 @@ async def background_worker(
                 docket, ephemeral=ephemeral, webserver_only=webserver_only
             )
 
-            worker_task = asyncio.create_task(worker.run_forever())
-            yield
+            worker_started = False
+
+            async def run_worker() -> None:
+                nonlocal worker_started
+                # Set synchronously before `run_forever` first suspends:
+                # its prologue clears the worker's stopping/done events
+                # before awaiting, so once this flag is set the graceful
+                # `Worker` exit below is safe.
+                worker_started = True
+                await worker.run_forever()
+
+            worker_task = asyncio.create_task(run_worker())
+            try:
+                yield
+            finally:
+                if not worker_started:
+                    # Immediate exit: the task has not entered
+                    # `run_forever` yet, so exiting the `Worker` context
+                    # would tear down its stopping event and the task
+                    # would then fail with `AttributeError` when it
+                    # finally starts. Cancel it before it touches the
+                    # worker instead; no jobs can be running yet.
+                    worker_task.cancel()
+                    await asyncio.gather(worker_task, return_exceptions=True)
             # Exiting the `Worker` context signals the loop to stop picking
             # up new jobs and waits for in-flight jobs to finish, so a job
             # that commits during shutdown (e.g. marking a run Late) still
             # completes instead of being cancelled mid-flight. Cancelling
-            # `worker_task` first would race that drain.
+            # a started `worker_task` first would race that drain.
     finally:
         if worker_task:
             try:
@@ -130,8 +152,13 @@ async def background_worker_with_services(
     )
 
     async with services:
-        async with background_worker(
-            docket, ephemeral=ephemeral, webserver_only=webserver_only
-        ):
-            yield
-        await drain_pending_flow_run_state_events()
+        try:
+            async with background_worker(
+                docket, ephemeral=ephemeral, webserver_only=webserver_only
+            ):
+                yield
+        finally:
+            # In a `finally` so an exceptional or cancelled exit still
+            # publishes committed events after the worker stops but
+            # before the consuming services exit.
+            await drain_pending_flow_run_state_events()

@@ -68,14 +68,20 @@ def _emit_pending_flow_run_state_events(sync_session: Session) -> None:
         # drop every buffered event without a warning.
         try:
             async with PrefectServerEventsClient() as client:
-                for state_event in events:
+                for index, state_event in enumerate(events):
                     try:
                         await client.emit(state_event)
                     except Exception:
+                        # Buffering clients (e.g. Redis) also flush when
+                        # their batch fills, so a failure here can drop
+                        # earlier events from this batch that were only
+                        # buffered, not yet written. Name them all.
                         logger.warning(
-                            "Failed to emit flow run state event %s (%s) after commit",
+                            "Failed to emit flow run state event %s (%s) "
+                            "after commit; affected event IDs: %s",
                             state_event.event,
                             state_event.id,
+                            [str(event.id) for event in events[: index + 1]],
                             exc_info=True,
                         )
         except Exception:
