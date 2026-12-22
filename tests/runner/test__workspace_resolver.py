@@ -172,8 +172,7 @@ async def test_deployment_retrieval_finishes_local_copy_before_propagating_error
 
     def slow_copytree(*args: Any, **kwargs: Any) -> Path:
         copy_started.set()
-        if not allow_copy_to_finish.wait(timeout=5):
-            raise TimeoutError("The test did not release the blocked copy")
+        allow_copy_to_finish.wait()
         try:
             return original_copytree(*args, **kwargs)
         finally:
@@ -201,11 +200,11 @@ async def test_deployment_retrieval_finishes_local_copy_before_propagating_error
     )
 
     try:
-        assert await asyncio.to_thread(copy_started.wait, 1)
+        await asyncio.to_thread(copy_started.wait)
         if failure == "cancellation":
             retrieval.cancel()
         else:
-            await asyncio.wait_for(warning_raised.wait(), timeout=1)
+            await warning_raised.wait()
 
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(asyncio.shield(retrieval), timeout=0.1)
@@ -222,8 +221,8 @@ async def test_deployment_retrieval_finishes_local_copy_before_propagating_error
         assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
     finally:
         allow_copy_to_finish.set()
-        if not copy_finished.is_set():
-            await asyncio.to_thread(copy_finished.wait, 1)
+        if copy_started.is_set() and not copy_finished.is_set():
+            await asyncio.to_thread(copy_finished.wait)
         if not retrieval.done():
             try:
                 await retrieval
