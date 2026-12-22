@@ -3325,6 +3325,141 @@ class TestCancellationDispatch:
             await asyncio.sleep(0.05)
             assert api.reads == reads_after_close
 
+    async def test_poller_retry_after_during_reconciling_sleep_gates_next_request(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """If the fallback poller finishes with Retry-After: 600 while
+        reconciliation is sleeping after a transient error, the next loop
+        iteration must consume the poller result and wait out the 600s deadline
+        instead of issuing another REST request immediately.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [ConnectionError("initial down"), reconnected]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        unavailable_503 = httpx.HTTPStatusError(
+            "service unavailable",
+            request=request,
+            response=httpx.Response(503, request=request),
+        )
+        poller_429_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            # Hold reads from both the fallback poller and reconciliation.
+            held = HeldReads()
+            api.hold = held
+            poller_gate = await held.next()
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate = await held.next()
+
+            # Fail reconciliation with 503 (no Retry-After) so RECONCILING goes
+            # to sleep on its retry timer while the poller read is still in flight.
+            api.hold = None
+            reconcile_gate.set_exception(unavailable_503)
+            await until(lambda: timer.pending == 1)
+
+            # While reconciliation is sleeping, the poller finishes with 429
+            # Retry-After: 600.
+            poller_gate.set_exception(poller_429_600)
+            await asyncio.sleep(0.02)
+
+            # Wake reconciliation's retry sleep; it must consume the poller's
+            # 600s deadline and sleep for it without issuing any REST request.
+            reads_before_wake = api.reads
+            await timer.fire()
+            await until(lambda: timer.pending == 1)
+            assert api.reads == reads_before_wake
+            assert timer.delays[-1] > 500
+
+    async def test_poller_retry_after_is_consumed_once_and_not_reapplied(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A completed poller's Retry-After must be consumed once so subsequent
+        reconciliation failures after the deadline expires do not re-apply the
+        same delay from scratch.
+        """
+        monkeypatch.setattr(
+            "prefect._internal._observation_delivery.reconnect_delay",
+            lambda _attempt: 0.01,
+        )
+        reconnected = ScriptedConnection()
+        stream.script = [ConnectionError("initial down"), reconnected]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        unavailable_503 = httpx.HTTPStatusError(
+            "service unavailable",
+            request=request,
+            response=httpx.Response(503, request=request),
+        )
+        poller_429_short = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "0.2"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            held = HeldReads()
+            api.hold = held
+            poller_gate = await held.next()
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate_1 = await held.next()
+
+            # Poller finishes with Retry-After: 0.2, then reconciliation #1 fails
+            # with 503 (no Retry-After). The first sleep must honor the 0.2s delay.
+            poller_gate.set_exception(poller_429_short)
+            await asyncio.sleep(0.02)
+            reconcile_gate_1.set_exception(unavailable_503)
+            await until(lambda: timer.pending == 1)
+            assert timer.delays[-1] >= 0.1
+
+            # Wait past the original 0.2s deadline, then let reconciliation #2
+            # fail with 503 (no Retry-After). The expired poller delay must NOT
+            # be re-applied.
+            await asyncio.sleep(0.25)
+            await timer.fire()
+            reconcile_gate_2 = await held.next()
+            api.hold = None
+            reconcile_gate_2.set_exception(unavailable_503)
+            await until(lambda: timer.pending == 1)
+            assert timer.delays[-1] == pytest.approx(0.01)
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

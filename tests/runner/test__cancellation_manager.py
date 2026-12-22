@@ -1367,3 +1367,59 @@ class TestCancellationManagerCancelById:
         release_first_lookup.set()
         await asyncio.wait_for(first_cancel, timeout=2.0)
         assert process_manager.kill.await_count == 1
+
+    async def test_cancel_by_id_deduplicates_same_handle_and_allows_replacement_process(
+        self,
+    ):
+        """Calling CancellationManager.cancel_by_id directly (e.g. from
+        FlowRunExecutor) must deduplicate concurrent requests for the same
+        ProcessHandle while still allowing a replacement ProcessHandle to be
+        cancelled while the earlier lookup finishes.
+        """
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        handle_1 = _make_process_handle(pid=1001)
+        handle_2 = _make_process_handle(pid=2002)
+        current_handle = [handle_1]
+
+        first_lookup_started = asyncio.Event()
+        release_first_lookup = asyncio.Event()
+        lookup_calls = 0
+
+        async def read_flow_run(run_id):
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if lookup_calls == 1:
+                first_lookup_started.set()
+                await release_first_lookup.wait()
+            return flow_run
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=read_flow_run)
+
+        process_manager = MagicMock()
+        process_manager.get.side_effect = lambda _id: current_handle[0]
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+        mgr._finalize_cancelled_state = AsyncMock(return_value=True)
+
+        first_cancel = asyncio.create_task(mgr.cancel_by_id(flow_run_id))
+        await asyncio.wait_for(first_lookup_started.wait(), timeout=2.0)
+
+        # A duplicate cancel_by_id for the same ProcessHandle must be dropped
+        # without starting a second lookup.
+        await asyncio.wait_for(mgr.cancel_by_id(flow_run_id), timeout=2.0)
+        assert lookup_calls == 1
+
+        # Once a replacement ProcessHandle registers, its cancellation must
+        # proceed immediately even while the first lookup is still finishing.
+        current_handle[0] = handle_2
+        await asyncio.wait_for(mgr.cancel_by_id(flow_run_id), timeout=2.0)
+        assert lookup_calls == 2
+        assert process_manager.kill.await_count == 1
+
+        # Releasing the first lookup must not kill the replacement process.
+        release_first_lookup.set()
+        await asyncio.wait_for(first_cancel, timeout=2.0)
+        assert process_manager.kill.await_count == 1

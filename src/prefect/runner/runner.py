@@ -257,7 +257,6 @@ class Runner:
 
         # --- Facade-owned mutable containers (exposed via @property) ---
         self.__cancelling_flow_run_ids_internal: set[UUID] = set()
-        self._cancelling_process_handles: set[int] = set()
 
     @property
     def _cancelling_flow_run_ids(self) -> set[UUID]:
@@ -678,30 +677,11 @@ class Runner:
         if flow_run_id in self._cancelling_flow_run_ids:
             return
 
-        process_handle = self._process_manager.get(flow_run_id)
-        if not process_handle or not process_handle.pid:
+        if isinstance(flow_run, uuid.UUID):
+            await self._cancellation_manager.cancel_by_id(flow_run, state_msg=state_msg)
             return
 
-        handle_key = id(process_handle)
-        if handle_key in self._cancelling_process_handles:
-            return
-
-        self._cancelling_process_handles.add(handle_key)
-        try:
-            if isinstance(flow_run, uuid.UUID):
-                await self._cancellation_manager.cancel_by_id(
-                    flow_run,
-                    state_msg=state_msg,
-                    expected_handle=process_handle,
-                )
-            else:
-                await self._cancellation_manager.cancel(
-                    flow_run,
-                    state_msg,
-                    expected_handle=process_handle,
-                )
-        finally:
-            self._cancelling_process_handles.discard(handle_key)
+        await self._cancellation_manager.cancel(flow_run, state_msg)
 
     def has_slots_available(self) -> bool:
         """

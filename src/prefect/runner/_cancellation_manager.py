@@ -77,6 +77,7 @@ class CancellationManager:
         self._closed = False
         self._stop_event = asyncio.Event()
         self._pending_lookup_events: dict[UUID, set[asyncio.Event]] = {}
+        self._cancelling_process_handles: set[int] = set()
 
     def notify_process_removed(self, flow_run_id: UUID) -> None:
         """Wake any pending cancellation lookup for a process that has exited."""
@@ -122,13 +123,32 @@ class CancellationManager:
                 flow_run.id,
             )
             return
-        pid = handle.pid if handle else None
-        if not pid:
+        if not handle or not handle.pid:
             self._logger.debug(
                 "Received cancellation request for flow run '%s'"
                 " but no process was found.",
                 flow_run.id,
             )
+            return
+
+        handle_key = id(handle)
+        if handle_key in self._cancelling_process_handles:
+            return
+
+        self._cancelling_process_handles.add(handle_key)
+        try:
+            await self._cancel_process(flow_run, handle, state_msg=state_msg)
+        finally:
+            self._cancelling_process_handles.discard(handle_key)
+
+    async def _cancel_process(
+        self,
+        flow_run: FlowRun,
+        handle: ProcessHandle,
+        state_msg: str | None = None,
+    ) -> None:
+        pid = handle.pid
+        if not pid:
             return
 
         # Deliver cancel intent over the control channel BEFORE killing the
@@ -383,14 +403,28 @@ class CancellationManager:
                 flow_run_id,
             )
             return
-        flow_run = await self._fetch_flow_run_for_cancellation(
-            flow_run_id, original_handle
-        )
-        if flow_run is None:
+
+        handle_key = id(original_handle)
+        if handle_key in self._cancelling_process_handles:
             return
-        await self.cancel(
-            flow_run, state_msg=state_msg, expected_handle=original_handle
-        )
+
+        self._cancelling_process_handles.add(handle_key)
+        try:
+            flow_run = await self._fetch_flow_run_for_cancellation(
+                flow_run_id, original_handle
+            )
+            if flow_run is None:
+                return
+            if self._process_manager.get(flow_run.id) is not original_handle:
+                self._logger.debug(
+                    "Skipping cancellation for flow run '%s' because the tracked"
+                    " process exited or was replaced.",
+                    flow_run.id,
+                )
+                return
+            await self._cancel_process(flow_run, original_handle, state_msg=state_msg)
+        finally:
+            self._cancelling_process_handles.discard(handle_key)
 
     async def cancel_all(self, state_msg: str = "Runner is shutting down.") -> None:
         """Cancel all currently tracked flow runs.

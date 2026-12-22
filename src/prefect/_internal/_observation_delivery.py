@@ -256,6 +256,8 @@ class ObservationDelivery:
         last_api_error: BaseException | None = None
         next_api_probe_at = 0.0
         poller: asyncio.Task[None] | None = None
+        had_poller = False
+        poller_error: BaseException | None = None
         probe: asyncio.Task[BaseException | None] | None = None
         probe_predates_connection = False
         unavailable_delay: asyncio.Task[None] | None = None
@@ -267,15 +269,25 @@ class ObservationDelivery:
                 return retry_after
             return None
 
+        def consume_done_poller(
+            *, preserve_retry_after: bool = True
+        ) -> BaseException | None:
+            nonlocal poller, poller_error
+            if poller is None or not poller.done():
+                return None
+            error = _polling_error(poller)
+            poller = None
+            poller_error = error
+            if preserve_retry_after and _is_recoverable_polling_error(error):
+                record_api_retry_after(error)
+            return error
+
         async def stop_poller(*, preserve_retry_after: bool = True) -> None:
             nonlocal poller
             if poller is None:
                 return
             if poller.done():
-                poll_error = _polling_error(poller)
-                poller = None
-                if preserve_retry_after and _is_recoverable_polling_error(poll_error):
-                    record_api_retry_after(poll_error)
+                consume_done_poller(preserve_retry_after=preserve_retry_after)
                 return
             poller.cancel()
             await asyncio.wait([poller])
@@ -303,6 +315,8 @@ class ObservationDelivery:
                                 jitter_range=0.3,
                             )
                         )
+                        had_poller = True
+                        poller_error = None
                     delay = self._spawn(_sleep(reconnect_delay(failed_attempts)))
                     failed_attempts += 1
                     await asyncio.wait(
@@ -311,10 +325,11 @@ class ObservationDelivery:
                     if poller.done():
                         delay.cancel()
                         await asyncio.wait([delay])
-                        error = _polling_error(poller)
-                        poller = None
+                        error = consume_done_poller()
+                        assert error is not None
+                        had_poller = False
+                        poller_error = None
                         if _is_recoverable_polling_error(error):
-                            record_api_retry_after(error)
                             self._enter_unavailable(error)
                             continue
                         return error
@@ -331,10 +346,11 @@ class ObservationDelivery:
                         setup.cancel()
                         await asyncio.wait([setup])
                         await self._disconnect()
-                        error = _polling_error(poller)
-                        poller = None
+                        error = consume_done_poller()
+                        assert error is not None
+                        had_poller = False
+                        poller_error = None
                         if _is_recoverable_polling_error(error):
-                            record_api_retry_after(error)
                             self._enter_unavailable(error)
                             continue
                         return error
@@ -345,10 +361,11 @@ class ObservationDelivery:
                             error,
                         )
                         if poller.done():
-                            poll_error = _polling_error(poller)
-                            poller = None
+                            poll_error = consume_done_poller()
+                            assert poll_error is not None
+                            had_poller = False
+                            poller_error = None
                             if _is_recoverable_polling_error(poll_error):
-                                record_api_retry_after(poll_error)
                                 self._enter_unavailable(poll_error)
                                 continue
                             return poll_error
@@ -360,6 +377,7 @@ class ObservationDelivery:
 
                 case _DeliveryState.RECONCILING:
                     assert consumer is not None
+                    consume_done_poller()
                     if probe is not None:
                         # Keep any in-flight REST recovery probe alive across
                         # websocket reconnects and disconnects so flapping
@@ -386,8 +404,8 @@ class ObservationDelivery:
                                         # does not bypass recovery or Retry-After.
                                         continue
                                     self._unavailability_reported = False
-                                    had_poller = poller is not None
                                     await stop_poller(preserve_retry_after=False)
+                                    poller_error = None
                                     if had_poller:
                                         self._logger.info(
                                             "%s reconnected to the events stream and"
@@ -399,21 +417,22 @@ class ObservationDelivery:
                                             "%s reconnected to the events stream.",
                                             self._name,
                                         )
+                                    had_poller = False
                                     self._state = _DeliveryState.STREAMING
                                     continue
                                 # Consumer closed simultaneously, but probe succeeded:
                                 # REST is healthy, so clear unavailability and let
                                 # disconnect handling transition to POLLING.
                                 self._unavailability_reported = False
+                                consume_done_poller(preserve_retry_after=False)
+                                poller_error = None
                             else:
                                 # Keep the functioning stream while HTTP checks recover.
                                 last_api_error = probe_error
                                 if record_api_retry_after(probe_error) is not None:
                                     await stop_poller()
-                                elif poller is not None and poller.done():
-                                    poll_error = _polling_error(poller)
-                                    if _is_recoverable_polling_error(poll_error):
-                                        record_api_retry_after(poll_error)
+                                else:
+                                    consume_done_poller()
                                 if not consumer.done():
                                     self._logger.debug(
                                         "%s reconnected to the events stream, but could"
@@ -462,8 +481,8 @@ class ObservationDelivery:
                                 next_api_probe_at = 0.0
                                 self._unavailability_reported = False
                                 if not consumer.done():
-                                    had_poller = poller is not None
                                     await stop_poller(preserve_retry_after=False)
+                                    poller_error = None
                                     if had_poller:
                                         self._logger.info(
                                             "%s reconnected to the events stream and"
@@ -475,17 +494,18 @@ class ObservationDelivery:
                                             "%s reconnected to the events stream.",
                                             self._name,
                                         )
+                                    had_poller = False
                                     self._state = _DeliveryState.STREAMING
                                     continue
+                                consume_done_poller(preserve_retry_after=False)
+                                poller_error = None
                             else:
                                 # Keep the functioning stream while HTTP checks recover.
                                 last_api_error = error
                                 if record_api_retry_after(error) is not None:
                                     await stop_poller()
-                                elif poller is not None and poller.done():
-                                    poll_error = _polling_error(poller)
-                                    if _is_recoverable_polling_error(poll_error):
-                                        record_api_retry_after(poll_error)
+                                else:
+                                    consume_done_poller()
                                 if not consumer.done():
                                     self._logger.debug(
                                         "%s reconnected to the events stream, but could"
@@ -519,16 +539,22 @@ class ObservationDelivery:
                     )
                     await self._disconnect()
                     consumer = None
-                    if poller is not None and poller.done():
-                        poll_error = _polling_error(poller)
-                        poller = None
-                        if _is_recoverable_polling_error(poll_error):
-                            record_api_retry_after(poll_error)
-                            self._enter_unavailable(poll_error)
+                    consume_done_poller()
+                    if poller_error is not None:
+                        error = poller_error
+                        poller_error = None
+                        had_poller = False
+                        if _is_recoverable_polling_error(error):
+                            if self._unavailability_reported:
+                                self._state = _DeliveryState.UNAVAILABLE
+                            else:
+                                self._enter_unavailable(error)
                             continue
-                        return poll_error
+                        return error
                     if self._unavailability_reported or loop.time() < next_api_probe_at:
                         await stop_poller()
+                        poller_error = None
+                        had_poller = False
                         if probe is None and loop.time() >= next_api_probe_at:
                             probe = self._spawn(self._probe_api())
                         if self._unavailability_reported:
