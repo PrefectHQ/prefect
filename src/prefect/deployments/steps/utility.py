@@ -38,8 +38,7 @@ from anyio.streams.text import TextReceiveStream
 from typing_extensions import TypedDict
 
 from prefect.deployments.steps.core import _STEP_LOGGER
-from prefect.exceptions import MissingContextError
-from prefect.logging.loggers import LoggingAdapter, get_run_logger
+from prefect.logging.loggers import LoggingAdapter
 from prefect.utilities.processutils import (
     get_sys_executable,
     open_process,
@@ -47,23 +46,16 @@ from prefect.utilities.processutils import (
 )
 
 
-def _get_step_run_logger() -> logging.Logger | LoggingAdapter | None:
-    """Return the active step or run logger, or `None` outside a run context."""
-    step_logger = _STEP_LOGGER.get()
-    if step_logger is not None:
-        return step_logger
-
-    try:
-        logger = get_run_logger()
-    except MissingContextError:
-        return None
-
-    # `get_run_logger()` returns a disabled "null" logger when `disable_run_logger()`
-    # is active outside any flow/task run context; treat that as no active run logger.
-    if isinstance(logger, logging.Logger) and logger.name == "null" and logger.disabled:
-        return None
-
-    return logger
+def _logger_accepts_level(
+    logger: logging.Logger | LoggingAdapter | None,
+    level: int,
+) -> bool:
+    if logger is None:
+        return False
+    is_enabled_for = getattr(logger, "isEnabledFor", None)
+    if callable(is_enabled_for):
+        return bool(is_enabled_for(level))
+    return True
 
 
 async def _stream_capture_process_output(
@@ -142,21 +134,21 @@ async def _stream_capture_shell_process_output(
     logger: logging.Logger | LoggingAdapter | None = None,
 ) -> None:
     """Capture output from a shell subprocess (asyncio-based)."""
-    if stream_output and logger is not None:
-        stdout_sinks: list[IO[str]] = [stdout_sink]
-        stderr_sinks: list[IO[str]] = [stderr_sink]
-        stdout_log_fn: Callable[[str], Any] | None = logger.info
-        stderr_log_fn: Callable[[str], Any] | None = logger.error
-    elif stream_output:
-        stdout_sinks = [stdout_sink, sys.stdout]
-        stderr_sinks = [stderr_sink, sys.stderr]
-        stdout_log_fn = None
-        stderr_log_fn = None
-    else:
-        stdout_sinks = [stdout_sink]
-        stderr_sinks = [stderr_sink]
-        stdout_log_fn = None
-        stderr_log_fn = None
+    stdout_sinks: list[IO[str]] = [stdout_sink]
+    stderr_sinks: list[IO[str]] = [stderr_sink]
+    stdout_log_fn: Callable[[str], Any] | None = None
+    stderr_log_fn: Callable[[str], Any] | None = None
+
+    if stream_output:
+        if logger is not None and _logger_accepts_level(logger, logging.INFO):
+            stdout_log_fn = logger.info
+        else:
+            stdout_sinks.append(sys.stdout)
+
+        if logger is not None and _logger_accepts_level(logger, logging.ERROR):
+            stderr_log_fn = logger.error
+        else:
+            stderr_sinks.append(sys.stderr)
 
     tasks = []
     if process.stdout:
@@ -198,8 +190,8 @@ async def run_shell_script(
             working directory.
         env: A dictionary of environment variables to set for the script
         stream_output: Whether to stream the output of the script to the
-            active run logger (when running within a flow or task run) or to
-            `sys.stdout`/`sys.stderr`
+            active deployment step logger (when running via `run_steps` with a
+            logger enabled for the stream's level) or to `sys.stdout`/`sys.stderr`
         expand_env_vars: Whether to expand environment variables in the script
             before running it
         shell: Whether to run the command through the system shell.
@@ -287,7 +279,7 @@ async def run_shell_script(
     commands = script.splitlines()
     stdout_sink = io.StringIO()
     stderr_sink = io.StringIO()
-    run_logger = _get_step_run_logger() if stream_output else None
+    run_logger = _STEP_LOGGER.get() if stream_output else None
 
     for command in commands:
         if expand_env_vars:

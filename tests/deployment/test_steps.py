@@ -26,11 +26,11 @@ from prefect.deployments.steps.core import (
     _STEP_LOGGER,
     StepExecutionError,
     _observe_step_completion,
+    _use_step_logger,
     run_steps,
 )
 from prefect.deployments.steps.pull import agit_clone, set_working_directory
 from prefect.deployments.steps.utility import _read_stream, run_shell_script
-from prefect.logging import disable_run_logger
 from prefect.logging.handlers import APILogHandler
 from prefect.logging.loggers import flow_run_logger
 from prefect.utilities.filesystem import tmpchdir
@@ -1598,7 +1598,7 @@ class TestRunShellScriptLogging:
         )
         return f'"{executable}" -c "{code}"'
 
-    async def test_logs_stdout_and_stderr_in_flow_run_context(
+    async def test_direct_call_in_flow_preserves_stdio_behavior(
         self,
         caplog: pytest.LogCaptureFixture,
         capsys: pytest.CaptureFixture[str],
@@ -1607,7 +1607,7 @@ class TestRunShellScriptLogging:
             "import sys; print('flow stdout line'); print('flow stderr line', file=sys.stderr)"
         )
 
-        @flow
+        @flow(log_prints=False)
         async def shell_flow() -> dict[str, str]:
             return await run_shell_script(script, stream_output=True)
 
@@ -1619,17 +1619,17 @@ class TestRunShellScriptLogging:
             "stderr": "flow stderr line",
         }
 
-        flow_records = [
-            (record.levelno, record.message)
+        flow_messages = [
+            record.message
             for record in caplog.records
             if record.name == "prefect.flow_runs"
         ]
-        assert (logging.INFO, "flow stdout line") in flow_records
-        assert (logging.ERROR, "flow stderr line") in flow_records
+        assert "flow stdout line" not in flow_messages
+        assert "flow stderr line" not in flow_messages
 
-        # Output forwarded to the run logger should not also write raw lines to sys.stdout.
-        out, _ = capsys.readouterr()
-        assert "flow stdout line" not in out
+        out, err = capsys.readouterr()
+        assert "flow stdout line" in out
+        assert "flow stderr line" in err
 
     async def test_streams_to_stdout_and_stderr_outside_run_context(
         self,
@@ -1659,19 +1659,86 @@ class TestRunShellScriptLogging:
         ]
         assert run_records == []
 
-    async def test_disable_run_logger_outside_run_context_still_streams_to_stdio(
+    async def test_falls_back_to_stdio_when_step_logger_filters_level(
         self,
+        caplog: pytest.LogCaptureFixture,
         capsys: pytest.CaptureFixture[str],
     ):
-        script = self._python_cmd("print('still streamed')")
+        script = self._python_cmd(
+            "import sys; print('level stdout'); print('level stderr', file=sys.stderr)"
+        )
+        flow_run_id = uuid.uuid4()
+        step_logger = flow_run_logger(flow_run_id=flow_run_id)
 
-        with disable_run_logger():
-            result = await run_shell_script(script, stream_output=True)
+        # WARNING filters INFO (stdout falls back to sys.stdout) while keeping ERROR (stderr logged)
+        with caplog.at_level(logging.WARNING, logger="prefect.flow_runs"):
+            output = await run_steps(
+                [
+                    {
+                        "prefect.deployments.steps.run_shell_script": {
+                            "script": script,
+                            "stream_output": True,
+                        }
+                    }
+                ],
+                logger=step_logger,
+            )
 
-        assert result == {"stdout": "still streamed", "stderr": ""}
+        assert output == {"stdout": "level stdout", "stderr": "level stderr"}
+        flow_records = [
+            (record.levelno, record.message)
+            for record in caplog.records
+            if record.name == "prefect.flow_runs"
+        ]
+        assert (logging.INFO, "level stdout") not in flow_records
+        assert (logging.ERROR, "level stderr") in flow_records
+        out, _ = capsys.readouterr()
+        assert out.strip() == "level stdout"
+
+        # CRITICAL filters both INFO and ERROR, so both streams fall back to stdio
+        caplog.clear()
+        with caplog.at_level(logging.CRITICAL, logger="prefect.flow_runs"):
+            output = await run_steps(
+                [
+                    {
+                        "prefect.deployments.steps.run_shell_script": {
+                            "script": script,
+                            "stream_output": True,
+                        }
+                    }
+                ],
+                logger=step_logger,
+            )
+
+        assert output == {"stdout": "level stdout", "stderr": "level stderr"}
+        assert [
+            record
+            for record in caplog.records
+            if record.name == "prefect.flow_runs"
+            and record.message in {"level stdout", "level stderr"}
+        ] == []
         out, err = capsys.readouterr()
-        assert out.strip() == "still streamed"
-        assert err == ""
+        assert out.strip() == "level stdout"
+        assert err.strip() == "level stderr"
+
+        # A disabled logger also falls back to stdio for both streams
+        disabled_logger = logging.getLogger(f"test.disabled.{uuid.uuid4()}")
+        disabled_logger.disabled = True
+        output = await run_steps(
+            [
+                {
+                    "prefect.deployments.steps.run_shell_script": {
+                        "script": script,
+                        "stream_output": True,
+                    }
+                }
+            ],
+            logger=disabled_logger,
+        )
+        assert output == {"stdout": "level stdout", "stderr": "level stderr"}
+        out, err = capsys.readouterr()
+        assert out.strip() == "level stdout"
+        assert err.strip() == "level stderr"
 
     async def test_stream_output_false_suppresses_run_logger_and_stdio(
         self,
@@ -1682,17 +1749,28 @@ class TestRunShellScriptLogging:
             "import sys; print('hidden stdout'); print('hidden stderr', file=sys.stderr)"
         )
 
-        @flow
-        async def quiet_flow() -> dict[str, str]:
-            return await run_shell_script(script, stream_output=False)
-
-        with caplog.at_level(logging.INFO, logger="prefect.flow_runs"):
-            result = await quiet_flow()
-
+        result = await run_shell_script(script, stream_output=False)
         assert result == {
             "stdout": "hidden stdout",
             "stderr": "hidden stderr",
         }
+        out, err = capsys.readouterr()
+        assert out == ""
+        assert err == ""
+
+        step_logger = flow_run_logger(flow_run_id=uuid.uuid4())
+        with caplog.at_level(logging.INFO, logger="prefect.flow_runs"):
+            await run_steps(
+                [
+                    {
+                        "prefect.deployments.steps.run_shell_script": {
+                            "script": script,
+                            "stream_output": False,
+                        }
+                    }
+                ],
+                logger=step_logger,
+            )
         flow_messages = [
             record.message
             for record in caplog.records
@@ -1700,28 +1778,8 @@ class TestRunShellScriptLogging:
         ]
         assert "hidden stdout" not in flow_messages
         assert "hidden stderr" not in flow_messages
-
         out, _ = capsys.readouterr()
         assert "hidden stdout" not in out
-
-        mock_logger = MagicMock()
-        await run_steps(
-            [
-                {
-                    "prefect.deployments.steps.run_shell_script": {
-                        "script": script,
-                        "stream_output": False,
-                    }
-                }
-            ],
-            logger=mock_logger,
-        )
-        assert not any(
-            "hidden stdout" in str(c) for c in mock_logger.info.call_args_list
-        )
-        assert not any(
-            "hidden stderr" in str(c) for c in mock_logger.error.call_args_list
-        )
 
     async def test_multiline_empty_lines_indentation_and_percent_signs(
         self,
@@ -1732,13 +1790,20 @@ class TestRunShellScriptLogging:
             "sys.stdout.write('first line\\n\\n   \\n  indented 100% %s\\nno-newline'); "
             "sys.stderr.write('err one\\n\\nerr two')"
         )
-
-        @flow
-        async def multiline_flow() -> dict[str, str]:
-            return await run_shell_script(script, stream_output=True)
+        step_logger = flow_run_logger(flow_run_id=uuid.uuid4())
 
         with caplog.at_level(logging.INFO, logger="prefect.flow_runs"):
-            result = await multiline_flow()
+            result = await run_steps(
+                [
+                    {
+                        "prefect.deployments.steps.run_shell_script": {
+                            "script": script,
+                            "stream_output": True,
+                        }
+                    }
+                ],
+                logger=step_logger,
+            )
 
         assert "first line" in result["stdout"]
         assert "no-newline" in result["stdout"]
@@ -1805,7 +1870,7 @@ class TestRunShellScriptLogging:
         assert logged == [expected_long_line, "after"]
 
     @pytest.mark.parametrize("shell_mode", [True, False])
-    async def test_both_shell_and_exec_paths_log_to_run_logger(
+    async def test_both_shell_and_exec_paths_log_to_step_logger(
         self,
         shell_mode: bool,
         caplog: pytest.LogCaptureFixture,
@@ -1821,13 +1886,17 @@ class TestRunShellScriptLogging:
             "import sys; print('mode stdout'); print('mode stderr', file=sys.stderr)",
             posix_executable=not shell_mode,
         )
+        step_logger = flow_run_logger(flow_run_id=uuid.uuid4())
 
-        @flow
-        async def mode_flow() -> dict[str, str]:
-            return await run_shell_script(script, shell=shell_mode, stream_output=True)
-
-        with caplog.at_level(logging.INFO, logger="prefect.flow_runs"):
-            result = await mode_flow()
+        with (
+            caplog.at_level(logging.INFO, logger="prefect.flow_runs"),
+            _use_step_logger(step_logger),
+        ):
+            result = await run_shell_script(
+                script,
+                shell=shell_mode,
+                stream_output=True,
+            )
 
         assert result == {"stdout": "mode stdout", "stderr": "mode stderr"}
         flow_records = [
@@ -1841,6 +1910,7 @@ class TestRunShellScriptLogging:
     async def test_run_steps_forwards_shell_output_to_step_logger_and_resets_context(
         self,
         caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
     ):
         flow_run_id = uuid.uuid4()
         step_logger = flow_run_logger(flow_run_id=flow_run_id)
@@ -1871,6 +1941,9 @@ class TestRunShellScriptLogging:
         ]
         assert (logging.INFO, "pull stdout", str(flow_run_id)) in flow_records
         assert (logging.ERROR, "pull stderr", str(flow_run_id)) in flow_records
+        # Output forwarded to the step logger should not also write raw lines to sys.stdout.
+        out, _ = capsys.readouterr()
+        assert "pull stdout" not in out
 
         failing_script = self._python_cmd("import sys; sys.exit(1)")
         with pytest.raises(StepExecutionError):
