@@ -33,6 +33,8 @@ describe("DeleteConfirmationDialog", () => {
 			/>,
 		);
 
+		const dialog = screen.getByRole("alertdialog");
+		expect(dialog).toHaveClass("max-h-[calc(100vh-2rem)]", "overflow-y-auto");
 		const description = screen.getByText(longDescription);
 		expect(description).toHaveClass(
 			"max-h-60",

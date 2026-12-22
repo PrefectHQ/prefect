@@ -48,7 +48,7 @@ export const DeleteConfirmationDialog = ({
 
 	return (
 		<AlertDialog open={isOpen} onOpenChange={handleClose}>
-			<AlertDialogContent className="max-h-[calc(100vh-2rem)]">
+			<AlertDialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto">
 				<AlertDialogHeader className="min-w-0">
 					<AlertDialogTitle>{title}</AlertDialogTitle>
 					<AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
