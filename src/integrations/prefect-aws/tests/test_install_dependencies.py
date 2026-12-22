@@ -2,10 +2,7 @@ import os
 import subprocess
 from pathlib import Path
 
-INSTALL_SCRIPT = (
-    Path(__file__).resolve().parents[2]
-    / "src/integrations/prefect-aws/install-dependencies.sh"
-)
+INSTALL_SCRIPT = Path(__file__).resolve().parents[1] / "install-dependencies.sh"
 
 
 def run_install(
