@@ -3186,6 +3186,145 @@ class TestCancellationDispatch:
             await asyncio.sleep(0.15)
             assert api.reads == reads_after_close
 
+    async def test_simultaneous_reconcile_429_and_websocket_close_preserves_retry_after(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """If the websocket closes in the same event-loop turn that reconciliation
+        returns a 429 with Retry-After, both completed results must be collected so
+        on_failure runs and polling does NOT resume before the Retry-After deadline.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.05,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            # Hold the reconciliation read after reconnecting.
+            held = HeldReads()
+            api.hold = held
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate = await held.next()
+
+            # Complete reconciliation with 429 Retry-After: 600 AND close the
+            # websocket in the same turn (no await between them).
+            api.hold = None
+            reconcile_gate.set_exception(rate_limited_600)
+            reconnected.send(CLOSE)
+
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+            assert on_failure.call_count == 1
+
+            reads_after_close = api.reads
+            await asyncio.sleep(0.15)
+            await timer.fire()
+            await until(lambda: stream.attempts == 3)
+            await asyncio.sleep(0.15)
+            assert api.reads == reads_after_close
+
+    async def test_longer_poller_retry_after_preserved_over_shorter_reconcile_retry_after(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+    ):
+        """When the fallback poller finishes with a longer Retry-After (e.g. 600s)
+        while reconciliation finishes with a shorter Retry-After (e.g. 0.05s), the
+        longer deadline must be preserved across a subsequent websocket disconnect.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+        reconcile_503_short = httpx.HTTPStatusError(
+            "service unavailable",
+            request=request,
+            response=httpx.Response(
+                503, headers={"Retry-After": "0.05"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            # Hold reads from both the fallback poller and reconciliation.
+            held = HeldReads()
+            api.hold = held
+            poller_gate = await held.next()
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate = await held.next()
+
+            # Let the fallback poller finish first with 429 Retry-After: 600.
+            api.hold = None
+            poller_gate.set_exception(poller_429_600)
+            await asyncio.sleep(0.02)
+
+            # Now fail reconciliation with a much shorter Retry-After: 0.05 and
+            # close the websocket.
+            reconcile_gate.set_exception(reconcile_503_short)
+            await until(lambda: timer.pending == 1)
+            reconnected.send(CLOSE)
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            # Wait past the 0.05s reconcile deadline and trigger a failed reconnect
+            # attempt; the 600s poller deadline must still prevent any API probe.
+            reads_after_close = api.reads
+            await asyncio.sleep(0.15)
+            await timer.fire()
+            await until(lambda: stream.attempts == 3)
+            await asyncio.sleep(0.05)
+            assert api.reads == reads_after_close
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:

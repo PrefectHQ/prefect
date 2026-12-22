@@ -1307,3 +1307,63 @@ class TestCancellationManagerCancelById:
         process_manager.kill.assert_awaited_once_with(flow_run_id, grace_seconds=30.0)
         state_proposer.propose_cancelled.assert_awaited_once()
         event_emitter.emit_flow_run_cancelled.assert_awaited_once()
+
+    async def test_runner_cancel_run_allows_replacement_process_while_previous_lookup_finishes(
+        self,
+    ):
+        """If a replacement process registers for the same flow run while the previous
+        attempt's cancellation lookup is still finishing, Runner._cancel_run must NOT
+        drop the replacement process's cancellation.
+        """
+        from prefect.runner.runner import Runner
+
+        flow_run = _make_flow_run()
+        flow_run_id = flow_run.id
+        handle_1 = _make_process_handle(pid=1001)
+        handle_2 = _make_process_handle(pid=2002)
+        current_handle = [handle_1]
+
+        first_lookup_started = asyncio.Event()
+        release_first_lookup = asyncio.Event()
+        lookup_calls = 0
+
+        async def read_flow_run(run_id):
+            nonlocal lookup_calls
+            lookup_calls += 1
+            if lookup_calls == 1:
+                first_lookup_started.set()
+                await release_first_lookup.wait()
+            return flow_run
+
+        client = MagicMock()
+        client.read_flow_run = AsyncMock(side_effect=read_flow_run)
+
+        process_manager = MagicMock()
+        process_manager.get.side_effect = lambda _id: current_handle[0]
+        process_manager.kill = AsyncMock()
+
+        mgr = _make_manager(process_manager=process_manager, client=client)
+        mgr._finalize_cancelled_state = AsyncMock(return_value=True)
+
+        runner = Runner()
+        runner._process_manager = process_manager
+        runner._cancellation_manager = mgr
+
+        first_cancel = asyncio.create_task(runner._cancel_run(flow_run_id))
+        await asyncio.wait_for(first_lookup_started.wait(), timeout=2.0)
+
+        # Register a replacement process while the first cancellation lookup is
+        # still finishing (without notifying removal yet to exercise the exact
+        # overlap window).
+        current_handle[0] = handle_2
+
+        # A cancellation for the replacement process must proceed rather than
+        # being dropped by a flow_run_id-only guard.
+        await asyncio.wait_for(runner._cancel_run(flow_run_id), timeout=2.0)
+        assert process_manager.kill.await_count == 1
+
+        # Let the first lookup finish; it must see that handle_1 was replaced
+        # and NOT kill handle_2 a second time.
+        release_first_lookup.set()
+        await asyncio.wait_for(first_cancel, timeout=2.0)
+        assert process_manager.kill.await_count == 1

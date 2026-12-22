@@ -362,6 +362,8 @@ class CancellationManager:
         self,
         flow_run_id: UUID,
         state_msg: str | None = None,
+        *,
+        expected_handle: ProcessHandle | None = None,
     ) -> None:
         """Fetch flow run by ID then cancel. Used by FlowRunCancellingObserver callback.
 
@@ -369,7 +371,11 @@ class CancellationManager:
         errors until the API recovers, the original tracked process exits or is
         replaced, or the manager is closed.
         """
-        original_handle = self._process_manager.get(flow_run_id)
+        original_handle = (
+            expected_handle
+            if expected_handle is not None
+            else self._process_manager.get(flow_run_id)
+        )
         if not original_handle or not original_handle.pid:
             self._logger.debug(
                 "Received cancellation request for flow run '%s'"

@@ -257,6 +257,7 @@ class Runner:
 
         # --- Facade-owned mutable containers (exposed via @property) ---
         self.__cancelling_flow_run_ids_internal: set[UUID] = set()
+        self._cancelling_process_handles: set[int] = set()
 
     @property
     def _cancelling_flow_run_ids(self) -> set[UUID]:
@@ -673,30 +674,34 @@ class Runner:
     async def _cancel_run(
         self, flow_run: "FlowRun | uuid.UUID", state_msg: Optional[str] = None
     ):
-        if isinstance(flow_run, uuid.UUID):
-            if flow_run in self._cancelling_flow_run_ids:
-                return
-            self._cancelling_flow_run_ids.add(flow_run)
-            try:
-                await self._cancellation_manager.cancel_by_id(
-                    flow_run, state_msg=state_msg
-                )
-            finally:
-                self._cancelling_flow_run_ids.discard(flow_run)
+        flow_run_id = flow_run if isinstance(flow_run, uuid.UUID) else flow_run.id
+        if flow_run_id in self._cancelling_flow_run_ids:
             return
 
-        if flow_run.id in self._cancelling_flow_run_ids:
-            return
-
-        process_handle = self._process_manager.get(flow_run.id)
+        process_handle = self._process_manager.get(flow_run_id)
         if not process_handle or not process_handle.pid:
             return
 
-        self._cancelling_flow_run_ids.add(flow_run.id)
+        handle_key = id(process_handle)
+        if handle_key in self._cancelling_process_handles:
+            return
+
+        self._cancelling_process_handles.add(handle_key)
         try:
-            await self._cancellation_manager.cancel(flow_run, state_msg)
+            if isinstance(flow_run, uuid.UUID):
+                await self._cancellation_manager.cancel_by_id(
+                    flow_run,
+                    state_msg=state_msg,
+                    expected_handle=process_handle,
+                )
+            else:
+                await self._cancellation_manager.cancel(
+                    flow_run,
+                    state_msg,
+                    expected_handle=process_handle,
+                )
         finally:
-            self._cancelling_flow_run_ids.discard(flow_run.id)
+            self._cancelling_process_handles.discard(handle_key)
 
     def has_slots_available(self) -> bool:
         """
