@@ -263,31 +263,32 @@ class ObservationDelivery:
         unavailable_delay: asyncio.Task[None] | None = None
 
         def record_api_retry_after(error: BaseException) -> float | None:
-            nonlocal next_api_probe_at
+            nonlocal last_api_error, next_api_probe_at
             if (retry_after := _polling_retry_after(error)) is not None:
-                next_api_probe_at = max(next_api_probe_at, loop.time() + retry_after)
+                deadline = loop.time() + retry_after
+                if deadline > next_api_probe_at:
+                    next_api_probe_at = deadline
+                    last_api_error = error
                 return retry_after
             return None
 
-        def consume_done_poller(
-            *, preserve_retry_after: bool = True
-        ) -> BaseException | None:
+        def consume_done_poller() -> BaseException | None:
             nonlocal poller, poller_error
             if poller is None or not poller.done():
                 return None
             error = _polling_error(poller)
             poller = None
             poller_error = error
-            if preserve_retry_after and _is_recoverable_polling_error(error):
+            if _is_recoverable_polling_error(error):
                 record_api_retry_after(error)
             return error
 
-        async def stop_poller(*, preserve_retry_after: bool = True) -> None:
+        async def stop_poller() -> None:
             nonlocal poller
             if poller is None:
                 return
             if poller.done():
-                consume_done_poller(preserve_retry_after=preserve_retry_after)
+                consume_done_poller()
                 return
             poller.cancel()
             await asyncio.wait([poller])
@@ -304,6 +305,11 @@ class ObservationDelivery:
                     if loop.time() - connected_at >= STABLE_CONNECTION_SECONDS:
                         failed_attempts = 0
                     consumer = None
+                    if loop.time() < next_api_probe_at:
+                        self._enter_unavailable(
+                            last_api_error or RuntimeError("REST API is rate-limited.")
+                        )
+                        continue
                     self._state = _DeliveryState.POLLING
 
                 case _DeliveryState.POLLING:
@@ -392,8 +398,8 @@ class ObservationDelivery:
                             was_pre_connect = probe_predates_connection
                             probe_predates_connection = False
                             if probe_error is None:
-                                last_api_error = None
-                                next_api_probe_at = 0.0
+                                if loop.time() >= next_api_probe_at:
+                                    last_api_error = None
                                 if not consumer.done():
                                     if was_pre_connect:
                                         # The probe started before this websocket
@@ -404,7 +410,7 @@ class ObservationDelivery:
                                         # does not bypass recovery or Retry-After.
                                         continue
                                     self._unavailability_reported = False
-                                    await stop_poller(preserve_retry_after=False)
+                                    await stop_poller()
                                     poller_error = None
                                     if had_poller:
                                         self._logger.info(
@@ -421,10 +427,10 @@ class ObservationDelivery:
                                     self._state = _DeliveryState.STREAMING
                                     continue
                                 # Consumer closed simultaneously, but probe succeeded:
-                                # REST is healthy, so clear unavailability and let
-                                # disconnect handling transition to POLLING.
+                                # clear unavailability and preserve any poller
+                                # Retry-After deadline before disconnect handling.
                                 self._unavailability_reported = False
-                                consume_done_poller(preserve_retry_after=False)
+                                consume_done_poller()
                                 poller_error = None
                             else:
                                 # Keep the functioning stream while HTTP checks recover.
@@ -477,11 +483,11 @@ class ObservationDelivery:
                         )
                         if reconcile.done():
                             if (error := reconcile.exception()) is None:
-                                last_api_error = None
-                                next_api_probe_at = 0.0
+                                if loop.time() >= next_api_probe_at:
+                                    last_api_error = None
                                 self._unavailability_reported = False
                                 if not consumer.done():
-                                    await stop_poller(preserve_retry_after=False)
+                                    await stop_poller()
                                     poller_error = None
                                     if had_poller:
                                         self._logger.info(
@@ -497,7 +503,7 @@ class ObservationDelivery:
                                     had_poller = False
                                     self._state = _DeliveryState.STREAMING
                                     continue
-                                consume_done_poller(preserve_retry_after=False)
+                                consume_done_poller()
                                 poller_error = None
                             else:
                                 # Keep the functioning stream while HTTP checks recover.

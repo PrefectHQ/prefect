@@ -3460,6 +3460,79 @@ class TestCancellationDispatch:
             await until(lambda: timer.pending == 1)
             assert timer.delays[-1] == pytest.approx(0.01)
 
+    @pytest.mark.parametrize("same_turn_close", [False, True])
+    async def test_poller_retry_after_preserved_through_successful_reconcile(
+        self,
+        stream: ScriptedEventStream,
+        api: FakeAPI,
+        timer: ReconnectTimer,
+        same_turn_close: bool,
+    ):
+        """When reconciliation succeeds just as the fallback poller receives
+        429 Retry-After: 600, the deadline must be preserved across reconnect so
+        closing the websocket (in the same turn or immediately after entering
+        STREAMING) enters UNAVAILABLE instead of restarting polling.
+        """
+        reconnected = ScriptedConnection()
+        stream.script = [
+            ConnectionError("initial down"),
+            reconnected,
+            ConnectionError("still down after disconnect"),
+        ]
+        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_600 = httpx.HTTPStatusError(
+            "too many requests",
+            request=request,
+            response=httpx.Response(
+                429, headers={"Retry-After": "600"}, request=request
+            ),
+        )
+
+        notified: list[uuid.UUID] = []
+        on_failure = MagicMock()
+        observer = FlowRunCancellingObserver(
+            on_cancelling=notified.append,
+            on_failure=on_failure,
+            polling_interval=0.01,
+        )
+        flow_run_id = uuid.uuid4()
+
+        async with observer:
+            observer.add_in_flight_flow_run_id(flow_run_id)
+            await until(lambda: api.reads >= 2)
+            await until(lambda: timer.pending == 1)
+
+            held = HeldReads()
+            api.hold = held
+            poller_gate = await held.next()
+            await timer.fire()
+            await until(lambda: stream.connections == 1)
+            reconcile_gate = await held.next()
+
+            # Poller finishes with 429 Retry-After: 600 just as reconciliation
+            # succeeds.
+            api.hold = None
+            poller_gate.set_exception(poller_429_600)
+            await asyncio.sleep(0.02)
+
+            if same_turn_close:
+                reconcile_gate.set_result(None)
+                reconnected.send(CLOSE)
+            else:
+                reconcile_gate.set_result(None)
+                await asyncio.sleep(0.02)
+                reconnected.send(CLOSE)
+
+            await until(lambda: on_failure.called)
+            await until(lambda: timer.pending == 1)
+
+            reads_after_close = api.reads
+            await asyncio.sleep(0.1)
+            await timer.fire()
+            await until(lambda: stream.attempts == 3)
+            await asyncio.sleep(0.05)
+            assert api.reads == reads_after_close
+
 
 @pytest.mark.usefixtures("timer")
 class TestSuspensionRecovery:
