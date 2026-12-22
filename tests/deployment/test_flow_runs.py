@@ -831,6 +831,21 @@ class TestArunDeployment:
                 client=prefect_client,
             )
 
+    async def test_arun_deployment_negative_poll_interval_raises(
+        self,
+        test_deployment,
+        prefect_client: PrefectClient,
+    ):
+        """Test that arun_deployment raises on negative poll_interval."""
+        deployment, flow_name = test_deployment
+
+        with pytest.raises(ValueError, match="`poll_interval` cannot be negative"):
+            await arun_deployment(
+                f"{flow_name}/{deployment.name}",
+                poll_interval=-1,
+                client=prefect_client,
+            )
+
     async def test_arun_deployment_idempotency_key(
         self,
         test_deployment,
@@ -962,6 +977,21 @@ class TestRunDeploymentSyncContext:
             run_deployment(
                 f"{flow_name}/{deployment.name}",
                 timeout=-1,
+                _sync=True,
+            )
+
+    def test_run_deployment_sync_negative_poll_interval_raises(
+        self,
+        sync_prefect_client,
+        test_deployment_sync,
+    ):
+        """Test that run_deployment in sync context raises on negative poll_interval."""
+        deployment, flow_name = test_deployment_sync
+
+        with pytest.raises(ValueError, match="`poll_interval` cannot be negative"):
+            run_deployment(
+                f"{flow_name}/{deployment.name}",
+                poll_interval=-1,
                 _sync=True,
             )
 

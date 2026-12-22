@@ -119,6 +119,9 @@ async def arun_deployment(
     if timeout is not None and timeout < 0:
         raise ValueError("`timeout` cannot be negative")
 
+    if poll_interval is not None and poll_interval < 0:
+        raise ValueError("`poll_interval` cannot be negative")
+
     if scheduled_time is None:
         scheduled_time = now("UTC")
 
@@ -318,6 +321,9 @@ def run_deployment(
     """
     if timeout is not None and timeout < 0:
         raise ValueError("`timeout` cannot be negative")
+
+    if poll_interval is not None and poll_interval < 0:
+        raise ValueError("`poll_interval` cannot be negative")
 
     if scheduled_time is None:
         scheduled_time = now("UTC")
