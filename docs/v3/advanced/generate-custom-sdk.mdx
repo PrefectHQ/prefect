@@ -77,13 +77,14 @@ Use `with_options()` to set tags, scheduling, and other run configuration:
 
 {/* pmd-metadata: notest */}
 ```python
+from datetime import datetime, timedelta, timezone
+
 from my_sdk import deployments
-from datetime import datetime, timedelta
 
 future = deployments.from_name("my-etl-flow/production").with_options(
     tags=["manual", "production"],
     idempotency_key="daily-run-2024-01-15",
-    scheduled_time=datetime.now() + timedelta(hours=1),
+    scheduled_time=datetime.now(timezone.utc) + timedelta(hours=1),
     flow_run_name="custom-run-name",
 ).run(
     source="s3://bucket",
@@ -95,7 +96,7 @@ Available options:
 - `idempotency_key`: Unique key to prevent duplicate runs
 - `work_queue_name`: Override the work queue
 - `as_subflow`: Run as a subflow of the current flow
-- `scheduled_time`: Schedule the run for a future time
+- `scheduled_time`: schedule the run for a future time using a timezone-aware datetime
 - `flow_run_name`: Custom name for the flow run
 
 ### Override job variables

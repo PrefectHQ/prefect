@@ -90,6 +90,45 @@ describe("RunLogs", () => {
 		expect(screen.getByText("prefect.test_logger")).toBeVisible();
 	});
 
+	it("should display per-log task names from taskRunNames map", () => {
+		const taskLogA = createFakeLog({
+			name: "prefect.task_runs",
+			message: "from task a",
+			task_run_id: "task-run-a",
+		});
+		const taskLogB = createFakeLog({
+			name: "prefect.task_runs",
+			message: "from task b",
+			task_run_id: "task-run-b",
+		});
+		const flowLog = createFakeLog({
+			name: "prefect.flow_runs",
+			message: "from flow",
+			task_run_id: null,
+		});
+		const screen = render(
+			<RunLogs
+				logs={[taskLogA, taskLogB, flowLog]}
+				taskRunNames={{
+					"task-run-a": "my_task-aaa",
+					"task-run-b": "my_task-bbb",
+				}}
+				onBottomReached={vi.fn()}
+				virtualize={false}
+			/>,
+		);
+
+		const items = screen.getAllByRole("listitem");
+		expect(items).toHaveLength(3);
+		expect(items[0]).toHaveTextContent("my_task-aaa");
+		expect(items[0]).toHaveTextContent("prefect.task_runs");
+		expect(items[1]).toHaveTextContent("my_task-bbb");
+		expect(items[1]).toHaveTextContent("prefect.task_runs");
+		expect(items[2]).not.toHaveTextContent("my_task-aaa");
+		expect(items[2]).not.toHaveTextContent("my_task-bbb");
+		expect(items[2]).toHaveTextContent("prefect.flow_runs");
+	});
+
 	it("should show multiple day dividers when there are logs from different days", () => {
 		const log1 = createFakeLog({ timestamp: "2021-01-01T00:00:00.000Z" });
 		const log2 = createFakeLog({ timestamp: "2021-01-02T00:00:00.000Z" });

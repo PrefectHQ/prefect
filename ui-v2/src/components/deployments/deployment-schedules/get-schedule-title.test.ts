@@ -151,4 +151,24 @@ describe("getScheduleTitle()", () => {
 			"At 02:30 AM, Monday through Friday",
 		);
 	});
+
+	it.each([
+		"DTSTART:2024-01-01T00:00:00Z\nRRULE:FREQ=DAILY",
+		"RRULE:FREQ=DAILY;UNTIL=2025-12-31",
+		"RRULE:FREQ=DAILY;UNTIL=20251231t235959z",
+		"DTSTART:20240101T000000+00:00\nRRULE:FREQ=DAILY",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000-0500",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000Z",
+		"RRULE:FREQ=SECONDLY;INTERVAL=30",
+	])("returns the raw rrule string without throwing for %s", (rrule) => {
+		const mockDeploymentSchedule: DeploymentSchedule = {
+			...baseDeploymentSchedule,
+			schedule: {
+				rrule,
+				timezone: "UTC",
+			},
+		};
+
+		expect(getScheduleTitle(mockDeploymentSchedule)).toBe(`${rrule}, UTC`);
+	});
 });

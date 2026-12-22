@@ -15,6 +15,7 @@ from prefect.events.schemas.events import Event
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import flow
 from prefect.futures import PrefectFuture, PrefectWrappedFuture
+from prefect.logging.handlers import APILogHandler
 from prefect.results import _default_storages
 from prefect.settings import (
     PREFECT_DEFAULT_RESULT_STORAGE_BLOCK,
@@ -33,6 +34,7 @@ from prefect.task_runners import (
 )
 from prefect.task_worker import TaskWorker
 from prefect.tasks import task
+from prefect.utilities.collections import visit_collection
 
 
 @task(task_run_name=f"my_test_task_{uuid.uuid4()}")
@@ -1123,9 +1125,14 @@ class TestProcessPoolTaskRunner:
                     or not isinstance(message_payload, dict)
                 ):
                     return message_type, message_payload
-                transformed_payload = dict(message_payload)
-                transformed_payload["message"] = (
-                    f"transformed::{transformed_payload.get('message', '')}"
+                transformed_payload = visit_collection(
+                    message_payload,
+                    visit_fn=lambda value: (
+                        f"transformed::{value}"
+                        if value == "subprocess-log-forwarding"
+                        else value
+                    ),
+                    return_data=True,
                 )
                 return message_type, transformed_payload
 
@@ -1140,12 +1147,14 @@ class TestProcessPoolTaskRunner:
         forwarded_log_worker = MagicMock()
         monkeypatch.setattr("prefect.task_runners.APILogWorker", forwarded_log_worker)
 
+        payload = APILogHandler()._serialize_log(
+            {"message": "subprocess-log-forwarding"}
+        )
         forwarder_thread = threading.Thread(
             target=runner._forward_subprocess_messages, daemon=True
         )
         forwarder_thread.start()
 
-        payload = {"message": "subprocess-log-forwarding"}
         runner._subprocess_message_queue.put(
             (task_runners_module._PROCESS_POOL_MESSAGE_TYPE_LOG, payload)
         )
@@ -1155,9 +1164,10 @@ class TestProcessPoolTaskRunner:
         forwarder_thread.join(timeout=3)
 
         assert not forwarder_thread.is_alive()
-        forwarded_log_worker.instance().send.assert_called_once_with(
-            {"message": "transformed::subprocess-log-forwarding"}
-        )
+        forwarded_log_worker.instance().send.assert_called_once()
+        forwarded_payload = forwarded_log_worker.instance().send.call_args.args[0]
+        assert isinstance(forwarded_payload, dict)
+        assert forwarded_payload["message"] == "transformed::subprocess-log-forwarding"
 
     def test_subprocess_event_forwarding_disables_after_runtime_error(
         self, monkeypatch

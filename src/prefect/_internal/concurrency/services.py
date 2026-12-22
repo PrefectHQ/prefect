@@ -472,6 +472,10 @@ class FutureQueueService(
         self, item: tuple[Unpack[Ts], concurrent.futures.Future[R]]
     ) -> None:
         send_item, future = item[:-1], item[-1]
+        if future.cancelled():
+            future.set_running_or_notify_cancel()
+            return
+
         try:
             response = await self.acquire(*send_item)
         except Exception as exc:
