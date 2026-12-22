@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { RRuleBuilder } from "./rrule-builder";
 
 const initial = "DTSTART;TZID=UTC:20260301T093000\nRRULE:FREQ=DAILY";
@@ -14,6 +16,9 @@ function Controlled({ initialValue = initial }: { initialValue?: string }) {
 		</>
 	);
 }
+
+const timeSelect = (part: "hour" | "minute" | "AM/PM") =>
+	screen.getByRole("combobox", { name: `Time (UTC) ${part}` });
 
 describe("rrule-builder", () => {
 	beforeEach(() => {
@@ -126,20 +131,55 @@ describe("rrule-builder", () => {
 		);
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 	});
-	it("edits the local start and time together with the recurrence time", () => {
+	it("edits the local start and time together with the recurrence time", async () => {
+		const user = userEvent.setup();
 		render(<Controlled />);
 		fireEvent.change(screen.getByLabelText("Start date"), {
 			target: { value: "2026-04-02" },
 		});
-		fireEvent.change(screen.getByLabelText("Time (UTC)"), {
-			target: { value: "16:45" },
-		});
+		expect(timeSelect("hour")).toHaveDisplayValue("09");
+		expect(timeSelect("minute")).toHaveDisplayValue("30");
+		expect(timeSelect("AM/PM")).toHaveDisplayValue("AM");
+		await user.selectOptions(timeSelect("AM/PM"), "PM");
+		await user.selectOptions(timeSelect("hour"), "04");
+		await user.selectOptions(timeSelect("minute"), "45");
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"DTSTART;TZID=UTC:20260402T164500",
 		);
 		expect(screen.getByRole("status")).toHaveTextContent(
 			"BYHOUR=16;BYMINUTE=45;BYSECOND=0",
 		);
+	});
+	describe("on a 24-hour clock", () => {
+		let restoreLocalStorage: () => void;
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+		});
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+		it("edits the time without an AM/PM select", async () => {
+			const user = userEvent.setup();
+			render(
+				<Controlled
+					initialValue={"DTSTART;TZID=UTC:20260301T163000\nRRULE:FREQ=DAILY"}
+				/>,
+			);
+			expect(timeSelect("hour")).toHaveDisplayValue("16");
+			expect(timeSelect("minute")).toHaveDisplayValue("30");
+			expect(
+				screen.queryByRole("combobox", { name: "Time (UTC) AM/PM" }),
+			).not.toBeInTheDocument();
+			await user.selectOptions(timeSelect("hour"), "07");
+			await user.selectOptions(timeSelect("minute"), "05");
+			expect(screen.getByRole("status")).toHaveTextContent(
+				"DTSTART;TZID=UTC:20260301T070500",
+			);
+			expect(screen.getByRole("status")).toHaveTextContent(
+				"BYHOUR=7;BYMINUTE=5;BYSECOND=0",
+			);
+		});
 	});
 	it("keeps empty rules empty until edited", () => {
 		const onChange = vi.fn();

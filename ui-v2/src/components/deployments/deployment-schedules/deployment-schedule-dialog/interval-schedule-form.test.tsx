@@ -1,12 +1,24 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createWrapper, server } from "@tests/utils";
-import { mockPointerEvents } from "@tests/utils/browser";
+import {
+	mockInMemoryLocalStorage,
+	mockPointerEvents,
+} from "@tests/utils/browser";
 import { buildApiUrl } from "@tests/utils/handlers";
 import { format, set } from "date-fns";
 import { HttpResponse, http } from "msw";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { Dialog } from "@/components/ui/dialog";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import {
 	IntervalScheduleForm,
 	type IntervalScheduleFormProps,
@@ -38,17 +50,29 @@ const captureSaveRequest = () => {
 };
 
 /**
- * The anchor date defaults to now, so the time input is pre-filled with the
- * current HH:mm. React swallows a change event whose value equals the
- * input's current value, so pick an hour that can never be the current one.
+ * The anchor date defaults to now, so pick a time of day with an hour that
+ * can never be the current one.
  */
 const pickTimeOfDay = () => {
 	const hours = new Date().getHours() === 14 ? 15 : 14;
 	return {
-		input: `${hours}:35`,
+		hour: String(hours - 12).padStart(2, "0"),
 		display: `${String(hours - 12).padStart(2, "0")}:35 PM`,
 		isoTime: `T${hours}:35:00.000Z`,
 	};
+};
+
+const timeSelect = (part: "hour" | "minute" | "AM/PM") =>
+	screen.getByRole("combobox", { name: `Anchor ${part}` });
+
+/** Picks the afternoon time of day from `pickTimeOfDay` on a 12-hour clock */
+const selectTimeOfDay = async (
+	user: ReturnType<typeof userEvent.setup>,
+	time: ReturnType<typeof pickTimeOfDay>,
+) => {
+	await user.selectOptions(timeSelect("AM/PM"), "PM");
+	await user.selectOptions(timeSelect("hour"), time.hour);
+	await user.selectOptions(timeSelect("minute"), "35");
 };
 
 const baseSchedule = {
@@ -162,11 +186,11 @@ describe("IntervalScheduleForm", () => {
 		});
 
 		await user.click(screen.getByLabelText(/anchor date/i));
-		fireEvent.change(screen.getByLabelText("Time"), {
-			target: { value: time.input },
-		});
+		await selectTimeOfDay(user, time);
 
-		expect(screen.getByLabelText("Time")).toHaveValue(time.input);
+		expect(timeSelect("hour")).toHaveDisplayValue(time.hour);
+		expect(timeSelect("minute")).toHaveDisplayValue("35");
+		expect(timeSelect("AM/PM")).toHaveDisplayValue("PM");
 		expect(screen.getByLabelText(/anchor date/i)).toHaveTextContent(
 			time.display,
 		);
@@ -193,9 +217,7 @@ describe("IntervalScheduleForm", () => {
 		const otherDay = set(today, { date: today.getDate() === 15 ? 14 : 15 });
 
 		await user.click(screen.getByLabelText(/anchor date/i));
-		fireEvent.change(screen.getByLabelText("Time"), {
-			target: { value: time.input },
-		});
+		await selectTimeOfDay(user, time);
 		await user.click(
 			screen.getByRole("button", {
 				name: format(otherDay, "EEEE, MMMM do, yyyy"),
@@ -242,6 +264,69 @@ describe("IntervalScheduleForm", () => {
 			schedule: { anchor_date: string };
 		};
 		expect(schedule.anchor_date).toBe("2024-01-01T12:00:00.000Z");
+	});
+
+	describe("on a 24-hour clock", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		it("is able to select a time of day without an AM/PM select", async () => {
+			const user = userEvent.setup();
+			const request = captureSaveRequest();
+			const MOCK_SCHEDULE = {
+				...baseSchedule,
+				schedule: {
+					interval: 3600,
+					anchor_date: "2024-01-01T12:00:00.000Z",
+					timezone: "UTC",
+				},
+			};
+
+			render(
+				<IntervalScheduleFormTest
+					deployment_id="0"
+					onSubmit={vi.fn()}
+					scheduleToEdit={MOCK_SCHEDULE}
+				/>,
+				{ wrapper: createWrapper() },
+			);
+
+			await user.click(screen.getByLabelText(/anchor date/i));
+
+			expect(timeSelect("hour")).toHaveDisplayValue("12");
+			expect(timeSelect("minute")).toHaveDisplayValue("00");
+			expect(
+				screen.queryByRole("combobox", { name: "Anchor AM/PM" }),
+			).not.toBeInTheDocument();
+
+			await user.selectOptions(timeSelect("hour"), "18");
+			await user.selectOptions(timeSelect("minute"), "05");
+
+			expect(screen.getByLabelText(/anchor date/i)).toHaveTextContent(
+				"Jan 1st, 2024 at 18:05",
+			);
+
+			// Close the popover so the rest of the form is interactive again
+			await user.keyboard("{Escape}");
+			// nb: The interval select resets on edit, so it has to be set again
+			await user.click(screen.getByLabelText(/interval/i));
+			await user.click(screen.getByRole("option", { name: /hours/i }));
+			fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+			await waitFor(() => expect(request.body).toBeDefined());
+			const { schedule } = request.body as {
+				schedule: { anchor_date: string };
+			};
+			expect(schedule.anchor_date).toBe("2024-01-01T18:05:00.000Z");
+		});
 	});
 
 	it("displays UTC when editing a schedule stored as UTC", () => {

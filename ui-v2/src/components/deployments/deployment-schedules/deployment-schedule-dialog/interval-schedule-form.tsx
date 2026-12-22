@@ -12,6 +12,7 @@ import {
 } from "@/api/deployments";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import { TimeInput } from "@/components/ui/date-range-select";
 import { DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import {
 	Form,
@@ -91,7 +92,7 @@ const parseIntervalToTime = (
 
 const TIME_INPUT_FORMAT = "HH:mm";
 
-/** Applies the time of day from an `<input type="time">` value to a date */
+/** Applies an `HH:mm` time of day to a date */
 const setTimeOfDay = (date: Date, time: string): Date => {
 	const [hours, minutes] = time.split(":").map(Number);
 	if (Number.isNaN(hours) || Number.isNaN(minutes)) {
@@ -372,16 +373,14 @@ export const IntervalScheduleForm = ({
 											}}
 										/>
 										<div className="flex flex-col gap-2 border-t p-3">
-											<Label htmlFor="anchor-time">Time</Label>
-											<Input
-												id="anchor-time"
-												type="time"
-												step={60}
+											<Label asChild>
+												<span>Time</span>
+											</Label>
+											<TimeInput
+												label="Anchor"
 												value={format(field.value, TIME_INPUT_FORMAT)}
-												onChange={(e) =>
-													field.onChange(
-														setTimeOfDay(field.value, e.target.value),
-													)
+												onValueChange={(time) =>
+													field.onChange(setTimeOfDay(field.value, time))
 												}
 											/>
 										</div>
