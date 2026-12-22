@@ -1,12 +1,14 @@
+from datetime import timedelta
 from typing import List
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from starlette import status
 
 from prefect.server import schemas
 from prefect.server.api.concurrency_limits_v2 import MinimalConcurrencyLimitResponse
+from prefect.server.concurrency.lease_storage import get_concurrency_lease_storage
 from prefect.server.schemas.actions import ConcurrencyLimitCreate
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
 
@@ -540,6 +542,79 @@ class TestV1ToV2Adapter:
         read_response = await client.get("/concurrency_limits/tag/reset-v2")
         data = read_response.json()
         assert set(data["active_slots"]) == set(new_task_ids)
+
+    async def test_reset_frees_slots_for_new_task_runs(self, client: AsyncClient):
+        """Test that reset frees the slots held by the leases it revokes."""
+        await client.post(
+            "/concurrency_limits/", json={"tag": "reset-frees", "concurrency_limit": 1}
+        )
+        first, second = str(uuid4()), str(uuid4())
+
+        async def acquire(task_run_id: str) -> Response:
+            return await client.post(
+                "/concurrency_limits/increment",
+                json={"names": ["reset-frees"], "task_run_id": task_run_id},
+            )
+
+        assert (await acquire(first)).status_code == status.HTTP_200_OK
+        assert (await acquire(second)).status_code == status.HTTP_423_LOCKED
+
+        response = await client.post("/concurrency_limits/tag/reset-frees/reset")
+        assert response.status_code == status.HTTP_200_OK
+
+        assert (await acquire(second)).status_code == status.HTTP_200_OK
+
+        # The first task run finishing late must not release the second's slot
+        await client.post(
+            "/concurrency_limits/decrement",
+            json={"names": ["reset-frees"], "task_run_id": first},
+        )
+        limit = (await client.get("/v2/concurrency_limits/tag:reset-frees")).json()
+        assert limit["active_slots"] == 1
+
+    async def test_reset_returns_slots_of_other_limits_on_the_same_lease(
+        self, client: AsyncClient
+    ):
+        """Test that a lease shared by two limits returns the slots of both."""
+        for tag in ("reset-one", "keep-other"):
+            await client.post(
+                "/concurrency_limits/", json={"tag": tag, "concurrency_limit": 1}
+            )
+        response = await client.post(
+            "/v2/concurrency_limits/increment-with-lease",
+            json={
+                "names": ["tag:reset-one", "tag:keep-other"],
+                "slots": 1,
+                "mode": "concurrency",
+            },
+        )
+        lease_id = response.json()["lease_id"]
+
+        await client.post("/concurrency_limits/tag/reset-one/reset")
+        await client.post(
+            "/v2/concurrency_limits/decrement-with-lease", json={"lease_id": lease_id}
+        )
+
+        for tag in ("reset-one", "keep-other"):
+            limit = (await client.get(f"/v2/concurrency_limits/tag:{tag}")).json()
+            assert limit["active_slots"] == 0
+
+    async def test_reset_revokes_expired_leases(self, client: AsyncClient):
+        """Test that a lease that expired before a reset isn't released again."""
+        await client.post(
+            "/concurrency_limits/", json={"tag": "expired", "concurrency_limit": 1}
+        )
+        response = await client.post(
+            "/v2/concurrency_limits/increment-with-lease",
+            json={"names": ["tag:expired"], "slots": 1, "mode": "concurrency"},
+        )
+        lease_id = UUID(response.json()["lease_id"])
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.renew_lease(lease_id, timedelta(seconds=-1))
+
+        await client.post("/concurrency_limits/tag/expired/reset")
+
+        assert await lease_storage.read_lease(lease_id) is None
 
     async def test_delete_cleans_up_v2_leases(self, session, client):
         """Test that delete properly cleans up V2 limits and leases."""
