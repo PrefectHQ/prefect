@@ -4,11 +4,12 @@ import contextlib
 import logging
 import ssl
 from typing import Type
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
 from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosedError
 
 from prefect.events import Event, get_events_client
@@ -520,6 +521,61 @@ def test_cloud_events_client_sends_bearer_auth_header():
     assert client._connect.additional_headers == {"Authorization": "bearer my-token"}
 
 
+@pytest.mark.parametrize(
+    ("cancel", "close_raises"),
+    [
+        pytest.param(False, False, id="rejected"),
+        pytest.param(True, False, id="cancelled"),
+        pytest.param(False, True, id="rejected-with-cleanup-error"),
+    ],
+)
+async def test_events_client_closes_socket_when_context_fails_to_enter(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool, close_raises: bool
+):
+    monkeypatch.setattr("prefect.events.clients.check_server_version", AsyncMock())
+    auth_started = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def handle_connection(websocket: ServerConnection) -> None:
+        await websocket.recv()
+        auth_started.set()
+        if not cancel:
+            await websocket.send('{"type": "auth_failure", "reason": "denied"}')
+        await websocket.wait_closed()
+        disconnected.set()
+
+    async with serve(
+        handle_connection, "127.0.0.1", 0, subprotocols=["prefect"]
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = PrefectEventsClient(f"http://127.0.0.1:{port}/api")
+        if close_raises:
+            close = client._connect.__aexit__
+
+            async def close_with_error(exc_type, exc_val, exc_tb):
+                await close(exc_type, exc_val, exc_tb)
+                raise OSError("WebSocket cleanup failed")
+
+            monkeypatch.setattr(client._connect, "__aexit__", close_with_error)
+
+        async def use_client() -> None:
+            async with client:
+                pytest.fail("the context should fail to enter")
+
+        async with asyncio.timeout(5):
+            if cancel:
+                task = asyncio.create_task(use_client())
+                await auth_started.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(Exception, match="Unable to authenticate"):
+                    await use_client()
+
+            await disconnected.wait()
+
+
 async def test_events_client_aexit_handles_failed_connection(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -572,7 +628,7 @@ async def test_events_subscriber_aexit_handles_failed_connection(
     def mock_connect(*args, **kwargs):
         return MockConnectFailsOnEnter()
 
-    monkeypatch.setattr("prefect.events.clients.websocket_connect", mock_connect)
+    monkeypatch.setattr("prefect.events.clients.subscriber_connect", mock_connect)
 
     with pytest.raises(ConnectionError, match="Connection failed"):
         async with PrefectEventSubscriber(api_url="http://localhost/api"):

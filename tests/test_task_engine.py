@@ -2621,7 +2621,11 @@ class TestCachePolicy:
 
     async def test_cache_expiration_is_respected(self, advance_time, tmp_path):
         fs = LocalFileSystem(basepath=tmp_path)
-        await fs.save("local-fs")
+        await fs.save("local-fs", overwrite=True)
+
+        # Use a deterministic counter rather than random.randint() so re-execution
+        # after expiration can never collide with the previously cached value.
+        call_count = 0
 
         @task(
             persist_result=True,
@@ -2630,7 +2634,9 @@ class TestCachePolicy:
             result_storage=fs,
         )
         async def async_task():
-            return random.randint(0, 10000)
+            nonlocal call_count
+            call_count += 1
+            return call_count
 
         first_state = await async_task(return_state=True)
         assert first_state.is_completed()
@@ -2654,7 +2660,9 @@ class TestCachePolicy:
 
     async def test_cache_expiration_expires(self, advance_time, tmp_path):
         fs = LocalFileSystem(basepath=tmp_path)
-        await fs.save("test-once")
+        await fs.save("test-once", overwrite=True)
+
+        call_count = 0
 
         @task(
             persist_result=True,
@@ -2663,7 +2671,9 @@ class TestCachePolicy:
             result_storage=fs,
         )
         async def async_task():
-            return random.randint(0, 10000)
+            nonlocal call_count
+            call_count += 1
+            return call_count
 
         first_state = await async_task(return_state=True)
         assert first_state.is_completed()

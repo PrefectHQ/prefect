@@ -1,0 +1,34 @@
+name: Check latest release
+
+on:
+  workflow_call:
+    outputs:
+      is_latest:
+        value: ${{ jobs.check.outputs.is_latest }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      is_latest: ${{ steps.latest.outputs.is_latest }}
+    steps:
+      - name: Compare this release with GitHub's latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          latest_id=$(jq -s 'select(length == 1) | .[0].id | numbers' <<< "$release")
+          if [[ ! "$latest_id" =~ ^[1-9][0-9]*$ || ! "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Missing or invalid release ID"
+            exit 1
+          fi
+          if [[ "$RELEASE_ID" == "$latest_id" ]]; then
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_latest=false" >> "$GITHUB_OUTPUT"
+          fi

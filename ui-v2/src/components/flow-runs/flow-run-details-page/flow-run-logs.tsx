@@ -1,7 +1,8 @@
-import { useSuspenseInfiniteQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useQueries, useSuspenseInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { buildInfiniteFilterLogsQuery } from "@/api/logs";
 import type { components } from "@/api/prefect";
+import { buildListTaskRunsQuery } from "@/api/task-runs";
 import { RunLogs } from "@/components/ui/run-logs";
 import {
 	Select,
@@ -12,6 +13,8 @@ import {
 } from "@/components/ui/select";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { FlowRunLogsDownloadButton } from "./flow-run-logs-download-button";
+
+const LOGS_PAGE_SIZE = 50;
 
 type FlowRunLogsProps = {
 	flowRun: components["schemas"]["FlowRunResponse"];
@@ -30,7 +33,7 @@ export const FlowRunLogs = ({
 	const queryOptions = useMemo(
 		() => ({
 			...buildInfiniteFilterLogsQuery({
-				limit: 50,
+				limit: LOGS_PAGE_SIZE,
 				sort: sortOrder,
 				logs: {
 					operator: "and_",
@@ -50,6 +53,79 @@ export const FlowRunLogs = ({
 		fetchNextPage,
 		isFetchingNextPage,
 	} = useSuspenseInfiniteQuery(queryOptions);
+
+	const [resolvedTaskRunNames, setResolvedTaskRunNames] = useState<
+		Record<string, string>
+	>({});
+
+	const flatLogs = useMemo(() => logs.pages.flat(), [logs.pages]);
+
+	const taskRunIdChunks = useMemo(() => {
+		const uniqueIds = Array.from(
+			new Set(
+				flatLogs
+					.map((log) => log.task_run_id)
+					.filter(
+						(id): id is string => typeof id === "string" && id.length > 0,
+					),
+			),
+		).sort();
+
+		const chunks: string[][] = [];
+		for (let i = 0; i < uniqueIds.length; i += LOGS_PAGE_SIZE) {
+			chunks.push(uniqueIds.slice(i, i + LOGS_PAGE_SIZE));
+		}
+		return chunks;
+	}, [flatLogs]);
+
+	const { names: fetchedTaskRunNames } = useQueries({
+		queries: taskRunIdChunks.map((chunk) => ({
+			...buildListTaskRunsQuery({
+				task_runs: {
+					operator: "and_",
+					id: { any_: chunk },
+				},
+				limit: chunk.length,
+				offset: 0,
+				sort: "ID_DESC",
+			}),
+			refetchInterval:
+				flowRun.state_type === "RUNNING" ? 30_000 : (false as const),
+		})),
+		combine: (results) => {
+			const names: Record<string, string> = {};
+			for (const result of results) {
+				for (const taskRun of result.data ?? []) {
+					if (taskRun.name) {
+						names[taskRun.id] = taskRun.name;
+					}
+				}
+			}
+			return { names };
+		},
+	});
+
+	useEffect(() => {
+		const entries = Object.entries(fetchedTaskRunNames);
+		if (entries.length === 0) {
+			return;
+		}
+		setResolvedTaskRunNames((previous) => {
+			let changed = false;
+			for (const [id, name] of entries) {
+				if (previous[id] !== name) {
+					changed = true;
+					break;
+				}
+			}
+			return changed ? { ...previous, ...fetchedTaskRunNames } : previous;
+		});
+	}, [fetchedTaskRunNames]);
+
+	const taskRunNames = useMemo(
+		() => ({ ...resolvedTaskRunNames, ...fetchedTaskRunNames }),
+		[resolvedTaskRunNames, fetchedTaskRunNames],
+	);
 
 	const noLogs = logs.pages.length === 1 && logs.pages[0].length === 0;
 	let message = "This run did not produce any logs.";
@@ -83,7 +159,8 @@ export const FlowRunLogs = ({
 			) : (
 				<div className="rounded-md">
 					<RunLogs
-						logs={logs.pages.flat()}
+						logs={flatLogs}
+						taskRunNames={taskRunNames}
 						onBottomReached={() => {
 							if (hasNextPage && !isFetchingNextPage) {
 								fetchNextPage().catch((error) => {
