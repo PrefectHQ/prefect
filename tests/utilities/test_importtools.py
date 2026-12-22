@@ -565,3 +565,8 @@ def test_aliased_module_finder_respects_module_boundaries():
 def test_aliased_module_finder_returns_none_when_target_missing():
     finder = AliasedModuleFinder([AliasedModuleDefinition("foo", "json", None)])
     assert finder.find_spec("foo.nonexistent_submod") is None
+
+    missing_parent = AliasedModuleFinder(
+        [AliasedModuleDefinition("foo", "nonexistent_parent_pkg", None)]
+    )
+    assert missing_parent.find_spec("foo.child") is None

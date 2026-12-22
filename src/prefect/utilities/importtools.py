@@ -302,8 +302,12 @@ class AliasedModuleFinder(MetaPathFinder):
         """
         for alias, real, callback in self.aliases:
             if fullname == alias or fullname.startswith(f"{alias}."):
-                # Retrieve the spec of the real module
-                real_spec = importlib.util.find_spec(fullname.replace(alias, real, 1))
+                # Retrieve the spec of the real module; a missing parent package
+                # raises ModuleNotFoundError rather than returning None.
+                try:
+                    real_spec = importlib.util.find_spec(fullname.replace(alias, real, 1))
+                except ModuleNotFoundError:
+                    return None
                 if real_spec is None:
                     return None
                 # Create a new spec for the alias
