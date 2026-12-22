@@ -191,7 +191,13 @@ def validate_set_T_from_delim_string(
     T_adapter = TypeAdapter(type_)
     delim = delim or ","
     if isinstance(value, str):
-        return {T_adapter.validate_strings(s.strip()) for s in value.split(delim)}
+        # a trailing or doubled delimiter leaves an empty item: ignore it, so
+        # PREFECT_LOGGING_EXTRA_LOGGERS="foo," does not add the root logger
+        return {
+            T_adapter.validate_strings(item.strip())
+            for item in value.split(delim)
+            if item.strip()
+        }
     errors: list[pydantic.ValidationError] = []
     try:
         return {T_adapter.validate_python(value)}

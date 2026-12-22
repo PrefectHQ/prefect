@@ -1081,6 +1081,8 @@ class TestSettingAccess:
             ("foo", ["foo"]),
             ("foo,bar", ["foo", "bar"]),
             ("foo, bar, foobar ", ["foo", "bar", "foobar"]),
+            ("foo,", ["foo"]),
+            ("foo,,bar,", ["foo", "bar"]),
             (["foo", "bar"], ["foo", "bar"]),
         ],
         ids=[
@@ -1088,6 +1090,8 @@ class TestSettingAccess:
             "string",
             "comma_separated",
             "comma_separated_with_spaces",
+            "trailing_comma",
+            "doubled_comma",
             "python_list",
         ],
     )
@@ -1182,6 +1186,8 @@ class TestSettingAccess:
             ("400,400,400", {400}),
             ("400,500", {400, 500}),
             ("400, 401, 402", {400, 401, 402}),
+            ("400,", {400}),
+            (",400,,500,", {400, 500}),
         ],
     )
     def test_client_retry_extra_codes(self, extra_codes: str, expected: set[int]):
