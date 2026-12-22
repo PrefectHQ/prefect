@@ -78,13 +78,14 @@ import threading
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from typing import (
     Any,
     Callable,
     Coroutine,
     Iterable,
+    Iterator,
     Optional,
     Set,
     TypeVar,
@@ -98,10 +99,10 @@ import distributed.deploy
 import distributed.deploy.cluster
 from typing_extensions import ParamSpec
 
-from prefect.client.orchestration import get_client
+from prefect.client.orchestration import SyncPrefectClient, get_client
 from prefect.client.schemas.objects import RunInput, State
 from prefect.client.schemas.responses import SetStateStatus, StateWaitDetails
-from prefect.context import FlowRunContext, SettingsContext
+from prefect.context import FlowRunContext, SettingsContext, SyncClientContext
 from prefect.exceptions import ObjectNotFound
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger, task_run_logger
@@ -110,6 +111,7 @@ from prefect.task_runners import TaskRunner
 from prefect.tasks import Task
 from prefect.utilities.asyncutils import run_coro_as_sync
 from prefect.utilities.collections import visit_collection
+from prefect.utilities.engine import emit_task_run_state_change_event
 from prefect.utilities.importtools import from_qualified_name, to_qualified_name
 from prefect_dask.client import PrefectDaskClient
 
@@ -119,6 +121,213 @@ P = ParamSpec("P")
 T = TypeVar("T")
 F = TypeVar("F", bound=PrefectFuture[Any])
 R = TypeVar("R")
+
+
+def _extract_error_for_reconciliation(
+    dask_future: distributed.Future,
+) -> BaseException | None:
+    """Return the exception to reconcile if a completed Dask future errored."""
+    if dask_future.cancelled() or dask_future.status != "error":
+        return None
+    try:
+        exc = dask_future.exception()
+    except Exception:
+        state = getattr(dask_future, "_state", None)
+        exc = getattr(state, "exception", None)
+    if exc is None or isinstance(exc, distributed.CancelledError):
+        return None
+    return exc
+
+
+@contextmanager
+def _reconciliation_sync_client() -> Iterator[SyncPrefectClient]:
+    """Yield an active sync client, avoiding closing an outer caller's client."""
+    client_ctx = SyncClientContext.get()
+    if (
+        client_ctx is not None
+        and client_ctx.client is not None
+        and not getattr(client_ctx.client, "_closed", False)
+    ):
+        yield client_ctx.client
+        return
+    with get_client(sync_client=True) as client:
+        yield client
+
+
+class _CrashReconciler:
+    """
+    Coordinates one-shot crash reconciliation for a submitted Dask future.
+    """
+
+    def __init__(
+        self,
+        task_run_id: UUID,
+        dask_future: distributed.Future,
+        future_ref: weakref.ref[PrefectDaskFuture[Any]],
+        pending_reconcilers: dict[UUID, _CrashReconciler],
+        task: Task[Any, Any],
+        settings_context: SettingsContext | None,
+        flow_run_context: FlowRunContext | None,
+        runner_logger: Any,
+    ) -> None:
+        self.task_run_id = task_run_id
+        self.dask_future = dask_future
+        self.future_ref = future_ref
+        self._pending_reconcilers = pending_reconcilers
+        self.task = task
+        self.settings_context = settings_context
+        self.flow_run_context = flow_run_context
+        self.runner_logger = runner_logger
+        self._lock = threading.Lock()
+        self._claimed = False
+        self._cancelled = False
+        self._done_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Mark reconciliation skipped when the task or runner is cancelled."""
+        with self._lock:
+            self._cancelled = True
+            self._claimed = True
+        self._done_event.set()
+
+    def claim(self) -> bool:
+        """Claim ownership of reporting this crash; returns True once."""
+        with self._lock:
+            if self._claimed or self._cancelled:
+                return False
+            self._claimed = True
+            return True
+
+    def _is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def resolve(self, exc: BaseException, timeout: float | None = None) -> None:
+        """
+        Reconcile inline if unclaimed, or wait for an in-flight report to finish.
+        """
+        if self.claim():
+            self.reconcile(exc)
+        else:
+            self._done_event.wait(timeout=timeout)
+
+    def _propose_crashed_state(
+        self,
+        client: SyncPrefectClient,
+        crashed_state: State[Any],
+        exc: BaseException,
+    ) -> State[Any] | None:
+        """
+        Read the task run and propose Crashed unless a final state is stored.
+        """
+        try:
+            task_run = client.read_task_run(task_run_id=self.task_run_id)
+        except ObjectNotFound:
+            return None
+
+        if task_run.state and task_run.state.is_final():
+            return task_run.state
+
+        initial_state = task_run.state
+        response = client.set_task_run_state(
+            task_run_id=self.task_run_id,
+            state=crashed_state,
+            force=False,
+        )
+        while (
+            not self._is_cancelled()
+            and response.status == SetStateStatus.WAIT
+            and isinstance(response.details, StateWaitDetails)
+        ):
+            time.sleep(response.details.delay_seconds)
+            response = client.set_task_run_state(
+                task_run_id=self.task_run_id,
+                state=crashed_state,
+                force=False,
+            )
+
+        if response.status == SetStateStatus.ACCEPT:
+            if response.state is not None:
+                crashed_state.id = response.state.id
+                crashed_state.timestamp = response.state.timestamp
+                if response.state.state_details:
+                    crashed_state.state_details = response.state.state_details
+
+            task_run.state = crashed_state
+            task_run.state_id = crashed_state.id
+            task_run.state_type = crashed_state.type
+            task_run.state_name = crashed_state.name
+            if task_run.start_time and not task_run.end_time:
+                task_run.end_time = crashed_state.timestamp
+
+            emit_task_run_state_change_event(
+                task_run=task_run,
+                initial_state=initial_state,
+                validated_state=crashed_state,
+            )
+
+            flow_run = self.flow_run_context.flow_run if self.flow_run_context else None
+            flow = self.flow_run_context.flow if self.flow_run_context else None
+            run_logger = task_run_logger(
+                task_run=task_run,
+                task=self.task,
+                flow_run=flow_run,
+                flow=flow,
+            )
+            run_logger.error(f"Crash detected! {crashed_state.message}")
+            run_logger.debug("Crash details:", exc_info=exc)
+            return crashed_state
+
+        if response.state is not None:
+            return response.state
+
+        try:
+            return client.read_task_run(task_run_id=self.task_run_id).state
+        except ObjectNotFound:
+            return None
+
+    def reconcile(self, exc: BaseException) -> None:
+        """
+        Record a Crashed state and event unless the task run is already final.
+        """
+        try:
+            if self._is_cancelled():
+                return
+
+            settings_cm = (
+                self.settings_context.model_copy()
+                if self.settings_context is not None
+                else nullcontext()
+            )
+            flow_run_cm = (
+                self.flow_run_context.model_copy()
+                if self.flow_run_context is not None
+                else nullcontext()
+            )
+            with settings_cm, flow_run_cm:
+                crashed_state = run_coro_as_sync(exception_to_crashed_state(exc))
+                with _reconciliation_sync_client() as client:
+                    resolved_state = self._propose_crashed_state(
+                        client=client,
+                        crashed_state=crashed_state,
+                        exc=exc,
+                    )
+
+                if (
+                    resolved_state is not None
+                    and (fut := self.future_ref()) is not None
+                ):
+                    if fut._final_state is None:
+                        fut._final_state = resolved_state
+        except Exception:
+            self.runner_logger.debug(
+                "Failed to report crash for task run %s",
+                self.task_run_id,
+                exc_info=True,
+            )
+        finally:
+            self._pending_reconcilers.pop(self.task_run_id, None)
+            self._done_event.set()
 
 
 class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
@@ -131,31 +340,31 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         self,
         task_run_id: UUID,
         wrapped_future: distributed.Future,
-        _reconciliation_event: threading.Event | None = None,
+        _reconciler: _CrashReconciler | None = None,
     ) -> None:
         super().__init__(task_run_id=task_run_id, wrapped_future=wrapped_future)
         self._final_state: State[R] | None = None
-        self._reconciliation_event = _reconciliation_event
+        self._reconciler = _reconciler
 
     def __getstate__(self) -> dict[str, Any]:
-        """Drop the non-picklable reconciliation event when serializing."""
+        """Drop the non-picklable crash reconciler when serializing."""
         state = self.__dict__.copy()
-        state.pop("_reconciliation_event", None)
+        state.pop("_reconciler", None)
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Restore future state without a local reconciliation event."""
+        """Restore future state without a local crash reconciler."""
         self.__dict__.update(state)
-        self._reconciliation_event = None
+        self._reconciler = None
 
     def _resolve_exception_state(
         self,
         exc: BaseException,
         timeout: float | None = None,
     ) -> None:
-        """Wait for crash reporting and fall back to a Crashed state locally."""
-        if self._reconciliation_event is not None:
-            self._reconciliation_event.wait(timeout=timeout)
+        """Reconcile crash state cleanly without deadlocking Dask callbacks."""
+        if self._reconciler is not None:
+            self._reconciler.resolve(exc, timeout=timeout)
         if self._final_state is None and self._wrapped_future.cancelled() is not True:
             self._final_state = run_coro_as_sync(exception_to_crashed_state(exc))
 
@@ -357,9 +566,7 @@ class DaskTaskRunner(TaskRunner):
         self._cluster: distributed.deploy.cluster.Cluster | None = cluster
         self._cancel_all_called = False
         self._crash_executor: ThreadPoolExecutor | None = None
-        self._reconciliation_events: weakref.WeakSet[threading.Event] = (
-            weakref.WeakSet()
-        )
+        self._pending_reconcilers: dict[UUID, _CrashReconciler] = {}
 
         self._exit_stack = ExitStack()
 
@@ -523,30 +730,25 @@ class DaskTaskRunner(TaskRunner):
             dependencies=dependencies,
             return_type="state",
         )
-        reconciliation_event = threading.Event()
-        self._reconciliation_events.add(reconciliation_event)
         prefect_future = PrefectDaskFuture[R](
             wrapped_future=future,
             task_run_id=future.task_run_id,
-            _reconciliation_event=reconciliation_event,
         )
-
-        settings_context = SettingsContext.get()
-        flow_run_context = FlowRunContext.get()
-        flow_run = flow_run_context.flow_run if flow_run_context else None
-        flow = flow_run_context.flow if flow_run_context else None
+        reconciler = _CrashReconciler(
+            task_run_id=future.task_run_id,
+            dask_future=future,
+            future_ref=weakref.ref(prefect_future),
+            pending_reconcilers=self._pending_reconcilers,
+            task=task,
+            settings_context=SettingsContext.get(),
+            flow_run_context=FlowRunContext.get(),
+            runner_logger=self.logger,
+        )
+        prefect_future._reconciler = reconciler
+        self._pending_reconcilers[future.task_run_id] = reconciler
 
         future.add_done_callback(
-            partial(
-                self._on_dask_future_done,
-                task_run_id=future.task_run_id,
-                future_ref=weakref.ref(prefect_future),
-                reconciliation_event=reconciliation_event,
-                task=task,
-                settings_context=settings_context,
-                flow_run=flow_run,
-                flow=flow,
-            )
+            partial(self._on_dask_future_done, reconciler=reconciler)
         )
         return prefect_future
 
@@ -583,185 +785,80 @@ class DaskTaskRunner(TaskRunner):
 
         return visit_collection(expr, visit_fn=visit_fn, return_data=True)
 
+    def _submit_reconciler(
+        self,
+        reconciler: _CrashReconciler,
+        exc: BaseException,
+    ) -> None:
+        """Schedule crash reconciliation off Dask's callback thread when active."""
+        if not reconciler.claim():
+            return
+        executor = self._crash_executor
+        if executor is not None:
+            try:
+                executor.submit(reconciler.reconcile, exc)
+                return
+            except RuntimeError:
+                pass
+        reconciler.reconcile(exc)
+
     def _on_dask_future_done(
         self,
         dask_future: distributed.Future,
-        task_run_id: UUID,
-        future_ref: weakref.ref[PrefectDaskFuture[Any]],
-        reconciliation_event: threading.Event,
-        task: Task[Any, Any],
-        settings_context: SettingsContext | None,
-        flow_run: Any,
-        flow: Any,
+        reconciler: _CrashReconciler,
     ) -> None:
         """
         Offload failed Dask futures so Dask's callback thread never blocks on API calls.
         """
-        if (
-            self._cancel_all_called
-            or dask_future.cancelled()
-            or dask_future.status != "error"
-        ):
-            reconciliation_event.set()
+        self._pending_reconcilers.pop(reconciler.task_run_id, None)
+        if self._cancel_all_called:
+            reconciler.cancel()
             return
 
-        try:
-            exc = dask_future.exception()
-        except Exception:
-            reconciliation_event.set()
+        exc = _extract_error_for_reconciliation(dask_future)
+        if exc is None:
+            reconciler.cancel()
             return
 
-        if exc is None or isinstance(exc, distributed.CancelledError):
-            reconciliation_event.set()
+        self._submit_reconciler(reconciler, exc)
+
+    def _reconcile_pending_errors(self) -> None:
+        """
+        Submit crash reports for completed errored futures whose callbacks lag teardown.
+        """
+        if self._cancel_all_called:
             return
-
-        executor = self._crash_executor
-        if executor is None:
-            reconciliation_event.set()
-            return
-
-        try:
-            executor.submit(
-                self._report_crash,
-                task_run_id=task_run_id,
-                exc=exc,
-                future_ref=future_ref,
-                reconciliation_event=reconciliation_event,
-                task=task,
-                settings_context=settings_context,
-                flow_run=flow_run,
-                flow=flow,
-            )
-        except RuntimeError:
-            reconciliation_event.set()
-
-    def _propose_crashed_state(
-        self,
-        client: Any,
-        task_run_id: UUID,
-        crashed_state: State[Any],
-        exc: BaseException,
-        task: Task[Any, Any],
-        flow_run: Any,
-        flow: Any,
-    ) -> State[Any] | None:
-        """
-        Read the task run and propose Crashed unless a final state is already stored.
-        """
-        try:
-            task_run = client.read_task_run(task_run_id=task_run_id)
-        except ObjectNotFound:
-            return None
-
-        if task_run.state and task_run.state.is_final():
-            return task_run.state
-
-        response = client.set_task_run_state(
-            task_run_id=task_run_id,
-            state=crashed_state,
-            force=False,
-        )
-        while (
-            not self._cancel_all_called
-            and response.status == SetStateStatus.WAIT
-            and isinstance(response.details, StateWaitDetails)
-        ):
-            time.sleep(response.details.delay_seconds)
-            response = client.set_task_run_state(
-                task_run_id=task_run_id,
-                state=crashed_state,
-                force=False,
-            )
-
-        if response.status == SetStateStatus.ACCEPT:
-            if response.state is not None:
-                crashed_state.id = response.state.id
-                crashed_state.timestamp = response.state.timestamp
-                if response.state.state_details:
-                    crashed_state.state_details = response.state.state_details
-            run_logger = task_run_logger(
-                task_run=task_run,
-                task=task,
-                flow_run=flow_run,
-                flow=flow,
-            )
-            run_logger.error(f"Crash detected! {crashed_state.message}")
-            run_logger.debug("Crash details:", exc_info=exc)
-            return crashed_state
-
-        if response.state is not None:
-            return response.state
-
-        try:
-            return client.read_task_run(task_run_id=task_run_id).state
-        except ObjectNotFound:
-            return None
-
-    def _report_crash(
-        self,
-        task_run_id: UUID,
-        exc: BaseException,
-        future_ref: weakref.ref[PrefectDaskFuture[Any]],
-        reconciliation_event: threading.Event,
-        task: Task[Any, Any],
-        settings_context: SettingsContext | None,
-        flow_run: Any,
-        flow: Any,
-    ) -> None:
-        """
-        Record a Crashed state for a failed Dask future unless already final.
-        """
-        try:
-            if self._cancel_all_called:
-                return
-
-            ctx_manager = (
-                SettingsContext(
-                    profile=settings_context.profile,
-                    settings=settings_context.settings,
-                )
-                if settings_context is not None
-                else nullcontext()
-            )
-            with ctx_manager:
-                crashed_state = run_coro_as_sync(exception_to_crashed_state(exc))
-                with get_client(sync_client=True) as client:
-                    resolved_state = self._propose_crashed_state(
-                        client=client,
-                        task_run_id=task_run_id,
-                        crashed_state=crashed_state,
-                        exc=exc,
-                        task=task,
-                        flow_run=flow_run,
-                        flow=flow,
-                    )
-
-                if resolved_state is not None and (fut := future_ref()) is not None:
-                    if fut._final_state is None:
-                        fut._final_state = resolved_state
-        except Exception:
-            self.logger.debug(
-                "Failed to report crash for task run %s",
-                task_run_id,
-                exc_info=True,
-            )
-        finally:
-            reconciliation_event.set()
+        for task_run_id, reconciler in list(self._pending_reconcilers.items()):
+            dask_future = reconciler.dask_future
+            if not dask_future.done():
+                continue
+            self._pending_reconcilers.pop(task_run_id, None)
+            exc = _extract_error_for_reconciliation(dask_future)
+            if exc is None:
+                reconciler.cancel()
+                continue
+            self._submit_reconciler(reconciler, exc)
 
     def _shutdown_crash_executor(self) -> None:
-        """Drain pending crash reports and release waiting reconciliation events."""
+        """Drain pending crash reports after Dask client and cluster teardown."""
+        self._reconcile_pending_errors()
         executor = self._crash_executor
-        self._crash_executor = None
         if executor is not None:
             executor.shutdown(wait=True)
-        for event in list(self._reconciliation_events):
-            event.set()
+            # Catch any error queued on Dask's callback thread as shutdown started
+            self._reconcile_pending_errors()
+        self._crash_executor = None
+        for reconciler in list(self._pending_reconcilers.values()):
+            reconciler.cancel()
+        self._pending_reconcilers.clear()
 
     def cancel_all(self) -> None:
         """Cancel Prefect tasks and close a cluster created by this runner."""
         if self._client is None or self._cancel_all_called:
             return
         self._cancel_all_called = True
+        for reconciler in list(self._pending_reconcilers.values()):
+            reconciler.cancel()
 
         self._client.cancel_all()
         try:
@@ -787,6 +884,7 @@ class DaskTaskRunner(TaskRunner):
         return self
 
     def __exit__(self, *args: Any) -> None:
+        self._reconcile_pending_errors()
         self._exit_stack.__exit__(*args)
         super().__exit__(*args)
 
@@ -794,11 +892,11 @@ class DaskTaskRunner(TaskRunner):
         """Drop unpicklable runtime crash tracking state when serializing."""
         state = self.__dict__.copy()
         state.pop("_crash_executor", None)
-        state.pop("_reconciliation_events", None)
+        state.pop("_pending_reconcilers", None)
         return state
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore runner state with fresh runtime crash tracking attributes."""
         self.__dict__.update(state)
         self._crash_executor = None
-        self._reconciliation_events = weakref.WeakSet()
+        self._pending_reconcilers = {}

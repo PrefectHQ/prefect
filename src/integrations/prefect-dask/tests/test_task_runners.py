@@ -19,7 +19,7 @@ from distributed.deploy.cluster import Status
 from distributed.scheduler import KilledWorker
 from prefect_dask import DaskTaskRunner
 from prefect_dask.client import PrefectDaskClient
-from prefect_dask.task_runners import PrefectDaskFuture
+from prefect_dask.task_runners import PrefectDaskFuture, _CrashReconciler
 
 from prefect import flow, task
 from prefect.assets import Asset, materialize
@@ -750,7 +750,7 @@ def _kill_worker_after_running() -> str:
 
 
 class TestDaskWorkerCrashHandling:
-    def test_unconsumed_future_marks_task_run_crashed_when_worker_dies(self):
+    async def test_unconsumed_future_marks_task_run_crashed_when_worker_dies(self):
         with (
             dask.config.set({"distributed.scheduler.allowed-failures": 0}),
             LocalCluster(
@@ -773,13 +773,34 @@ class TestDaskWorkerCrashHandling:
 
             task_run_id = test_flow()
 
-        with get_client(sync_client=True) as client:
-            task_run = client.read_task_run(task_run_id=task_run_id)
+        async with get_client() as client:
+            task_run = await client.read_task_run(task_run_id=task_run_id)
+            crashed_events: list[dict[str, object]] = []
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                response = await client._client.post(
+                    "/events/filter",
+                    json={
+                        "filter": {
+                            "event": {"name": ["prefect.task-run.Crashed"]},
+                            "resource": {
+                                "id": [f"prefect.task-run.{task_run_id}"],
+                            },
+                        }
+                    },
+                )
+                response.raise_for_status()
+                crashed_events = response.json().get("events", [])
+                if crashed_events:
+                    break
+                await asyncio.sleep(0.1)
 
         assert task_run.state is not None
         assert task_run.state.type == StateType.CRASHED
         assert task_run.state.message is not None
         assert "KilledWorker" in task_run.state.message
+        assert len(crashed_events) == 1
+        assert crashed_events[0]["event"] == "prefect.task-run.Crashed"
 
     def test_wait_and_state_surface_killed_worker_exception(self):
         with (
@@ -830,23 +851,23 @@ class TestDaskWorkerCrashHandling:
             completed_id = test_flow()
 
         with DaskTaskRunner() as runner:
-            reconciliation_event = threading.Event()
-            runner._report_crash(
+            reconciler = _CrashReconciler(
                 task_run_id=completed_id,
-                exc=RuntimeError("late worker loss"),
+                dask_future=MagicMock(),
                 future_ref=weakref.ref(
                     PrefectDaskFuture(
                         task_run_id=completed_id,
                         wrapped_future=MagicMock(),
                     )
                 ),
-                reconciliation_event=reconciliation_event,
+                pending_reconcilers=runner._pending_reconcilers,
                 task=succeed,
                 settings_context=SettingsContext.get(),
-                flow_run=None,
-                flow=None,
+                flow_run_context=None,
+                runner_logger=runner.logger,
             )
-            assert reconciliation_event.is_set()
+            reconciler.reconcile(RuntimeError("late worker loss"))
+            assert reconciler._done_event.is_set()
 
         with get_client(sync_client=True) as client:
             task_run = client.read_task_run(task_run_id=completed_id)
@@ -897,7 +918,6 @@ class TestDaskWorkerCrashHandling:
             error_future.result(raise_on_failure=True)
 
     def test_cancelled_dask_future_does_not_report_crash(self):
-        event = threading.Event()
         dask_future = MagicMock(spec=distributed.Future)
         dask_future.cancelled.return_value = True
         dask_future.status = "cancelled"
@@ -910,36 +930,155 @@ class TestDaskWorkerCrashHandling:
             real_executor = runner._crash_executor
             mock_executor = MagicMock()
             runner._crash_executor = mock_executor
+            task_run_id = uuid4()
+            reconciler = _CrashReconciler(
+                task_run_id=task_run_id,
+                dask_future=dask_future,
+                future_ref=weakref.ref(
+                    PrefectDaskFuture(
+                        task_run_id=task_run_id, wrapped_future=dask_future
+                    )
+                ),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=dummy,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+            )
+            runner._pending_reconcilers[task_run_id] = reconciler
             try:
                 runner._on_dask_future_done(
                     dask_future=dask_future,
-                    task_run_id=uuid4(),
-                    future_ref=weakref.ref(
-                        PrefectDaskFuture(
-                            task_run_id=uuid4(), wrapped_future=dask_future
-                        )
-                    ),
-                    reconciliation_event=event,
-                    task=dummy,
-                    settings_context=SettingsContext.get(),
-                    flow_run=None,
-                    flow=None,
+                    reconciler=reconciler,
                 )
             finally:
                 runner._crash_executor = real_executor
-            assert event.is_set()
+            assert reconciler._done_event.is_set()
             mock_executor.submit.assert_not_called()
 
     def test_prefect_dask_future_and_runner_are_picklable(self):
-        future: PrefectDaskFuture[None] = PrefectDaskFuture(
-            task_run_id=uuid4(),
+        task_run_id = uuid4()
+        stub_future: PrefectDaskFuture[None] = PrefectDaskFuture(
+            task_run_id=task_run_id,
             wrapped_future="stub",  # type: ignore[arg-type]
-            _reconciliation_event=threading.Event(),
         )
-        restored = cloudpickle.loads(cloudpickle.dumps(future))
-        assert restored.task_run_id == future.task_run_id
-        assert restored._reconciliation_event is None
+        stub_future._reconciler = _CrashReconciler(
+            task_run_id=task_run_id,
+            dask_future=MagicMock(),
+            future_ref=weakref.ref(stub_future),
+            pending_reconcilers={},
+            task=MagicMock(),
+            settings_context=None,
+            flow_run_context=None,
+            runner_logger=MagicMock(),
+        )
+        restored = cloudpickle.loads(cloudpickle.dumps(stub_future))
+        assert restored.task_run_id == stub_future.task_run_id
+        assert restored._reconciler is None
 
         with DaskTaskRunner() as runner:
             restored_runner = cloudpickle.loads(cloudpickle.dumps(runner))
             assert restored_runner._crash_executor is None
+            assert restored_runner._pending_reconcilers == {}
+
+    def test_done_callback_waiting_on_crashing_task_does_not_deadlock(self):
+        @task
+        def succeed() -> str:
+            return "ok"
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def test_flow() -> tuple[UUID, State, list[object], list[str]]:
+                callback_done = threading.Event()
+                callback_results: list[object] = []
+                callback_threads: list[str] = []
+
+                fut_a = succeed.submit()
+                fut_b = _kill_worker_after_running.submit()
+
+                def on_a_done(_: object) -> None:
+                    callback_threads.append(threading.current_thread().name)
+                    try:
+                        callback_results.append(fut_b.result(raise_on_failure=False))
+                    finally:
+                        callback_done.set()
+
+                fut_a.add_done_callback(on_a_done)
+                assert callback_done.wait(timeout=15.0)
+                return (
+                    fut_b.task_run_id,
+                    fut_b.state,
+                    callback_results,
+                    callback_threads,
+                )
+
+            task_run_id, fut_state, callback_results, callback_threads = test_flow()
+
+        assert callback_threads and callback_threads[0].startswith(
+            "Dask-Callback-Thread"
+        )
+        assert len(callback_results) == 1
+        assert isinstance(callback_results[0], KilledWorker)
+        assert fut_state.type == StateType.CRASHED
+        with get_client(sync_client=True) as client:
+            task_run = client.read_task_run(task_run_id=task_run_id)
+        assert task_run.state is not None
+        assert task_run.state.type == StateType.CRASHED
+
+    def test_teardown_reconciles_errored_futures_when_callback_thread_is_busy(self):
+        cb_started = threading.Event()
+        cb_gate = threading.Event()
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+            try:
+                with distributed.Client(cluster) as raw_client:
+                    blocker = raw_client.submit(lambda: None)
+                    blocker.result()
+
+                    def hold_callback_thread(_: object) -> None:
+                        cb_started.set()
+                        cb_gate.wait(timeout=15.0)
+
+                    blocker.add_done_callback(hold_callback_thread)
+                    assert cb_started.wait(timeout=5.0)
+
+                    @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+                    def test_flow() -> UUID:
+                        future = _kill_worker_after_running.submit()
+                        deadline = time.monotonic() + 15.0
+                        while (
+                            not future.wrapped_future.done()
+                            and time.monotonic() < deadline
+                        ):
+                            time.sleep(0.05)
+                        assert future.wrapped_future.status == "error"
+                        return future.task_run_id
+
+                    task_run_id = test_flow()
+
+                # Even while Dask's callback thread is still blocked, runner exit
+                # must already have reconciled the errored future to Crashed.
+                with get_client(sync_client=True) as client:
+                    task_run = client.read_task_run(task_run_id=task_run_id)
+
+                assert task_run.state is not None
+                assert task_run.state.type == StateType.CRASHED
+            finally:
+                cb_gate.set()
