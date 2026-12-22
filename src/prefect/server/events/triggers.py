@@ -218,13 +218,23 @@ async def evaluate(
             triggering_event=firing_event,
         )
 
+        # An expired empty bucket (`count > 0 and bucket.count == 0`) with no
+        # `after` and nonzero `within` will also recursively fire a second window
+        # for the same `triggering_event` below, so keep `uuid7()` on this first
+        # firing to avoid colliding with the second window's deterministic ID.
+        shares_event_with_next_window = (
+            count > 0
+            and bucket.count == 0
+            and not trigger.after
+            and trigger.within != timedelta(seconds=0)
+        )
         await fire(
             session,
             firing,
             is_reactive=(
                 trigger.posture == Posture.Reactive
                 and triggering_event is not None
-                and bucket.count > 0
+                and not shares_event_with_next_window
             ),
         )
 

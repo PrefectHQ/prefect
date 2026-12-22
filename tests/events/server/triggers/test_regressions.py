@@ -2699,6 +2699,116 @@ async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_r
     assert len(created_runs) == 3
 
 
+async def test_reactive_threshold_zero_after_pending_redelivery_deduplicates_deployment_run(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """For a reactive `threshold=0` trigger with `after` and empty `expect` (like
+    the pending-run trigger), replaying the `after` event after a commit timeout
+    must produce the same deterministic `TriggeredAction.id` and a single run."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"reactive-zero-pending-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"reactive-zero-pending-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"reactive-zero-pending-{uuid4().hex[:8]}",
+            trigger=EventTrigger(
+                match={"prefect.resource.id": "prefect.flow-run.*"},
+                for_each={"prefect.resource.id"},
+                after={"prefect.flow-run.pending"},
+                expect=set(),
+                posture=Posture.Reactive,
+                threshold=0,
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    pending_event = ReceivedEvent(
+        occurred=frozen_time,
+        event="prefect.flow-run.pending",
+        resource={"prefect.resource.id": f"prefect.flow-run.{uuid4()}"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+
+    original_automations_session = triggers.automations_session
+    fail_next_commit = True
+
+    @asynccontextmanager
+    async def flaky_automations_session(
+        begin_transaction: bool = False,
+        with_for_update: bool = False,
+    ):
+        async with original_automations_session(
+            begin_transaction=begin_transaction, with_for_update=with_for_update
+        ) as tx_session:
+            if fail_next_commit:
+                original_commit = tx_session.commit
+
+                async def failing_commit() -> None:
+                    nonlocal fail_next_commit
+                    if fail_next_commit:
+                        fail_next_commit = False
+                        raise TimeoutError("Simulated Postgres commit timeout")
+                    await original_commit()
+
+                monkeypatch.setattr(tx_session, "commit", failing_commit)
+            yield tx_session
+
+    monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
+
+    with pytest.raises(TimeoutError, match="Simulated Postgres commit timeout"):
+        await triggers.reactive_evaluation(pending_event)
+    assert actions_publish.await_count == 1
+
+    # Replay the same event after commit recovery.
+    await triggers.reactive_evaluation(pending_event)
+    assert actions_publish.await_count == 2
+
+    first_payload = actions_publish.await_args_list[0].args[0]
+    second_payload = actions_publish.await_args_list[1].args[0]
+    first_action = TriggeredAction.model_validate_json(first_payload)
+    second_action = TriggeredAction.model_validate_json(second_payload)
+    assert first_action.id == second_action.id
+    assert first_action.idempotency_key() == second_action.idempotency_key()
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=first_payload, attributes={}))
+        await action_handler(MemoryMessage(data=second_payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 1
+
+
 async def test_reactive_evaluation_commits_bucket_on_after_only_continue(
     cleared_buckets: None,
     cleared_automations: None,
