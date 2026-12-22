@@ -121,13 +121,23 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         if has_user_handlers:
             config.pop("root", None)
 
+    retry_non_incremental = False
+    warning_message: str | None = None
     try:
         logging.config.dictConfig(config)
     except ValueError as exc:
         if incremental:
-            return setup_logging(incremental=False)
+            retry_non_incremental = True
+        else:
+            warning_message = f"Failed to configure logging from {config_path}: {exc}."
+
+    if retry_non_incremental:
+        return setup_logging(incremental=False)
+
+    if warning_message is not None:
+        PROCESS_LOGGING_CONFIG.update(config)
         warnings.warn(
-            f"Failed to configure logging from {config_path}: {exc}.",
+            warning_message,
             UserWarning,
             stacklevel=2,
         )

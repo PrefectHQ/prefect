@@ -7,7 +7,9 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
+import warnings
 from collections import ChainMap
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -410,10 +412,33 @@ loggers:
         assert str(config_file) in warning_msg
         assert "Unable to configure filter 'my_filter'" in warning_msg
         assert "nonexistent_pkg" not in warning_msg
-        assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG == {}
+        assert bool(prefect.logging.configuration.PROCESS_LOGGING_CONFIG)
         assert not any(
             isinstance(handler, APILogHandler) for handler in flow_runs_logger.handlers
         )
+
+        # Subsequent automatic setup must not retry or close user-added handlers
+        log_file = tmp_path / "user.log"
+        user_logger = logging.getLogger("prefect.test_failed_setup_idempotent")
+        user_handler = logging.FileHandler(log_file)
+        user_logger.addHandler(user_handler)
+        user_logger.setLevel(logging.INFO)
+        try:
+            with (
+                temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+                warnings.catch_warnings(record=True) as retry_warnings,
+            ):
+                warnings.simplefilter("always")
+                ensure_logging_setup()
+
+            assert retry_warnings == []
+            assert not user_handler.stream.closed
+            user_logger.info("log after ensure_logging_setup")
+            user_handler.flush()
+            assert "log after ensure_logging_setup" in log_file.read_text()
+        finally:
+            user_logger.removeHandler(user_handler)
+            user_handler.close()
     finally:
         flow_runs_logger.handlers = old_flow_run_handlers
         setup_logging(incremental=False)
@@ -449,6 +474,39 @@ handlers:
         assert str(config_file) in warning_msg
         assert "Unable to configure handler 'file'" in warning_msg
         assert dummy_secret not in warning_msg
+
+        # With warnings treated as errors, the traceback must not chain the
+        # underlying FileNotFoundError containing the configured path
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning) as exc_info:
+                setup_logging(incremental=False)
+
+        assert exc_info.value.__context__ is None
+        assert exc_info.value.__cause__ is None
+        formatted = "".join(traceback.format_exception(exc_info.value))
+        assert "Unable to configure handler 'file'" in formatted
+        assert dummy_secret not in formatted
+
+        # Same guarantee when retrying from incremental=True to incremental=False
+        monkeypatch.setattr(
+            prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {"version": 1}
+        )
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning) as retry_exc_info:
+                setup_logging()
+
+        assert retry_exc_info.value.__context__ is None
+        assert retry_exc_info.value.__cause__ is None
+        retry_formatted = "".join(traceback.format_exception(retry_exc_info.value))
+        assert dummy_secret not in retry_formatted
     finally:
         setup_logging(incremental=False)
 
