@@ -2283,6 +2283,119 @@ async def test_compound_all_lost_broker_ack_retry_preserves_single_deployment_ru
     assert len(created_runs) == 1
 
 
+async def test_reactive_two_windows_after_failed_publish_preserves_both_deployment_runs(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """When publishing fails before broker acceptance, the full bucket is committed.
+    If a later event arrives after the window expires and before redelivery, both
+    windows must preserve their own triggering event and get distinct action IDs."""
+    flow = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"two-window-flow-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"two-window-deployment-{uuid4().hex[:8]}",
+            flow_id=flow.id,
+        ),
+    )
+    deployment_id = deployment.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name="two-window-reactive",
+            trigger=EventTrigger(
+                expect={"repro.window_event"},
+                posture=Posture.Reactive,
+                threshold=1,
+                within=timedelta(seconds=5),
+            ),
+            actions=[
+                actions.RunDeployment(
+                    source="selected",
+                    deployment_id=deployment.id,
+                )
+            ],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event_1 = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.window_event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    event_2 = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=6),
+        event="repro.window_event",
+        resource={"prefect.resource.id": "repro.resource.1"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=6),
+    )
+
+    accepted_payloads: list[bytes] = []
+    publish_attempts = 0
+
+    async def fail_first_publish_then_accept(
+        data: bytes, attributes: dict[str, str]
+    ) -> None:
+        nonlocal publish_attempts
+        publish_attempts += 1
+        if publish_attempts == 1:
+            raise ConnectionError("simulated publish failure before broker accept")
+        accepted_payloads.append(data)
+
+    actions_publish.side_effect = fail_first_publish_then_accept
+
+    with pytest.raises(
+        ConnectionError, match="simulated publish failure before broker accept"
+    ):
+        await triggers.reactive_evaluation(event_1)
+    assert len(accepted_payloads) == 0
+
+    # Event 2 arrives 6s later (past the 5s window) before Event 1 is redelivered.
+    # Both windows fire: window 1 keeps event_1, window 2 uses event_2.
+    await triggers.reactive_evaluation(event_2)
+    assert len(accepted_payloads) == 2
+
+    triggered_actions = [
+        TriggeredAction.model_validate_json(payload) for payload in accepted_payloads
+    ]
+    assert [
+        a.triggering_event.id if a.triggering_event else None for a in triggered_actions
+    ] == [event_1.id, event_2.id]
+    assert triggered_actions[0].id != triggered_actions[1].id
+    assert (
+        triggered_actions[0].idempotency_key() != triggered_actions[1].idempotency_key()
+    )
+
+    # A subsequent redelivery of event_1 falls before the new bucket's start and is ignored.
+    await triggers.reactive_evaluation(event_1)
+    assert len(accepted_payloads) == 2
+
+    async with actions.consumer() as action_handler:
+        for payload in accepted_payloads:
+            await action_handler(MemoryMessage(data=payload, attributes={}))
+
+    created_runs = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
+    )
+    assert len(created_runs) == 2
+
+
 async def test_reactive_evaluation_commits_bucket_on_after_only_continue(
     cleared_buckets: None,
     cleared_automations: None,

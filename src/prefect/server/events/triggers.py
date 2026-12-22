@@ -198,6 +198,13 @@ async def evaluate(
             extra=logging_context,
         )
 
+        # If `count > 0`, `triggering_event` falls after `bucket.end` and belongs to
+        # the next window, so preserve this window's own `bucket.last_event`.
+        firing_event = (
+            bucket.last_event or triggering_event
+            if count
+            else triggering_event or bucket.last_event
+        )
         firing = Firing(
             trigger=trigger,
             trigger_states={TriggerState.Triggered},
@@ -206,10 +213,16 @@ async def evaluate(
                 label: value
                 for label, value in zip(sorted(trigger.for_each), bucket.bucketing_key)
             },
-            triggering_event=triggering_event or bucket.last_event,
+            triggering_event=firing_event,
         )
 
-        await fire(session, firing, is_reactive=triggering_event is not None)
+        await fire(
+            session,
+            firing,
+            is_reactive=(
+                trigger.posture == Posture.Reactive and triggering_event is not None
+            ),
+        )
 
         # when acting, remove the current bucket from the database immediately to avoid
         # potentially double-acting in the case of a crash between now and the next
