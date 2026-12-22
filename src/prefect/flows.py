@@ -3339,7 +3339,11 @@ async def load_flow_from_flow_run(
             else deployment.path
         )
         run_logger.info(f"Downloading flow code from storage at {from_path!r}")
-        await storage_block.get_directory(from_path=from_path, local_path=".")
+        from prefect.deployments.steps.core import _pull_deployment_code_from_storage
+
+        await _pull_deployment_code_from_storage(
+            storage_block, from_path, ".", run_logger
+        )
 
     if not ignore_storage and deployment.pull_steps:
         run_logger.info(f"Running {len(deployment.pull_steps)} deployment pull step(s)")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import abc
+import asyncio
 import os
 import urllib.parse
 from pathlib import Path
@@ -318,6 +319,46 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
             f.write(content)
         # Leave path stringify to the OS
         return str(path)
+
+
+async def _get_directory_for_deployment(
+    storage_block: Any,
+    from_path: str | None,
+    local_path: str | None,
+) -> None:
+    """Keep local runner pulls synchronous while offloading deployment retrieval."""
+    if not isinstance(storage_block, LocalFileSystem):
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).get_directory is not LocalFileSystem.get_directory:
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).aget_directory is not LocalFileSystem.aget_directory:
+        await storage_block.aget_directory(from_path=from_path, local_path=local_path)
+        return
+
+    copy_task = asyncio.create_task(
+        anyio.to_thread.run_sync(
+            lambda: storage_block.get_directory(
+                from_path=from_path, local_path=local_path, _sync=True
+            )
+        )
+    )
+    try:
+        await asyncio.shield(copy_task)
+    except asyncio.CancelledError:
+        while not copy_task.done():
+            try:
+                await asyncio.shield(copy_task)
+            except BaseException:
+                pass
+        try:
+            copy_task.result()
+        except BaseException:
+            pass
+        raise
 
 
 class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
