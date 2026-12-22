@@ -250,7 +250,9 @@ async def reset_concurrency_limit_by_tag(
     # Try V2 first
     v2_name = f"tag:{tag}"
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         model = await cl_v2_models.read_concurrency_limit(session=session, name=v2_name)
 
         if model:
