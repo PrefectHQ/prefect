@@ -642,7 +642,7 @@ async def read_deployments(
 @router.post("/paginate")
 async def paginate_deployments(
     limit: int = dependencies.LimitBody(),
-    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
+    page: int = Body(1, ge=1),
     flows: Optional[schemas.filters.FlowFilter] = None,
     flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
     task_runs: Optional[schemas.filters.TaskRunFilter] = None,
@@ -657,7 +657,7 @@ async def paginate_deployments(
     """
     Pagination query for flow runs.
     """
-    offset = (page - 1) * limit
+    offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         response = await models.deployments.read_deployments(

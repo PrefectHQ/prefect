@@ -215,7 +215,7 @@ async def bulk_delete_flows(
 @router.post("/paginate")
 async def paginate_flows(
     limit: int = dependencies.LimitBody(),
-    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
+    page: int = Body(1, ge=1),
     flows: Optional[schemas.filters.FlowFilter] = None,
     flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
     task_runs: Optional[schemas.filters.TaskRunFilter] = None,
@@ -227,7 +227,7 @@ async def paginate_flows(
     """
     Pagination query for flows.
     """
-    offset = (page - 1) * limit
+    offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         results = await models.flows.read_flows(

@@ -224,7 +224,7 @@ async def read_task_runs(
 async def paginate_task_runs(
     sort: schemas.sorting.TaskRunSort = Body(schemas.sorting.TaskRunSort.ID_DESC),
     limit: int = dependencies.LimitBody(),
-    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
+    page: int = Body(1, ge=1),
     flows: Optional[schemas.filters.FlowFilter] = None,
     flow_runs: Optional[schemas.filters.FlowRunFilter] = None,
     task_runs: Optional[schemas.filters.TaskRunFilter] = None,
@@ -234,7 +234,7 @@ async def paginate_task_runs(
     """
     Pagination query for task runs.
     """
-    offset = (page - 1) * limit
+    offset = dependencies.get_page_offset(page, limit)
 
     async def get_runs():
         async with db.session_context() as session:

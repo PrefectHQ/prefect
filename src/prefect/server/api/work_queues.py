@@ -292,7 +292,7 @@ async def delete_work_queue(
 @router.post("/{id:uuid}/concurrency_status")
 async def read_work_queue_concurrency_status(
     work_queue_id: UUID = Path(..., description="The work queue id", alias="id"),
-    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
+    page: int = Body(1, ge=1),
     limit: int = dependencies.LimitBody(),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> schemas.responses.WorkQueueConcurrencyStatus:
@@ -304,7 +304,7 @@ async def read_work_queue_concurrency_status(
 
     from prefect.types._datetime import now as prefect_now
 
-    run_offset = (page - 1) * limit
+    run_offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         work_queue = await models.work_queues.read_work_queue(

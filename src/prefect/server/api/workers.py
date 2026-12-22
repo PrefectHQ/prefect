@@ -735,7 +735,7 @@ async def delete_work_pool(
 @router.post("/{name}/concurrency_status")
 async def read_work_pool_concurrency_status(
     work_pool_name: str = Path(..., description="The work pool name", alias="name"),
-    page: int = Body(1, ge=1, le=dependencies.MAX_PAGE),
+    page: int = Body(1, ge=1),
     limit: int = dependencies.LimitBody(),
     flow_run_limit: int = Body(10, ge=0, le=200, description="Max flow runs per queue"),
     worker_lookups: WorkerLookups = Depends(provide_worker_lookups),
@@ -750,7 +750,7 @@ async def read_work_pool_concurrency_status(
 
     from prefect.types._datetime import now as prefect_now
 
-    queue_offset = (page - 1) * limit
+    queue_offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         work_pool = await models.workers.read_work_pool_by_name(

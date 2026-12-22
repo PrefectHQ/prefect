@@ -200,6 +200,7 @@ async def read_concurrency_limits(
     currently using a concurrency slot for the specified tag.
     """
     # Get both V1 and V2, then merge
+    dependencies.validate_offset_window(offset, limit)
     async with db.session_context() as session:
         v1_limits = await models.concurrency_limits.read_concurrency_limits(
             session=session, limit=limit + offset, offset=0
