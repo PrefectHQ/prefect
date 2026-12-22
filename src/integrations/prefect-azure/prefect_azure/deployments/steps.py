@@ -31,6 +31,7 @@ define the push and pull steps for a specific deployment.
 For more information about using deployment steps, check out out the Prefect [docs](https://www.prefect.io/docs/v3/concepts/deployments).
 """  # noqa
 
+import stat
 from pathlib import Path
 from typing import Dict, Optional, Union
 
@@ -144,7 +145,7 @@ def push_to_azure_blob_storage(
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(folder) / local_file_path.relative_to(
                     local_path
                 )

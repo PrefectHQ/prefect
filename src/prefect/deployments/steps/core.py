@@ -13,17 +13,19 @@ Whenever a step is run, the following actions are taken:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import subprocess
+import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
@@ -32,6 +34,7 @@ from prefect._internal.installation import install_packages
 from prefect._internal.integrations import KNOWN_EXTRAS_FOR_PACKAGES
 from prefect.events.clients import get_events_client
 from prefect.events.schemas.events import Event, RelatedResource, Resource
+from prefect.filesystems import _get_directory_for_deployment
 from prefect.logging.loggers import get_logger
 from prefect.settings import PREFECT_DEBUG_MODE
 from prefect.utilities.importtools import import_object
@@ -51,6 +54,9 @@ _STEP_COMPLETION_OBSERVER: ContextVar[_StepCompletionObserver | None] = ContextV
     "step_completion_observer",
     default=None,
 )
+_SLOW_PULL_WARNING_TIMEOUT_SECONDS = 60
+
+_T = TypeVar("_T")
 
 _PULL_STEP_SOURCE_CWD: ContextVar[Path | None] = ContextVar(
     "pull_step_source_cwd",
@@ -74,6 +80,48 @@ def _safe_current_working_directory() -> Path | None:
         return Path.cwd().resolve()
     except OSError:
         return None
+
+
+async def _run_with_slow_warning(
+    awaitable: Coroutine[Any, Any, _T],
+    logger: Any,
+    warning_message: str,
+    *warning_args: Any,
+) -> _T:
+    """Run a pull operation, warning when it exceeds the slow-pull threshold."""
+    task = asyncio.create_task(awaitable)
+    try:
+        completed, _ = await asyncio.wait(
+            {task}, timeout=_SLOW_PULL_WARNING_TIMEOUT_SECONDS
+        )
+        if not completed:
+            logger.warning(warning_message, *warning_args)
+        return await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _pull_deployment_code_from_storage(
+    storage_block: Any,
+    from_path: str | None,
+    local_path: str | None,
+    logger: Any,
+) -> None:
+    """Retrieve deployment code with timing and a slow-copy warning."""
+    download_started_at = time.perf_counter()
+    await _run_with_slow_warning(
+        _get_directory_for_deployment(storage_block, from_path, local_path),
+        logger,
+        "Deployment code retrieval from storage has been running for more than one minute. "
+        "Reduce the amount of code copied by configuring a narrower storage path. "
+        "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+    )
+    logger.info(
+        "Downloaded flow code from storage in %.2f seconds",
+        time.perf_counter() - download_started_at,
+    )
 
 
 @contextmanager
@@ -234,6 +282,7 @@ async def run_steps(
                 if step_completion_observer is not None
                 else None
             )
+            step_started_at = time.perf_counter()
             with warnings.catch_warnings(record=True) as w:
                 warnings.simplefilter(
                     "always",
@@ -244,7 +293,21 @@ async def run_steps(
                     category=DeprecationWarning,
                 )
                 with _use_step_logger(logger):
-                    step_output = await run_step(step, upstream_outputs)
+                    if logger and flow_run is not None:
+                        step_output = await _run_with_slow_warning(
+                            run_step(step, upstream_outputs),
+                            logger,
+                            "Deployment pull step '%s' has been running for more than %s seconds. "
+                            "If this step retrieves flow code, reduce the amount of data it pulls "
+                            "(for example, use a narrower storage URL or Git sparse checkout). "
+                            "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+                            step_name,
+                            _SLOW_PULL_WARNING_TIMEOUT_SECONDS,
+                        )
+                    else:
+                        step_output = await run_step(step, upstream_outputs)
+            step_duration = time.perf_counter() - step_started_at
+            serialized_step["duration_seconds"] = round(step_duration, 3)
             if w:
                 printed_messages = []
                 for warning in w:
@@ -281,7 +344,11 @@ async def run_steps(
             upstream_outputs.update(step_output)
 
             if logger:
-                logger.info("Deployment step '%s' completed successfully", step_name)
+                logger.info(
+                    "Deployment step '%s' completed successfully in %.2f seconds",
+                    step_name,
+                    step_duration,
+                )
 
             # Emit success event for this step
             await _emit_pull_step_event(
@@ -292,6 +359,9 @@ async def run_steps(
                 logger=logger,
             )
         except Exception as exc:
+            serialized_step["duration_seconds"] = round(
+                time.perf_counter() - step_started_at, 3
+            )
             # Emit failure event for this step
             await _emit_pull_step_event(
                 serialized_step,

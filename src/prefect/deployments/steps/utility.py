@@ -35,6 +35,7 @@ from typing import IO, Any, Dict, Optional
 import anyio
 from anyio import create_task_group
 from anyio.streams.text import TextReceiveStream
+from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
 from prefect.deployments.steps.core import _STEP_LOGGER
@@ -274,6 +275,11 @@ async def run_shell_script(
                 shell: true
         ```
     """
+    # Templated step inputs can be strings, including the truthy string "false".
+    boolean = TypeAdapter(bool)
+    shell = boolean.validate_python(shell)
+    expand_env_vars = boolean.validate_python(expand_env_vars)
+
     current_env = os.environ.copy()
     current_env.update(env or {})
 

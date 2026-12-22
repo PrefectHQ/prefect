@@ -5,6 +5,7 @@ compatible services.
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
@@ -120,7 +121,7 @@ def push_to_s3(
             and str(local_file_path.relative_to(local_path)) not in included_files
         ):
             continue
-        elif not local_file_path.is_dir():
+        elif stat.S_ISREG(local_file_path.stat().st_mode):
             remote_key = (
                 folder_path / local_file_path.relative_to(local_path)
             ).as_posix()

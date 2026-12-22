@@ -21,6 +21,7 @@ type JsonInputProps = React.ComponentProps<"div"> & {
 	className?: string;
 	hideLineNumbers?: boolean;
 	copy?: boolean;
+	maxHeight?: string;
 };
 
 // the JsonInput's types for onChange are probably wrong but this makes it work
@@ -37,6 +38,7 @@ export const JsonInput = React.forwardRef<HTMLDivElement, JsonInputProps>(
 			onBlur,
 			disabled,
 			hideLineNumbers = false,
+			maxHeight,
 			...props
 		},
 		forwardedRef,
@@ -65,6 +67,7 @@ export const JsonInput = React.forwardRef<HTMLDivElement, JsonInputProps>(
 			basicSetup,
 			theme: resolvedTheme === "dark" ? "dark" : "light",
 			height: "100%",
+			maxHeight,
 		});
 
 		useEffect(() => {
