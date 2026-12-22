@@ -191,7 +191,10 @@ class _SharedFlowRunSuspensionObserver:
             )
 
     def accepts_watches_locked(self) -> bool:
-        return not self._stopping and self._pid == os.getpid()
+        if self._stopping or self._pid != os.getpid():
+            return False
+        observer = self._observer
+        return not (observer is not None and getattr(observer, "is_failed", False))
 
     def has_watch_for_locked(self, flow_run_id: UUID) -> bool:
         return any(w.flow_run_id == flow_run_id for w in self._watches) or any(

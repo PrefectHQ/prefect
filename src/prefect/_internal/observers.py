@@ -436,6 +436,11 @@ class FlowRunSuspendingObserver:
         self._client: PrefectClient | None = None
         self._watches: dict[uuid.UUID, _SuspensionWatch] = {}
         self._cancelling_confirmation_tasks: set[asyncio.Task[None]] = set()
+        self._delivery: ObservationDelivery | None = None
+
+    @property
+    def is_failed(self) -> bool:
+        return self._delivery is not None and self._delivery.is_failed
 
     @property
     def _in_flight_flow_run_ids(self) -> set[uuid.UUID]:
@@ -620,6 +625,7 @@ class FlowRunSuspendingObserver:
                 on_unavailable=self._handle_unavailable,
                 polling_interval=self.polling_interval,
             )
+            self._delivery = delivery
             self._exit_stack.push_async_callback(delivery.stop)
             await delivery.start()
         except BaseException:
