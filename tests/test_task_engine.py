@@ -39,7 +39,11 @@ from prefect.futures import PrefectConcurrentFuture
 from prefect.logging import get_run_logger
 from prefect.results import ResultRecord, ResultStore
 from prefect.server.schemas.core import ConcurrencyLimitV2
-from prefect.settings import PREFECT_TASK_DEFAULT_RETRIES, temporary_settings
+from prefect.settings import (
+    PREFECT_TASK_DEFAULT_RETRIES,
+    PREFECT_TASKS_REFRESH_CACHE,
+    temporary_settings,
+)
 from prefect.states import (
     AwaitingRetry,
     Completed,
@@ -3520,6 +3524,134 @@ class TestTaskConcurrencyLimits:
             assert kwargs["holder"] is not None
             assert kwargs["holder"].type == "task_run"
             assert kwargs["holder"].id == task_run_id
+
+    def test_cached_task_skips_tag_concurrency_sync(self):
+        """A run whose result is already stored must not take a tag slot."""
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        def bar(x: int) -> int:
+            return x * 2
+
+        assert bar(4241) == 8482
+
+        with mock.patch("prefect.task_engine._concurrency") as mock_concurrency:
+            assert bar(4241) == 8482
+            mock_concurrency.assert_not_called()
+
+
+    def test_cached_generator_task_still_takes_tag_concurrency(self):
+        """A generator task runs its body every time, so it keeps its slot."""
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        def bar(x: int):
+            yield x * 2
+
+        assert list(bar(4244)) == [8488]
+
+        with mock.patch("prefect.task_engine._concurrency") as mock_concurrency:
+            mock_concurrency.return_value.__enter__ = mock.Mock(return_value=None)
+            mock_concurrency.return_value.__exit__ = mock.Mock(return_value=None)
+
+            assert list(bar(4244)) == [8488]
+            mock_concurrency.assert_called_once()
+
+
+    def test_global_refresh_cache_still_takes_tag_concurrency(self):
+        """A refreshed task keeps its slot, so it waits outside the timeout."""
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        def bar(x: int) -> int:
+            return x * 2
+
+        assert bar(4242) == 8484
+
+        with temporary_settings(updates={PREFECT_TASKS_REFRESH_CACHE: True}):
+            with mock.patch("prefect.task_engine._concurrency") as mock_concurrency:
+                mock_concurrency.return_value.__enter__ = mock.Mock(return_value=None)
+                mock_concurrency.return_value.__exit__ = mock.Mock(return_value=None)
+
+                assert bar(4242) == 8484
+                mock_concurrency.assert_called_once()
+
+    async def test_cached_task_skips_tag_concurrency_async(self):
+        """A cached async run must not take a tag slot either."""
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        async def bar(x: int) -> int:
+            return x * 2
+
+        assert await bar(4243) == 8486
+
+        with mock.patch("prefect.task_engine._aconcurrency") as mock_aconcurrency:
+            assert await bar(4243) == 8486
+            mock_aconcurrency.assert_not_called()
+
+    def test_cached_task_waits_for_a_slot_when_the_record_is_gone(self):
+        """The pre-flight check can go stale.
+
+        If the record disappears between that check and the transaction, the
+        body runs after all, so it has to queue for a tag slot first instead of
+        running with every slot occupied.
+        """
+
+        order = []
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        def bar(x: int) -> int:
+            order.append("body")
+            return x * 2
+
+        assert bar(4245) == 8490
+
+        # Pretend the lookup in start() found the record for a fresh input, so
+        # that start() skips the slot; the transaction then misses.
+        with mock.patch(
+            "prefect.task_engine.SyncTaskRunEngine._is_cached_result_available",
+            return_value=True,
+        ):
+            with mock.patch("prefect.task_engine._concurrency") as mock_concurrency:
+                mock_concurrency.return_value.__enter__ = mock.Mock(
+                    side_effect=lambda: order.append("slot")
+                )
+                mock_concurrency.return_value.__exit__ = mock.Mock(return_value=None)
+
+                assert bar(4246) == 8492
+
+        assert order == ["slot", "body"]
+        mock_concurrency.assert_called_once()
+        assert mock_concurrency.call_args.kwargs["names"] == ["tag:limit-tag"]
+        assert mock_concurrency.call_args.kwargs["occupy"] == 1
+
+    async def test_cached_task_waits_for_a_slot_when_the_record_is_gone_async(self):
+        """Same as the sync test above, for the async engine."""
+
+        order = []
+
+        @task(tags=["limit-tag"], cache_policy=INPUTS, persist_result=True)
+        async def bar(x: int) -> int:
+            order.append("body")
+            return x * 2
+
+        assert await bar(4247) == 8494
+
+        with mock.patch(
+            "prefect.task_engine.AsyncTaskRunEngine._ais_cached_result_available",
+            return_value=True,
+        ):
+            with mock.patch("prefect.task_engine._aconcurrency") as mock_aconcurrency:
+                mock_aconcurrency.return_value.__aenter__ = mock.AsyncMock(
+                    side_effect=lambda: order.append("slot")
+                )
+                mock_aconcurrency.return_value.__aexit__ = mock.AsyncMock(
+                    return_value=None
+                )
+
+                assert await bar(4248) == 8496
+
+        assert order == ["slot", "body"]
+        mock_aconcurrency.assert_called_once()
+        assert mock_aconcurrency.call_args.kwargs["names"] == ["tag:limit-tag"]
+        assert mock_aconcurrency.call_args.kwargs["occupy"] == 1
 
     async def test_tag_concurrency_is_taken_prior_to_running_state(
         self, events_pipeline, prefect_client
