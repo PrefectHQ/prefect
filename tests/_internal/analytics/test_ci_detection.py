@@ -4,6 +4,8 @@ Tests for CI environment detection.
 
 import pytest
 
+from prefect._internal.analytics.ci_detection import CI_ENV_VARS, is_ci_environment
+
 
 class TestCIDetection:
     """Test CI environment detection."""
@@ -11,21 +13,12 @@ class TestCIDetection:
     def test_not_ci_by_default(self, monkeypatch: pytest.MonkeyPatch):
         """Should not detect CI when no CI variables are set."""
         # Clear all known CI variables
-        from prefect._internal.analytics.ci_detection import CI_ENV_VARS
-
         for var in CI_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
-
-        from prefect._internal.analytics.ci_detection import is_ci_environment
 
         assert is_ci_environment() is False
 
     def test_detects_ci_environments(self, monkeypatch: pytest.MonkeyPatch):
-        from prefect._internal.analytics.ci_detection import (
-            CI_ENV_VARS,
-            is_ci_environment,
-        )
-
         for var in CI_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
 
@@ -53,13 +46,9 @@ class TestCIDetection:
     def test_ci_variable_with_any_value(self, monkeypatch: pytest.MonkeyPatch):
         """CI should be detected regardless of variable value."""
         # Clear all CI variables first
-        from prefect._internal.analytics.ci_detection import CI_ENV_VARS
-
         for var in CI_ENV_VARS:
             monkeypatch.delenv(var, raising=False)
 
         monkeypatch.setenv("CI", "1")
-
-        from prefect._internal.analytics.ci_detection import is_ci_environment
 
         assert is_ci_environment() is True
