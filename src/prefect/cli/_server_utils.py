@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import os
 import shlex
@@ -421,15 +422,24 @@ async def _run_all_services() -> None:
     """Run Service-based services and docket-based perpetual services."""
     from docket import Docket
 
-    from prefect.server.api.background_workers import background_worker
+    from prefect.server.api.background_workers import (
+        background_worker_with_services,
+    )
     from prefect.server.services.base import Service
     from prefect.settings.context import get_current_settings
 
     docket_url = get_current_settings().server.docket.url.get_secret_value()
 
-    async with Docket(
-        name="prefect", url=docket_url, execution_ttl=timedelta(0)
-    ) as docket:
-        async with background_worker(docket, ephemeral=False, webserver_only=False):
-            # Run Service-based services (will block until shutdown)
-            await Service.run_services()
+    # Same shutdown ordering as the API server: background jobs finish
+    # and publish their deferred state events before the services
+    # consuming those events stop.
+    async with (
+        Docket(name="prefect", url=docket_url, execution_ttl=timedelta(0)) as docket,
+        background_worker_with_services(
+            docket, Service.running(), ephemeral=False, webserver_only=False
+        ),
+    ):
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            logger.info("Received cancellation, stopping services...")

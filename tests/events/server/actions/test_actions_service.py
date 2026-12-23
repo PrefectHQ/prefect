@@ -13,6 +13,9 @@ from prefect.server.events.schemas.automations import (
     TriggerState,
 )
 from prefect.server.events.schemas.events import ReceivedEvent
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.utilities.messaging import MessageHandler
 from prefect.server.utilities.messaging.memory import MemoryMessage
 from prefect.types import DateTime
@@ -94,6 +97,10 @@ async def test_successes_emit_events(
     email_me_when_that_dang_spider_comes: TriggeredAction,
     start_of_test: DateTime,
 ):
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=email_me_when_that_dang_spider_comes.model_dump_json().encode(),
@@ -101,8 +108,14 @@ async def test_successes_emit_events(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     automation_id = email_me_when_that_dang_spider_comes.automation.id
 
@@ -160,6 +173,10 @@ async def test_failures_emit_events(
 ):
     """ActionFailed errors should be handled and will not cause message redelivery"""
     act.side_effect = actions.ActionFailed("womp womp")
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=email_me_when_that_dang_spider_comes.model_dump_json().encode(),
@@ -167,8 +184,14 @@ async def test_failures_emit_events(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     automation_id = email_me_when_that_dang_spider_comes.automation.id
 
@@ -281,6 +304,10 @@ async def test_action_triggered_event_follows_triggering_event(
 
     This establishes a clear causal chain for easier debugging and tracing.
     """
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=email_me_when_that_dang_spider_comes.model_dump_json().encode(),
@@ -288,8 +315,14 @@ async def test_action_triggered_event_follows_triggering_event(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     # The action.triggered event should link to the original triggering event
     assert email_me_when_that_dang_spider_comes.triggering_event is not None
@@ -341,6 +374,10 @@ async def test_success_events_include_automation_triggered_event_link(
         automation_triggered_event_id=automation_triggered_id,
     )
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=triggered_action.model_dump_json().encode(),
@@ -348,8 +385,14 @@ async def test_success_events_include_automation_triggered_event_link(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     # Verify automation-triggered-event related resource on action.triggered event
     automation_triggered_related = next(
@@ -444,6 +487,10 @@ async def test_failure_events_include_automation_triggered_event_link(
         automation_triggered_event_id=automation_triggered_id,
     )
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=triggered_action.model_dump_json().encode(),
@@ -451,8 +498,14 @@ async def test_failure_events_include_automation_triggered_event_link(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, failed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, failed_event) = automation_events
 
     # Verify automation-triggered-event related resource on action.triggered event
     automation_triggered_related = next(
@@ -515,6 +568,10 @@ async def test_action_events_without_automation_triggered_event_id(
     # The default fixture doesn't set automation_triggered_event_id
     assert email_me_when_that_dang_spider_comes.automation_triggered_event_id is None
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await message_handler(
         MemoryMessage(
             data=email_me_when_that_dang_spider_comes.model_dump_json().encode(),
@@ -522,8 +579,14 @@ async def test_action_events_without_automation_triggered_event_id(
         )
     )
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     # action.triggered should only have the triggering-event related resource
     assert len(triggered_event.related) == 1

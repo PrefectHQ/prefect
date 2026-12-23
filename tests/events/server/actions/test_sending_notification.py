@@ -23,6 +23,9 @@ from prefect.server.events.schemas.events import (
     RelatedResource,
     Resource,
 )
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.types._datetime import now
 
 pytestmark = pytest.mark.clear_db
@@ -234,8 +237,14 @@ async def test_success_event(
         ),
     ]
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert notify_me.triggering_event is not None
@@ -308,12 +317,22 @@ async def test_captures_notification_failures(
         side_effect=NotificationError(log="bad\nthings\nhappened\n"),
     ):
         with pytest.raises(actions.ActionFailed) as captured:
+            # Reset after fixture setup so only this action's events are
+            # captured; unpacking the full list catches duplicates too.
+            AssertingEventsClient.reset()
+
             await action.act(notify_me)
 
     await action.fail(notify_me, captured.value.reason)
 
-    assert AssertingEventsClient.last
-    (triggered_event, failed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, failed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert notify_me.triggering_event is not None
