@@ -396,5 +396,51 @@ class TestMigratableWorkQueue:
         ):
             await migratable.migrate()
 
-        # Verify no client calls were made since it's skipped early
-        assert migratable.destination_work_queue is None
+        # The resolved default queue can satisfy dependencies of later resources.
+        assert migratable.destination_work_queue == default_work_queue
+        assert migratable.destination_id == default_work_queue.id
+        mock_client.create_work_queue.assert_not_called()
+
+    @patch("prefect.cli.transfer._migratable_resources.work_queues.get_client")
+    async def test_migrate_creates_default_queue_when_destination_renamed_it(
+        self, mock_get_client: MagicMock
+    ):
+        """A destination pool that renamed its default queue must not fail the node.
+
+        Renaming the default queue is a supported layout, so the transfer creates
+        the source-named queue and lets dependent deployments resolve to it.
+        """
+        source_work_queue = WorkQueue(
+            id=uuid.uuid4(),
+            name="default",
+            description="Default work queue",
+            priority=1,
+            concurrency_limit=None,
+            is_paused=False,
+            last_polled=None,
+            status=None,
+            work_pool_id=uuid.uuid4(),
+            work_pool_name=f"test-pool-{uuid.uuid4()}",
+        )
+        created_work_queue = source_work_queue.model_copy(
+            update={"id": uuid.uuid4(), "name": "default"}
+        )
+
+        mock_client = AsyncMock()
+        mock_get_client.return_value.__aenter__.return_value = mock_client
+        # The destination pool has no queue named "default": it was renamed.
+        mock_client.read_work_queues.return_value = []
+        mock_client.create_work_queue.return_value = created_work_queue
+
+        MigratableWorkQueue._instances.clear()
+        migratable = await MigratableWorkQueue.construct(source_work_queue)
+
+        with pytest.raises(
+            TransferSkipped,
+            match="Created the default work queue missing at destination",
+        ):
+            await migratable.migrate()
+
+        mock_client.create_work_queue.assert_awaited_once()
+        assert migratable.destination_work_queue == created_work_queue
+        assert migratable.destination_id == created_work_queue.id
