@@ -518,11 +518,15 @@ def _restore_unpersisted_data(
     Restore local data on a state that the API returned for a repeated proposal.
 
     Unpersisted data is never sent to the API, so the API's copy of the state that
-    was committed for this transition does not include it.
+    was committed for this transition does not include it. A state that the API
+    substituted for the proposal can have the same type and transition ID, so the name
+    and message must also match.
     """
     if (
         returned_state.data is None
         and returned_state.type == proposed_state.type
+        and returned_state.name == proposed_state.name
+        and returned_state.message == proposed_state.message
         and returned_state.state_details.transition_id == transition_id
     ):
         returned_state.data = proposed_state.data

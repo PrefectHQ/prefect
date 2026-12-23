@@ -11,7 +11,14 @@ from prefect.client.orchestration import (
 )
 from prefect.exceptions import Abort
 from prefect.results import ResultStore
-from prefect.states import Completed, Failed, Pending, Running, Scheduled
+from prefect.states import (
+    Completed,
+    Failed,
+    Paused,
+    Pending,
+    Running,
+    Scheduled,
+)
 from prefect.utilities.engine import propose_state, propose_state_sync
 
 
@@ -133,6 +140,27 @@ class TestProposeState:
         assert state.id == flow_run.state_id
         assert await state.aresult() == 42
 
+    async def test_does_not_add_data_to_a_substituted_state(
+        self, prefect_client: PrefectClient
+    ):
+        flow_run = await prefect_client.create_flow_run(noop, state=Running())
+        await propose_state(
+            prefect_client,
+            Paused(timeout_seconds=0),
+            flow_run_id=flow_run.id,
+            force=True,
+        )
+
+        state = await propose_state(
+            prefect_client,
+            Failed(message="local failure", data=ValueError()),
+            flow_run_id=flow_run.id,
+        )
+
+        assert state.is_failed()
+        assert state.message != "local failure"
+        assert state.data is None
+
     async def test_separate_calls_are_separate_transitions(
         self, prefect_client: PrefectClient
     ):
@@ -197,6 +225,27 @@ class TestProposeStateSync:
         assert flow_run.state.data is None
         assert state.id == flow_run.state_id
         assert state.result() == 42
+
+    def test_does_not_add_data_to_a_substituted_state(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        flow_run = sync_prefect_client.create_flow_run(noop, state=Running())
+        propose_state_sync(
+            sync_prefect_client,
+            Paused(timeout_seconds=0),
+            flow_run_id=flow_run.id,
+            force=True,
+        )
+
+        state = propose_state_sync(
+            sync_prefect_client,
+            Failed(message="local failure", data=ValueError()),
+            flow_run_id=flow_run.id,
+        )
+
+        assert state.is_failed()
+        assert state.message != "local failure"
+        assert state.data is None
 
     def test_separate_calls_are_separate_transitions(
         self, sync_prefect_client: SyncPrefectClient
