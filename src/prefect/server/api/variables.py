@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from fastapi import Body, Depends, HTTPException, Path, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import prefect.server.api.dependencies as dependencies
 from prefect.server import models
 from prefect.server.api.dependencies import LimitBody
 from prefect.server.database import (
@@ -101,7 +102,7 @@ async def read_variable_by_name(
 @router.post("/filter")
 async def read_variables(
     limit: int = LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     variables: filters.VariableFilter | None = None,
     sort: sorting.VariableSort | None = Body(sorting.VariableSort.NAME_ASC),
     db: PrefectDBInterface = Depends(aprovide_database_interface),

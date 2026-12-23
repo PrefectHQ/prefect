@@ -65,7 +65,7 @@ async def read_block_documents(
     sort: schemas.sorting.BlockDocumentSort | None = Body(
         schemas.sorting.BlockDocumentSort.NAME_ASC
     ),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.core.BlockDocument]:
     """
