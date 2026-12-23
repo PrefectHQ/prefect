@@ -211,8 +211,9 @@ class TaskRunner(abc.ABC, Generic[F]):
 
             # Add default values for parameters; these are skipped earlier since they should
             # not be mapped over
-            for key, value in get_parameter_defaults(task.fn).items():
-                call_parameters.setdefault(key, value)
+            call_parameters.update(
+                get_parameter_defaults(task.fn, provided=call_parameters)
+            )
 
             # Re-apply annotations to each key again
             for key, annotation in annotated_parameters.items():
