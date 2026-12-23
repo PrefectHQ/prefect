@@ -10,7 +10,8 @@ from prefect.client.orchestration import (
     get_client,
 )
 from prefect.exceptions import Abort
-from prefect.states import Failed, Pending, Running, Scheduled
+from prefect.results import ResultStore
+from prefect.states import Completed, Failed, Pending, Running, Scheduled
 from prefect.utilities.engine import propose_state, propose_state_sync
 
 
@@ -105,13 +106,32 @@ class TestProposeState:
             flow_run = await client.create_flow_run(retry_once, state=Pending())
             await propose_state(client, Running(), flow_run_id=flow_run.id)
 
-            state = await propose_state(client, Failed(), flow_run_id=flow_run.id)
+            state = await propose_state(
+                client, Failed(data=ValueError()), flow_run_id=flow_run.id
+            )
 
             flow_run = await client.read_flow_run(flow_run.id)
 
         assert state.name == "AwaitingRetry"
+        assert state.data is None
         assert state.id == flow_run.state_id
         assert len(transport.transition_ids) == 3
+
+    async def test_keeps_unpersisted_result_when_resend_gets_wait(self):
+        transport = LoseResponseThenWait("COMPLETED")
+        async with get_client(httpx_settings={"transport": transport}) as client:
+            flow_run = await client.create_flow_run(noop, state=Running())
+            record = ResultStore().create_result_record(42)
+
+            state = await propose_state(
+                client, Completed(data=record), flow_run_id=flow_run.id
+            )
+
+            flow_run = await client.read_flow_run(flow_run.id)
+
+        assert flow_run.state.data is None
+        assert state.id == flow_run.state_id
+        assert await state.aresult() == 42
 
     async def test_separate_calls_are_separate_transitions(
         self, prefect_client: PrefectClient
@@ -149,13 +169,34 @@ class TestProposeStateSync:
             flow_run = client.create_flow_run(retry_once, state=Pending())
             propose_state_sync(client, Running(), flow_run_id=flow_run.id)
 
-            state = propose_state_sync(client, Failed(), flow_run_id=flow_run.id)
+            state = propose_state_sync(
+                client, Failed(data=ValueError()), flow_run_id=flow_run.id
+            )
 
             flow_run = client.read_flow_run(flow_run.id)
 
         assert state.name == "AwaitingRetry"
+        assert state.data is None
         assert state.id == flow_run.state_id
         assert len(transport.transition_ids) == 3
+
+    def test_keeps_unpersisted_result_when_resend_gets_wait(self):
+        transport = LoseResponseThenWait("COMPLETED")
+        with get_client(
+            sync_client=True, httpx_settings={"transport": transport}
+        ) as client:
+            flow_run = client.create_flow_run(noop, state=Running())
+            record = ResultStore().create_result_record(42)
+
+            state = propose_state_sync(
+                client, Completed(data=record), flow_run_id=flow_run.id
+            )
+
+            flow_run = client.read_flow_run(flow_run.id)
+
+        assert flow_run.state.data is None
+        assert state.id == flow_run.state_id
+        assert state.result() == 42
 
     def test_separate_calls_are_separate_transitions(
         self, sync_prefect_client: SyncPrefectClient
