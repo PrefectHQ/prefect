@@ -24,6 +24,16 @@ class TestConcurrencyLimits:
         assert response.status_code == status.HTTP_201_CREATED
         assert response.json()["id"]
 
+    @pytest.mark.parametrize("tag", ["team/etl", r"team%etl"])
+    async def test_creating_concurrency_limit_with_invalid_tag_fails(
+        self, client: AsyncClient, tag: str
+    ):
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": tag, "concurrency_limit": 42}
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
     async def test_upserting_concurrency_limits(self, session, client):
         insert_data = ConcurrencyLimitCreate(
             tag="upsert tag",
