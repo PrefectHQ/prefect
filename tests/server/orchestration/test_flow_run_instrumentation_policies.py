@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any, Dict
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from fastapi.applications import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models
@@ -26,6 +28,8 @@ from prefect.server.models.events import _flow_run_resource_data_cache
 from prefect.server.models.work_queues import create_work_queue
 from prefect.server.orchestration.instrumentation_policies import (
     InstrumentFlowRunStateTransitions,
+    drain_after_commit_tasks,
+    run_coro_after_commit,
 )
 from prefect.server.orchestration.rules import (
     ALL_ORCHESTRATION_STATES,
@@ -78,6 +82,7 @@ async def test_instrumenting_a_flow_run_state_change(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -150,6 +155,7 @@ async def test_capturing_flow_run_provenance_as_related_resource(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -196,6 +202,7 @@ async def test_flow_run_state_change_events_capture_order_on_short_gaps(
     async with InstrumentFlowRunStateTransitions(context, *pending_transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     from_db = await flow_run_states.read_flow_run_state(session, pending_state.id)
     assert from_db
@@ -214,6 +221,7 @@ async def test_flow_run_state_change_events_capture_order_on_short_gaps(
     async with InstrumentFlowRunStateTransitions(context, *running_transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert len(AssertingEventsClient.all) == 2
     all_events = {e.events[0].event for e in AssertingEventsClient.all}
@@ -254,6 +262,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_long_gaps(
     async with InstrumentFlowRunStateTransitions(context, *pending_transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     from_db = await flow_run_states.read_flow_run_state(session, pending_state.id)
     assert from_db
@@ -272,6 +281,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_long_gaps(
     async with InstrumentFlowRunStateTransitions(context, *running_transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -304,6 +314,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_initial_tran
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -342,6 +353,7 @@ async def test_instrumenting_a_flow_run_with_no_flow(
         async with InstrumentFlowRunStateTransitions(context, *transition):
             await context.validate_proposed_state()
         await session.commit()
+        await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -382,6 +394,7 @@ async def test_instrumenting_a_flow_run_includes_state_in_payload(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -416,6 +429,7 @@ async def test_instrumenting_a_deployed_flow_run_state_change(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -478,6 +492,7 @@ async def test_instrumenting_a_flow_with_tags(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -555,6 +570,7 @@ async def test_instrumenting_a_flow_run_with_more_tags_than_an_event_can_relate(
         async with InstrumentFlowRunStateTransitions(context, *transition):
             await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -615,6 +631,7 @@ async def test_instrumenting_a_flow_run_from_a_work_queue(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
@@ -664,6 +681,7 @@ async def test_does_nothing_for_task_transitions(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     # no events should have been emitted
     assert not AssertingEventsClient.last
@@ -709,6 +727,7 @@ async def test_still_instruments_rejected_state_transitions(
             context = await stack.enter_async_context(rule(context, *transition))
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     # The validated transition should be emitted
 
@@ -759,6 +778,7 @@ async def test_does_nothing_for_aborted_transitions(
             context = await stack.enter_async_context(rule(context, *transition))
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     # no events should have been emitted
     assert not AssertingEventsClient.last
@@ -804,6 +824,7 @@ async def test_does_nothing_for_delayed_transitions(
             context = await stack.enter_async_context(rule(context, *transition))
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     # no events should have been emitted
     assert not AssertingEventsClient.last
@@ -838,6 +859,7 @@ async def test_cancelling_to_cancelled_transitions(
         state=State(type=StateType.CANCELLED, name="Cancelling"),
     )
     await session.commit()
+    await drain_after_commit_tasks()
 
     response = await client.post(
         f"flow_runs/{flow_run.id}/set_state",
@@ -856,6 +878,7 @@ async def test_cancelling_to_cancelled_transitions(
     updated_flow_run = FlowRunResponse.model_validate(response.json())
     assert updated_flow_run.state
 
+    await drain_after_commit_tasks()
     assert AssertingEventsClient.last
     (event,) = AssertingEventsClient.last.events
 
@@ -909,6 +932,7 @@ async def test_caches_resource_data(
     async with InstrumentFlowRunStateTransitions(context, *transition):
         await context.validate_proposed_state()
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
 
@@ -995,6 +1019,7 @@ async def test_caches_resource_data_for_subflow_runs(
         await context.validate_proposed_state()
 
     await session.commit()
+    await drain_after_commit_tasks()
 
     assert AssertingEventsClient.last
 
@@ -1128,3 +1153,121 @@ def test_state_payload_paused_state():
     )
     assert payload
     assert payload["pause_reschedule"] == "true"
+
+
+async def test_flow_run_state_event_is_emitted_after_commit(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    AssertingEventsClient.reset()
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+
+    # The transition is validated but the transaction is still open.
+    assert not AssertingEventsClient.last
+
+    await session.commit()
+    await drain_after_commit_tasks()
+
+    assert AssertingEventsClient.last
+    (event,) = AssertingEventsClient.last.events
+    assert event.event == "prefect.flow-run.Running"
+
+
+async def test_flow_run_state_event_is_discarded_on_rollback(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    AssertingEventsClient.reset()
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+
+    await session.rollback()
+    await drain_after_commit_tasks()
+
+    assert not AssertingEventsClient.last
+
+    # Start and commit a different transaction on the same session to ensure the
+    # rolled-back event did not remain queued for the next commit.
+    await session.execute(text("SELECT 1"))
+    await session.commit()
+    await drain_after_commit_tasks()
+
+    assert not AssertingEventsClient.last
+
+
+async def test_flow_run_state_event_publish_failure_does_not_fail_commit(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    class FailingEventsClient:
+        async def __aenter__(self):
+            raise RuntimeError("publish failed")
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(
+        "prefect.server.orchestration.instrumentation_policies."
+        "PrefectServerEventsClient",
+        FailingEventsClient,
+    )
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    with caplog.at_level(
+        "WARNING", logger="prefect.server.orchestration.instrumentation_policies"
+    ):
+        async with InstrumentFlowRunStateTransitions(context, *transition):
+            await context.validate_proposed_state()
+
+        await session.commit()
+
+        await drain_after_commit_tasks()
+
+    assert str(flow_run.id) in caplog.text
+
+
+async def test_drain_after_commit_tasks_waits_for_scheduled_publications():
+    published: list[str] = []
+
+    async def publish() -> None:
+        await asyncio.sleep(0.01)
+        published.append("published")
+
+    run_coro_after_commit(publish())
+
+    await drain_after_commit_tasks()
+
+    assert published == ["published"]

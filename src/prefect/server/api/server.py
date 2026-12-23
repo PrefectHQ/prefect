@@ -64,6 +64,9 @@ from prefect.server.database import (
     provide_database_interface,
 )
 from prefect.server.exceptions import ObjectNotFoundError
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_after_commit_tasks,
+)
 from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
 from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
@@ -1089,16 +1092,30 @@ def create_app(
                     execution_ttl=timedelta(0),
                 )
             )
-            await stack.enter_async_context(
+            worker_stack = AsyncExitStack()
+            await worker_stack.enter_async_context(
                 background_worker(
                     docket, ephemeral=ephemeral, webserver_only=webserver_only
                 )
             )
+            services_stack = AsyncExitStack()
             api_app.state.docket = docket
-            if Services:
-                await stack.enter_async_context(Services.running())
-            LIFESPAN_RAN_FOR_APP.add(app)
-            yield
+            try:
+                if Services:
+                    await services_stack.enter_async_context(Services.running())
+                LIFESPAN_RAN_FOR_APP.add(app)
+                yield
+            finally:
+                # Stop accepting new background jobs and let in-flight jobs finish
+                # and commit before draining their publications and stopping the
+                # consumer services that deliver them.
+                try:
+                    await worker_stack.aclose()
+                finally:
+                    try:
+                        await drain_after_commit_tasks()
+                    finally:
+                        await services_stack.aclose()
 
     def on_service_exit(service: Service, task: asyncio.Task[None]) -> None:
         """

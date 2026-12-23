@@ -7,7 +7,6 @@ Prefect enforces on a state transition.
 
 from __future__ import annotations
 
-import asyncio
 import datetime
 import logging
 import math
@@ -60,10 +59,12 @@ from prefect.settings import (
     get_current_settings,
 )
 from prefect.types._datetime import now
-from prefect.utilities.asyncutils import create_task, run_coro_as_sync
 from prefect.utilities.math import clamped_poisson_interval
 
-from .instrumentation_policies import InstrumentFlowRunStateTransitions
+from .instrumentation_policies import (
+    InstrumentFlowRunStateTransitions,
+    run_coro_after_commit,
+)
 
 logger: logging.Logger = get_logger(__name__)
 
@@ -187,12 +188,7 @@ def _revoke_pending_leases(sync_session: Session) -> None:
 
     # This listener runs inside `session.commit()`, so the revocation is
     # scheduled on the running loop rather than awaited here.
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        run_coro_as_sync(revoke())
-    else:
-        create_task(revoke())
+    run_coro_after_commit(revoke())
 
 
 def _discard_pending_leases(
