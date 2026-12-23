@@ -287,7 +287,9 @@ _build_settings_config = build_settings_config  # noqa # TODO: remove once all u
 def _to_environment_variable_value(
     value: list[object] | set[object] | tuple[object] | Any,
 ) -> str:
-    if isinstance(value, (list, set, tuple)):
+    if isinstance(value, list):
+        return json.dumps(value)
+    if isinstance(value, (set, tuple)):
         return ",".join(str(v) for v in sorted(value, key=str))
     if isinstance(value, dict):
         return json.dumps(value)

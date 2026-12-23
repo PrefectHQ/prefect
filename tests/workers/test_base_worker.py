@@ -2849,6 +2849,81 @@ class TestHealthCheckDuringServerMaintenance:
 
 
 class TestBaseWorkerStart:
+    @pytest.mark.parametrize("run_once", [False, True])
+    async def test_local_stop_drains_active_run_and_stops_polling(
+        self,
+        work_pool: WorkPool,
+        worker_deployment_wq1: Deployment,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+        run_once: bool,
+    ):
+        run = await prefect_client.create_flow_run_from_deployment(
+            worker_deployment_wq1.id,
+            state=Scheduled(scheduled_time=now_fn("UTC") - timedelta(days=1)),
+        )
+        active = anyio.Event()
+        release = anyio.Event()
+        finished = anyio.Event()
+        draining = anyio.Event()
+        exited = anyio.Event()
+        polling_stopped = anyio.Event()
+        worker = WorkerTestImpl(work_pool_name=work_pool.name)
+        worker._stop_event = anyio.Event()
+        original_poll = worker.get_and_submit_flow_runs
+        original_teardown = worker.teardown
+        polls = 0
+
+        async def poll() -> None:
+            nonlocal polls
+            polls += 1
+            try:
+                await original_poll()
+                if not run_once:
+                    await anyio.sleep_forever()
+            finally:
+                polling_stopped.set()
+
+        async def execute(
+            flow_run: FlowRun,
+            configuration: BaseJobConfiguration,
+            task_status: anyio.abc.TaskStatus[str],
+        ) -> BaseWorkerResult:
+            assert flow_run.id == run.id
+            task_status.started("test-infrastructure")
+            active.set()
+            await release.wait()
+            finished.set()
+            return BaseWorkerResult(identifier="test-infrastructure", status_code=0)
+
+        async def teardown(*exc_info: Any) -> None:
+            draining.set()
+            await original_teardown(*exc_info)
+
+        async def start() -> None:
+            await worker.start(run_once=run_once)
+            exited.set()
+
+        monkeypatch.setattr(worker, "get_and_submit_flow_runs", poll)
+        monkeypatch.setattr(worker, "run", execute)
+        monkeypatch.setattr(worker, "teardown", teardown)
+        with anyio.fail_after(20):
+            async with anyio.create_task_group() as tasks:
+                tasks.start_soon(start)
+                await active.wait()
+                worker._stop_event.set()
+                await polling_stopped.wait()
+                if not run_once:
+                    await draining.wait()
+                assert not exited.is_set()
+                assert not finished.is_set()
+                assert polls == 1
+                # Repeated requests must remain graceful while work drains.
+                worker._stop_event.set()
+                release.set()
+                await exited.wait()
+        assert finished.is_set()
+
     @pytest.mark.usefixtures(
         "clear_maintenance_backoff", "worker_channel_endpoint_unavailable"
     )
