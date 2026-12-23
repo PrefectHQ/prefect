@@ -15,6 +15,7 @@ import { renderLogMessage, renderLogMessageLines } from "./render-log-message";
 type RunLogsProps = {
 	logs: components["schemas"]["Log"][];
 	taskRun?: components["schemas"]["TaskRun"];
+	taskRunNames?: Record<string, string>;
 	onBottomReached: () => void;
 	virtualize?: boolean;
 	className?: string;
@@ -25,12 +26,14 @@ type RunLogsProps = {
  *
  * @param logs - Array of log entries to display
  * @param taskRun - Optional task run information to display with logs
+ * @param taskRunNames - Optional map of task run IDs to task run names
  * @param onBottomReached - Callback function triggered when the user scrolls to the bottom of the logs
  *
  */
 export const RunLogs = ({
 	logs,
 	taskRun,
+	taskRunNames,
 	onBottomReached,
 	virtualize = true,
 	className,
@@ -157,7 +160,12 @@ export const RunLogs = ({
 							)}
 							<RunLogRow
 								log={log}
-								taskRunName={taskRun?.name}
+								taskRunName={
+									taskRun?.name ??
+									(log.task_run_id
+										? taskRunNames?.[log.task_run_id]
+										: undefined)
+								}
 								tracebackExpanded={Boolean(expandedTracebacks[log.id])}
 								onToggleTraceback={() => toggleTraceback(log.id)}
 							/>

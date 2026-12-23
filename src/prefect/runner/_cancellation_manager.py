@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Coroutine
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from prefect._internal._observation_delivery import reconnect_delay
+from prefect.exceptions import ObjectNotFound
 from prefect.logging import get_logger
 from prefect.runner._cancel_finalizer import (
     finalize_cancelled_state,
@@ -11,6 +15,7 @@ from prefect.runner._cancel_finalizer import (
 )
 from prefect.runner._control_channel import ControlSignalStatus
 from prefect.states import Cancelling
+from prefect.utilities.services import is_transient_http_error, retry_after_seconds
 
 if TYPE_CHECKING:
     from uuid import UUID
@@ -20,12 +25,26 @@ if TYPE_CHECKING:
     from prefect.runner._control_channel import ControlChannel
     from prefect.runner._event_emitter import EventEmitter
     from prefect.runner._hook_runner import FlowRunHookRunner
-    from prefect.runner._process_manager import ProcessManager
+    from prefect.runner._process_manager import ProcessHandle, ProcessManager
     from prefect.runner._state_proposer import StateProposer
+
+T = TypeVar("T")
 
 
 def _is_windows_platform() -> bool:
     return os.name == "nt"
+
+
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+def _retry_delay_for_error(exc: BaseException, attempt: int) -> float:
+    delay = reconnect_delay(attempt)
+    retry_after = retry_after_seconds(exc)
+    if retry_after is not None:
+        return max(delay, retry_after)
+    return delay
 
 
 class CancellationManager:
@@ -55,6 +74,21 @@ class CancellationManager:
         self._client = client
         self._control_channel = control_channel
         self._logger = get_logger("runner.cancellation_manager")
+        self._closed = False
+        self._stop_event = asyncio.Event()
+        self._pending_lookup_events: dict[UUID, set[asyncio.Event]] = {}
+        self._pending_lookup_handles: set[int] = set()
+        self._cancelling_process_handles: set[int] = set()
+
+    def notify_process_removed(self, flow_run_id: UUID) -> None:
+        """Wake any pending cancellation lookup for a process that has exited."""
+        for event in list(self._pending_lookup_events.get(flow_run_id, ())):
+            event.set()
+
+    def close(self) -> None:
+        """Stop any pending cancellation lookups during shutdown."""
+        self._closed = True
+        self._stop_event.set()
 
     async def _finalize_cancelled_state(
         self,
@@ -73,6 +107,8 @@ class CancellationManager:
         self,
         flow_run: FlowRun,
         state_msg: str | None = None,
+        *,
+        expected_handle: ProcessHandle | None = None,
     ) -> None:
         """Execute kill->hooks->state->event for a single flow run.
 
@@ -81,13 +117,41 @@ class CancellationManager:
         Hook failures are logged as ERROR but state/event always run.
         """
         handle = self._process_manager.get(flow_run.id)
-        pid = handle.pid if handle else None
-        if not pid:
+        if expected_handle is not None and handle is not expected_handle:
+            self._logger.debug(
+                "Skipping cancellation for flow run '%s' because the tracked"
+                " process exited or was replaced.",
+                flow_run.id,
+            )
+            return
+        if not handle or not handle.pid:
             self._logger.debug(
                 "Received cancellation request for flow run '%s'"
                 " but no process was found.",
                 flow_run.id,
             )
+            return
+
+        handle_key = id(handle)
+        if handle_key in self._cancelling_process_handles:
+            return
+
+        self._cancelling_process_handles.add(handle_key)
+        if handle_key in self._pending_lookup_handles:
+            self.notify_process_removed(flow_run.id)
+        try:
+            await self._cancel_process(flow_run, handle, state_msg=state_msg)
+        finally:
+            self._cancelling_process_handles.discard(handle_key)
+
+    async def _cancel_process(
+        self,
+        flow_run: FlowRun,
+        handle: ProcessHandle,
+        state_msg: str | None = None,
+    ) -> None:
+        pid = handle.pid
+        if not pid:
             return
 
         # Deliver cancel intent over the control channel BEFORE killing the
@@ -206,18 +270,162 @@ class CancellationManager:
         )
 
         if cancelled:
-            flow, deployment = await self._event_emitter.get_flow_and_deployment(
-                flow_run
-            )
-            await self._event_emitter.emit_flow_run_cancelled(
-                flow_run=flow_run, flow=flow, deployment=deployment
-            )
+            try:
+                flow, deployment = await self._event_emitter.get_flow_and_deployment(
+                    flow_run
+                )
+                await self._event_emitter.emit_flow_run_cancelled(
+                    flow_run=flow_run, flow=flow, deployment=deployment
+                )
+            except Exception:
+                self._logger.warning(
+                    "Failed to emit cancellation event for flow run '%s'.",
+                    flow_run.id,
+                    exc_info=True,
+                )
             self._logger.info("Cancelled flow run '%s'", flow_run.name)
 
-    async def cancel_by_id(self, flow_run_id: UUID) -> None:
-        """Fetch flow run by ID then cancel. Used by FlowRunCancellingObserver callback."""
-        flow_run = await self._client.read_flow_run(flow_run_id)
-        await self.cancel(flow_run)
+    async def _run_interruptible(
+        self,
+        coro: Coroutine[Any, Any, T],
+        removed_event: asyncio.Event,
+    ) -> tuple[bool, T | None]:
+        """Run `coro`, cancelling it immediately on shutdown or process removal."""
+        if self._closed or self._stop_event.is_set() or removed_event.is_set():
+            coro.close()
+            return False, None
+        work_task = asyncio.create_task(coro)
+        stop_wait = asyncio.create_task(self._stop_event.wait())
+        remove_wait = asyncio.create_task(removed_event.wait())
+        tasks = (work_task, stop_wait, remove_wait)
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if work_task.done():
+                return True, work_task.result()
+            return False, None
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _fetch_flow_run_for_cancellation(
+        self, flow_run_id: UUID, original_handle: ProcessHandle
+    ) -> FlowRun | None:
+        removed_event = asyncio.Event()
+        events = self._pending_lookup_events.setdefault(flow_run_id, set())
+        events.add(removed_event)
+        attempt = 0
+        try:
+            while not self._closed:
+                if (
+                    removed_event.is_set()
+                    or self._process_manager.get(flow_run_id) is not original_handle
+                ):
+                    self._logger.debug(
+                        "Process for flow run '%s' exited or was replaced while"
+                        " cancellation lookup was pending; abandoning cancellation.",
+                        flow_run_id,
+                    )
+                    return None
+                try:
+                    completed, flow_run = await self._run_interruptible(
+                        self._client.read_flow_run(flow_run_id),
+                        removed_event,
+                    )
+                except ObjectNotFound:
+                    self._logger.debug(
+                        "Flow run '%s' no longer exists; skipping cancellation.",
+                        flow_run_id,
+                    )
+                    return None
+                except Exception as exc:
+                    if not is_transient_http_error(exc):
+                        self._logger.exception(
+                            "Failed to fetch flow run '%s' for cancellation.",
+                            flow_run_id,
+                        )
+                        return None
+                    log = self._logger.warning if attempt == 0 else self._logger.debug
+                    log(
+                        "Transient error fetching flow run '%s' for cancellation;"
+                        " retrying until the API recovers: %r",
+                        flow_run_id,
+                        exc,
+                    )
+                    completed, _ = await self._run_interruptible(
+                        _sleep(_retry_delay_for_error(exc, attempt)),
+                        removed_event,
+                    )
+                    if not completed:
+                        return None
+                    attempt += 1
+                    continue
+
+                if not completed:
+                    return None
+                if (
+                    removed_event.is_set()
+                    or self._process_manager.get(flow_run_id) is not original_handle
+                ):
+                    self._logger.debug(
+                        "Process for flow run '%s' exited or was replaced while"
+                        " cancellation lookup was in flight; abandoning cancellation.",
+                        flow_run_id,
+                    )
+                    return None
+                return flow_run
+        finally:
+            events.discard(removed_event)
+            if not events:
+                self._pending_lookup_events.pop(flow_run_id, None)
+        return None
+
+    async def cancel_by_id(
+        self,
+        flow_run_id: UUID,
+        state_msg: str | None = None,
+        *,
+        expected_handle: ProcessHandle | None = None,
+    ) -> None:
+        """Fetch flow run by ID then cancel. Used by FlowRunCancellingObserver callback.
+
+        Keeps the cancellation pending across transient HTTP/transport lookup
+        errors until the API recovers, the original tracked process exits or is
+        replaced, or the manager is closed.
+        """
+        original_handle = (
+            expected_handle
+            if expected_handle is not None
+            else self._process_manager.get(flow_run_id)
+        )
+        if not original_handle or not original_handle.pid:
+            self._logger.debug(
+                "Received cancellation request for flow run '%s'"
+                " but no process was found.",
+                flow_run_id,
+            )
+            return
+
+        handle_key = id(original_handle)
+        if (
+            handle_key in self._pending_lookup_handles
+            or handle_key in self._cancelling_process_handles
+        ):
+            return
+
+        self._pending_lookup_handles.add(handle_key)
+        try:
+            flow_run = await self._fetch_flow_run_for_cancellation(
+                flow_run_id, original_handle
+            )
+        finally:
+            self._pending_lookup_handles.discard(handle_key)
+        if flow_run is None:
+            return
+        await self.cancel(
+            flow_run, state_msg=state_msg, expected_handle=original_handle
+        )
 
     async def cancel_all(self, state_msg: str = "Runner is shutting down.") -> None:
         """Cancel all currently tracked flow runs.

@@ -3445,6 +3445,64 @@ class TestDriveRunFlowResult:
 
 
 class TestCaptureSigterm:
+    def test_sync_run_context_cancels_tasks_before_runner_teardown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        events: list[str] = []
+        engine = FlowRunEngine(flow=foo, flow_run=MagicMock(state=states.Running()))
+        engine.logger = MagicMock()
+        engine.cancel_all_tasks = lambda: events.append("cancel")  # type: ignore[method-assign]
+
+        @contextmanager
+        def fake_setup_run_context():
+            events.append("enter")
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+        monkeypatch.setattr(engine, "setup_run_context", fake_setup_run_context)
+        monkeypatch.setattr(
+            "prefect.flow_engine._send_heartbeats",
+            lambda *args, **kwargs: nullcontext(),
+        )
+
+        with pytest.raises(TerminationSignal):
+            with engine.run_context():
+                raise TerminationSignal(signal.SIGTERM)
+
+        assert events == ["enter", "cancel", "exit"]
+
+    async def test_async_run_context_cancels_tasks_before_runner_teardown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        events: list[str] = []
+        engine = AsyncFlowRunEngine(
+            flow=foo, flow_run=MagicMock(state=states.Running())
+        )
+        engine.logger = MagicMock()
+        engine.cancel_all_tasks = lambda: events.append("cancel")  # type: ignore[method-assign]
+
+        @asynccontextmanager
+        async def fake_setup_run_context():
+            events.append("enter")
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+        monkeypatch.setattr(engine, "setup_run_context", fake_setup_run_context)
+        monkeypatch.setattr(
+            "prefect.flow_engine._send_heartbeats",
+            lambda *args, **kwargs: nullcontext(),
+        )
+
+        with pytest.raises(TerminationSignal):
+            async with engine.run_context():
+                raise TerminationSignal(signal.SIGTERM)
+
+        assert events == ["enter", "cancel", "exit"]
+
     @pytest.mark.parametrize("intent", ["reschedule", "relinquish"])
     def test_supervisor_owned_intent_bubbles_in_sync_initialize_run(
         self, intent: str, monkeypatch: pytest.MonkeyPatch

@@ -1,6 +1,9 @@
+import math
 import threading
 from collections import deque
 from collections.abc import Coroutine
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from logging import Logger
 from traceback import format_exception
 from types import TracebackType
@@ -16,6 +19,50 @@ from prefect.utilities.collections import distinct
 from prefect.utilities.math import clamped_poisson_interval
 
 logger: Logger = get_logger("utilities.services.critical_service_loop")
+
+
+class ServiceErrorThresholdExceeded(RuntimeError):
+    """Raised when `critical_service_loop` exceeds its transient error threshold."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def is_transient_http_error(exc: BaseException) -> bool:
+    """Return True for transient transport failures and retryable HTTP responses (408, 429, 5xx)."""
+    return isinstance(exc, httpx.TransportError) or (
+        isinstance(exc, httpx.HTTPStatusError)
+        and (exc.response.status_code >= 500 or exc.response.status_code in {408, 429})
+    )
+
+
+def parse_retry_after(value: str) -> float | None:
+    """Parse an RFC 9110 `Retry-After` header value into seconds to wait."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+
+    if not math.isfinite(seconds):
+        return None
+
+    return max(0.0, seconds)
+
+
+def retry_after_seconds(exc: BaseException) -> float | None:
+    """Return the parsed `Retry-After` delay in seconds from an HTTPStatusError, if present."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        retry_after = exc.response.headers.get("Retry-After")
+        if retry_after is not None:
+            return parse_retry_after(retry_after)
+    return None
 
 
 async def critical_service_loop(
@@ -56,6 +103,7 @@ async def critical_service_loop(
     backoff_count = 0
 
     while True:
+        retry_after: float | None = None
         try:
             workload_display_name = (
                 workload.__name__ if hasattr(workload, "__name__") else workload
@@ -90,6 +138,7 @@ async def critical_service_loop(
                 # it is prolonged.
                 track_record.append(False)
                 failures.append((exc, exc.__traceback__))
+                retry_after = retry_after_seconds(exc)
                 logger.debug(
                     f"Run of {workload!r} failed with HTTPStatusError", exc_info=exc
                 )
@@ -135,7 +184,10 @@ async def critical_service_loop(
             backoff_count += 1
 
             if backoff_count >= backoff:
-                raise RuntimeError("Service exceeded error threshold.")
+                raise ServiceErrorThresholdExceeded(
+                    "Service exceeded error threshold.",
+                    retry_after=retry_after,
+                )
 
             # Reset the track record
             track_record.extend([True] * consecutive)

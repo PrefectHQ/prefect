@@ -1,6 +1,5 @@
 import humanizeDuration from "humanize-duration";
 import { useRef } from "react";
-import { rrulestr } from "rrule";
 import type { components } from "@/api/prefect";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import {
@@ -13,6 +12,7 @@ import {
 	HoverCardTrigger,
 } from "@/components/ui/hover-card";
 import { Icon } from "@/components/ui/icons";
+import { formatRRule } from "@/components/ui/rrule-builder";
 import {
 	Tooltip,
 	TooltipContent,
@@ -171,9 +171,9 @@ const RRuleScheduleBadge = ({
 	active: boolean;
 	schedule: RRuleSchedule;
 }) => {
-	const scheduleText = rrulestr(schedule.rrule).toText();
-	const capitalizedScheduleText = capitalize(scheduleText);
-	const detailedScheduleText = `${active ? "" : "(Paused)"} ${capitalizedScheduleText} (${schedule.timezone})`;
+	const { text: scheduleText, isRaw } = formatRRule(schedule.rrule);
+	const displayScheduleText = isRaw ? scheduleText : capitalize(scheduleText);
+	const detailedScheduleText = `${active ? "" : "(Paused)"} ${displayScheduleText} (${schedule.timezone})`;
 	const badgeVariant = active ? "success" : "warning";
 
 	return (
@@ -186,7 +186,7 @@ const RRuleScheduleBadge = ({
 						className={getScheduleBadgeClassName(props.className)}
 					>
 						<ScheduleStatusPill active={active} />
-						<span className="min-w-0 truncate">{capitalizedScheduleText}</span>
+						<span className="min-w-0 truncate">{displayScheduleText}</span>
 					</Badge>
 				</TooltipTrigger>
 				<TooltipContent>{detailedScheduleText}</TooltipContent>

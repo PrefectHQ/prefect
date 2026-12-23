@@ -1,4 +1,4 @@
-import { RRule, rrulestr } from "rrule";
+import { RRule, RRuleSet, rrulestr } from "rrule";
 import { z } from "zod";
 
 export const weekdays = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"] as const;
@@ -287,13 +287,27 @@ export function parseRule(rule: string, timezone = "UTC"): ParsedRule {
 	}
 }
 
-export function describeRule(rule: string): string {
+export function formatRRule(rule: string): { text: string; isRaw: boolean } {
 	try {
 		const parsed = rrulestr(rule);
-		return parsed instanceof RRule ? parsed.toText() || rule : rule;
+		if (
+			parsed instanceof RRule &&
+			!(parsed instanceof RRuleSet) &&
+			parsed.isFullyConvertibleToText()
+		) {
+			const text = parsed.toText();
+			if (text && !text.startsWith("RRule error:")) {
+				return { text, isRaw: false };
+			}
+		}
 	} catch {
-		return rule;
+		// Fall back to the raw rule string when rrule.js cannot parse it
 	}
+	return { text: rule, isRaw: true };
+}
+
+export function describeRule(rule: string): string {
+	return formatRRule(rule).text;
 }
 
 type MonthlySettings = Pick<

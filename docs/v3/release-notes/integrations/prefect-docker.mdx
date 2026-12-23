@@ -1,7 +1,25 @@
 ---
 title: prefect-docker release notes
 sidebarTitle: prefect-docker
-description: Release notes for prefect-docker 0.7.0 through 0.8.0, including the Python 3.10 drop, `container_wait_timeout`, `include_files` sidecars for direct submissions, registry authentication only when an image pull is required, and Podman fixes.
+description: Release notes for prefect-docker 0.7.0 through 0.8.1, including the Python 3.10 drop, `container_wait_timeout`, `include_files` sidecars for direct submissions, registry authentication only when an image pull is required, Docker exit-code reporting, and Podman fixes.
+---
+
+## 0.8.1
+
+_Released on December 11, 2026_
+
+**Bug Fixes**
+
+- Report the Docker container's exit code when `stream_output` is disabled [#24122](https://github.com/PrefectHQ/prefect/pull/24122) by [@cansentay](https://github.com/cansentay)
+
+**Documentation**
+
+- Use full module titles and descriptions in API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Fix race in the container auto-remove test [#24250](https://github.com/PrefectHQ/prefect/pull/24250) by [@zzstoatzz](https://github.com/zzstoatzz)
+
 ---
 
 ## 0.8.0

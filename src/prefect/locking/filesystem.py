@@ -1,4 +1,5 @@
 import datetime
+import os
 import time
 from datetime import timedelta
 from logging import Logger
@@ -24,12 +25,10 @@ class _LockInfo(TypedDict):
     Attributes:
         holder: The holder of the lock.
         expiration: Datetime when the lock expires.
-        path: Path to the lock file.
     """
 
     holder: str
     expiration: Optional[datetime.datetime]
-    path: Path
 
 
 class FileSystemLockManager(LockManager):
@@ -48,21 +47,23 @@ class FileSystemLockManager(LockManager):
         self.lock_files_directory.mkdir(parents=True, exist_ok=True)
 
     def _lock_path_for_key(self, key: str) -> Path:
-        if (lock_info := self._locks.get(key)) is not None:
-            return lock_info["path"]
-        return self.lock_files_directory.joinpath(key).with_suffix(".lock")
+        lock_path = self.lock_files_directory.joinpath(key).with_suffix(".lock")
+        if not lock_path.resolve().is_relative_to(self.lock_files_directory):
+            raise ValueError("Lock key must resolve inside the lock files directory")
+        return lock_path
 
     def _get_lock_info(self, key: str, use_cache: bool = True) -> Optional[_LockInfo]:
         if use_cache:
             if (lock_info := self._locks.get(key)) is not None:
                 return lock_info
 
-        lock_path = self._lock_path_for_key(key)
-
+        lock_path = os.path.realpath(self._lock_path_for_key(key))
+        lock_dir = os.path.realpath(self.lock_files_directory)
+        if not lock_path.startswith(lock_dir + os.sep):
+            raise ValueError("Lock key must resolve inside the lock files directory")
         try:
             with open(lock_path, "rb") as lock_file:
                 lock_info = pydantic_core.from_json(lock_file.read())
-                lock_info["path"] = lock_path
                 expiration = lock_info.get("expiration")
                 lock_info["expiration"] = (
                     parse_datetime(expiration) if expiration is not None else None
@@ -80,11 +81,9 @@ class FileSystemLockManager(LockManager):
                 return lock_info
 
         lock_path = self._lock_path_for_key(key)
-
         try:
             lock_info_bytes = await anyio.Path(lock_path).read_bytes()
             lock_info = pydantic_core.from_json(lock_info_bytes)
-            lock_info["path"] = lock_path
             expiration = lock_info.get("expiration")
             lock_info["expiration"] = (
                 parse_datetime(expiration) if expiration is not None else None
@@ -123,7 +122,11 @@ class FileSystemLockManager(LockManager):
             else None
         )
 
-        with open(Path(lock_path), "wb") as lock_file:
+        resolved_lock_path = os.path.realpath(lock_path)
+        lock_dir = os.path.realpath(self.lock_files_directory)
+        if not resolved_lock_path.startswith(lock_dir + os.sep):
+            raise ValueError("Lock key must resolve inside the lock files directory")
+        with open(resolved_lock_path, "wb") as lock_file:
             lock_file.write(
                 pydantic_core.to_json(
                     {
@@ -138,7 +141,6 @@ class FileSystemLockManager(LockManager):
         self._locks[key] = {
             "holder": holder,
             "expiration": expiration,
-            "path": lock_path,
         }
 
         return True
@@ -187,7 +189,6 @@ class FileSystemLockManager(LockManager):
         self._locks[key] = {
             "holder": holder,
             "expiration": expiration,
-            "path": lock_path,
         }
 
         return True
@@ -216,7 +217,7 @@ class FileSystemLockManager(LockManager):
 
         expired = expiration < now("UTC")
         if expired:
-            Path(lock_info["path"]).unlink()
+            self._lock_path_for_key(key).unlink()
             self._locks.pop(key, None)
             return False
         else:

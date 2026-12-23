@@ -3,7 +3,6 @@ from datetime import timedelta
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
-    Any,
     MutableMapping,
     Optional,
     Tuple,
@@ -12,11 +11,10 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
-from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import (
     ConnectionClosed,
@@ -24,11 +22,9 @@ from websockets.exceptions import (
     ConnectionClosedOK,
 )
 
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import (
-    create_ssl_context_for_websocket,
-    websocket_connect,
-)
+from prefect._internal.websockets import subscriber_connect
 from prefect.client.schemas.objects import Log
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -159,6 +155,7 @@ class PrefectLogsSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "LogFilter"
     _seen_logs: MutableMapping[UUID, bool]
@@ -197,16 +194,8 @@ class PrefectLogsSubscriber:
         self._seen_logs = TTLCache(maxsize=SEEN_LOGS_SIZE, ttl=SEEN_LOGS_TTL)
 
         socket_url = logs_out_socket_from_api_url(api_url)
-
         logger.debug("Connecting to %s", socket_url)
-
-        # Configure SSL context for the connection
-        ssl_context = create_ssl_context_for_websocket(socket_url)
-        connect_kwargs: dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
-        if ssl_context:
-            connect_kwargs["ssl"] = ssl_context
-
-        self._connect = websocket_connect(socket_url, **connect_kwargs)
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -254,11 +243,11 @@ class PrefectLogsSubscriber:
         auth_token = self._api_key or self._auth_token
         auth_message = {"type": "auth", "token": auth_token}
         logger.debug("  authenticating...")
-        await self._websocket.send(orjson.dumps(auth_message).decode())
+        await self._websocket.send(to_json(auth_message).decode())
 
         # Wait for auth response
         try:
-            message = orjson.loads(await self._websocket.recv())
+            message = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -287,7 +276,7 @@ class PrefectLogsSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -323,7 +312,7 @@ class PrefectLogsSubscriber:
                     consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     log: Log = Log.model_validate(message["log"])
 
                     if log.id in self._seen_logs:
@@ -369,6 +358,8 @@ class PrefectLogsSubscriber:
 
 class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
     """Logs subscriber for Prefect Cloud"""
+
+    _cloud = True
 
     def __init__(
         self,

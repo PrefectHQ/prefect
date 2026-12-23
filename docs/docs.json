@@ -371,6 +371,7 @@
                       "integrations/prefect-aws/api-ref/prefect_aws-s3",
                       "integrations/prefect-aws/api-ref/prefect_aws-secrets_manager",
                       "integrations/prefect-aws/api-ref/prefect_aws-settings",
+                      "integrations/prefect-aws/api-ref/prefect_aws-sns",
                       "integrations/prefect-aws/api-ref/prefect_aws-utilities",
                       {
                         "group": "prefect_aws.bundles",
@@ -1158,6 +1159,7 @@
               {
                 "group": "CLI Reference",
                 "pages": [
+                  "v3/api-ref/cli/--install-completion",
                   "v3/api-ref/cli/artifact",
                   "v3/api-ref/cli/automation",
                   "v3/api-ref/cli/block",
@@ -1658,8 +1660,7 @@
                           {
                             "group": "schemas",
                             "pages": [
-                              "v3/api-ref/python/prefect-server-utilities-schemas-bases",
-                              "v3/api-ref/python/prefect-server-utilities-schemas-serializers"
+                              "v3/api-ref/python/prefect-server-utilities-schemas-bases"
                             ]
                           },
                           "v3/api-ref/python/prefect-server-utilities-server",
@@ -2216,6 +2217,10 @@
     {
       "destination": "/v3/api-ref/index",
       "source": "/v3/api-ref/python/prefect-testing-__init__"
+    },
+    {
+      "destination": "/v3/api-ref/index",
+      "source": "/v3/api-ref/python/prefect-server-utilities-schemas-serializers"
     },
     {
       "destination": "/v3/api-ref/index",
@@ -3207,5 +3212,16 @@
       "canonical": "https://www.prefect.io/docs"
     }
   },
-  "theme": "mint"
+  "theme": "mint",
+  "thumbnails": {
+    "appearance": "light",
+    "background": "/assets/social-card-background.jpg",
+    "eyebrow": {
+      "source": "none"
+    },
+    "fonts": {
+      "family": "Roboto"
+    },
+    "preset": "classic"
+  }
 }

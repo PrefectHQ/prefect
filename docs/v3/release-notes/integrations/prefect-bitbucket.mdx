@@ -1,7 +1,30 @@
 ---
 title: prefect-bitbucket release notes
 sidebarTitle: prefect-bitbucket
-description: Release notes for prefect-bitbucket 0.3.3 through 0.3.6, including credential templating for repository URLs and updated prefect lower bounds.
+description: Release notes for prefect-bitbucket 0.3.3 through 0.4.0, including credential templating for repository URLs, Python version support changes, and updated prefect lower bounds.
+---
+
+## 0.4.0
+
+_Released on December 11, 2026_
+
+**Breaking Changes**
+
+- Drop support for Python 3.10 [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Drop support for Python 3.11.0 through 3.11.4; use `prefect-bitbucket==0.3.7` on Python versions below 3.11.5 [#24378](https://github.com/PrefectHQ/prefect/pull/24378) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Link to the documentation at www.prefect.io/docs [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+- Regenerate API reference pages with mdxify `>=0.2.45` [#22344](https://github.com/PrefectHQ/prefect/pull/22344) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Update Python version classifiers and integration test coverage [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Collect the valid-username test in `prefect-bitbucket` [#23689](https://github.com/PrefectHQ/prefect/pull/23689) by [@dylanpulver](https://github.com/dylanpulver)
+- Replace Sanity-hosted block logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.3.6

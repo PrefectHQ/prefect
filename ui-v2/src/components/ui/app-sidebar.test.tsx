@@ -104,6 +104,12 @@ describe("AppSidebar", () => {
 						csrf_enabled: false,
 						auth: null,
 						flags: [],
+						scheduler_lookahead: {
+							min_runs: 3,
+							min_scheduled_time_seconds: 3600,
+							max_runs: 100,
+							max_scheduled_time_seconds: 8640000,
+						},
 						default_ui: "v2",
 						available_uis: ["v2"],
 						v1_base_url: null,

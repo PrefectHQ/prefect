@@ -3,15 +3,16 @@ from collections.abc import Iterable
 from logging import Logger
 from typing import Any, Generic, Optional, TypeVar
 
-import orjson
 import websockets
 import websockets.asyncio.client
 import websockets.exceptions
+from pydantic_core import to_json
 from starlette.status import WS_1008_POLICY_VIOLATION
 from typing_extensions import Self
 
 from prefect._internal.schemas.bases import IDBaseModel
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.schemas.serializers import from_json
+from prefect._internal.websockets import subscriber_connect
 from prefect.logging import get_logger
 from prefect.settings import get_current_settings
 
@@ -36,10 +37,7 @@ class Subscription(Generic[S]):
 
         self.keys: list[str] = list(keys)
 
-        self._connect = websocket_connect(
-            self.subscription_url,
-            subprotocols=[websockets.Subprotocol("prefect")],
-        )
+        self._connect = subscriber_connect(self.subscription_url)
         self._websocket = None
 
     def __aiter__(self) -> Self:
@@ -57,7 +55,7 @@ class Subscription(Generic[S]):
                 await self._ensure_connected()
                 message = await self.websocket.recv()
 
-                await self.websocket.send(orjson.dumps({"type": "ack"}).decode())
+                await self.websocket.send(to_json({"type": "ack"}).decode())
 
                 return self.model.model_validate_json(message)
             except (
@@ -85,18 +83,16 @@ class Subscription(Generic[S]):
             api_key = settings.api.key.get_secret_value() if settings.api.key else None
             token = auth_token or api_key  # Prioritize auth_token
 
-            await websocket.send(
-                orjson.dumps({"type": "auth", "token": token}).decode()
-            )
+            await websocket.send(to_json({"type": "auth", "token": token}).decode())
 
-            auth: dict[str, Any] = orjson.loads(await websocket.recv())
+            auth: dict[str, Any] = from_json(await websocket.recv())
             assert auth["type"] == "auth_success", auth.get("reason", "")
 
             message: dict[str, Any] = {"type": "subscribe", "keys": self.keys}
             if self.client_id:
                 message.update({"client_id": self.client_id})
 
-            await websocket.send(orjson.dumps(message).decode())
+            await websocket.send(to_json(message).decode())
         except (
             AssertionError,
             websockets.exceptions.ConnectionClosedError,

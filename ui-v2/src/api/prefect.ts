@@ -13092,6 +13092,32 @@ export interface components {
             port: number;
         };
         /**
+         * UISchedulerLookaheadSettings
+         * @description Allowlisted scheduler lookahead limits for display in the UI.
+         */
+        UISchedulerLookaheadSettings: {
+            /**
+             * Min Runs
+             * @description Minimum scheduled runs to maintain.
+             */
+            min_runs: number;
+            /**
+             * Min Scheduled Time Seconds
+             * @description Minimum scheduled lookahead time, in seconds.
+             */
+            min_scheduled_time_seconds: number;
+            /**
+             * Max Runs
+             * @description Maximum scheduled runs to create.
+             */
+            max_runs: number;
+            /**
+             * Max Scheduled Time Seconds
+             * @description Maximum scheduled lookahead time, in seconds.
+             */
+            max_scheduled_time_seconds: number;
+        };
+        /**
          * UISettings
          * @description Runtime UI configuration returned by /ui-settings endpoint.
          */
@@ -13137,6 +13163,8 @@ export interface components {
              * @description The base URL for the V2 UI, or null when unavailable.
              */
             v2_base_url?: string | null;
+            /** @description The scheduler lookahead limits safe to display in the UI. */
+            scheduler_lookahead: components["schemas"]["UISchedulerLookaheadSettings"];
         };
     };
     responses: never;

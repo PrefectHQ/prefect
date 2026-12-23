@@ -41,6 +41,24 @@ const getStatusIndicator = (container: HTMLElement) => {
 };
 
 describe("DeploymentScheduleItem", () => {
+	it("shows the schedule timezone so identical cron schedules can be told apart", () => {
+		const cronSchedule = (timezone: string) => ({
+			...ACTIVE_SCHEDULE,
+			schedule: { cron: "30 2 * * 1-5", timezone, day_or: true },
+		});
+
+		render(
+			<DeploymentScheduleItem
+				deploymentSchedule={cronSchedule("America/Chicago")}
+				disabled={false}
+				onEditSchedule={() => {}}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		expect(screen.getByText(/, America\/Chicago$/)).toBeVisible();
+	});
+
 	it("shows active status when schedule is active and controls are not disabled", async () => {
 		const user = userEvent.setup();
 
@@ -128,6 +146,34 @@ describe("DeploymentScheduleItem", () => {
 		const toggle = screen.getByRole("switch");
 		expect(toggle).toBeEnabled();
 	});
+
+	it("wraps long raw rrule schedule titles so controls stay inside the card", () => {
+		const rawRRule =
+			"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000-0500";
+		const rruleSchedule = {
+			...ACTIVE_SCHEDULE,
+			schedule: {
+				rrule: rawRRule,
+				timezone: "UTC",
+			},
+		};
+
+		render(
+			<DeploymentScheduleItem
+				deploymentSchedule={rruleSchedule}
+				disabled={false}
+				onEditSchedule={() => {}}
+			/>,
+			{ wrapper: createWrapper() },
+		);
+
+		const title = screen.getByText((_, element) => {
+			return (
+				element?.tagName === "P" && element.textContent === `${rawRRule}, UTC`
+			);
+		});
+		expect(title).toHaveClass("min-w-0", "wrap-anywhere");
+	});
 });
 
 describe("DeploymentScheduleItem time format", () => {
@@ -164,16 +210,16 @@ describe("DeploymentScheduleItem time format", () => {
 			{ wrapper: createWrapper() },
 		);
 
-		expect(screen.getByText("At 01:00 PM")).toBeVisible();
+		expect(screen.getByText("At 01:00 PM, UTC")).toBeVisible();
 		expect(
-			screen.getByRole("switch", { name: "toggle At 01:00 PM" }),
+			screen.getByRole("switch", { name: "toggle At 01:00 PM, UTC" }),
 		).toBeVisible();
 
 		changeTimeFormat("24h");
 
-		expect(screen.getByText("At 13:00")).toBeVisible();
+		expect(screen.getByText("At 13:00, UTC")).toBeVisible();
 		expect(
-			screen.getByRole("switch", { name: "toggle At 13:00" }),
+			screen.getByRole("switch", { name: "toggle At 13:00, UTC" }),
 		).toBeVisible();
 	});
 });

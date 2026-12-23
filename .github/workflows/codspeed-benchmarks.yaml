@@ -8,8 +8,10 @@ on:
     paths:
       - .github/workflows/codspeed-benchmarks.yaml
       - .github/workflows/python-tests.yaml
+      - "benches/**/*.py"
       - "src/prefect/**/*.py"
       - pyproject.toml
+      - uv.lock
       - Dockerfile
   push:
     branches:
@@ -27,7 +29,7 @@ jobs:
   run-benchmarks:
     name: Benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,7 +39,7 @@ jobs:
           filter: blob:none
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -55,7 +57,7 @@ jobs:
           #       https://github.com/PrefectHQ/prefect/issues/6990
 
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         env:
           PREFECT_API_URL: "http://127.0.0.1:4200/api"
         with:
@@ -97,12 +99,20 @@ jobs:
             uv run pytest benches/bench_import.py::bench_import_prefect_flow \
               --codspeed -vv -o 'filterwarnings=' --timeout=600 || status=1
             uv run pytest \
+              benches/bench_block_schemas.py \
+              benches/bench_count_flow_runs.py \
+              --codspeed \
+              -vv || status=1
+            uv run pytest \
               benches/bench_tasks.py \
               benches/bench_flows.py::bench_flow_decorator \
               benches/bench_flows.py::bench_flow_call \
+              "benches/bench_flows.py::bench_flow_with_called_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_submitted_tasks[10]" \
+              "benches/bench_flows.py::bench_async_flow_with_async_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_subflows[5]" \
+              "benches/bench_flows.py::bench_async_flow_with_sequential_subflows[5]" \
               --codspeed \
-              --numprocesses auto \
-              --dist worksteal \
               -vv || status=1
             exit $status
           token: ${{ secrets.CODSPEED_TOKEN }}

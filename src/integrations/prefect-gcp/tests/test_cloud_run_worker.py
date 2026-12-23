@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ssl
 import uuid
 from unittest import mock
 from unittest.mock import Mock
@@ -1153,3 +1154,24 @@ class TestCloudRunWorker:
                 )
 
             assert exc_info.value.status_code == 500
+
+    def test_begin_job_execution_reraises_non_http_errors(
+        self, mock_client, cloud_run_worker_job_config
+    ):
+        """Test that _begin_job_execution propagates non-HttpError exceptions intact."""
+        ssl_error = ssl.SSLError(
+            "[SSL: UNEXPECTED_EOF_WHILE_READING] unexpected eof while reading"
+        )
+        cloud_run_worker_job_config.job_body["metadata"]["name"] = "my-job-name"
+        mock_logger = Mock(spec=PrefectLogAdapter)
+        worker = CloudRunWorker("my-work-pool")
+
+        with mock.patch("prefect_gcp.workers.cloud_run.Job.run", side_effect=ssl_error):
+            with pytest.raises(ssl.SSLError) as exc_info:
+                worker._begin_job_execution(
+                    configuration=cloud_run_worker_job_config,
+                    client=mock_client,
+                    logger=mock_logger,
+                )
+
+        assert exc_info.value is ssl_error

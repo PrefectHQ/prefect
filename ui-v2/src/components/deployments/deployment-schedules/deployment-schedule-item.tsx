@@ -36,7 +36,7 @@ export const DeploymentScheduleItem = ({
 	return (
 		<Card className="p-3">
 			<div className="flex items-center justify-between gap-2">
-				<div className="flex items-center gap-2 flex-1">
+				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<TooltipProvider>
 						<Tooltip>
 							<TooltipTrigger asChild>
@@ -54,11 +54,11 @@ export const DeploymentScheduleItem = ({
 							</TooltipContent>
 						</Tooltip>
 					</TooltipProvider>
-					<p className="text-base">
+					<p className="min-w-0 text-base wrap-anywhere">
 						{getScheduleTitle(deploymentSchedule, timeFormat)}
 					</p>
 				</div>
-				<div className="flex items-baseline gap-2">
+				<div className="flex shrink-0 items-baseline gap-2">
 					<ScheduleToggleSwitch
 						deploymentSchedule={deploymentSchedule}
 						disabled={disabled}

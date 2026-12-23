@@ -1,7 +1,37 @@
 ---
 title: prefect-azure release notes
 sidebarTitle: prefect-azure
-description: Release notes for prefect-azure, including Python 3.11 minimum support, Azure Container Instances fixes, and the Azure DevOps credentials block.
+description: Release notes for prefect-azure, including safer Azure Blob pull destinations and corrected Cosmos DB query typing.
+---
+
+## 0.5.2
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Skip sockets and other non-regular files when uploading Azure Blob directories or deployment files [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Treat Azure Blob file inputs as filesystem paths rather than open file descriptors [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.5.1
+
+_Released on December 14, 2026_
+
+**Bug Fixes**
+
+- Raise `ValueError` when an Azure Blob pull destination resolves outside the workspace, including through an escaping symlink [#24364](https://github.com/PrefectHQ/prefect/pull/24364) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Correct Cosmos DB query return typing to `Iterable` [#24368](https://github.com/PrefectHQ/prefect/pull/24368) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Use resolved `Path` objects for Azure Blob downloads [#24377](https://github.com/PrefectHQ/prefect/pull/24377) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.5.0

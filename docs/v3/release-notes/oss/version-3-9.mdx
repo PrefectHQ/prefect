@@ -1,6 +1,69 @@
 ---
 title: 3.9
-description: Release notes for Prefect 3.9.0 through 3.9.7, including Python 3.15 support, custom state discovery and filters, and the end of Python 3.10 support.
+description: Release notes for Prefect 3.9.0 through 3.9.9, including observer recovery, deployment pull visibility, and CLI improvements.
+---
+
+## 3.9.9 - Put the rest on my Tab
+
+*Released on December 22, 2026*
+
+**New Features 🎉**
+
+* Add a command to install shell completion for the Prefect CLI by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24463](https://github.com/PrefectHQ/prefect/pull/24463)
+
+**Enhancements ➕➕**
+
+* Explain the scheduled-run lookahead in the Upcoming tab by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24457](https://github.com/PrefectHQ/prefect/pull/24457)
+* Warn when deployment pull steps run for more than one minute without canceling them; narrow the storage path when pulls are slow by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24456](https://github.com/PrefectHQ/prefect/pull/24456)
+* Show all logs from `prefect task-run logs` by default; use `--num-logs` to limit output by [@parabol123654](https://github.com/parabol123654) in [#24406](https://github.com/PrefectHQ/prefect/pull/24406)
+* Preserve `job_variables` from `prefect.yaml` when using `prefect deploy -jv`; review inherited values before redeploying by [@RezaRahemtola](https://github.com/RezaRahemtola) in [#24388](https://github.com/PrefectHQ/prefect/pull/24388)
+* Allow `with_options` to clear inherited hooks with an empty list; omit the argument to inherit hooks by [@wangentong50-cmyk](https://github.com/wangentong50-cmyk) in [#24506](https://github.com/PrefectHQ/prefect/pull/24506)
+* Parse templated `shell` and `expand_env_vars` values as booleans so `false` disables the options by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24480](https://github.com/PrefectHQ/prefect/pull/24480)
+* Deprecate `return_state` on `Task.submit`; it still works with a warning, but use `future.wait()` then inspect `future.state` instead by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24328](https://github.com/PrefectHQ/prefect/pull/24328)
+* Validate `work_queue_name` before creating a queue; avoid `/`, `%`, `&`, `>` and `<` in queue names by [@Krish231204](https://github.com/Krish231204) in [#24309](https://github.com/PrefectHQ/prefect/pull/24309)
+
+**Bug Fixes 🐞**
+
+* Recover flow run observers after transient API and WebSocket outages by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24472](https://github.com/PrefectHQ/prefect/pull/24472)
+* Include basic authentication when opening subscriber WebSockets by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24188](https://github.com/PrefectHQ/prefect/pull/24188)
+* Keep event and resource ID prefixes literal, including `%` and `_`, in event queries by [@akhandagrwl-29](https://github.com/akhandagrwl-29) in [#24470](https://github.com/PrefectHQ/prefect/pull/24470)
+* Keep filesystem lock keys within the lock directory; reject keys that resolve outside it by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24362](https://github.com/PrefectHQ/prefect/pull/24362) and [#24379](https://github.com/PrefectHQ/prefect/pull/24379)
+* Launch Windows subprocesses directly; specify a shell when commands use shell built-ins or pipes by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24373](https://github.com/PrefectHQ/prefect/pull/24373)
+* Return `404` when resuming a flow run that does not exist by [@Krish231204](https://github.com/Krish231204) in [#24307](https://github.com/PrefectHQ/prefect/pull/24307)
+* Return `422` instead of `500` when schedule dates overflow by [@Rishabh00b](https://github.com/Rishabh00b) in [#24393](https://github.com/PrefectHQ/prefect/pull/24393)
+* Warn when logging configuration fails to load by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24339](https://github.com/PrefectHQ/prefect/pull/24339)
+* Keep paginated task logs in a stable order when timestamps match by [@dsmolchanov](https://github.com/dsmolchanov) in [#24320](https://github.com/PrefectHQ/prefect/pull/24320)
+* Skip cancelled requests before acquiring concurrency slots by [@ningsiyuan1024](https://github.com/ningsiyuan1024) in [#24434](https://github.com/PrefectHQ/prefect/pull/24434)
+* Treat Docker `504 Gateway Timeout` responses as transient image-build errors by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24370](https://github.com/PrefectHQ/prefect/pull/24370)
+* Show task run names in flow run logs by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24428](https://github.com/PrefectHQ/prefect/pull/24428)
+* Show the timezone in deployment schedule titles by [@vyagubov](https://github.com/vyagubov) in [#24435](https://github.com/PrefectHQ/prefect/pull/24435)
+* Distinguish deployments by flow in resource filters by [@RohithReddy20](https://github.com/RohithReddy20) in [#24500](https://github.com/PrefectHQ/prefect/pull/24500)
+* Handle invalid `UNTIL` values when rendering `RRule` schedules by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24533](https://github.com/PrefectHQ/prefect/pull/24533)
+
+**Integrations & Dependencies 🤝**
+
+* Require `prefect-bitbucket>=0.4.0` for `prefect[bitbucket]`; Python 3.11 users need version 3.11.5 or later by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24378](https://github.com/PrefectHQ/prefect/pull/24378) and [#24389](https://github.com/PrefectHQ/prefect/pull/24389)
+
+**Documentation 📓**
+
+* Explain how to retry intermittent failures by [@RealChrisSean](https://github.com/RealChrisSean) in [#24324](https://github.com/PrefectHQ/prefect/pull/24324)
+* Document pull-step event payload fields and duration by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24540](https://github.com/PrefectHQ/prefect/pull/24540)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.8...3.9.9
+
+---
+
+## 3.9.8 - Just JSON
+
+*Released on December 10, 2026*
+
+**Integrations & Dependencies 🤝**
+
+* Remove `orjson` from `prefect` and `prefect-client`; upgrade notes: use the standard `json` serializer backend for new writes instead of `jsonlib="orjson"` (existing hook-free `orjson` results remain readable), add `orjson` explicitly if your code imports it, and note that `prefect[redis]` requires `prefect-redis>=0.5.0` — by [@desertaxle](https://github.com/desertaxle) in [#24318](https://github.com/PrefectHQ/prefect/pull/24318)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.7...3.9.8
+
+
 ---
 
 ## 3.9.7 - Now with improved digestion

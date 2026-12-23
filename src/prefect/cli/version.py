@@ -18,7 +18,15 @@ import prefect.cli._app as _cli
 import prefect.context
 from prefect.cli._utilities import with_cli_exception_handling
 
+version_app: cyclopts.App = cyclopts.App(
+    name="version",
+    help="Get the current Prefect version and integration information.",
+    version_flags=[],
+    help_flags=["--help"],
+)
 
+
+@version_app.default
 @with_cli_exception_handling
 async def version(
     *,

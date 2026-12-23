@@ -193,6 +193,47 @@ describe("ScheduleBadge", () => {
 		const tooltip = screen.getByRole("tooltip");
 		expect(tooltip).toHaveTextContent("(Paused)");
 	});
+
+	it.each([
+		"DTSTART:2024-01-01T00:00:00Z\nRRULE:FREQ=DAILY",
+		"RRULE:FREQ=DAILY;UNTIL=2025-12-31",
+		"RRULE:FREQ=DAILY;UNTIL=20251231t235959z",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000-0500",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000Z",
+		"RRULE:FREQ=SECONDLY;INTERVAL=30",
+	])(
+		"falls back to raw rrule string without lowercasing for %s",
+		async (rrule) => {
+			const user = userEvent.setup();
+			const schedule = {
+				id: "test-id",
+				created: new Date().toISOString(),
+				updated: new Date().toISOString(),
+				active: true,
+				schedule: {
+					rrule,
+					timezone: "UTC",
+				},
+			};
+
+			render(<ScheduleBadge schedule={schedule} />);
+
+			expect(screen.getByText("Active")).toBeInTheDocument();
+			const badgeText = screen.getByText((_, element) => {
+				return element?.tagName === "SPAN" && element.textContent === rrule;
+			});
+			expect(badgeText).toBeInTheDocument();
+			expect(screen.queryByText(/every year/i)).not.toBeInTheDocument();
+
+			await user.hover(badgeText);
+			await waitFor(() => {
+				expect(screen.getByRole("tooltip")).toBeVisible();
+			});
+			expect(screen.getByRole("tooltip").textContent).toContain(
+				`${rrule} (UTC)`,
+			);
+		},
+	);
 });
 
 describe("ScheduleBadgeGroup", () => {
