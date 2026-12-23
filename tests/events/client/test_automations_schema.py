@@ -9,7 +9,12 @@ import jsonschema
 import pytest
 from pydantic import ValidationError
 
-from prefect.events.actions import RunDeployment, UnknownAction
+from prefect.events.actions import (
+    PauseWorkPool,
+    ResumeWorkPool,
+    RunDeployment,
+    UnknownAction,
+)
 from prefect.events.schemas.automations import (
     Automation,
     AutomationCore,
@@ -374,3 +379,62 @@ def test_compound_trigger_within_schema_allows_negative_seconds(mode: str):
     within = schema["$defs"]["CompoundTrigger"]["properties"]["within"]
     assert {"type": "number"} in within["anyOf"]
     assert "minimum" not in within
+
+
+class TestWorkPoolActionValidation:
+    @pytest.mark.parametrize("action_cls", [PauseWorkPool, ResumeWorkPool])
+    @pytest.mark.parametrize("kwargs", [{}, {"source": "selected"}])
+    def test_selected_requires_work_pool_id(
+        self,
+        action_cls: type[PauseWorkPool] | type[ResumeWorkPool],
+        kwargs: dict[str, Any],
+    ):
+        with pytest.raises(ValidationError, match="work_pool_id is required"):
+            action_cls(**kwargs)
+
+    @pytest.mark.parametrize("action_cls", [PauseWorkPool, ResumeWorkPool])
+    def test_inferred_forbids_work_pool_id(
+        self, action_cls: type[PauseWorkPool] | type[ResumeWorkPool]
+    ):
+        with pytest.raises(ValidationError, match="work_pool_id is not allowed"):
+            action_cls(source="inferred", work_pool_id=uuid.uuid4())
+
+    @pytest.mark.parametrize("action_cls", [PauseWorkPool, ResumeWorkPool])
+    def test_valid_source_and_work_pool_id_combinations(
+        self, action_cls: type[PauseWorkPool] | type[ResumeWorkPool]
+    ):
+        work_pool_id = uuid.uuid4()
+        selected = action_cls(source="selected", work_pool_id=work_pool_id)
+        assert selected.source == "selected"
+        assert selected.work_pool_id == work_pool_id
+
+        inferred = action_cls(source="inferred")
+        assert inferred.source == "inferred"
+        assert inferred.work_pool_id is None
+
+    @pytest.mark.parametrize("action_type", ["pause-work-pool", "resume-work-pool"])
+    @pytest.mark.parametrize(
+        ("action_fields", "expected_error"),
+        [
+            ({}, "work_pool_id is required"),
+            ({"source": "selected"}, "work_pool_id is required"),
+            (
+                {"source": "inferred", "work_pool_id": str(uuid.uuid4())},
+                "work_pool_id is not allowed",
+            ),
+        ],
+    )
+    def test_automation_core_rejects_invalid_work_pool_action_dict(
+        self,
+        action_type: str,
+        action_fields: dict[str, Any],
+        expected_error: str,
+    ):
+        with pytest.raises(ValidationError, match=expected_error):
+            AutomationCore.model_validate(
+                {
+                    "name": "Invalid work pool action",
+                    "trigger": {"type": "event", "posture": "Reactive"},
+                    "actions": [{"type": action_type, **action_fields}],
+                }
+            )
