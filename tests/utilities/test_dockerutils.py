@@ -9,8 +9,10 @@ import pytest
 
 from prefect import __version_info__
 from prefect.utilities.dockerutils import (
+    SUPPORTED_IMAGE_PYTHON_VERSIONS,
     BuildError,
     ImageBuilder,
+    _clamp_to_supported_image_python_version,
     _is_transient_build_error,
     build_image,
     get_prefect_image_name,
@@ -133,6 +135,38 @@ def test_get_prefect_image_name_prod_build_does_not_invoke_git():
 
     mock_git.assert_not_called()
     assert image == f"prefecthq/prefect:3.9.8-python{PYTHON_VERSION}"
+
+
+@pytest.mark.parametrize("supported", SUPPORTED_IMAGE_PYTHON_VERSIONS)
+def test_clamp_supported_python_version_passes_through(supported: str):
+    assert _clamp_to_supported_image_python_version(supported) == supported
+
+
+def test_clamp_future_python_version_warns_and_clamps_to_newest():
+    newest = SUPPORTED_IMAGE_PYTHON_VERSIONS[-1]
+    with pytest.warns(UserWarning, match="No Prefect image is published"):
+        assert _clamp_to_supported_image_python_version("3.99") == newest
+
+
+def test_get_prefect_image_name_clamps_auto_detected_future_python():
+    newest = SUPPORTED_IMAGE_PYTHON_VERSIONS[-1]
+    with (
+        patch(
+            "prefect.utilities.dockerutils.python_version_minor", return_value="3.99"
+        ),
+        pytest.warns(UserWarning, match="No Prefect image is published"),
+    ):
+        image = get_prefect_image_name("3.9.8")
+    assert image == f"prefecthq/prefect:3.9.8-python{newest}"
+
+
+def test_get_prefect_image_name_explicit_python_version_is_not_clamped():
+    # Explicit requests are honored as-is, even outside the current matrix,
+    # so historical Prefect/Python pairings keep working.
+    assert (
+        get_prefect_image_name("3.9.8", python_version="3.99")
+        == "prefecthq/prefect:3.9.8-python3.99"
+    )
 
 
 def test_get_prefect_image_name_dev_build_suppresses_git_stderr_and_falls_back():
