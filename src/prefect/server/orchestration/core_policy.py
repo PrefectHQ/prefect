@@ -1776,16 +1776,58 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
     - The flow is completed and has a persisted result
     - The flow is going to CANCELLING / PAUSED / CRASHED
     - The flow is going to scheduled and has no deployment
+    - The flow is going to RUNNING from CANCELLED and its current attempt
+      never started
 
     We reset the pause metadata when a flow leaves a terminal state for a non-terminal
     state. This resets pause behavior during manual flow run retries.
+
+    A run cancelled before its current attempt started must not run: the runtime
+    launched for it can still start after the cancellation, and it must not run
+    user code. An attempt begins at the flow run's most recent Scheduled or
+    Pending state, so it never ran if no Running state has been recorded since
+    then. `start_time` cannot tell, because it is filled in when a flow run
+    reaches a final state without one, and `run_count` carries over between
+    attempts. Rescheduling the flow run begins a new attempt that can run.
+
+    The guard applies only to runs launched by a worker or runner, marked by an
+    `infrastructure_pid`, a `deployment_id`, or a `work_queue_id`. The pid alone
+    cannot tell: a worker records it only after infrastructure reports readiness
+    (`BaseWorker._submit_run`), and a run cancelled in the meantime is marked
+    Cancelled with no pid — so `deployment_id` (set at creation for every
+    deployment run, which is what runners execute) and `work_queue_id` (set at
+    creation for every run queued for a worker, including ad-hoc runs with no
+    deployment) mark a run as infrastructure-bound from creation, before any of
+    that happens. Neither is mutable through the flow run update API.
+
+    Limitation: a run with no deployment and no infrastructure PID is marked
+    infrastructure-bound only by its `work_queue_id`, and deleting its work pool
+    clears that ID. A cancelled run in that state can slip past this guard and
+    start.
+
+    Limitation: the attempt history is ordered by state timestamps, which are
+    minted from the API process wall clock (`State.timestamp` defaults to
+    `now("UTC")` in the process that accepts the transition), so they need not
+    follow transition order across API replicas. A force-reset retry can leave
+    history like Pending@10, Running@30 (previous attempt), Pending@20,
+    Cancelled@40, and the lookup then counts the previous attempt's Running
+    state as this attempt's, so the next Cancelled → Running is wrongly
+    allowed. No serialized attempt marker exists on the state rows to order by
+    instead (no sequence column; `run_count` only counts entries into Running
+    and carries over between attempts), so closing this hole needs a schema
+    change, not a query change.
+
+    Flow runs with none of the three were not launched by a worker or runner
+    (for example, subflows running in their parent's process) and are left alone.
     """
 
     FROM_STATES: set[states.StateType | None] = TERMINAL_STATES  # pyright: ignore[reportAssignmentType] technically TERMINAL_STATES doesn't contain None
     TO_STATES: set[states.StateType | None] = ALL_ORCHESTRATION_STATES
 
+    @db_injector
     async def before_transition(
         self,
+        db: PrefectDBInterface,
         initial_state: states.State[Any] | None,
         proposed_state: states.State[Any] | None,
         context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
@@ -1807,6 +1849,45 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
                 f"Run is already in terminal state {initial_state.type.value}."
             )
             return
+
+        # Do not let a run cancelled before its current attempt started run.
+        # The runtime launched for it can still start after the cancellation;
+        # see the class docstring for why the attempt history is consulted.
+        if (
+            initial_state.is_cancelled()
+            and proposed_state.is_running()
+            and (
+                context.run.infrastructure_pid
+                or context.run.deployment_id
+                or context.run.work_queue_id
+            )
+        ):
+            attempt_began_at = (
+                select(sa.func.max(db.FlowRunState.timestamp))
+                .where(
+                    db.FlowRunState.flow_run_id == context.run.id,
+                    db.FlowRunState.type.in_([StateType.SCHEDULED, StateType.PENDING]),
+                )
+                .scalar_subquery()
+            )
+            attempt_ran = await context.session.scalar(
+                select(
+                    sa.exists().where(
+                        db.FlowRunState.flow_run_id == context.run.id,
+                        db.FlowRunState.type == StateType.RUNNING,
+                        sa.or_(
+                            attempt_began_at.is_(None),
+                            db.FlowRunState.timestamp > attempt_began_at,
+                        ),
+                    )
+                )
+            )
+            if not attempt_ran:
+                await self.abort_transition(
+                    "Flow run was cancelled before it started; it cannot start "
+                    "without being rescheduled."
+                )
+                return
 
         # Only allow departure from a happily completed state if the result is not
         # persisted and the a rerun is being proposed
