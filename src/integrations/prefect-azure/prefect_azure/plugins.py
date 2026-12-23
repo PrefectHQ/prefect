@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import ssl
-from typing import Any, Mapping
+import time
+from collections.abc import Mapping
+from typing import Any
 
+from azure.core.credentials import AccessToken
 from azure.identity.aio import DefaultAzureCredential
 
 # `register_hook` graduated to `prefect.plugins` once the system reached GA.
@@ -50,18 +54,40 @@ def set_database_connection_params(
 
     connect_args: dict[str, Any] = {}
 
-    # Instantiate the credential once per engine so its internal token cache is
-    # reused across connections; a per-connection credential would have an empty
-    # cache and could throttle the token endpoint.
-    credential = DefaultAzureCredential(
-        managed_identity_client_id=mi_settings.client_id
-    )
+    # Cache the token per engine, but close each credential as soon as its token
+    # is acquired. This releases its async HTTP session even for short-lived CLI
+    # processes and servers terminated without event-loop shutdown callbacks.
+    token: AccessToken | None = None
+    token_lock = asyncio.Lock()
+    refresh_margin_seconds = 300
+
+    retry_after = 0.0
 
     async def get_token() -> str:
-        # asyncpg awaits this on every new connection; azure-identity returns a
-        # cached token until it is near expiry, then transparently refreshes it.
-        token = await credential.get_token(OSSRDBMS_SCOPE)
-        return token.token
+        nonlocal token, retry_after
+        async with token_lock:
+            now = time.time()
+            if token is not None and (
+                token.expires_on > now + refresh_margin_seconds or now < retry_after
+            ):
+                return token.token
+
+            async with DefaultAzureCredential(
+                managed_identity_client_id=mi_settings.client_id
+            ) as credential:
+                try:
+                    token = await credential.get_token(OSSRDBMS_SCOPE)
+                except Exception:
+                    # An attempted refresh can outlast the cached token.
+                    now = time.time()
+                    if token is None or now >= token.expires_on:
+                        raise
+                    # Let waiting connections share the fallback, but never
+                    # postpone acquisition past the token's actual expiry.
+                    retry_after = min(now + 30, token.expires_on)
+                    return token.token
+            retry_after = 0.0
+            return token.token
 
     # Microsoft Entra authentication requires SSL.
     # Use create_default_context() for secure defaults (cert verification enabled).
