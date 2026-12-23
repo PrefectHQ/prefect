@@ -780,30 +780,52 @@ class TestSettingsClass:
             ).to_environment_variables()["PREFECT_SERVER_API_PORT"]
             == "3000"
         )
-        assert (
+        assert json.loads(
             Settings(
                 logging=LoggingSettings(extra_loggers="foo")
             ).to_environment_variables()["PREFECT_LOGGING_EXTRA_LOGGERS"]
-            == "foo"
-        )
-        assert Settings(
-            logging=LoggingSettings(extra_loggers=["foo", "bar"])
-        ).to_environment_variables()["PREFECT_LOGGING_EXTRA_LOGGERS"] in (
-            "foo,bar",
-            "bar,foo",
-        )
-        assert (
+        ) == ["foo"]
+        assert set(
+            json.loads(
+                Settings(
+                    logging=LoggingSettings(extra_loggers=["foo", "bar"])
+                ).to_environment_variables()["PREFECT_LOGGING_EXTRA_LOGGERS"]
+            )
+        ) == {"foo", "bar"}
+        assert json.loads(
             Settings(
                 client=ClientSettings(retry_extra_codes=300)
             ).to_environment_variables()["PREFECT_CLIENT_RETRY_EXTRA_CODES"]
-            == "300"
+        ) == [300]
+        assert set(
+            json.loads(
+                Settings(
+                    client=ClientSettings(retry_extra_codes={300, 400})
+                ).to_environment_variables()["PREFECT_CLIENT_RETRY_EXTRA_CODES"]
+            )
+        ) == {300, 400}
+
+    @pytest.mark.parametrize("exclude_unset", [True, False])
+    @pytest.mark.parametrize("include_secrets", [True, False])
+    @pytest.mark.parametrize("group", ["flows", "tasks"])
+    @pytest.mark.parametrize("delays", [[10, 2], [2, 10], [10], []])
+    def test_retry_delay_list_environment_roundtrip(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        exclude_unset: bool,
+        include_secrets: bool,
+        group: str,
+        delays: list[int],
+    ):
+        key = f"PREFECT_{group.upper()}_DEFAULT_RETRY_DELAY_SECONDS"
+        monkeypatch.setenv(key, json.dumps(delays))
+        settings = Settings()
+        variables = settings.to_environment_variables(
+            exclude_unset=exclude_unset, include_secrets=include_secrets
         )
-        assert Settings(
-            client=ClientSettings(retry_extra_codes={300, 400})
-        ).to_environment_variables()["PREFECT_CLIENT_RETRY_EXTRA_CODES"] in (
-            "300,400",
-            "400,300",
-        )
+        monkeypatch.setenv(key, variables[key])
+
+        assert getattr(Settings(), group).default_retry_delay_seconds == delays
 
     @pytest.mark.parametrize("exclude_unset", [True, False])
     def test_settings_to_environment_roundtrip(
@@ -3033,7 +3055,7 @@ class TestSettingValues:
                 env_value = current_settings.to_environment_variables(
                     exclude_unset=True
                 )[setting]
-                assert env_value.split(",") == to_jsonable_python(value)
+                assert sorted(json.loads(env_value)) == to_jsonable_python(value)
             elif setting == "PREFECT_CLIENT_CUSTOM_HEADERS":
                 # this setting starts as a string and loads as a dictionary
                 assert settings_value == json.loads(value)

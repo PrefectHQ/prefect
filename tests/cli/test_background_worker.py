@@ -372,7 +372,13 @@ asyncio.run(main())
 
 @pytest.mark.usefixtures("use_hosted_api_server")
 async def test_background_run_once_completes(tmp_path: Path):
-    with temporary_settings({PREFECT_HOME: tmp_path}):
+    with temporary_settings(
+        {
+            PREFECT_HOME: tmp_path,
+            "flows.default_retry_delay_seconds": [10, 2],
+            "tasks.default_retry_delay_seconds": [10, 2],
+        }
+    ):
         await run_sync_in_worker_thread(
             invoke_and_assert,
             command=[
