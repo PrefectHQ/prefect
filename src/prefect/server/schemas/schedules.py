@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import re
 import sys
 from collections.abc import Callable, Iterator
 from heapq import merge
@@ -807,6 +808,52 @@ def _localize_rdate(
     return dt
 
 
+_LEGACY_UI_UNTIL_RE = re.compile(
+    r"^DTSTART;TZID=(?P<tz>[^:\r\n]+):\d{8}T(?P<hour>\d{2})(?P<minute>\d{2})00\r?\n"
+    r"RRULE:FREQ=(?:DAILY|WEEKLY|MONTHLY|YEARLY);INTERVAL=\d+"
+    r"(?:;BYDAY=[A-Z,]+|;BYMONTHDAY=\d+|;BYDAY=[A-Z]{2};BYSETPOS=(?:-1|[1-5])|;BYMONTH=\d+;BYMONTHDAY=\d+)?"
+    r";BYHOUR=(?P<byhour>\d{1,2});BYMINUTE=(?P<byminute>\d{1,2});BYSECOND=0"
+    r";UNTIL=\d{8}T235959Z$"
+)
+
+
+def _is_legacy_ui_until(rrule_str: str, timezone_name: Optional[str]) -> bool:
+    """
+    Detect schedules created by the previous UI RRule builder, which wrote
+    `UNTIL=YYYYMMDDT235959Z` using the end date's local wall-clock digits.
+    """
+    match = _LEGACY_UI_UNTIL_RE.match(rrule_str.strip())
+    if not match:
+        return False
+    return (
+        match.group("tz") == (timezone_name or "UTC")
+        and int(match.group("hour")) == int(match.group("byhour"))
+        and int(match.group("minute")) == int(match.group("byminute"))
+    )
+
+
+def _localize_until(
+    until: datetime.datetime,
+    timezone: Optional[datetime.tzinfo],
+    *,
+    local_end_of_day: bool = False,
+) -> datetime.datetime:
+    """
+    Localize an RRULE/EXRULE UNTIL value: convert aware timestamps (e.g. UTC `...Z`)
+    instead of replacing their tzinfo, and attach `timezone` only when naive.
+    """
+    if local_end_of_day and timezone is not None:
+        return dateutil.tz.enfold(until.replace(tzinfo=timezone), fold=1).astimezone(
+            datetime.timezone.utc
+        )
+    if until.tzinfo is not None:
+        # Keep aware UNTIL values in UTC so they do not share a DST-observing
+        # tzinfo with generated occurrences (Python compares same-tzinfo
+        # datetimes by wall-clock time and ignores `fold`).
+        return until.astimezone(datetime.timezone.utc)
+    return until.replace(tzinfo=timezone)
+
+
 class RRuleSchedule(PrefectBaseModel):
     """
     RRule schedule, based on the iCalendar standard
@@ -916,7 +963,11 @@ class RRuleSchedule(PrefectBaseModel):
             kwargs = dict(dtstart=rrule._dtstart.replace(tzinfo=timezone))
             if rrule._until:
                 kwargs.update(
-                    until=rrule._until.replace(tzinfo=timezone),
+                    until=_localize_until(
+                        rrule._until,
+                        timezone,
+                        local_end_of_day=_is_legacy_ui_until(self.rrule, self.timezone),
+                    ),
                 )
             return rrule.replace(**kwargs)
         elif isinstance(rrule, dateutil.rrule.rruleset):
@@ -926,7 +977,7 @@ class RRuleSchedule(PrefectBaseModel):
                 kwargs = dict(dtstart=rr._dtstart.replace(tzinfo=timezone))
                 if rr._until:
                     kwargs.update(
-                        until=rr._until.replace(tzinfo=timezone),
+                        until=_localize_until(rr._until, timezone),
                     )
                 localized_rrules.append(rr.replace(**kwargs))
             rrule._rrule = localized_rrules
@@ -937,7 +988,7 @@ class RRuleSchedule(PrefectBaseModel):
                 kwargs = dict(dtstart=exr._dtstart.replace(tzinfo=timezone))
                 if exr._until:
                     kwargs.update(
-                        until=exr._until.replace(tzinfo=timezone),
+                        until=_localize_until(exr._until, timezone),
                     )
                 localized_exrules.append(exr.replace(**kwargs))
             rrule._exrule = localized_exrules
