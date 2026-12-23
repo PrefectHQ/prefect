@@ -957,3 +957,36 @@ async def test_contended_release_serializes_through_row_lock(
         )
         assert final_limit
         assert final_limit.active_slots == 0
+
+
+async def test_bulk_decrement_active_slots_when_inactive(
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"inactive-release-{uuid4()}",
+            limit=2,
+            active=True,
+            active_slots=1,
+        ),
+    )
+    await update_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2Update(active=False),
+        concurrency_limit_id=limit.id,
+    )
+    await session.commit()
+
+    released = await bulk_decrement_active_slots(
+        session=session, concurrency_limit_ids=[limit.id], slots=1
+    )
+    await session.commit()
+
+    assert released is True
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=limit.id
+    )
+    assert refreshed
+    assert refreshed.active_slots == 0
+    assert refreshed.active is False
