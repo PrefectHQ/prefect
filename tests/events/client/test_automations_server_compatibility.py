@@ -360,8 +360,7 @@ def test_all_actions_represented():
 
 
 async def test_action_round_tripping():
-    """Tests that any of the example client triggers can be round-tripped to the
-    Prefect server"""
+    """All example client actions round-trip to the Prefect server."""
     async with get_client() as client:
         automation_id = await client.create_automation(
             AutomationCore(

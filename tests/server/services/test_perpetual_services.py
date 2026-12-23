@@ -25,6 +25,7 @@ def orphan_vacuum_config() -> PerpetualServiceConfig:
 
 
 def test_expected_perpetual_services_registered():
+    """Every expected perpetual service name is present in the registry."""
     names = {c.function.__name__ for c in _PERPETUAL_SERVICES}
     expected = {
         "schedule_vacuum_tasks",
