@@ -13,6 +13,8 @@ from prefect import __development_base_path__
 from prefect.exceptions import ScriptError
 from prefect.utilities.filesystem import tmpchdir
 from prefect.utilities.importtools import (
+    AliasedModuleDefinition,
+    AliasedModuleFinder,
     from_qualified_name,
     import_object,
     lazy_import,
@@ -550,3 +552,33 @@ def hello():
 
     module_names = [m.__name__ for m in loaded_modules]
     assert len(module_names) == len(set(module_names)), "Duplicate module names found"
+
+
+def test_aliased_module_finder_respects_module_boundaries():
+    finder = AliasedModuleFinder([AliasedModuleDefinition("foo", "json", None)])
+    assert finder.find_spec("foobar") is None
+    assert finder.find_spec("foo_bar") is None
+    assert finder.find_spec("foo") is not None
+    assert finder.find_spec("foo.decoder") is not None
+
+
+def test_aliased_module_finder_returns_none_when_target_missing(tmp_path, monkeypatch):
+    finder = AliasedModuleFinder([AliasedModuleDefinition("foo", "json", None)])
+    assert finder.find_spec("foo.nonexistent_submod") is None
+
+    missing_parent = AliasedModuleFinder(
+        [AliasedModuleDefinition("foo", "nonexistent_parent_pkg", None)]
+    )
+    assert missing_parent.find_spec("foo.child") is None
+
+    broken_pkg = tmp_path / "broken_real_pkg"
+    broken_pkg.mkdir()
+    (broken_pkg / "__init__.py").write_text("import missing_internal_dependency\n")
+    (broken_pkg / "child.py").write_text("x = 1\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    broken_finder = AliasedModuleFinder(
+        [AliasedModuleDefinition("foo", "broken_real_pkg", None)]
+    )
+    with pytest.raises(ModuleNotFoundError, match="missing_internal_dependency"):
+        broken_finder.find_spec("foo.child")
