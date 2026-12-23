@@ -55,6 +55,7 @@ async def test_anyio_cancellation_crashes_flow(prefect_client):
     )
 
 
+@pytest.mark.timeout(method="thread")
 async def test_anyio_cancellation_crashes_flow_with_timeout_configured(prefect_client):
     """
     Our timeout cancellation mechanisms for async flows can overlap with AnyIO
