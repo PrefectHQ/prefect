@@ -64,6 +64,9 @@ from prefect.server.database import (
     provide_database_interface,
 )
 from prefect.server.exceptions import ObjectNotFoundError
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_after_commit_tasks,
+)
 from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
 from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
@@ -1064,10 +1067,6 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-        from prefect.server.orchestration.instrumentation_policies import (
-            drain_after_commit_tasks,
-        )
-
         if app in LIFESPAN_RAN_FOR_APP:
             yield
             return

@@ -8,6 +8,7 @@ import shlex
 import subprocess
 import sys
 import textwrap
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -419,8 +420,6 @@ def _cleanup_pid_file(path: Path) -> None:
 
 async def _run_all_services() -> None:
     """Run Service-based services and docket-based perpetual services."""
-    from contextlib import AsyncExitStack
-
     from docket import Docket
 
     from prefect.server.api.background_workers import background_worker
