@@ -392,7 +392,7 @@ async def test_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert call_webhook.triggering_event is not None

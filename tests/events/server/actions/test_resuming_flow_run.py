@@ -131,6 +131,10 @@ async def test_resume_flow_run_success_event(
 ):
     action = resume_that_paused_flow_run.action
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await action.act(resume_that_paused_flow_run)
     await action.succeed(resume_that_paused_flow_run)
 
@@ -141,7 +145,7 @@ async def test_resume_flow_run_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert resume_that_paused_flow_run.triggering_event is not None

@@ -271,6 +271,10 @@ async def test_pausing_publishes_success_event(
 ):
     action = triggered_pause_action.action
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await action.act(triggered_pause_action)
     await action.succeed(triggered_pause_action)
 
@@ -281,7 +285,7 @@ async def test_pausing_publishes_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert triggered_pause_action.triggering_event is not None
@@ -524,6 +528,10 @@ async def test_resuming_publishes_success_event(
 ):
     action = triggered_resume_action.action
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await action.act(triggered_resume_action)
     await action.succeed(triggered_resume_action)
 
@@ -534,7 +542,7 @@ async def test_resuming_publishes_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert triggered_resume_action.triggering_event is not None

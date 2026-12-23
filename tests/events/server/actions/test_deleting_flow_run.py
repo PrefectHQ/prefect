@@ -211,6 +211,10 @@ async def test_success_event(
 ):
     action = delete_that_weird_exposure.action
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await action.act(delete_that_weird_exposure)
     await action.succeed(delete_that_weird_exposure)
 
@@ -221,7 +225,7 @@ async def test_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     expected_related = [
         RelatedResource.model_validate(

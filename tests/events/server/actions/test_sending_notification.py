@@ -244,7 +244,7 @@ async def test_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert notify_me.triggering_event is not None
@@ -317,6 +317,10 @@ async def test_captures_notification_failures(
         side_effect=NotificationError(log="bad\nthings\nhappened\n"),
     ):
         with pytest.raises(actions.ActionFailed) as captured:
+            # Reset after fixture setup so only this action's events are
+            # captured; unpacking the full list catches duplicates too.
+            AssertingEventsClient.reset()
+
             await action.act(notify_me)
 
     await action.fail(notify_me, captured.value.reason)
@@ -328,7 +332,7 @@ async def test_captures_notification_failures(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, failed_event) = automation_events[-2:]
+    (triggered_event, failed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert notify_me.triggering_event is not None

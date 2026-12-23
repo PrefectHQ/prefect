@@ -1067,7 +1067,17 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if app in LIFESPAN_RAN_FOR_APP:
-            yield
+            try:
+                yield
+            finally:
+                # Cached app reuse skips the services/worker teardown
+                # below, so drain deferred publishers here too; otherwise
+                # a delayed publisher is cancelled when the loop closes.
+                from prefect.server.orchestration.instrumentation_policies import (
+                    drain_pending_flow_run_state_events,
+                )
+
+                await drain_pending_flow_run_state_events()
             return
 
         await run_migrations()

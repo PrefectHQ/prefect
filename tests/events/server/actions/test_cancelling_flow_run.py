@@ -217,6 +217,10 @@ async def test_success_event(
 ):
     action = cancel_that_weird_exposure.action
 
+    # Reset after fixture setup so only this action's events are
+    # captured; unpacking the full list catches duplicates too.
+    AssertingEventsClient.reset()
+
     await action.act(cancel_that_weird_exposure)
     await action.succeed(cancel_that_weird_exposure)
 
@@ -227,7 +231,7 @@ async def test_success_event(
         for event in client.events
         if event.event.startswith("prefect.automation.action.")
     ]
-    (triggered_event, executed_event) = automation_events[-2:]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert cancel_that_weird_exposure.triggering_event is not None
