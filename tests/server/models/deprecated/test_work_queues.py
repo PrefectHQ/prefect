@@ -4,6 +4,7 @@ import datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models, schemas
 from prefect.server.database import orm_models
@@ -567,7 +568,11 @@ class TestCheckWorkQueuesForDeployment:
         ],
     )
     async def test_matching_work_queues(
-        self, session, flow, deployment_tags, matching_tags
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+        deployment_tags: list[str],
+        matching_tags: list[list[str]],
     ):
         match_id, miss_id = await self.setup_work_queues_and_deployment(
             session=session, flow=flow, tags=deployment_tags
