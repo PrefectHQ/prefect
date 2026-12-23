@@ -5231,7 +5231,7 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_names",
         [
-            ("test-name-1", "test-name-2"),
+            ("my-flow/test-name-1", "test-name-2"),
         ],
     )
     async def test_deploy_multiple_existing_deployments_deploys_both(

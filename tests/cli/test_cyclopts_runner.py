@@ -9,11 +9,12 @@ import sys
 
 import pytest
 
+import prefect.cli._app as _cli
+from prefect.testing.cli import CycloptsCliRunner
+
 
 @pytest.fixture
-def runner():
-    from prefect.testing.cli import CycloptsCliRunner
-
+def runner() -> CycloptsCliRunner:
     return CycloptsCliRunner()
 
 
@@ -53,10 +54,8 @@ class TestInteractiveMode:
 class TestGlobalStateIsolation:
     """Verify that the runner does not leak state between invocations."""
 
-    def test_global_state_restored(self, runner):
+    def test_global_state_restored(self, runner: CycloptsCliRunner):
         """Restore all globals mutated by one runner invocation."""
-        import prefect.cli._app as _cli
-
         original_stdout = sys.stdout
         original_stderr = sys.stderr
         original_stdin = sys.stdin
