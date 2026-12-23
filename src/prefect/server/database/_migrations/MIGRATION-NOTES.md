@@ -8,6 +8,15 @@ Each time a database migration is written, an entry is included here with:
 
 This gives us a history of changes and will create merge conflicts if two migrations are made at once, flagging situations where a branch needs to be updated before merging.
 
+# Add slots_reset_at to concurrency limits
+SQLite: `4c1e9a7d52b3`
+Postgres: `b7d2f06e8a94`
+
+Adds a nullable `concurrency_limit_v2.slots_reset_at` column. Existing limits
+have no reset time, so their leases release slots as before. Downgrading drops
+reset times, so a lease created before a reset can again release a slot held by
+a newer lease.
+
 # Add worker ID to logs
 SQLite: `80b8c25269b8`
 Postgres: `eabe8d83132d`

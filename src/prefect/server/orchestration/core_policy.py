@@ -122,6 +122,7 @@ async def _release_concurrency_lease(
         session=session,
         concurrency_limit_ids=lease.resource_ids,
         slots=lease.metadata.slots if lease.metadata else 1,
+        acquired_at=lease.created_at,
     )
     if not slots_released:
         raise RuntimeError(f"Failed to release concurrency slots for lease {lease_id}")
@@ -157,6 +158,7 @@ async def _release_concurrency_lease_on_commit(
         session=session,
         concurrency_limit_ids=lease.resource_ids,
         slots=lease.metadata.slots if lease.metadata else 1,
+        acquired_at=lease.created_at,
     )
     if not slots_released:
         raise RuntimeError(f"Failed to release concurrency slots for lease {lease_id}")
@@ -505,18 +507,19 @@ class SecureTaskConcurrencySlots(TaskRunOrchestrationRule):
                         )
                         return
 
-                # Create lease for acquired slots with minimal metadata first
-                lease = await lease_storage.create_lease(
-                    resource_ids=[limit.id for limit in active_v2_limits],
-                    ttl=concurrency_limits.V1_LEASE_TTL,
-                    metadata=ConcurrencyLimitLeaseMetadata(
-                        slots=1,
-                        holder=ConcurrencyLeaseHolder(
-                            type="task_run",
-                            id=context.run.id,
+                    # Create lease for acquired slots with minimal metadata before
+                    # committing, so a reset sees both or neither
+                    lease = await lease_storage.create_lease(
+                        resource_ids=[limit.id for limit in active_v2_limits],
+                        ttl=concurrency_limits.V1_LEASE_TTL,
+                        metadata=ConcurrencyLimitLeaseMetadata(
+                            slots=1,
+                            holder=ConcurrencyLeaseHolder(
+                                type="task_run",
+                                id=context.run.id,
+                            ),
                         ),
-                    ),
-                )
+                    )
 
                 self._acquired_v2_lease_ids.append(lease.id)
 

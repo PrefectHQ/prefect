@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List, Optional, Sequence, Union
 from uuid import UUID
 
@@ -286,7 +287,22 @@ async def bulk_decrement_active_slots(
     concurrency_limit_ids: List[UUID],
     slots: int,
     occupancy_seconds: Optional[float] = None,
+    acquired_at: Optional[datetime] = None,
 ) -> bool:
+    """
+    Release slots on each of the given limits.
+
+    Pass `acquired_at` when releasing a lease, so limits reset since then do not
+    release slots the lease no longer holds.
+    """
+    active_slots = active_slots_after_decay(db)
+    released_slots = greatest(0, active_slots - slots)
+    if acquired_at:
+        released_slots = sa.case(
+            (db.ConcurrencyLimitV2.slots_reset_at > acquired_at, active_slots),
+            else_=released_slots,
+        )
+
     query = (
         sa.update(db.ConcurrencyLimitV2)
         .where(
@@ -296,10 +312,7 @@ async def bulk_decrement_active_slots(
             )
         )
         .values(
-            active_slots=sa.case(
-                (active_slots_after_decay(db) - slots < 0, 0),
-                else_=active_slots_after_decay(db) - slots,
-            ),
+            active_slots=released_slots,
             denied_slots=denied_slots_after_decay(db),
         )
     )
@@ -325,6 +338,43 @@ async def bulk_decrement_active_slots(
 
     result = await session.execute(query)
     return result.rowcount == len(concurrency_limit_ids)
+
+
+@db_injector
+async def reset_active_slots(
+    db: PrefectDBInterface, session: AsyncSession, concurrency_limit_id: UUID
+) -> None:
+    """Free all of a limit's slots and stop counting the leases that held them."""
+    where = db.ConcurrencyLimitV2.id == concurrency_limit_id
+    # Lock first, so the reset time is later than every lease acquired before it
+    await session.execute(
+        sa.select(db.ConcurrencyLimitV2.id).where(where).with_for_update()
+    )
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(where)
+        .values(active_slots=0, slots_reset_at=now("UTC"))
+    )
+
+
+@db_injector
+async def is_lease_counted(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    concurrency_limit_ids: List[UUID],
+    acquired_at: datetime,
+) -> bool:
+    """Whether any of a lease's limits has not been reset since it was acquired."""
+    query = sa.select(
+        sa.exists().where(
+            db.ConcurrencyLimitV2.id.in_(concurrency_limit_ids),
+            sa.or_(
+                db.ConcurrencyLimitV2.slots_reset_at.is_(None),
+                db.ConcurrencyLimitV2.slots_reset_at <= acquired_at,
+            ),
+        )
+    )
+    return bool(await session.scalar(query))
 
 
 @db_injector
