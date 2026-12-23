@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
-import { getNodeBarSegments, getNodeBarWidth } from "./nodeBar";
+import {
+	getNodeBarSegmentWidth,
+	getNodeBarSegments,
+	getNodeBarWidth,
+} from "./nodeBar";
 
 const startTime = new Date("2024-01-01T00:00:00.000Z");
 const now = new Date("2024-01-01T00:00:10.000Z");
@@ -231,5 +235,36 @@ describe("getNodeBarSegments", () => {
 		expect(
 			getNodeBarSegments(createNode({ kind: "flow-run" }), now),
 		).toEqual([]);
+	});
+
+	it("keeps an attempt when its retry transitions share a millisecond", () => {
+		const node = createNode({
+			end_time: new Date(startTime.getTime() + 2_000),
+			task_run_states: [
+				state("running", "RUNNING", "Running", 0),
+				state("awaiting-retry", "SCHEDULED", "AwaitingRetry", 0),
+				state("retrying", "RUNNING", "Retrying", 0),
+				state("completed", "COMPLETED", "Completed", 2),
+			],
+		});
+		const segments = getNodeBarSegments(node, now);
+
+		expect(segments).toEqual([
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: startTime,
+				state_type: "FAILED",
+			},
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: new Date(startTime.getTime() + 2_000),
+				state_type: "COMPLETED",
+			},
+		]);
+		expect(getNodeBarSegmentWidth(segments[0], columnSize, borderRadius)).toBe(
+			borderRadius,
+		);
 	});
 });

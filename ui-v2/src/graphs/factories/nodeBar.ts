@@ -19,6 +19,7 @@ export async function nodeBarFactory() {
 	const settings = await waitForSettings();
 	const container = new Container();
 	const barsContainer = new Container();
+	barsContainer.sortableChildren = true;
 	const firstSegmentBar = await barFactory();
 	const segmentBars: Array<Awaited<ReturnType<typeof barFactory>>> = [
 		firstSegmentBar,
@@ -70,10 +71,14 @@ export async function nodeBarFactory() {
 		} else {
 			for (const [index, segment] of segments.entries()) {
 				const segmentBar = await getSegmentBar(index);
-				const segmentWidth =
-					(differenceInMilliseconds(segment.end_time, segment.start_time) /
-						millisecondsInSecond) *
-					columnSize;
+				const isInstantAttempt =
+					segment.kind === "attempt" &&
+					segment.start_time.getTime() === segment.end_time.getTime();
+				const segmentWidth = getNodeBarSegmentWidth(
+					segment,
+					columnSize,
+					radius,
+				);
 				const segmentX =
 					(differenceInMilliseconds(segment.start_time, node.start_time) /
 						millisecondsInSecond) *
@@ -85,13 +90,14 @@ export async function nodeBarFactory() {
 								.background;
 
 				segmentBar.element.x = segmentX;
+				segmentBar.element.zIndex = isInstantAttempt ? 1 : 0;
 				segmentBar.element.visible = true;
 				await segmentBar.render({
 					width: segmentWidth,
 					height,
 					radius,
 					background: background ?? "#fff",
-					capLeft: index === 0,
+					capLeft: index === 0 || isInstantAttempt,
 					capRight: index === segments.length - 1 && capRight,
 				});
 			}
@@ -120,6 +126,25 @@ export type NodeBarSegment = {
 	end_time: Date;
 	state_type: StateType;
 };
+
+export function getNodeBarSegmentWidth(
+	segment: NodeBarSegment,
+	columnSize: number,
+	borderRadius: number,
+): number {
+	if (
+		segment.kind === "attempt" &&
+		segment.start_time.getTime() === segment.end_time.getTime()
+	) {
+		return borderRadius;
+	}
+
+	return (
+		(differenceInMilliseconds(segment.end_time, segment.start_time) /
+			millisecondsInSecond) *
+		columnSize
+	);
+}
 
 /** Return attempt and waiting intervals when retry history is available. */
 export function getNodeBarSegments(
@@ -156,7 +181,10 @@ export function getNodeBarSegments(
 		end_time: Date,
 		state_type: StateType,
 	) => {
-		if (end_time > start_time) {
+		if (
+			end_time > start_time ||
+			(kind === "attempt" && end_time.getTime() === start_time.getTime())
+		) {
 			segments.push({ kind, start_time, end_time, state_type });
 		}
 	};
