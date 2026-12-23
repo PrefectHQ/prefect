@@ -230,6 +230,9 @@ class _CrashReconciler:
         self._upstream_futures = upstream_futures
         self._lock = threading.Lock()
         self._claimed = False
+        self._attempted = False
+        self._pending_event_retry = False
+        self._settled = False
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
 
@@ -262,6 +265,7 @@ class _CrashReconciler:
             self._cancel_event.set()
             already_claimed = self._claimed
             self._claimed = True
+            self._settled = True
         self._pending_reconcilers.pop(self.task_run_id, None)
         if not already_claimed:
             self._release_references()
@@ -270,9 +274,10 @@ class _CrashReconciler:
     def claim(self) -> bool:
         """Claim ownership of reporting this crash; returns True once."""
         with self._lock:
-            if self._claimed or self._cancel_event.is_set():
+            if self._claimed or self._settled or self._cancel_event.is_set():
                 return False
             self._claimed = True
+            self._done_event.clear()
             return True
 
     def resolve(self, exc: BaseException, timeout: float | None = None) -> None:
@@ -352,15 +357,15 @@ class _CrashReconciler:
                 return task_run, False
         return task_run, False
 
-    def _has_terminal_task_run_event(
+    def _find_terminal_task_run_event(
         self,
         client: SyncPrefectClient,
         since: Any = None,
-    ) -> bool:
-        """Best-effort check for a terminal task-run event still settling to DB."""
+    ) -> dict[str, Any] | None:
+        """Best-effort lookup for a terminal task-run event still settling to DB."""
         raw_client = getattr(client, "_client", None)
         if raw_client is None:
-            return False
+            return None
         event_filter: dict[str, Any] = {
             "resource": {"id": [f"prefect.task-run.{self.task_run_id}"]},
         }
@@ -372,15 +377,45 @@ class _CrashReconciler:
                 json={"filter": event_filter, "limit": 20},
             )
             if response.status_code >= 400:
-                return False
-            events = response.json().get("events", [])
-            return any(
-                event.get("resource", {}).get("prefect.state-type")
+                return None
+            events = [
+                event
+                for event in response.json().get("events", [])
+                if event.get("resource", {}).get("prefect.state-type")
                 in {"COMPLETED", "FAILED", "CANCELLED", "CRASHED"}
-                for event in events
-            )
+            ]
+            if not events:
+                return None
+            return max(events, key=lambda event: event.get("occurred") or "")
         except Exception:
-            return False
+            return None
+
+    def _state_from_terminal_event(
+        self,
+        event: dict[str, Any],
+    ) -> State[Any] | None:
+        """Reconstruct a terminal State from a recorded task-run event payload."""
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        validated_state = payload.get("validated_state")
+        if not isinstance(validated_state, dict):
+            return None
+        state_data = dict(validated_state)
+        if "id" in event:
+            state_data["id"] = event["id"]
+        if "occurred" in event:
+            state_data["timestamp"] = event["occurred"]
+        try:
+            state = State.model_validate(state_data)
+        except Exception:
+            return None
+        if not state.is_final():
+            return None
+        state.state_details.task_run_id = self.task_run_id
+        if self.flow_run_id is not None and state.state_details.flow_run_id is None:
+            state.state_details.flow_run_id = self.flow_run_id
+        return state
 
     def _propose_crashed_state(
         self,
@@ -392,6 +427,7 @@ class _CrashReconciler:
         """
         Read the task run and propose Crashed unless a final state settles.
         """
+        self._pending_event_retry = False
         task_run = self._read_task_run_with_grace(
             client=client, grace_timeout=grace_timeout
         )
@@ -418,7 +454,7 @@ class _CrashReconciler:
             return task_run.state
 
         since = task_run.state.timestamp if task_run.state else None
-        if self._has_terminal_task_run_event(client, since=since):
+        if terminal_event := self._find_terminal_task_run_event(client, since=since):
             task_run, cancelled = self._await_settled_task_run(
                 client=client,
                 delays=self._OBJECT_NOT_FOUND_RETRY_DELAYS,
@@ -429,6 +465,10 @@ class _CrashReconciler:
                 return None
             if task_run.state and task_run.state.is_final():
                 return task_run.state
+            event_state = self._state_from_terminal_event(terminal_event)
+            if event_state is not None:
+                return event_state
+            self._pending_event_retry = True
             return None
 
         initial_state = task_run.state
@@ -498,6 +538,8 @@ class _CrashReconciler:
         """
         Record a Crashed state and event unless the task run is already final.
         """
+        self._pending_event_retry = False
+        self._attempted = True
         try:
             if self._cancel_event.is_set():
                 return
@@ -542,8 +584,17 @@ class _CrashReconciler:
                     exc_info=True,
                 )
         finally:
-            self._pending_reconcilers.pop(self.task_run_id, None)
-            self._release_references()
+            with self._lock:
+                retry_pending = (
+                    self._pending_event_retry and not self._cancel_event.is_set()
+                )
+                if retry_pending:
+                    self._claimed = False
+                else:
+                    self._settled = True
+            if not retry_pending:
+                self._pending_reconcilers.pop(self.task_run_id, None)
+                self._release_references()
             self._done_event.set()
 
 
@@ -583,7 +634,7 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
             return False
         if not self._final_state_is_provisional:
             return True
-        return self._reconciler is None or self._reconciler._done_event.is_set()
+        return self._reconciler is None or self._reconciler._settled
 
     def _resolve_exception_state(
         self,
@@ -1131,7 +1182,12 @@ class DaskTaskRunner(TaskRunner):
             return
         for reconciler in list(self._pending_reconcilers.values()):
             with reconciler._lock:
-                if reconciler._claimed or reconciler._cancel_event.is_set():
+                if (
+                    reconciler._claimed
+                    or reconciler._attempted
+                    or reconciler._settled
+                    or reconciler._cancel_event.is_set()
+                ):
                     continue
             dask_future = reconciler.dask_future
             if dask_future is None or not dask_future.done():

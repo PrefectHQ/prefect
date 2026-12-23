@@ -34,6 +34,7 @@ from prefect.context import (
 )
 from prefect.exceptions import ObjectNotFound
 from prefect.futures import as_completed
+from prefect.results import ResultStore
 from prefect.server.schemas.states import StateType
 from prefect.states import Completed, Running, State, get_state_exception
 from prefect.utilities.asyncutils import run_coro_as_sync
@@ -1692,6 +1693,10 @@ class TestDaskWorkerCrashHandling:
         real_set_task_run_state = SyncPrefectClient.set_task_run_state
         crash_proposals: list[UUID] = []
         filter_payloads: list[dict[str, object]] = []
+        store = ResultStore()
+        persisted_record = store.create_result_record("event-ok")
+        store.persist_result_record(persisted_record)
+        event_id = uuid4()
 
         def track_set_state(self, task_run_id: UUID, *args, **kwargs):
             crash_proposals.append(task_run_id)
@@ -1716,7 +1721,24 @@ class TestDaskWorkerCrashHandling:
                         status_code=200,
                         json=lambda: {
                             "events": [
-                                {"resource": {"prefect.state-type": "COMPLETED"}}
+                                {
+                                    "id": str(event_id),
+                                    "occurred": "2099-01-01T00:00:00+00:00",
+                                    "resource": {"prefect.state-type": "COMPLETED"},
+                                    "payload": {
+                                        "validated_state": {
+                                            "type": "COMPLETED",
+                                            "name": "Completed",
+                                            "message": "from-event",
+                                            "state_details": {
+                                                "untrackable_result": False
+                                            },
+                                            "data": persisted_record.metadata.model_dump(
+                                                mode="json"
+                                            ),
+                                        }
+                                    },
+                                }
                             ]
                         },
                     )
@@ -1724,16 +1746,20 @@ class TestDaskWorkerCrashHandling:
 
             monkeypatch.setattr(client_cls, "post", post_with_terminal_event)
 
+        dask_future = MagicMock(spec=distributed.Future)
+        dask_future.cancelled.return_value = False
+        dask_future.done.return_value = True
+        dask_future.status = "error"
+        fut = PrefectDaskFuture(
+            task_run_id=task_run.id,
+            wrapped_future=dask_future,
+            _flow_run_id=flow_run_id,
+        )
         with DaskTaskRunner() as runner:
             reconciler = _CrashReconciler(
                 task_run_id=task_run.id,
-                dask_future=MagicMock(),
-                future_ref=weakref.ref(
-                    PrefectDaskFuture(
-                        task_run_id=task_run.id,
-                        wrapped_future=MagicMock(),
-                    )
-                ),
+                dask_future=dask_future,
+                future_ref=weakref.ref(fut),
                 pending_reconcilers=runner._pending_reconcilers,
                 task=sample_task,
                 settings_context=SettingsContext.get(),
@@ -1748,10 +1774,108 @@ class TestDaskWorkerCrashHandling:
             in filter_payloads[0]["filter"]["resource"]["id"]
         )
         assert crash_proposals == []
+        assert reconciler._settled is True
+        assert fut._final_state is not None
+        assert fut._final_state.type == StateType.COMPLETED
+        assert fut._final_state.state_details.task_run_id == task_run.id
+        assert fut.result() == "event-ok"
         with get_client(sync_client=True) as client:
             updated_run = client.read_task_run(task_run_id=task_run.id)
         assert updated_run.state is not None
         assert updated_run.state.type == StateType.RUNNING
+
+    def test_reconcile_remains_retryable_when_partial_terminal_event_is_settling(
+        self, monkeypatch
+    ):
+        @flow
+        def parent_flow() -> UUID:
+            return get_run_context().flow_run.id
+
+        flow_run_id = parent_flow()
+
+        @task
+        def sample_task() -> str:
+            return "ok"
+
+        with get_client(sync_client=True) as client:
+            task_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="partial-event-retry-test",
+                state=Running(),
+            )
+
+        monkeypatch.setattr(_CrashReconciler, "_FINAL_STATE_SETTLE_DELAYS", (0.01,))
+        monkeypatch.setattr(_CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (0.01,))
+
+        with get_client(sync_client=True) as sync_client:
+            client_cls = type(sync_client._client)
+            real_post = client_cls.post
+
+            def post_partial_terminal_event(client_self, url, *args, **kwargs):
+                if str(url).endswith("/events/filter"):
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "events": [
+                                {"resource": {"prefect.state-type": "COMPLETED"}}
+                            ]
+                        },
+                    )
+                return real_post(client_self, url, *args, **kwargs)
+
+            monkeypatch.setattr(client_cls, "post", post_partial_terminal_event)
+
+        dask_future = MagicMock(spec=distributed.Future)
+        dask_future.cancelled.return_value = False
+        dask_future.done.return_value = True
+        dask_future.status = "error"
+        boom = RuntimeError("worker lost before recorder flushed")
+        dask_future.exception.return_value = boom
+        dask_future.result.side_effect = boom
+        dask_future._state = MagicMock(exception=boom)
+
+        with DaskTaskRunner(
+            cluster_kwargs={"processes": False, "dashboard_address": None}
+        ) as runner:
+            fut = PrefectDaskFuture(
+                task_run_id=task_run.id,
+                wrapped_future=dask_future,
+                _flow_run_id=flow_run_id,
+            )
+            reconciler = _CrashReconciler(
+                task_run_id=task_run.id,
+                dask_future=dask_future,
+                future_ref=weakref.ref(fut),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+                runner_ref=weakref.ref(runner),
+            )
+            fut._reconciler = reconciler
+            runner._pending_reconcilers[task_run.id] = reconciler
+
+            fut.wait(timeout=0)
+            assert reconciler._done_event.wait(timeout=5.0)
+            assert reconciler._settled is False
+            assert fut._final_state is not None
+            assert fut._final_state.type == StateType.CRASHED
+            assert fut._final_state_is_provisional is True
+
+            with get_client(sync_client=True) as client:
+                client.set_task_run_state(
+                    task_run_id=task_run.id,
+                    state=Completed(message="settled-later"),
+                    force=True,
+                )
+
+            resolved = fut.state
+            assert resolved.type == StateType.COMPLETED
+            assert resolved.message == "settled-later"
+            assert reconciler._settled is True
+            assert fut._final_state_is_provisional is False
 
     def test_cancel_all_aborts_queued_crash_reports_promptly(self, monkeypatch):
         @task
