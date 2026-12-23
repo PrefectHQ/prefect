@@ -595,24 +595,28 @@ def remove_nested_keys(
     keys_to_remove: list[HashableT], obj: Union[NestedDict[HashableT, VT], Any]
 ) -> Union[NestedDict[HashableT, VT], Any]:
     """
-    Recurses a dictionary returns a copy without all keys that match an entry in
-    `key_to_remove`. Return `obj` unchanged if not a dictionary.
+    Recurse through dictionaries, lists, and tuples, returning a copy without
+    any keys that match an entry in `keys_to_remove`. Other values are returned
+    unchanged.
 
     Args:
-        keys_to_remove: A list of keys to remove from obj obj: The object to remove keys
-            from.
+        keys_to_remove: A list of keys to remove from `obj`.
+        obj: The object to remove keys from.
 
     Returns:
-        `obj` without keys matching an entry in `keys_to_remove` if `obj` is a
-            dictionary. `obj` if `obj` is not a dictionary.
+        A copy of `obj` without keys matching an entry in `keys_to_remove`.
     """
-    if not isinstance(obj, dict):
-        return obj
-    return {
-        key: remove_nested_keys(keys_to_remove, value)
-        for key, value in cast(NestedDict[HashableT, VT], obj).items()
-        if key not in keys_to_remove
-    }
+    if isinstance(obj, dict):
+        return {
+            key: remove_nested_keys(keys_to_remove, value)
+            for key, value in cast(NestedDict[HashableT, VT], obj).items()
+            if key not in keys_to_remove
+        }
+    if isinstance(obj, list):
+        return [remove_nested_keys(keys_to_remove, item) for item in obj]
+    if isinstance(obj, tuple):
+        return tuple(remove_nested_keys(keys_to_remove, item) for item in obj)
+    return obj
 
 
 @overload
