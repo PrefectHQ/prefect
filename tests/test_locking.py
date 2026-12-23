@@ -1,5 +1,7 @@
+import asyncio
 import multiprocessing
 import queue
+import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
@@ -105,6 +107,249 @@ class TestMemoryLockManager:
         assert manager.acquire_lock(key=key, holder="holder2")
         assert manager.is_locked(key=key)
         manager.release_lock(key=key, holder="holder2")
+        assert not manager.is_locked(key=key)
+
+    @pytest.fixture(params=["acquire_lock", "aacquire_lock"])
+    def acquire(self, request):
+        """Run one acquire API and return something awaitable, so a single
+        test body exercises the sync and the async path."""
+
+        def call(manager, **kwargs):
+            if request.param == "acquire_lock":
+                return asyncio.to_thread(manager.acquire_lock, **kwargs)
+            return manager.aacquire_lock(**kwargs)
+
+        return call
+
+    @staticmethod
+    async def wait_until(condition):
+        async def poll():
+            while not condition():
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(poll(), timeout=5)
+
+    class _ControlledLock:
+        """A held lock whose `acquire` returns only when the test allows."""
+
+        def __init__(self):
+            self.entered = threading.Event()
+            self.allow_return = threading.Event()
+            self._locked = True
+
+        def acquire(self, timeout=None):
+            self.entered.set()
+            self.allow_return.wait()
+            self._locked = True
+            return True
+
+        def release(self):
+            self._locked = False
+
+        def locked(self):
+            return self._locked
+
+    async def test_acquire_after_entry_replacement_keeps_new_holder(self, acquire):
+        """A waiter on a lock whose entry expired must not revoke the
+        replacement holder (#23727)."""
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        fake = self._ControlledLock()
+        manager._locks[key] = {"holder": "a", "lock": fake, "expiration_timer": None}
+
+        waiter = asyncio.ensure_future(
+            acquire(manager, key=key, holder="b", acquire_timeout=0.5)
+        )
+        # the waiter must be inside the stale object's acquire before expiry
+        await self.wait_until(lambda: fake.entered.is_set())
+
+        # expiry releases the stale object and drops the entry, then a third
+        # party takes the free key on a fresh lock object
+        manager._expire_lock(key)
+        assert key not in manager._locks
+        assert await manager.aacquire_lock(key=key, holder="c")
+
+        # the waiter wakes on the stale object: it retries against the current
+        # entry, where its remaining budget runs out
+        fake.allow_return.set()
+        assert await asyncio.wait_for(waiter, timeout=5) is False
+        assert manager.is_lock_holder(key=key, holder="c")
+        # the stale object was given back, not left locked with no entry
+        assert not fake.locked()
+
+    class _Clock:
+        """A controllable replacement for `time` in the lock manager."""
+
+        now = 1000.0
+
+        @classmethod
+        def monotonic(cls):
+            return cls.now
+
+    async def test_acquire_retry_spends_the_remaining_budget(
+        self, acquire, monkeypatch
+    ):
+        """A retry on a replaced entry keeps the deadline of the first
+        attempt instead of starting a new budget (#23789 review)."""
+        clock = self._Clock
+        monkeypatch.setattr("prefect.locking.memory.time", clock)
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        timeouts = []
+
+        class ReplacedAfterAWhileLock:
+            """Its `acquire` uses 0.3s of the budget, then hands the key to
+            a replacement."""
+
+            _locked = True
+
+            def acquire(self, timeout=None):
+                clock.now += 0.3
+                manager._locks[key] = {
+                    "holder": "c",
+                    "lock": NeverAcquiredLock(timeouts),
+                    "expiration_timer": None,
+                }
+                return True
+
+            def release(self):
+                self._locked = False
+
+            def locked(self):
+                return self._locked
+
+        class NeverAcquiredLock:
+            """Records the timeout it was given and reports a timeout."""
+
+            def __init__(self, timeouts):
+                self.timeouts = timeouts
+
+            def acquire(self, timeout=None):
+                self.timeouts.append(timeout)
+                return False
+
+        manager._locks[key] = {
+            "holder": "a",
+            "lock": ReplacedAfterAWhileLock(),
+            "expiration_timer": None,
+        }
+
+        assert await acquire(manager, key=key, holder="b", acquire_timeout=0.5) is False
+        # 0.5s budget minus the 0.3s spent on the stale object
+        assert timeouts == [pytest.approx(0.2)]
+
+    class _SignallingLock:
+        """A real lock that signals when a waiter enters its `acquire`."""
+
+        def __init__(self, lock):
+            self._lock = lock
+            self.entered = threading.Event()
+
+        def acquire(self, blocking=True, timeout=-1):
+            self.entered.set()
+            return self._lock.acquire(blocking, timeout)
+
+        def release(self):
+            self._lock.release()
+
+        def locked(self):
+            return self._lock.locked()
+
+    async def test_acquire_without_timeout_waits_for_the_holder(self, acquire):
+        """The default acquire blocks until the holder releases instead of
+        raising: `_thread.lock.acquire` rejects `timeout=None`."""
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        assert await manager.aacquire_lock(key=key, holder="a")
+        held = self._SignallingLock(manager._locks[key]["lock"])
+        manager._locks[key]["lock"] = held
+
+        waiter = asyncio.ensure_future(acquire(manager, key=key, holder="b"))
+        # the waiter is inside the held lock's acquire, so it has observed the
+        # held entry
+        await self.wait_until(lambda: held.entered.is_set())
+        manager.release_lock(key=key, holder="a")
+        assert await asyncio.wait_for(waiter, timeout=5) is True
+        assert manager.is_lock_holder(key=key, holder="b")
+
+    async def test_acquire_keeps_retrying_a_replaced_entry(self, acquire):
+        """A waiter that keeps losing the race to a replacement holder keeps
+        waiting without growing the stack (#23789 review)."""
+        key = str(uuid4())
+        manager = MemoryLockManager()
+
+        class AlwaysReplacedLock:
+            """Each `acquire` succeeds, but only after moving the key to a
+            new lock object."""
+
+            def __init__(self, replacements):
+                self._replacements = replacements
+                self._locked = True
+
+            def acquire(self, timeout=None):
+                if self._replacements:
+                    manager._locks[key] = {
+                        "holder": "other",
+                        "lock": AlwaysReplacedLock(self._replacements - 1),
+                        "expiration_timer": None,
+                    }
+                return True
+
+            def release(self):
+                self._locked = False
+
+            def locked(self):
+                return self._locked
+
+        manager._locks[key] = {
+            "holder": "a",
+            "lock": AlwaysReplacedLock(sys.getrecursionlimit() + 100),
+            "expiration_timer": None,
+        }
+
+        assert await asyncio.wait_for(acquire(manager, key=key, holder="b"), 30) is True
+        assert manager.is_lock_holder(key=key, holder="b")
+
+    async def test_acquire_stale_retry_stops_at_the_deadline(
+        self, acquire, monkeypatch
+    ):
+        """A retry does not claim a key that came free only after the
+        deadline (#23789 review)."""
+        clock = self._Clock
+        monkeypatch.setattr("prefect.locking.memory.time", clock)
+        key = str(uuid4())
+        manager = MemoryLockManager()
+
+        class ReplacedPastTheDeadlineLock:
+            """Its `acquire` returns with the clock past the deadline and
+            the key taken by a replacement, who is gone again by the time the
+            stale object is given back."""
+
+            _locked = True
+
+            def acquire(self, timeout=None):
+                clock.now += 10
+                manager._locks[key] = {
+                    "holder": "c",
+                    "lock": threading.Lock(),
+                    "expiration_timer": None,
+                }
+                return True
+
+            def release(self):
+                self._locked = False
+                del manager._locks[key]
+
+            def locked(self):
+                return self._locked
+
+        manager._locks[key] = {
+            "holder": "a",
+            "lock": ReplacedPastTheDeadlineLock(),
+            "expiration_timer": None,
+        }
+
+        assert await acquire(manager, key=key, holder="b", acquire_timeout=0.5) is False
         assert not manager.is_locked(key=key)
 
     def test_raises_if_releasing_with_wrong_holder(self):
