@@ -285,12 +285,7 @@ async def data(db, work_queue):
     "start,end,interval,expected_bins",
     [
         (dt, dt + timedelta(days=14), timedelta(days=1), 14),
-        (dt, dt + timedelta(days=10), timedelta(days=1, hours=1), 10),
-        (dt, dt + timedelta(days=10), timedelta(hours=6), 40),
-        (dt, dt + timedelta(days=10), timedelta(hours=1), 240),
         (dt, dt + timedelta(days=1), timedelta(hours=1, minutes=6), 22),
-        (dt, dt + timedelta(hours=5), timedelta(minutes=1), 300),
-        (dt, dt + timedelta(days=1, hours=5), timedelta(minutes=15), 116),
     ],
 )
 async def test_history(

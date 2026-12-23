@@ -4,6 +4,7 @@ import datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models, schemas
 from prefect.server.database import orm_models
@@ -502,9 +503,7 @@ class TestGetRunsInWorkQueue:
 
 
 class TestCheckWorkQueuesForDeployment:
-    async def setup_work_queues_and_deployment(
-        self, session, flow, flow_function, tags=[]
-    ):
+    async def setup_work_queues_and_deployment(self, session, flow, tags):
         """
         Create combinations of work queues, and a deployment to make sure that query is working correctly.
 
@@ -554,228 +553,48 @@ class TestCheckWorkQueuesForDeployment:
         # return the two IDs needed to compare results
         return match_id, miss_id
 
-    async def assert_queues_found(self, session, deployment_id, desired_queues):
-        queues = await check_work_queues_for_deployment(
-            session=session, deployment_id=deployment_id
-        )
-        # default work queue for work pool is made without a filter
-        actual_queue_attrs = [
-            [q.filter.tags, q.filter.deployment_ids]
-            for q in queues
-            if q.name != "default"
-        ]
-
-        for q in desired_queues:
-            assert q in actual_queue_attrs
-
     async def test_object_not_found_error_raised(self, session):
         with pytest.raises(ObjectNotFoundError):
             await check_work_queues_for_deployment(
                 session=session, deployment_id=uuid4()
             )
 
-    # NO TAG DEPLOYMENTS with no-tag queues
-    async def test_no_tag_picks_up_no_filter_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function
-        )
-        match_q = [[[], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_no_tag_picks_up_no_tags_no_runners_with_id_match_q(
-        self, session, flow, flow_function
+    @pytest.mark.parametrize(
+        "deployment_tags, matching_tags",
+        [
+            ([], [[]]),
+            (["a"], [[], ["a"]]),
+            (["a", "b"], [[], ["a"], ["a", "b"]]),
+        ],
+    )
+    async def test_matching_work_queues(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+        deployment_tags: list[str],
+        matching_tags: list[list[str]],
     ):
         match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function
+            session=session, flow=flow, tags=deployment_tags
         )
-        match_q = [
-            [[], [match_id]],
-            [[], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_no_tag_picks_up_no_tags_no_id_with_runners_match(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function
-        )
-        match_q = [
-            [[], []],
-            [[], []],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_no_tag_picks_up_no_tags_with_id_and_runners_match(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function
-        )
-        match_q = [
-            [[], [match_id]],
-            [[], [match_id, miss_id]],
-            [[], [match_id]],
-            [[], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_no_tag_picks_up_only_number_of_expected_queues(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function
-        )
-
-        actual_queues = await check_work_queues_for_deployment(
+        queues = await check_work_queues_for_deployment(
             session=session, deployment_id=match_id
         )
 
-        connection_url = PREFECT_API_DATABASE_CONNECTION_URL.value()
-        dialect = get_dialect(connection_url)
-
-        if dialect.name == "postgresql":
-            assert len(actual_queues) == 3
-        else:
-            # sqlite picks up the default queue because it has no filter
-            assert len(actual_queues) == 4
-
-    # ONE TAG DEPLOYMENTS with no-tag queues
-    async def test_one_tag_picks_up_no_filter_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a"]
+        actual = sorted(
+            (tuple(q.filter.tags), tuple(str(i) for i in q.filter.deployment_ids))
+            for q in queues
+            if q.name != "default"
         )
-        match_q = [[[], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_one_tag_picks_up_no_tags_with_id_match_q(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a"]
+        expected = sorted(
+            (tuple(tags), tuple(str(i) for i in ids))
+            for tags in matching_tags
+            for ids in ([], [match_id], [match_id, miss_id])
         )
-        match_q = [
-            [[], [match_id]],
-            [[], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
+        assert actual == expected
 
-    # ONE TAG DEPLOYMENTS with one-tag queues
-    async def test_one_tag_picks_up_one_tag_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a"]
+        dialect = get_dialect(PREFECT_API_DATABASE_CONNECTION_URL.value())
+        # SQLite includes the default queue because it has no filter.
+        assert sum(q.name == "default" for q in queues) == (
+            1 if dialect.name == "sqlite" else 0
         )
-        match_q = [[["a"], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_one_tag_picks_up_one_tag_with_id_match_q(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a"]
-        )
-        match_q = [
-            [["a"], [match_id]],
-            [["a"], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_one_tag_picks_up_only_number_of_expected_queues(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a"]
-        )
-
-        actual_queues = await check_work_queues_for_deployment(
-            session=session, deployment_id=match_id
-        )
-
-        connection_url = PREFECT_API_DATABASE_CONNECTION_URL.value()
-        dialect = get_dialect(connection_url)
-
-        if dialect.name == "postgresql":
-            assert len(actual_queues) == 6
-        else:
-            # sqlite picks up the default queue because it has no filter
-            assert len(actual_queues) == 7
-
-    # TWO TAG DEPLOYMENTS with no-tag queues
-    async def test_two_tag_picks_up_no_filter_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [[[], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_two_tag_picks_up_no_tags_with_id_match_q(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [
-            [[], [match_id]],
-            [[], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    # TWO TAG DEPLOYMENTS with one-tag queues
-    async def test_two_tag_picks_up_one_tag_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [[["a"], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_two_tag_picks_up_one_tag_with_id_match_q(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [
-            [["a"], [match_id]],
-            [["a"], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    # TWO TAG DEPLOYMENTS with two-tag queues
-    async def test_two_tag_picks_up_two_tag_q(self, session, flow, flow_function):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [[["a", "b"], []]]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_two_tag_picks_up_two_tag_with_id_match_q(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-        match_q = [
-            [["a", "b"], [match_id]],
-            [["a", "b"], [match_id, miss_id]],
-        ]
-        await self.assert_queues_found(session, match_id, match_q)
-
-    async def test_two_tag_picks_up_only_number_of_expected_queues(
-        self, session, flow, flow_function
-    ):
-        match_id, miss_id = await self.setup_work_queues_and_deployment(
-            session=session, flow=flow, flow_function=flow_function, tags=["a", "b"]
-        )
-
-        actual_queues = await check_work_queues_for_deployment(
-            session=session, deployment_id=match_id
-        )
-
-        connection_url = PREFECT_API_DATABASE_CONNECTION_URL.value()
-        dialect = get_dialect(connection_url)
-
-        if dialect.name == "postgresql":
-            assert len(actual_queues) == 9
-        else:
-            # sqlite picks up the default queue because it has no filter
-            assert len(actual_queues) == 10

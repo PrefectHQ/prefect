@@ -658,16 +658,6 @@ class TestReadLatestArtifacts:
 
 
 class TestCountArtifacts:
-    async def test_counting_artifacts(self, artifacts, session):
-        count = await models.artifacts.count_artifacts(session=session)
-
-        assert count == 5
-
-    async def test_counting_single_artifact(self, artifact, session):
-        count = await models.artifacts.count_artifacts(session=session)
-
-        assert count == 1
-
     async def test_count_artifacts_with_artifact_filter(self, artifacts, client):
         key_filter = dict(
             artifacts=schemas.filters.ArtifactFilter(

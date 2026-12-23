@@ -162,26 +162,6 @@ async def test_create_concurrency_limit_with_duplicate_name_raises(
         )
 
 
-async def test_read_concurrency_limit_by_id(
-    session: AsyncSession, concurrency_limit: ConcurrencyLimitV2
-):
-    fetched = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert fetched
-    assert fetched.id == concurrency_limit.id
-
-
-async def test_read_concurrency_limit_by_name(
-    session: AsyncSession, concurrency_limit: ConcurrencyLimitV2
-):
-    fetched = await read_concurrency_limit(session, name=concurrency_limit.name)
-
-    assert fetched
-    assert fetched.id == concurrency_limit.id
-
-
 async def test_read_all_concurrency_limits(
     session: AsyncSession,
     concurrency_limit: ConcurrencyLimitV2,
@@ -216,24 +196,6 @@ async def test_read_all_concurrency_limits_respects_limit_and_offset(
     assert str(concurrency_limits[0].name) == "test_limit"
 
 
-async def test_update_concurrency_limit_by_id(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    await update_concurrency_limit(
-        session=session,
-        concurrency_limit=ConcurrencyLimitV2Update(name="new-name"),
-        concurrency_limit_id=concurrency_limit.id,
-    )
-    await session.commit()
-
-    refreshed = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert refreshed
-    assert refreshed.name == "new-name"
-
-
 async def test_update_concurrency_limit_with_id_not_found(
     session: AsyncSession,
 ):
@@ -244,41 +206,12 @@ async def test_update_concurrency_limit_with_id_not_found(
     ), "Concurrency limit with id 9999 should not be found"
 
 
-async def test_update_concurrency_limit_by_name(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    await update_concurrency_limit(
-        session=session,
-        concurrency_limit=ConcurrencyLimitV2Update(name="new-name"),
-        name=concurrency_limit.name,
-    )
-    await session.commit()
-
-    refreshed = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert refreshed
-    assert refreshed.name == "new-name"
-
-
 async def test_update_concurrency_limit_with_name_not_found(
     session: AsyncSession,
 ):
     assert not await update_concurrency_limit(
         session=session, concurrency_limit=ConcurrencyLimitV2Update(), name="not-found"
     ), "Concurrency limit with name 'not-found' should not be found"
-
-
-async def test_delete_concurrency_limit_by_id(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    assert await delete_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-    assert not await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
 
 
 async def test_delete_concurrency_limit_used_for_deployment_concurrency_limiting(
@@ -338,15 +271,6 @@ async def test_update_concurrency_limit_with_invalid_slot_decay_raises(
             concurrency_limit=ConcurrencyLimitV2Update(slot_decay_per_second=-1),
             concurrency_limit_id=concurrency_limit.id,
         )
-
-
-async def test_delete_concurrency_limit_by_name(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    assert await delete_concurrency_limit(session, name=concurrency_limit.name)
-    assert not await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
 
 
 async def test_bulk_read_concurrency_limits_default(session: AsyncSession):

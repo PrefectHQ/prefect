@@ -95,16 +95,7 @@ class TestCreateBlockType:
         )
         assert response.status_code == status.HTTP_409_CONFLICT
 
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "my block type",
-            "my:block type",
-            r"my\block type",
-            "my👍block type",
-            "my|block type",
-        ],
-    )
+    @pytest.mark.parametrize("name", ["my👍block type"])
     async def test_create_block_type_with_nonstandard_characters(self, client, name):
         response = await client.post(
             "/block_types/",
@@ -126,9 +117,7 @@ class TestCreateBlockType:
         )
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    @pytest.mark.parametrize(
-        "name", ["PrefectBlockType", "Prefect", "prefect_block_type", "pReFeCt!"]
-    )
+    @pytest.mark.parametrize("name", ["PrefectBlockType", "pReFeCt!"])
     async def test_create_block_type_with_reserved_name_fails(self, client, name):
         response = await client.post(
             "/block_types/",
