@@ -194,6 +194,7 @@ class _CrashReconciler:
     """
 
     _OBJECT_NOT_FOUND_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8)
+    _FINAL_STATE_SETTLE_DELAYS = (0.1, 0.2, 0.4)
 
     def __init__(
         self,
@@ -326,6 +327,61 @@ class _CrashReconciler:
         except ObjectNotFound:
             return None
 
+    def _await_settled_task_run(
+        self,
+        client: SyncPrefectClient,
+        delays: tuple[float, ...],
+        deadline: float | None,
+        task_run: Any,
+    ) -> tuple[Any, bool]:
+        """Re-read a non-final task run across `delays`, returning `(run, cancelled)`."""
+        for delay in delays:
+            wait_time = delay
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait_time = min(delay, remaining)
+            if self._cancel_event.wait(wait_time):
+                return None, True
+            try:
+                task_run = client.read_task_run(task_run_id=self.task_run_id)
+            except ObjectNotFound:
+                return None, False
+            if task_run.state and task_run.state.is_final():
+                return task_run, False
+        return task_run, False
+
+    def _has_terminal_task_run_event(
+        self,
+        client: SyncPrefectClient,
+        since: Any = None,
+    ) -> bool:
+        """Best-effort check for a terminal task-run event still settling to DB."""
+        raw_client = getattr(client, "_client", None)
+        if raw_client is None:
+            return False
+        event_filter: dict[str, Any] = {
+            "resource": {"id": [f"prefect.task-run.{self.task_run_id}"]},
+        }
+        if since is not None:
+            event_filter["occurred"] = {"since": since.isoformat()}
+        try:
+            response = raw_client.post(
+                "/events/filter",
+                json={"filter": event_filter, "limit": 20},
+            )
+            if response.status_code >= 400:
+                return False
+            events = response.json().get("events", [])
+            return any(
+                event.get("resource", {}).get("prefect.state-type")
+                in {"COMPLETED", "FAILED", "CANCELLED", "CRASHED"}
+                for event in events
+            )
+        except Exception:
+            return False
+
     def _propose_crashed_state(
         self,
         client: SyncPrefectClient,
@@ -334,7 +390,7 @@ class _CrashReconciler:
         grace_timeout: float | None = None,
     ) -> State[Any] | None:
         """
-        Read the task run and propose Crashed unless a final state is stored.
+        Read the task run and propose Crashed unless a final state settles.
         """
         task_run = self._read_task_run_with_grace(
             client=client, grace_timeout=grace_timeout
@@ -344,6 +400,36 @@ class _CrashReconciler:
 
         if task_run.state and task_run.state.is_final():
             return task_run.state
+
+        deadline = (
+            time.monotonic() + grace_timeout if grace_timeout is not None else None
+        )
+        # Wait briefly and re-read so queued terminal events from a worker that
+        # completed before dying flush before we write a newer Crashed timestamp.
+        task_run, cancelled = self._await_settled_task_run(
+            client=client,
+            delays=self._FINAL_STATE_SETTLE_DELAYS,
+            deadline=deadline,
+            task_run=task_run,
+        )
+        if cancelled or task_run is None:
+            return None
+        if task_run.state and task_run.state.is_final():
+            return task_run.state
+
+        since = task_run.state.timestamp if task_run.state else None
+        if self._has_terminal_task_run_event(client, since=since):
+            task_run, cancelled = self._await_settled_task_run(
+                client=client,
+                delays=self._OBJECT_NOT_FOUND_RETRY_DELAYS,
+                deadline=deadline,
+                task_run=task_run,
+            )
+            if cancelled or task_run is None:
+                return None
+            if task_run.state and task_run.state.is_final():
+                return task_run.state
+            return None
 
         initial_state = task_run.state
         response = client.set_task_run_state(
@@ -616,8 +702,12 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
             else:
                 return future_result
 
-        assert self._final_state is not None
-        return self._final_state.result(raise_on_failure=raise_on_failure, _sync=True)
+        final_state = self._final_state
+        if final_state is None:
+            raise RuntimeError(
+                f"Task run {self.task_run_id} finished without a resolved state"
+            )
+        return final_state.result(raise_on_failure=raise_on_failure, _sync=True)
 
 
 class DaskTaskRunner(TaskRunner):
@@ -1022,7 +1112,6 @@ class DaskTaskRunner(TaskRunner):
         """
         Offload failed Dask futures so Dask's callback thread never blocks on API calls.
         """
-        self._pending_reconcilers.pop(reconciler.task_run_id, None)
         if self._cancel_all_called:
             reconciler.cancel()
             return
@@ -1040,11 +1129,13 @@ class DaskTaskRunner(TaskRunner):
         """
         if self._cancel_all_called:
             return
-        for task_run_id, reconciler in list(self._pending_reconcilers.items()):
+        for reconciler in list(self._pending_reconcilers.values()):
+            with reconciler._lock:
+                if reconciler._claimed or reconciler._cancel_event.is_set():
+                    continue
             dask_future = reconciler.dask_future
             if dask_future is None or not dask_future.done():
                 continue
-            self._pending_reconcilers.pop(task_run_id, None)
             exc = _extract_error_for_reconciliation(dask_future)
             if exc is None or reconciler.has_errored_upstream():
                 reconciler.cancel()

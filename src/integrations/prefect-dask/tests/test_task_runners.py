@@ -1181,6 +1181,9 @@ class TestDaskWorkerCrashHandling:
         monkeypatch.setattr(
             _CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (0.01, 0.01, 0.01)
         )
+        monkeypatch.setattr(
+            _CrashReconciler, "_FINAL_STATE_SETTLE_DELAYS", (0.01, 0.01)
+        )
 
         with DaskTaskRunner() as runner:
             reconciler = _CrashReconciler(
@@ -1200,7 +1203,7 @@ class TestDaskWorkerCrashHandling:
             )
             reconciler.reconcile(RuntimeError("worker lost before ingestion"))
 
-        assert attempts == 3
+        assert attempts == 5
         with get_client(sync_client=True) as client:
             updated_run = client.read_task_run(task_run_id=task_run.id)
         assert updated_run.state is not None
@@ -1589,3 +1592,227 @@ class TestDaskWorkerCrashHandling:
 
         assert flow_state.type == StateType.COMPLETED
         assert flow_state.result().result() == "persisted"
+
+    def test_reconcile_waits_for_delayed_final_state_before_proposing_crash(
+        self, monkeypatch
+    ):
+        @flow
+        def parent_flow() -> UUID:
+            return get_run_context().flow_run.id
+
+        flow_run_id = parent_flow()
+
+        @task
+        def sample_task() -> str:
+            return "late-ok"
+
+        with get_client(sync_client=True) as client:
+            task_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="delayed-final-state-test",
+                state=Running(),
+            )
+
+        real_read_task_run = SyncPrefectClient.read_task_run
+        real_set_task_run_state = SyncPrefectClient.set_task_run_state
+        read_calls = 0
+        crash_proposals: list[UUID] = []
+
+        def delayed_final_read(self, task_run_id: UUID):
+            nonlocal read_calls
+            if task_run_id == task_run.id:
+                read_calls += 1
+                if read_calls == 3:
+                    real_set_task_run_state(
+                        self,
+                        task_run_id=task_run_id,
+                        state=Completed(message="late-ok"),
+                        force=True,
+                    )
+            return real_read_task_run(self, task_run_id=task_run_id)
+
+        def track_set_state(self, task_run_id: UUID, *args, **kwargs):
+            crash_proposals.append(task_run_id)
+            return real_set_task_run_state(
+                self, task_run_id=task_run_id, *args, **kwargs
+            )
+
+        monkeypatch.setattr(SyncPrefectClient, "read_task_run", delayed_final_read)
+        monkeypatch.setattr(SyncPrefectClient, "set_task_run_state", track_set_state)
+        monkeypatch.setattr(
+            _CrashReconciler, "_FINAL_STATE_SETTLE_DELAYS", (0.01, 0.01, 0.01)
+        )
+
+        fut = PrefectDaskFuture(
+            task_run_id=task_run.id,
+            wrapped_future=MagicMock(),
+            _flow_run_id=flow_run_id,
+        )
+        with DaskTaskRunner() as runner:
+            reconciler = _CrashReconciler(
+                task_run_id=task_run.id,
+                dask_future=MagicMock(),
+                future_ref=weakref.ref(fut),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+            )
+            reconciler.reconcile(RuntimeError("worker lost right after completion"))
+
+        assert read_calls == 3
+        assert crash_proposals == []
+        assert fut._final_state is not None
+        assert fut._final_state.type == StateType.COMPLETED
+        assert fut._final_state.message == "late-ok"
+
+    def test_reconcile_respects_in_flight_terminal_event_before_proposing_crash(
+        self, monkeypatch
+    ):
+        @flow
+        def parent_flow() -> UUID:
+            return get_run_context().flow_run.id
+
+        flow_run_id = parent_flow()
+
+        @task
+        def sample_task() -> str:
+            return "ok"
+
+        with get_client(sync_client=True) as client:
+            task_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="in-flight-event-test",
+                state=Running(),
+            )
+
+        real_set_task_run_state = SyncPrefectClient.set_task_run_state
+        crash_proposals: list[UUID] = []
+        filter_payloads: list[dict[str, object]] = []
+
+        def track_set_state(self, task_run_id: UUID, *args, **kwargs):
+            crash_proposals.append(task_run_id)
+            return real_set_task_run_state(
+                self, task_run_id=task_run_id, *args, **kwargs
+            )
+
+        monkeypatch.setattr(SyncPrefectClient, "set_task_run_state", track_set_state)
+        monkeypatch.setattr(_CrashReconciler, "_FINAL_STATE_SETTLE_DELAYS", (0.01,))
+        monkeypatch.setattr(
+            _CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (0.01, 0.01)
+        )
+
+        with get_client(sync_client=True) as sync_client:
+            client_cls = type(sync_client._client)
+            real_post = client_cls.post
+
+            def post_with_terminal_event(client_self, url, *args, **kwargs):
+                if str(url).endswith("/events/filter"):
+                    filter_payloads.append(kwargs.get("json", {}))
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "events": [
+                                {"resource": {"prefect.state-type": "COMPLETED"}}
+                            ]
+                        },
+                    )
+                return real_post(client_self, url, *args, **kwargs)
+
+            monkeypatch.setattr(client_cls, "post", post_with_terminal_event)
+
+        with DaskTaskRunner() as runner:
+            reconciler = _CrashReconciler(
+                task_run_id=task_run.id,
+                dask_future=MagicMock(),
+                future_ref=weakref.ref(
+                    PrefectDaskFuture(
+                        task_run_id=task_run.id,
+                        wrapped_future=MagicMock(),
+                    )
+                ),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+            )
+            reconciler.reconcile(RuntimeError("worker lost before recorder flushed"))
+
+        assert len(filter_payloads) == 1
+        assert (
+            f"prefect.task-run.{task_run.id}"
+            in filter_payloads[0]["filter"]["resource"]["id"]
+        )
+        assert crash_proposals == []
+        with get_client(sync_client=True) as client:
+            updated_run = client.read_task_run(task_run_id=task_run.id)
+        assert updated_run.state is not None
+        assert updated_run.state.type == StateType.RUNNING
+
+    def test_cancel_all_aborts_queued_crash_reports_promptly(self, monkeypatch):
+        @task
+        def sample_task() -> None:
+            return None
+
+        started_gate = threading.Event()
+        active_count = 0
+        count_lock = threading.Lock()
+
+        def slow_missing_read(self, task_run_id: UUID):
+            nonlocal active_count
+            with count_lock:
+                active_count += 1
+                if active_count >= 4:
+                    started_gate.set()
+            raise ObjectNotFound(http_exc=Exception("missing"))
+
+        monkeypatch.setattr(SyncPrefectClient, "read_task_run", slow_missing_read)
+        monkeypatch.setattr(
+            _CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (10.0, 10.0)
+        )
+
+        reconcilers: list[_CrashReconciler] = []
+        with DaskTaskRunner(
+            cluster_kwargs={"processes": False, "dashboard_address": None}
+        ) as runner:
+            # Force client start before scheduling synthetic errored futures
+            _ = runner.client
+            for _ in range(10):
+                task_run_id = uuid4()
+                dask_future = MagicMock(spec=distributed.Future)
+                dask_future.cancelled.return_value = False
+                dask_future.status = "error"
+                dask_future.exception.return_value = RuntimeError("worker lost")
+                prefect_future = PrefectDaskFuture(
+                    task_run_id=task_run_id,
+                    wrapped_future=dask_future,
+                )
+                reconciler = _CrashReconciler(
+                    task_run_id=task_run_id,
+                    dask_future=dask_future,
+                    future_ref=weakref.ref(prefect_future),
+                    pending_reconcilers=runner._pending_reconcilers,
+                    task=sample_task,
+                    settings_context=SettingsContext.get(),
+                    flow_run_context=None,
+                    runner_logger=runner.logger,
+                    runner_ref=weakref.ref(runner),
+                )
+                runner._pending_reconcilers[task_run_id] = reconciler
+                reconcilers.append(reconciler)
+                runner._on_dask_future_done(dask_future, reconciler)
+
+            assert started_gate.wait(timeout=5.0)
+            assert len(runner._pending_reconcilers) == 10
+
+            t0 = time.monotonic()
+            runner.cancel_all()
+            cancel_elapsed = time.monotonic() - t0
+
+        assert cancel_elapsed < 1.5
+        assert all(reconciler._cancel_event.is_set() for reconciler in reconcilers)
+        assert runner._pending_reconcilers == {}
