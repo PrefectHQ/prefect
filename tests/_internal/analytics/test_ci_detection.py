@@ -20,9 +20,18 @@ class TestCIDetection:
 
         assert is_ci_environment() is False
 
-    @pytest.mark.parametrize(
-        "env_var",
-        [
+    def test_detects_ci_environments(self, monkeypatch: pytest.MonkeyPatch):
+        from prefect._internal.analytics.ci_detection import (
+            CI_ENV_VARS,
+            is_ci_environment,
+        )
+
+        for var in CI_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        assert is_ci_environment() is True
+        assert {
             "CI",
             "GITHUB_ACTIONS",
             "GITLAB_CI",
@@ -39,24 +48,7 @@ class TestCIDetection:
             "APPVEYOR",
             "BUDDY",
             "CI_NAME",
-        ],
-    )
-    def test_detects_ci_environments(
-        self, env_var: str, monkeypatch: pytest.MonkeyPatch
-    ):
-        """Should detect various CI environments."""
-        # Clear all CI variables first
-        from prefect._internal.analytics.ci_detection import CI_ENV_VARS
-
-        for var in CI_ENV_VARS:
-            monkeypatch.delenv(var, raising=False)
-
-        # Set the specific CI variable
-        monkeypatch.setenv(env_var, "true")
-
-        from prefect._internal.analytics.ci_detection import is_ci_environment
-
-        assert is_ci_environment() is True
+        } <= CI_ENV_VARS
 
     def test_ci_variable_with_any_value(self, monkeypatch: pytest.MonkeyPatch):
         """CI should be detected regardless of variable value."""

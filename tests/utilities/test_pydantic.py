@@ -1,9 +1,8 @@
-import warnings
 from pathlib import Path
 
 import cloudpickle
 import pytest
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ValidationError
 
 from prefect.utilities.dispatch import register_type
 from prefect.utilities.pydantic import (
@@ -12,10 +11,6 @@ from prefect.utilities.pydantic import (
     get_class_fields_only,
     parse_obj_as,
 )
-
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-    from prefect.utilities.pydantic import JsonPatch
 
 
 class SimplePydantic(BaseModel):
@@ -184,26 +179,6 @@ class TestPartialModel:
         p = PartialModel(SimplePydantic, x=1)
         with pytest.raises(ValueError, match="validation error"):
             p.finalize()
-
-
-class TestJsonPatch:
-    def test_json_schema(self):
-        class PatchModel(BaseModel):
-            model_config = ConfigDict(arbitrary_types_allowed=True)
-
-            patch: JsonPatch = Field(default_factory=lambda: JsonPatch([]))
-
-        schema = PatchModel.model_json_schema()
-
-        assert schema["properties"]["patch"] == {
-            "title": "Patch",
-            "type": "array",
-            "format": "rfc6902",
-            "items": {
-                "type": "object",
-                "additionalProperties": {"type": "string"},
-            },
-        }
 
 
 def test_parse_obj_as_list_with_empty_dict_raises_validation_error():

@@ -1,4 +1,3 @@
-import warnings
 from functools import partial
 from typing import (
     Any,
@@ -374,22 +373,3 @@ def handle_secret_render(value: object, context: dict[str, Any]) -> object:
         else:
             return value.model_dump(by_alias=by_alias, context=context)
     return value
-
-
-def __getattr__(name: str) -> Any:
-    """
-    Handles imports from this module that are deprecated.
-    """
-
-    if name == "JsonPatch":
-        warnings.warn(
-            "JsonPatch is deprecated and will be removed after March 2025. "
-            "Please use `JsonPatch` from the `jsonpatch` package instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        from prefect._internal.deprecated import JsonPatch
-
-        return JsonPatch
-    else:
-        raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

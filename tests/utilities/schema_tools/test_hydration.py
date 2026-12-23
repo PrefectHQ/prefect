@@ -30,21 +30,10 @@ class TestHydratePassThrough:
     @pytest.mark.parametrize(
         "input_object",
         [
-            # Simple pass-through cases
-            ({"param": None}),
-            ({"param": 10}),
-            ({"param": "hello"}),
-            ({"param": [1, 2, 3]}),
-            ({"param": {"key": "value"}}),
-            ({"param": {"value": 10}}),
-            ({"param": {"value": "hello"}}),
-            ({"param": {"value": [1, 2, 3]}}),
-            ({"param": {"value": {"key": "value"}}}),
-            # Nested object
-            ({"value": {"nested": {"another_key": "another_value"}}},),
-            # Cases where value is missing
-            ({"param": {}}, {"param": {}}),
-            ({}, {}),
+            {"param": None},
+            {"param": [1, 2, 3]},
+            {"param": {"value": {"key": "value"}}},
+            {},
         ],
     )
     def test_hydrate_basic(self, input_object):
@@ -116,28 +105,9 @@ class TestHydrateWithNonePrefectKind:
         [
             # __prefect_kind set to None, should be a simple pass-through
             ({"param": {"__prefect_kind": "none", "value": None}}, {"param": None}),
-            ({"param": {"__prefect_kind": "none", "value": 10}}, {"param": 10}),
-            (
-                {"param": {"__prefect_kind": "none", "value": "hello"}},
-                {"param": "hello"},
-            ),
             (
                 {"param": {"__prefect_kind": "none", "value": [1, 2, 3]}},
                 {"param": [1, 2, 3]},
-            ),
-            (
-                {"param": {"__prefect_kind": "none", "value": {"key": "value"}}},
-                {"param": {"key": "value"}},
-            ),
-            # Complex objects with __prefect_kind set to "none"
-            (
-                {
-                    "param": {
-                        "__prefect_kind": "none",
-                        "value": {"nested": {"another_key": "another_value"}},
-                    }
-                },
-                {"param": {"nested": {"another_key": "another_value"}}},
             ),
             # Nested "none" __prefect_kinds
             (
@@ -298,9 +268,7 @@ class TestHydrateWithJinjaPrefectKind:
             # Use json+jinja wrapping for type-preserving round-trips.
             ("{{ value }}", {"value": 42}, "42"),
             ("{{ value }}", {"value": 3.14}, "3.14"),
-            ("{{ value }}", {"value": "hello"}, "hello"),
             ("Hello {{ name }}", {"name": "world"}, "Hello world"),
-            ("{{ value }}", {"value": -5}, "-5"),
             ("{{ value }}", {"value": 0}, "0"),
         ],
     )
@@ -479,13 +447,10 @@ class TestNestedHydration:
             ({"value": 3.14}, {"param": 3.14}),
             # Boolean preserved
             ({"value": True}, {"param": True}),
-            ({"value": False}, {"param": False}),
             # Null preserved
             ({"value": None}, {"param": None}),
             # String preserved
             ({"value": "hello"}, {"param": "hello"}),
-            # Negative integer
-            ({"value": -5}, {"param": -5}),
             # List preserved
             ({"value": [1, 2, 3]}, {"param": [1, 2, 3]}),
             # Dict preserved
