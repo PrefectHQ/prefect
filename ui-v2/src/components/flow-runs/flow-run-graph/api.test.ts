@@ -111,6 +111,68 @@ describe("fetchFlowRunGraph", () => {
 		});
 	});
 
+	describe("task run state history mapping", () => {
+		it("maps task run states with their timestamps", async () => {
+			const taskRunStates = [
+				{
+					id: "task-state-1",
+					timestamp: "2023-09-27T15:50:39.995728+00:00",
+					type: "RUNNING",
+					name: "Running",
+				},
+				{
+					id: "task-state-2",
+					timestamp: "2023-09-27T15:50:40.532868+00:00",
+					type: "SCHEDULED",
+					name: "AwaitingRetry",
+				},
+			];
+
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							nodes: [
+								[
+									"node-1",
+									{
+										kind: "task-run",
+										id: "node-1",
+										label: "test-task",
+										state_type: "SCHEDULED",
+										start_time: "2023-09-27T15:50:39.995728+00:00",
+										end_time: null,
+										parents: [],
+										children: [],
+										artifacts: [],
+										task_run_states: taskRunStates,
+									},
+								],
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(result.nodes.get("node-1")?.task_run_states).toEqual([
+				{
+					id: "task-state-1",
+					timestamp: new Date("2023-09-27T15:50:39.995728+00:00"),
+					type: "RUNNING",
+					name: "Running",
+				},
+				{
+					id: "task-state-2",
+					timestamp: new Date("2023-09-27T15:50:40.532868+00:00"),
+					type: "SCHEDULED",
+					name: "AwaitingRetry",
+				},
+			]);
+		});
+	});
+
 	describe("nested task run graphs", () => {
 		const createMockNode = (
 			id: string,

@@ -8666,7 +8666,7 @@ export interface components {
          */
         "IntervalSchedule-Output": {
             /** Interval */
-            interval: number | string;
+            interval: number;
             /**
              * Anchor Date
              * Format: date-time
@@ -9024,6 +9024,8 @@ export interface components {
             encapsulating: components["schemas"]["Edge"][];
             /** Artifacts */
             artifacts: components["schemas"]["GraphArtifact"][];
+            /** Task Run States */
+            task_run_states?: components["schemas"]["GraphState"][];
         };
         /**
          * ObservedState
@@ -10789,7 +10791,7 @@ export interface components {
             /**
              * Memo Store Path
              * Format: path
-             * @description Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml
+             * @description Deprecated and unused. Block auto-registration memoization is stored in the server database.
              */
             memo_store_path?: string;
             /**

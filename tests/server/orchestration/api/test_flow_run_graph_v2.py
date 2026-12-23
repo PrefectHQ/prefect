@@ -1535,6 +1535,85 @@ async def test_reading_graph_for_flow_run_includes_states(
     assert graph.states == expected_graph_states
 
 
+async def test_reading_graph_for_flow_run_includes_task_retry_states(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    flow_run,
+    flat_tasks: list[orm_models.TaskRun],
+    base_time: datetime.datetime,
+):
+    retried_task, awaiting_retry_task = flat_tasks[:2]
+    retried_task.run_count = 2
+    awaiting_retry_task.state_type = StateType.SCHEDULED
+    awaiting_retry_task.state_name = "AwaitingRetry"
+    awaiting_retry_task.end_time = None
+
+    retried_task_states = [
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=retried_task.id,
+            type=StateType.COMPLETED,
+            name="Completed",
+            timestamp=base_time + datetime.timedelta(seconds=40),
+        ),
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=retried_task.id,
+            type=StateType.RUNNING,
+            name="Retrying",
+            timestamp=base_time + datetime.timedelta(seconds=30),
+        ),
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=retried_task.id,
+            type=StateType.SCHEDULED,
+            name="AwaitingRetry",
+            timestamp=base_time + datetime.timedelta(seconds=20),
+        ),
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=retried_task.id,
+            type=StateType.RUNNING,
+            name="Running",
+            timestamp=base_time + datetime.timedelta(seconds=10),
+        ),
+    ]
+    awaiting_retry_states = [
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=awaiting_retry_task.id,
+            type=StateType.SCHEDULED,
+            name="AwaitingRetry",
+            timestamp=base_time + datetime.timedelta(seconds=15),
+        ),
+        db.TaskRunState(
+            id=uuid4(),
+            task_run_id=awaiting_retry_task.id,
+            type=StateType.RUNNING,
+            name="Running",
+            timestamp=base_time + datetime.timedelta(seconds=5),
+        ),
+    ]
+    session.add_all(retried_task_states + awaiting_retry_states)
+    await session.commit()
+
+    graph = await read_flow_run_graph(
+        session=session,
+        flow_run_id=flow_run.id,
+    )
+    nodes_by_id = {node_id: node for node_id, node in graph.nodes}
+
+    assert nodes_by_id[retried_task.id].task_run_states == [
+        GraphState.model_validate(state, from_attributes=True)
+        for state in sorted(retried_task_states, key=attrgetter("timestamp"))
+    ]
+    assert nodes_by_id[awaiting_retry_task.id].task_run_states == [
+        GraphState.model_validate(state, from_attributes=True)
+        for state in sorted(awaiting_retry_states, key=attrgetter("timestamp"))
+    ]
+    assert nodes_by_id[flat_tasks[2].id].task_run_states == []
+
+
 @pytest.fixture
 def graph() -> Graph:
     return Graph(

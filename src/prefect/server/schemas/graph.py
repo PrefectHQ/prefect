@@ -1,6 +1,8 @@
 from typing import Any, List, Literal, Optional, Tuple
 from uuid import UUID
 
+from pydantic import Field
+
 from prefect.server.schemas.states import StateType
 from prefect.server.utilities.schemas import PrefectBaseModel
 from prefect.types._datetime import DateTime
@@ -37,6 +39,7 @@ class Node(PrefectBaseModel):
     children: List[Edge]
     encapsulating: List[Edge]
     artifacts: List[GraphArtifact]
+    task_run_states: List[GraphState] = Field(default_factory=list)
 
 
 class Graph(PrefectBaseModel):

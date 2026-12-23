@@ -140,6 +140,9 @@ export function FlowRunGraph({
 						getStateTypeShade(event.type, theme),
 					),
 				}),
+				waiting: {
+					background: getStateColor("PENDING", 500),
+				},
 			}),
 			theme: resolvedTheme === "dark" ? "dark" : "light",
 		}),

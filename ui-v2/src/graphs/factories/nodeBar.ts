@@ -4,6 +4,7 @@ import { Container } from "pixi.js";
 import { barFactory } from "@/graphs/factories/bar";
 import { selectedBorderFactory } from "@/graphs/factories/selectedBorder";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
+import type { StateType } from "@/graphs/models/states";
 import { isSelected } from "@/graphs/objects/selection";
 import {
 	getHorizontalColumnSize,
@@ -17,44 +18,218 @@ export async function nodeBarFactory() {
 	const styles = await waitForStyles();
 	const settings = await waitForSettings();
 	const container = new Container();
-	const { element: bar, render: renderBar } = await barFactory();
+	const barsContainer = new Container();
+	barsContainer.sortableChildren = true;
+	const firstSegmentBar = await barFactory();
+	const segmentBars: Array<Awaited<ReturnType<typeof barFactory>>> = [
+		firstSegmentBar,
+	];
+	barsContainer.addChild(firstSegmentBar.element);
 	const { element: border, render: renderBorder } =
 		await selectedBorderFactory();
 
-	container.addChild(bar);
+	container.addChild(barsContainer);
 	container.addChild(border);
 
+	async function getSegmentBar(index: number) {
+		let segmentBar = segmentBars[index];
+		if (!segmentBar) {
+			segmentBar = await barFactory();
+			segmentBars[index] = segmentBar;
+			barsContainer.addChild(segmentBar.element);
+		}
+		return segmentBar;
+	}
+
 	async function render(node: RunGraphNode): Promise<Container> {
-		const { background = "#fff" } = styles.node(node);
 		const { nodeHeight: height, nodeRadius: radius } = styles;
 		const selected = isSelected({ kind: node.kind, id: node.id });
-		const width = getNodeBarWidth(
-			node,
-			radius,
-			getHorizontalColumnSize(),
-			layout.isTemporal() || layout.isLeftAligned(),
-		);
+		const columnSize = getHorizontalColumnSize();
+		const isDurationLayout = layout.isTemporal() || layout.isLeftAligned();
+		const now = new Date();
+		const width = getNodeBarWidth(node, radius, columnSize, isDurationLayout, now);
 
 		const capRight = node.state_type !== "RUNNING" || settings.isDependency();
+		const segments = isDurationLayout ? getNodeBarSegments(node, now) : [];
 
-		await Promise.all([
-			renderBar({
+		if (segments.length === 0) {
+			const { background = "#fff" } = styles.node(node);
+			const segmentBar = await getSegmentBar(0);
+			segmentBar.element.x = 0;
+			segmentBar.element.visible = true;
+			await segmentBar.render({
 				width,
 				height,
 				radius,
 				background,
+				capLeft: true,
 				capRight,
-			}),
+			});
+			for (const segmentBar of segmentBars.slice(1)) {
+				segmentBar.element.visible = false;
+			}
+		} else {
+			for (const [index, segment] of segments.entries()) {
+				const segmentBar = await getSegmentBar(index);
+				const isInstantAttempt =
+					segment.kind === "attempt" &&
+					segment.start_time.getTime() === segment.end_time.getTime();
+				const segmentWidth = getNodeBarSegmentWidth(
+					segment,
+					columnSize,
+					radius,
+				);
+				const segmentX =
+					(differenceInMilliseconds(segment.start_time, node.start_time) /
+						millisecondsInSecond) *
+					columnSize;
+				const background =
+					segment.kind === "waiting"
+						? styles.waiting.background
+						: styles.node({ ...node, state_type: segment.state_type })
+								.background;
+
+				segmentBar.element.x = segmentX;
+				segmentBar.element.zIndex = isInstantAttempt ? 1 : 0;
+				segmentBar.element.visible = true;
+				await segmentBar.render({
+					width: segmentWidth,
+					height,
+					radius,
+					background: background ?? "#fff",
+					capLeft: index === 0 || isInstantAttempt,
+					capRight: index === segments.length - 1 && capRight,
+				});
+			}
+
+			for (const segmentBar of segmentBars.slice(segments.length)) {
+				segmentBar.element.visible = false;
+			}
+		}
+
+		await Promise.all([
 			renderBorder({ selected, width, height }),
 		]);
 
-		return bar;
+		return barsContainer;
 	}
 
 	return {
 		element: container,
 		render,
 	};
+}
+
+export type NodeBarSegment = {
+	kind: "attempt" | "waiting";
+	start_time: Date;
+	end_time: Date;
+	state_type: StateType;
+};
+
+export function getNodeBarSegmentWidth(
+	segment: NodeBarSegment,
+	columnSize: number,
+	borderRadius: number,
+): number {
+	if (
+		segment.kind === "attempt" &&
+		segment.start_time.getTime() === segment.end_time.getTime()
+	) {
+		return borderRadius;
+	}
+
+	return (
+		(differenceInMilliseconds(segment.end_time, segment.start_time) /
+			millisecondsInSecond) *
+		columnSize
+	);
+}
+
+/** Return attempt and waiting intervals when retry history is available. */
+export function getNodeBarSegments(
+	node: RunGraphNode,
+	now = new Date(),
+): NodeBarSegment[] {
+	if (node.kind !== "task-run") {
+		return [];
+	}
+
+	const states = [...(node.task_run_states ?? [])].sort(
+		(a, b) => a.timestamp.getTime() - b.timestamp.getTime(),
+	);
+	if (!states.some(({ name }) => name === "AwaitingRetry" || name === "Retrying")) {
+		return [];
+	}
+
+	const attemptStartIndices = states.flatMap((state, index) =>
+		state.type === "RUNNING" &&
+		(state.name === "Running" || state.name === "Retrying")
+			? [index]
+			: [],
+	);
+	if (attemptStartIndices.length === 0) {
+		return [];
+	}
+
+	const timelineEnd = node.end_time ?? now;
+	const segments: NodeBarSegment[] = [];
+	let cursor = node.start_time;
+	const addSegment = (
+		kind: NodeBarSegment["kind"],
+		start_time: Date,
+		end_time: Date,
+		state_type: StateType,
+	) => {
+		if (
+			end_time > start_time ||
+			(kind === "attempt" && end_time.getTime() === start_time.getTime())
+		) {
+			segments.push({ kind, start_time, end_time, state_type });
+		}
+	};
+
+	for (const startIndex of attemptStartIndices) {
+		const startState = states[startIndex];
+		const startTime =
+			startState.timestamp < node.start_time ? node.start_time : startState.timestamp;
+		if (startTime > cursor) {
+			addSegment("waiting", cursor, startTime, "PENDING");
+		}
+
+		const endState = states
+			.slice(startIndex + 1)
+			.find(
+				(state) => state.type !== "RUNNING" || state.name === "Retrying",
+			);
+		const rawEndTime = endState?.timestamp ?? timelineEnd;
+		const endTime = rawEndTime > timelineEnd ? timelineEnd : rawEndTime;
+		const failedForRetry =
+			endState?.name === "AwaitingRetry" || endState?.name === "Retrying";
+		addSegment(
+			"attempt",
+			startTime,
+			endTime,
+			failedForRetry ? "FAILED" : (endState?.type ?? node.state_type),
+		);
+		cursor = endTime > cursor ? endTime : cursor;
+	}
+
+	const lastAwaitingRetryIndex = states.findLastIndex(
+		({ name }) => name === "AwaitingRetry",
+	);
+	const retryStartedAfterLastAwaitingRetry = attemptStartIndices.some(
+		(index) => index > lastAwaitingRetryIndex,
+	);
+	if (
+		lastAwaitingRetryIndex !== -1 &&
+		!retryStartedAfterLastAwaitingRetry &&
+		timelineEnd > cursor
+	) {
+		addSegment("waiting", cursor, timelineEnd, "PENDING");
+	}
+
+	return segments;
 }
 
 export function getNodeBarWidth(
