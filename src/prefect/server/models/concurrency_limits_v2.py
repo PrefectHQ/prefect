@@ -197,10 +197,15 @@ async def update_concurrency_limit(
         else db.ConcurrencyLimitV2.name == name
     )
 
+    # Decay is measured from `updated`, which this update resets. Write the decayed
+    # slots along with it, or slots that have already decayed become active again.
+    values = {
+        "active_slots": active_slots_after_decay(db),
+        "denied_slots": denied_slots_after_decay(db),
+        **concurrency_limit.model_dump(exclude_unset=True),
+    }
     await session.execute(
-        sa.update(db.ConcurrencyLimitV2)
-        .where(where)
-        .values(**concurrency_limit.model_dump(exclude_unset=True))
+        sa.update(db.ConcurrencyLimitV2).where(where).values(**values)
     )
 
     await session.refresh(current_concurrency_limit)
