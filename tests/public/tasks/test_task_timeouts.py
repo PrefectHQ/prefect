@@ -41,24 +41,6 @@ async def test_sync_task_timeout_in_async_flow():
         await task_state.result()
 
 
-@pytest.mark.skip(
-    reason="Not supported by new engine",
-)
-def test_async_task_timeout_in_sync_flow():
-    @prefect.task(timeout_seconds=0.1)
-    async def sleep_task():
-        await anyio.sleep(SLEEP_TIME)
-
-    @prefect.flow
-    def parent_flow():
-        return "foo", sleep_task(return_state=True)
-
-    _, task_state = parent_flow()
-    assert task_state.is_failed()
-    with pytest.raises(TimeoutError):
-        task_state.result()
-
-
 async def test_async_task_timeout_in_async_flow():
     @prefect.task(timeout_seconds=0.1)
     async def sleep_task():

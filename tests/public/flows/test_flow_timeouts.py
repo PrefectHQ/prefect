@@ -107,32 +107,6 @@ async def test_sync_subflow_timeout_in_async_flow():
         await subflow_state.result()
 
 
-@pytest.mark.skip(
-    reason="Not supported by new engine",
-)
-def test_async_subflow_timeout_in_sync_flow():
-    subflow_completed = False
-
-    @prefect.flow(timeout_seconds=FLOW_TIMEOUT)
-    async def sleep_flow():
-        await anyio.sleep(SLEEP_TIME)
-
-        nonlocal subflow_completed
-        subflow_completed = True
-
-    @prefect.flow
-    def parent_flow():
-        subflow_state = sleep_flow(return_state=True)
-        return (None, subflow_state)
-
-    (_, subflow_state) = parent_flow()
-
-    assert not subflow_completed
-    assert subflow_state.is_failed()
-    with pytest.raises(TimeoutError):
-        subflow_state.result()
-
-
 async def test_async_subflow_timeout_in_async_flow():
     subflow_completed = False
 

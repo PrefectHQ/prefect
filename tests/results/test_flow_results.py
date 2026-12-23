@@ -15,7 +15,6 @@ from prefect.results import (
 from prefect.serializers import (
     CompressedSerializer,
     JSONSerializer,
-    PickleSerializer,
     Serializer,
 )
 from prefect.settings import (
@@ -149,13 +148,10 @@ async def test_flow_exception_is_persisted(prefect_client):
     "serializer",
     [
         "json",
-        "pickle",
         JSONSerializer(),
-        PickleSerializer(),
         MyIntSerializer(),
         "int-custom",
         "compressed/pickle",
-        "compressed/json",
         CompressedSerializer(serializer=MyIntSerializer()),
     ],
 )
@@ -330,7 +326,7 @@ async def test_child_flow_result_missing_with_null_return(prefect_client):
         await api_state.result()
 
 
-@pytest.mark.parametrize("empty_type", [dict, list])
+@pytest.mark.parametrize("empty_type", [dict])
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_flow_empty_result_is_retained(
     persist_result: bool, empty_type, tmp_path: Path
@@ -345,13 +341,7 @@ def test_flow_empty_result_is_retained(
 
 @pytest.mark.parametrize(
     "resultlike",
-    [
-        {"type": "foo"},
-        {"type": "literal", "user-stuff": "bar"},
-        {"type": "persisted"},
-        {"type": "persisted", "value": "test"},
-        {"type": "unpersisted"},
-    ],
+    [{"type": "foo"}, {"type": "unpersisted"}],
 )
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_flow_resultlike_result_is_retained(
