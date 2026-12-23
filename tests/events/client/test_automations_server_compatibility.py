@@ -359,18 +359,21 @@ def test_all_actions_represented():
     )
 
 
-async def test_action_round_tripping():
-    """All example client actions round-trip to the Prefect server."""
+@pytest.mark.parametrize("action", EXAMPLE_ACTIONS)
+async def test_action_round_tripping(action: ActionTypes):
+    """Tests that any of the example client triggers can be round-tripped to the
+    Prefect server"""
     async with get_client() as client:
         automation_id = await client.create_automation(
             AutomationCore(
                 name="test",
                 trigger=EventTrigger(),
-                actions=list(EXAMPLE_ACTIONS),
+                actions=[action],
             )
         )
         automation = await client.read_automation(automation_id)
 
-    assert [a.model_dump() for a in automation.actions] == [
-        a.model_dump() for a in EXAMPLE_ACTIONS
-    ]
+    sent = action.model_dump()
+    returned = automation.actions[0].model_dump()
+
+    assert sent == returned
