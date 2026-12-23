@@ -18,6 +18,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 from uuid import UUID
 
 import anyio
+import httpx
 import pydantic
 import pytest
 
@@ -7105,6 +7106,96 @@ class TestRunFlowInSubprocess:
         flow_run = await self.get_flow_run_for_flow(foo.name)
         # Stays in running state because the process died
         assert flow_run.state.is_running()
+
+
+class TestProposeStateWait:
+    """
+    The server can commit a proposal whose response is lost, then answer the client's
+    resend with `WAIT`. The next proposal must be recognized as the same transition.
+    """
+
+    @staticmethod
+    def wait_response(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "state": None,
+                "status": "WAIT",
+                "details": {"type": "wait_details", "delay_seconds": 0},
+            },
+            request=request,
+        )
+
+    async def test_async_proposal_after_wait_keeps_committed_state(
+        self, prefect_client: PrefectClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        flow_run = await prefect_client.create_flow_run(
+            flow(lambda: None, name="wait"), state=states.Scheduled()
+        )
+        original_request = prefect_client.request
+        transition_ids: list[str] = []
+
+        async def request(method: str, path: str, **kwargs: Any) -> httpx.Response:
+            response = await original_request(method, path, **kwargs)
+            transition_ids.append(
+                kwargs["json"]["state"]["state_details"]["transition_id"]
+            )
+            if len(transition_ids) == 1:
+                return self.wait_response(response.request)
+            return response
+
+        with monkeypatch.context() as m:
+            m.setattr(prefect_client, "request", request)
+            state = await propose_state(prefect_client, states.Pending(), flow_run.id)
+
+        assert state.is_pending()
+        assert len(transition_ids) == 2
+        current = await prefect_client.read_flow_run(flow_run.id)
+        assert current.state.id == state.id
+
+    async def test_sync_proposal_after_wait_keeps_committed_state(
+        self,
+        prefect_client: PrefectClient,
+        sync_prefect_client: SyncPrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        flow_run = await prefect_client.create_flow_run(
+            flow(lambda: None, name="wait"), state=states.Scheduled()
+        )
+        original_request = sync_prefect_client.request
+        transition_ids: list[str] = []
+
+        def request(method: str, path: str, **kwargs: Any) -> httpx.Response:
+            response = original_request(method, path, **kwargs)
+            transition_ids.append(
+                kwargs["json"]["state"]["state_details"]["transition_id"]
+            )
+            if len(transition_ids) == 1:
+                return self.wait_response(response.request)
+            return response
+
+        with monkeypatch.context() as m:
+            m.setattr(sync_prefect_client, "request", request)
+            state = propose_state_sync(
+                sync_prefect_client, states.Pending(), flow_run.id
+            )
+
+        assert state.is_pending()
+        assert len(transition_ids) == 2
+        current = await prefect_client.read_flow_run(flow_run.id)
+        assert current.state.id == state.id
+
+    async def test_separate_proposals_are_separate_transitions(
+        self, prefect_client: PrefectClient
+    ):
+        flow_run = await prefect_client.create_flow_run(
+            flow(lambda: None, name="wait"), state=states.Scheduled()
+        )
+        pending = states.Pending()
+        await propose_state(prefect_client, pending, flow_run.id)
+
+        with pytest.raises(Abort, match="PENDING"):
+            await propose_state(prefect_client, pending, flow_run.id)
 
 
 class TestLeaseRenewal:

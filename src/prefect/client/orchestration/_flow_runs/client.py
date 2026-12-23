@@ -373,6 +373,7 @@ class FlowRunClient(BaseClient):
         flow_run_id: "UUID | str",
         state: "State[T]",
         force: bool = False,
+        transition_id: "UUID | None" = None,
     ) -> "OrchestrationResult[T]":
         """
         Set the state of a flow run.
@@ -382,6 +383,8 @@ class FlowRunClient(BaseClient):
             state: the state to set
             force: if True, disregard orchestration logic when setting the state,
                 forcing the Prefect API to accept the state
+            transition_id: identifies this transition so the Prefect API can recognize
+                a repeated proposal; generated if not provided
 
         Returns:
             an OrchestrationResult model representation of state orchestration output
@@ -395,7 +398,7 @@ class FlowRunClient(BaseClient):
         )
         state_create = to_state_create(state)
         state_create.state_details.flow_run_id = flow_run_id
-        state_create.state_details.transition_id = uuid4()
+        state_create.state_details.transition_id = transition_id or uuid4()
         try:
             response = self.request(
                 "POST",
@@ -902,6 +905,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
         flow_run_id: "UUID | str",
         state: "State[T]",
         force: bool = False,
+        transition_id: "UUID | None" = None,
     ) -> "OrchestrationResult[T]":
         """
         Set the state of a flow run.
@@ -911,6 +915,8 @@ class FlowRunAsyncClient(BaseAsyncClient):
             state: the state to set
             force: if True, disregard orchestration logic when setting the state,
                 forcing the Prefect API to accept the state
+            transition_id: identifies this transition so the Prefect API can recognize
+                a repeated proposal; generated if not provided
 
         Returns:
             an OrchestrationResult model representation of state orchestration output
@@ -924,7 +930,7 @@ class FlowRunAsyncClient(BaseAsyncClient):
         )
         state_create = to_state_create(state)
         state_create.state_details.flow_run_id = flow_run_id
-        state_create.state_details.transition_id = uuid4()
+        state_create.state_details.transition_id = transition_id or uuid4()
         try:
             response = await self.request(
                 "POST",

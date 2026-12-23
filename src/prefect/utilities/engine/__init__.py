@@ -17,7 +17,7 @@ from typing import (
     Union,
     cast,
 )
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 from opentelemetry import propagate, trace
@@ -574,7 +574,14 @@ async def propose_state(
             response = await set_state_func()
         return response
 
-    set_state = partial(client.set_flow_run_state, flow_run_id, state, force=force)
+    # Proposals repeated after a WAIT are the same transition, so they share an ID
+    set_state = partial(
+        client.set_flow_run_state,
+        flow_run_id,
+        state,
+        force=force,
+        transition_id=uuid4(),
+    )
     response = await set_state_and_handle_waits(set_state)
 
     # Parse the response to return the new state
@@ -670,7 +677,14 @@ def propose_state_sync(
         return response
 
     # Attempt to set the state
-    set_state = partial(client.set_flow_run_state, flow_run_id, state, force=force)
+    # Proposals repeated after a WAIT are the same transition, so they share an ID
+    set_state = partial(
+        client.set_flow_run_state,
+        flow_run_id,
+        state,
+        force=force,
+        transition_id=uuid4(),
+    )
     response = set_state_and_handle_waits(set_state)
 
     # Parse the response to return the new state
