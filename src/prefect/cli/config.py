@@ -26,8 +26,10 @@ from prefect.exceptions import ProfileSettingsValidationError
 from prefect.settings import Settings, get_current_settings
 from prefect.settings.legacy import (
     Setting,
+    _get_logging_override_setting,
     _get_settings_fields,
     _get_valid_setting_names,
+    _is_logging_override_setting,
 )
 from prefect.utilities.annotations import NotSet
 from prefect.utilities.collections import listrepr
@@ -57,7 +59,9 @@ def set_(
                 f"Failed to parse argument {item!r}. Use the format 'VAR=VAL'."
             )
 
-        if setting not in valid_setting_names:
+        if setting not in valid_setting_names and not _is_logging_override_setting(
+            setting
+        ):
             exit_with_error(f"Unknown setting name {setting!r}.")
 
         if setting in {"PREFECT_HOME", "PREFECT_PROFILES_PATH"}:
@@ -129,9 +133,12 @@ def unset(
     parsed: dict[str, Setting] = {}
 
     for setting_name in dict.fromkeys(setting_names):
-        if setting_name not in valid_setting_names:
+        if setting_name in valid_setting_names:
+            parsed[setting_name] = _get_settings_fields(Settings)[setting_name]
+        elif _is_logging_override_setting(setting_name):
+            parsed[setting_name] = _get_logging_override_setting(setting_name)
+        else:
             exit_with_error(f"Unknown setting name {setting_name!r}.")
-        parsed[setting_name] = _get_settings_fields(Settings)[setting_name]
 
     for setting_name, setting in parsed.items():
         if setting not in profile.settings:
@@ -336,7 +343,12 @@ def view(
     # Profile settings
     for setting, value in current_profile_settings.items():
         if setting.name not in processed_settings:
-            _process_setting(setting, value, "profile")
+            if (env_value := os.getenv(setting.name)) is not None:
+                _process_setting(setting, env_value, "env")
+            elif (dotenv_value := dotenv.get(setting.name)) is not None:
+                _process_setting(setting, dotenv_value, ".env file")
+            else:
+                _process_setting(setting, value, "profile")
 
     if show_defaults:
         _collect_defaults(
