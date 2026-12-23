@@ -6,6 +6,7 @@ from uuid import UUID
 from typing_extensions import Self
 
 from prefect.client.orchestration import get_client
+from prefect.concurrency.services import notify_concurrency_slot_released
 from prefect.context import ContextModel, Field
 from prefect.logging.loggers import get_logger, get_run_logger
 
@@ -25,6 +26,7 @@ class ConcurrencyContext(ContextModel):
     # due to cancellation or some other error. These leases are revoked when
     # the context manager exits.
     cleanup_lease_ids: list[UUID] = Field(default_factory=lambda: [])
+    cleanup_lease_names: dict[UUID, list[str]] = Field(default_factory=dict)
 
     def __exit__(self, *exc_info: Any) -> None:
         # Releasing these leases is best-effort: a failure for one lease must not
@@ -38,6 +40,8 @@ class ConcurrencyContext(ContextModel):
                             client.release_concurrency_slots_with_lease(
                                 lease_id=lease_id
                             )
+                            if names := self.cleanup_lease_names.pop(lease_id, None):
+                                notify_concurrency_slot_released(names)
                         except Exception:
                             logger.warning(
                                 "Failed to release concurrency lease %s during cleanup",
