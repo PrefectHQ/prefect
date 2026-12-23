@@ -187,7 +187,17 @@ export function getNodeBarSegments(
 		cursor = endTime > cursor ? endTime : cursor;
 	}
 
-	if (states.at(-1)?.name === "AwaitingRetry" && timelineEnd > cursor) {
+	const lastAwaitingRetryIndex = states.findLastIndex(
+		({ name }) => name === "AwaitingRetry",
+	);
+	const retryStartedAfterLastAwaitingRetry = attemptStartIndices.some(
+		(index) => index > lastAwaitingRetryIndex,
+	);
+	if (
+		lastAwaitingRetryIndex !== -1 &&
+		!retryStartedAfterLastAwaitingRetry &&
+		timelineEnd > cursor
+	) {
 		addSegment("waiting", cursor, timelineEnd, "PENDING");
 	}
 

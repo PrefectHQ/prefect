@@ -169,6 +169,37 @@ describe("getNodeBarSegments", () => {
 		]);
 	});
 
+	it.each([
+		{ name: "Cancelled", type: "CANCELLED" as const },
+		{ name: "Crashed", type: "CRASHED" as const },
+	])("shows the final wait when a retry is $name", ({ name, type }) => {
+		const endTime = new Date(startTime.getTime() + 30_000);
+		const node = createNode({
+			state_type: type,
+			end_time: endTime,
+			task_run_states: [
+				state("running", "RUNNING", "Running", 0),
+				state("awaiting-retry", "SCHEDULED", "AwaitingRetry", 5),
+				state("terminal", type, name, 30),
+			],
+		});
+
+		expect(getNodeBarSegments(node, now)).toEqual([
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: new Date(startTime.getTime() + 5_000),
+				state_type: "FAILED",
+			},
+			{
+				kind: "waiting",
+				start_time: new Date(startTime.getTime() + 5_000),
+				end_time: endTime,
+				state_type: "PENDING",
+			},
+		]);
+	});
+
 	it("does not add a wait bar for an immediate retry", () => {
 		const node = createNode({
 			end_time: new Date(startTime.getTime() + 20_000),
