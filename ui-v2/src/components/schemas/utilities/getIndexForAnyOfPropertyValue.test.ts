@@ -186,6 +186,35 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			).toBe(1);
 		});
 
+		test("returns index of the definition whose const property matches the value over one with more keys in common", () => {
+			const property = {
+				anyOf: [
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", const: "items" },
+							items: { type: "array" },
+							exclude: { type: "array" },
+						},
+					},
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", const: "names" },
+							names: { type: "array" },
+						},
+					},
+				],
+			} as unknown as SchemaObject;
+			expect(
+				getIndexForAnyOfPropertyValue({
+					value: { kind: "names", items: null, exclude: null },
+					property,
+					schema,
+				}),
+			).toBe(1);
+		});
+
 		test("returns index of the object definition when no definition declares properties", () => {
 			const property = {
 				anyOf: [{ type: "null" }, { type: "object" }],
