@@ -5,6 +5,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect.server.database import orm_models
 from prefect.server.models.variables import create_variable
 from prefect.server.schemas import core, sorting
 from prefect.server.schemas.actions import VariableCreate, VariableUpdate
@@ -581,7 +582,7 @@ class TestUpdateVariable:
     async def test_name_cannot_be_empty(
         self,
         client: AsyncClient,
-        variable,
+        variable: orm_models.Variable,
     ):
         res = await client.patch(f"/variables/{variable.id}", json={"name": ""})
         assert res.status_code == 422
@@ -722,7 +723,7 @@ class TestUpdateVariableByName:
     async def test_name_cannot_be_empty(
         self,
         client: AsyncClient,
-        variable,
+        variable: orm_models.Variable,
     ):
         res = await client.patch(f"/variables/name/{variable.name}", json={"name": ""})
         assert res.status_code == 422
