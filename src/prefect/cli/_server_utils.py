@@ -8,16 +8,21 @@ import shlex
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import SplitResult, urlsplit
 
 import uvicorn
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
 import prefect
 import prefect.settings
 from prefect.cli._cloud_utils import prompt_select_from_list
 from prefect.cli._prompts import prompt
+from prefect.context import get_settings_context
 from prefect.logging import get_logger
 from prefect.settings import (
     PREFECT_API_URL,
@@ -31,6 +36,8 @@ from prefect.settings import (
     update_current_profile,
 )
 from prefect.settings.context import temporary_settings
+from prefect.settings.models.api import APISettings
+from prefect.settings.sources import ProfileSettingsTomlLoader
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -50,6 +57,134 @@ def _format_host_for_url(host: str) -> str:
     except ValueError:
         pass  # not an IP address (e.g., hostname)
     return host
+
+
+def _is_unspecified_host(host: str) -> bool:
+    """Return True if host is an unspecified IPv4 or IPv6 wildcard address."""
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def _is_cloud_api_url(api_url: str, cloud_api_url: str) -> bool:
+    """Return True if api_url points to Prefect Cloud."""
+    return (
+        api_url.startswith(cloud_api_url)
+        or urlsplit(api_url).hostname == "api.prefect.cloud"
+    )
+
+
+class _NonProfileAPISettings(APISettings):
+    """`APISettings` evaluated against all sources higher-precedence than profiles."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        sources = super().settings_customise_sources(
+            settings_cls,
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+        )
+        return tuple(
+            source
+            for source in sources
+            if not isinstance(source, ProfileSettingsTomlLoader)
+        )
+
+
+def _normalize_api_path(path: str) -> str:
+    """Normalize an API path to a single leading slash and no trailing slash."""
+    stripped = path.strip("/")
+    return f"/{stripped}" if stripped else "/"
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Return True if host refers to the local loopback interface."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _targets_local_server(
+    parsed_api: SplitResult, host: str, base_url: str, api_path: str
+) -> bool:
+    """Return True if parsed_api already targets this local server."""
+    parsed_base = urlsplit(base_url)
+    api_port = parsed_api.port or (443 if parsed_api.scheme == "https" else 80)
+    base_port = parsed_base.port or 80
+    if (
+        parsed_api.scheme != parsed_base.scheme
+        or api_port != base_port
+        or _normalize_api_path(parsed_api.path) != api_path
+    ):
+        return False
+    api_host = parsed_api.hostname
+    if api_host is None:
+        return False
+    return api_host.lower() == host.lower() or (
+        _is_loopback_host(api_host) and _is_loopback_host(host)
+    )
+
+
+def _is_api_url_from_profile(api_url: str) -> bool:
+    """Return True if api_url comes solely from the active profile."""
+    profile = get_settings_context().profile
+    if profile is None or profile.settings.get(PREFECT_API_URL) != api_url:
+        return False
+    return not _NonProfileAPISettings().url
+
+
+def _resolve_ui_api_url(host: str, base_url: str) -> str | None:
+    """Resolve the UI API URL for a locally started server unless explicitly set.
+
+    A non-Cloud `api.url` can represent either an unrelated remote profile or a
+    reverse proxy in front of this server, which cannot always be distinguished
+    from the URL alone. We preserve the documented `api.url` fallback whenever
+    the URL is set outside profiles (env, `.env`, `prefect.toml`,
+    `pyproject.toml`, secrets), uses a proxy path prefix or query parameters,
+    already targets this local server (keeping absolute URLs for the V2 dev UI),
+    or binds to a wildcard host.
+    """
+    settings = get_current_settings()
+    if "api_url" in settings.server.ui.model_fields_set:
+        return None
+
+    api_base_path = _normalize_api_path(settings.server.api.base_path or "/api")
+    wildcard = _is_unspecified_host(host)
+
+    api_url = settings.api.url
+    if not isinstance(api_url, str) or not api_url:
+        return None if wildcard else f"{base_url}{api_base_path}"
+
+    if _is_cloud_api_url(api_url, settings.cloud.api_url):
+        return api_base_path if wildcard else f"{base_url}{api_base_path}"
+
+    if wildcard:
+        return None
+
+    parsed_api = urlsplit(api_url)
+    if parsed_api.query or _normalize_api_path(parsed_api.path) != api_base_path:
+        return None
+
+    if _targets_local_server(parsed_api, host, base_url, api_base_path):
+        return None
+
+    if not _is_api_url_from_profile(api_url):
+        return None
+
+    return api_base_path
 
 
 def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
@@ -331,6 +466,21 @@ def _run_in_background(
     )
 
 
+@contextmanager
+def _temporary_environment(overrides: dict[str, str]) -> Iterator[None]:
+    """Temporarily apply environment variable overrides and restore them on exit."""
+    previous = {key: os.environ.get(key) for key in overrides}
+    try:
+        os.environ.update(overrides)
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def _run_in_foreground(
     console: "Console",
     server_settings: dict[str, str],
@@ -364,22 +514,25 @@ def _run_in_foreground(
                 )
 
             else:
-                os.environ["PREFECT__SERVER_FINAL"] = "1"
-                os.environ["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
-
-                uvicorn.run(
-                    app="prefect.server.api.server:create_app",
-                    factory=True,
-                    host=host,
-                    port=port,
-                    timeout_keep_alive=keep_alive_timeout,
-                    ws_ping_interval=ws_ping_interval,
-                    ws_ping_timeout=ws_ping_timeout,
-                    log_level=server_settings.get(
-                        "PREFECT_SERVER_LOGGING_LEVEL", "info"
-                    ).lower(),
-                    workers=workers,
-                )
+                env_overrides = {
+                    **server_settings,
+                    "PREFECT__SERVER_FINAL": "1",
+                    "PREFECT__SERVER_WEBSERVER_ONLY": "1",
+                }
+                with _temporary_environment(env_overrides):
+                    uvicorn.run(
+                        app="prefect.server.api.server:create_app",
+                        factory=True,
+                        host=host,
+                        port=port,
+                        timeout_keep_alive=keep_alive_timeout,
+                        ws_ping_interval=ws_ping_interval,
+                        ws_ping_timeout=ws_ping_timeout,
+                        log_level=server_settings.get(
+                            "PREFECT_SERVER_LOGGING_LEVEL", "info"
+                        ).lower(),
+                        workers=workers,
+                    )
 
     finally:
         console.print("Server stopped!")
