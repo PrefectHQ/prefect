@@ -1,11 +1,11 @@
 import clsx from "clsx";
 import { CronExpressionParser } from "cron-parser";
-import cronstrue from "cronstrue";
-import { useState } from "react";
 import { Input, type InputProps } from "@/components/ui/input";
-import { divergesFromServerCron } from "./utils";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import type { TimeFormat } from "@/utils/date";
+import { describeCron, divergesFromServerCron } from "./utils";
 
-const verifyCronValue = (cronValue: string) => {
+const verifyCronValue = (cronValue: string, timeFormat: TimeFormat) => {
 	try {
 		CronExpressionParser.parse(cronValue);
 		if (divergesFromServerCron(cronValue)) {
@@ -15,7 +15,7 @@ const verifyCronValue = (cronValue: string) => {
 			};
 		}
 		return {
-			description: cronstrue.toString(cronValue),
+			description: describeCron(cronValue, timeFormat),
 			isCronValid: true,
 		};
 	} catch {
@@ -28,25 +28,17 @@ const verifyCronValue = (cronValue: string) => {
 
 export type CronInputProps = InputProps;
 export const CronInput = ({ onChange, ...props }: CronInputProps) => {
-	const [description, setDescription] = useState(
-		verifyCronValue(String(props.value)).description,
+	const { timeFormat } = useTimeFormat();
+	// Derived from the controlled value on every render so the description
+	// follows both the input and the clock preference.
+	const { description, isCronValid } = verifyCronValue(
+		String(props.value),
+		timeFormat,
 	);
-	const [isCronValid, setIsCronValid] = useState(
-		verifyCronValue(String(props.value)).isCronValid,
-	);
-
-	const handleChange: React.ChangeEventHandler<HTMLInputElement> = (event) => {
-		if (onChange) {
-			onChange(event);
-			const { description, isCronValid } = verifyCronValue(event.target.value);
-			setDescription(description);
-			setIsCronValid(isCronValid);
-		}
-	};
 
 	return (
 		<div className="flex flex-col gap-1">
-			<Input {...props} onChange={handleChange} />
+			<Input {...props} onChange={onChange} />
 			<p
 				className={clsx(
 					"text-sm",

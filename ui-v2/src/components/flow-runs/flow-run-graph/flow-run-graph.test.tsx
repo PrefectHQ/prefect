@@ -6,12 +6,16 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { ThemeProvider } from "next-themes";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setConfig, start } from "@/graphs";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import DemoData from "./demo-data.json";
 import DemoEvents from "./demo-events.json";
 import { FlowRunGraph } from "./flow-run-graph";
@@ -356,6 +360,53 @@ describe("FlowRunGraph", () => {
 			await waitFor(() => {
 				expect(onSelectedChange).toHaveBeenCalledWith(undefined);
 			});
+		});
+	});
+
+	describe("time format", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+			vi.mocked(setConfig).mockClear();
+			vi.mocked(start).mockClear();
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		// Simulates the preference being saved in another tab.
+		const changeTimeFormat = (timeFormat: TimeFormat) => {
+			act(() => {
+				localStorage.setItem(
+					TIME_FORMAT_STORAGE_KEY,
+					JSON.stringify(timeFormat),
+				);
+				window.dispatchEvent(
+					new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+				);
+			});
+		};
+
+		it("starts the graph with the saved time format", () => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+
+			renderWithProviders(<FlowRunGraph flowRunId="test-flow-run" />);
+
+			expect(start).toHaveBeenCalledTimes(1);
+			expect(vi.mocked(start).mock.calls[0][0].config.timeFormat).toBe("24h");
+		});
+
+		it("passes a time format change to the graph without restarting it", () => {
+			renderWithProviders(<FlowRunGraph flowRunId="test-flow-run" />);
+
+			expect(vi.mocked(setConfig).mock.lastCall?.[0].timeFormat).toBe("12h");
+
+			changeTimeFormat("24h");
+
+			expect(vi.mocked(setConfig).mock.lastCall?.[0].timeFormat).toBe("24h");
+			expect(start).toHaveBeenCalledTimes(1);
 		});
 	});
 });

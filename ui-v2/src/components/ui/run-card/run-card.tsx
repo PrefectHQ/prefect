@@ -1,5 +1,4 @@
 import { cva } from "class-variance-authority";
-import { format, parseISO } from "date-fns";
 import type { components } from "@/api/prefect";
 import {
 	Breadcrumb,
@@ -12,6 +11,8 @@ import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icons";
 import { StateBadge } from "@/components/ui/state-badge";
 import { TagBadgeGroup } from "@/components/ui/tag-badge-group";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { formatWithTimeFormat } from "@/utils/date";
 import { secondsToApproximateString } from "@/utils/seconds";
 
 const getValues = ({
@@ -126,14 +127,17 @@ const TimeRan = ({ duration }: TimeRanProps) => {
 type StartTimeProps = {
 	time: string;
 };
-const StartTime = ({ time }: StartTimeProps) => (
-	<div className="flex gap-1 items-center">
-		<Icon id="Calendar" className="size-4" />
-		<p className="text-sm font-mono">
-			{format(parseISO(time), "yyyy/MM/dd pp")}
-		</p>
-	</div>
-);
+const StartTime = ({ time }: StartTimeProps) => {
+	const { timeFormat } = useTimeFormat();
+	return (
+		<div className="flex gap-1 items-center">
+			<Icon id="Calendar" className="size-4" />
+			<p className="text-sm font-mono">
+				{formatWithTimeFormat(time, "yyyy/MM/dd pp", timeFormat)}
+			</p>
+		</div>
+	);
+};
 
 const stateCardVariants = cva("flex flex-col gap-2 p-4 border-l-8", {
 	variants: {

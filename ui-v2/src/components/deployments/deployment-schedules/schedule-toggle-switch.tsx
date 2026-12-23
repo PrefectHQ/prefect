@@ -8,6 +8,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { getScheduleTitle } from "./get-schedule-title";
 
 type ScheduleToggleSwitchProps = {
@@ -20,6 +21,7 @@ export const ScheduleToggleSwitch = ({
 	disabled,
 }: ScheduleToggleSwitchProps) => {
 	const { updateDeploymentSchedule } = useUpdateDeploymentSchedule();
+	const { timeFormat } = useTimeFormat();
 
 	const handleCheckedChanged = (checked: boolean) => {
 		const { id, deployment_id } = deploymentSchedule;
@@ -47,7 +49,7 @@ export const ScheduleToggleSwitch = ({
 				<TooltipTrigger asChild>
 					<div>
 						<Switch
-							aria-label={`toggle ${getScheduleTitle(deploymentSchedule)}`}
+							aria-label={`toggle ${getScheduleTitle(deploymentSchedule, timeFormat)}`}
 							checked={deploymentSchedule.active}
 							onCheckedChange={handleCheckedChanged}
 							disabled={disabled}

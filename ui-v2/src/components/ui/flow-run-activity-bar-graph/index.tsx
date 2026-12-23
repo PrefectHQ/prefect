@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { cva } from "class-variance-authority";
 import { scaleSymlog } from "d3-scale";
-import { format, formatDistanceStrict } from "date-fns";
+import { formatDistanceStrict } from "date-fns";
 import { Calendar, ChevronRight, Clock } from "lucide-react";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
@@ -18,7 +18,9 @@ import { isRunningState } from "@/api/flow-runs/state-utilities";
 import type { components } from "@/api/prefect";
 import { DeploymentIconText } from "@/components/deployments/deployment-icon-text";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat } from "@/utils/date";
 import {
 	Card,
 	CardContent,
@@ -434,6 +436,7 @@ const FlowRunTooltip = ({
 	const ref = useRef<HTMLDivElement>(null);
 	const [style, setStyle] = useState<CSSProperties>({ visibility: "hidden" });
 	const [isCardHovered, setIsCardHovered] = useState(false);
+	const { timeFormat } = useTimeFormat();
 	const hoveredFlowRun = active
 		? getHoveredFlowRun(payload, coordinate)
 		: undefined;
@@ -634,7 +637,13 @@ const FlowRunTooltip = ({
 				{startTime && (
 					<span className="flex items-center gap-1">
 						<Calendar className="size-4" />
-						<p className="text-sm">{format(startTime, "yyyy/MM/dd hh:mm a")}</p>
+						<p className="text-sm">
+							{formatWithTimeFormat(
+								startTime,
+								"yyyy/MM/dd hh:mm a",
+								timeFormat,
+							)}
+						</p>
 					</span>
 				)}
 				<div>

@@ -7,6 +7,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 
 import { getScheduleTitle } from "./get-schedule-title";
 import { ScheduleActionMenu } from "./schedule-action-menu";
@@ -23,6 +24,7 @@ export const DeploymentScheduleItem = ({
 	disabled,
 	onEditSchedule,
 }: DeploymentScheduleItemProps) => {
+	const { timeFormat } = useTimeFormat();
 	const isActive = deploymentSchedule.active;
 	const statusContainerClassName = isActive
 		? "bg-state-completed-100 text-state-completed-700"
@@ -53,7 +55,7 @@ export const DeploymentScheduleItem = ({
 						</Tooltip>
 					</TooltipProvider>
 					<p className="min-w-0 text-base wrap-anywhere">
-						{getScheduleTitle(deploymentSchedule)}
+						{getScheduleTitle(deploymentSchedule, timeFormat)}
 					</p>
 				</div>
 				<div className="flex shrink-0 items-baseline gap-2">

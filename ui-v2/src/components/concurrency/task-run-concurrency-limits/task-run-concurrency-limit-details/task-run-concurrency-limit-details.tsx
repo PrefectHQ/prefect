@@ -1,7 +1,8 @@
-import { format, parseISO } from "date-fns";
 import React from "react";
 import type { TaskRunConcurrencyLimit } from "@/api/task-run-concurrency-limits";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat, type TimeFormat } from "@/utils/date";
 
 type TaskRunConcurrencyLimitDetailsProps = {
 	data: TaskRunConcurrencyLimit;
@@ -10,6 +11,7 @@ type TaskRunConcurrencyLimitDetailsProps = {
 export const TaskRunConcurrencyLimitDetails = ({
 	data,
 }: TaskRunConcurrencyLimitDetailsProps) => {
+	const { timeFormat } = useTimeFormat();
 	return (
 		<div className="flex flex-col gap-4">
 			<dl className="flex flex-col gap-2">
@@ -18,7 +20,7 @@ export const TaskRunConcurrencyLimitDetails = ({
 			</dl>
 			<hr />
 			<dl className="flex flex-col gap-2">
-				{getKeyValueList(data).map((d) => (
+				{getKeyValueList(data, timeFormat).map((d) => (
 					<React.Fragment key={d.label}>
 						<dt className="text-muted-foreground">{d.label}</dt>
 						<dd
@@ -36,7 +38,10 @@ export const TaskRunConcurrencyLimitDetails = ({
 	);
 };
 
-const getKeyValueList = (data: TaskRunConcurrencyLimit) =>
+const getKeyValueList = (
+	data: TaskRunConcurrencyLimit,
+	timeFormat: TimeFormat,
+) =>
 	[
 		{
 			label: "Concurrency Limit Count",
@@ -56,14 +61,14 @@ const getKeyValueList = (data: TaskRunConcurrencyLimit) =>
 		{
 			label: "Created",
 			value: data.created
-				? format(parseISO(data.created), "yyyy/MM/dd pp")
+				? formatWithTimeFormat(data.created, "yyyy/MM/dd pp", timeFormat)
 				: "None",
 			formatType: "date",
 		},
 		{
 			label: "Updated",
 			value: data.updated
-				? format(parseISO(data.updated), "yyyy/MM/dd pp")
+				? formatWithTimeFormat(data.updated, "yyyy/MM/dd pp", timeFormat)
 				: "None",
 			formatType: "date",
 		},

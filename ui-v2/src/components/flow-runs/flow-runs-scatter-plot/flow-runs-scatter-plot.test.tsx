@@ -1,8 +1,23 @@
-import { render, screen } from "@testing-library/react";
-import { createWrapper } from "@tests/utils";
-import { describe, expect, it } from "vitest";
-import { createFakeSimpleFlowRuns } from "@/mocks";
-import { FlowRunsScatterPlot } from "./flow-runs-scatter-plot";
+import { QueryClient } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { act, render, screen } from "@testing-library/react";
+import { buildApiUrl, createWrapper, server } from "@tests/utils";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { HttpResponse, http } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import {
+	createFakeFlow,
+	createFakeFlowRun,
+	createFakeSimpleFlowRuns,
+} from "@/mocks";
+import type { TimeFormat } from "@/utils/date";
+import { FlowRunsScatterPlot, FlowRunTooltip } from "./flow-runs-scatter-plot";
 import {
 	createXAxisTickFormatter,
 	formatYAxisTick,
@@ -54,6 +69,92 @@ describe("FlowRunsScatterPlot", () => {
 
 		const scatterPlot = screen.getByTestId("scatter-plot");
 		expect(scatterPlot).toHaveClass("hidden", "md:block");
+	});
+});
+
+describe("FlowRunTooltip", () => {
+	const startTime = new Date(2024, 0, 15, 13, 30, 0);
+	let restoreLocalStorage: () => void;
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	const renderTooltip = () => {
+		const rootRoute = createRootRoute({
+			component: () => (
+				<FlowRunTooltip
+					active
+					payload={[
+						{
+							payload: {
+								x: startTime.getTime(),
+								y: 60,
+								stateType: "COMPLETED",
+								id: "flow-run-id",
+								duration: 60,
+								lateness: 0,
+								timestamp: startTime.toISOString(),
+							},
+						},
+					]}
+				/>
+			),
+		});
+		const router = createRouter({
+			routeTree: rootRoute,
+			history: createMemoryHistory({ initialEntries: ["/"] }),
+			context: { queryClient: new QueryClient() },
+		});
+
+		return render(<RouterProvider router={router} />, {
+			wrapper: createWrapper(),
+		});
+	};
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+		server.use(
+			http.get(buildApiUrl("/flow_runs/:id"), () =>
+				HttpResponse.json(createFakeFlowRun({ id: "flow-run-id" })),
+			),
+			http.get(buildApiUrl("/flows/:id"), () =>
+				HttpResponse.json(createFakeFlow()),
+			),
+		);
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	it("shows the start time on a 12-hour clock by default", async () => {
+		renderTooltip();
+
+		expect(await screen.findByText(/1:30:00\sPM/i)).toBeInTheDocument();
+	});
+
+	it("shows the start time on a 24-hour clock when preferred", async () => {
+		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+
+		renderTooltip();
+
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/i);
+	});
+
+	it("updates the start time when the time format changes", async () => {
+		renderTooltip();
+		expect(await screen.findByText(/1:30:00\sPM/i)).toBeInTheDocument();
+
+		changeTimeFormat("24h");
+
+		expect(await screen.findByText(/13:30:00/)).not.toHaveTextContent(/AM|PM/i);
 	});
 });
 
@@ -159,7 +260,7 @@ describe("generateNiceTimeTicks", () => {
 		const start = new Date("2026-09-02T14:23:00.000Z").getTime();
 		const end = new Date("2026-10-02T14:23:00.000Z").getTime();
 		const ticks = generateNiceTimeTicks(start, end, 10);
-		const formatter = createXAxisTickFormatter();
+		const formatter = createXAxisTickFormatter("12h");
 
 		expect(ticks.length).toBeGreaterThanOrEqual(8);
 		ticks.forEach((tick) => {
@@ -225,7 +326,7 @@ describe("generateNiceTimeTicks", () => {
 });
 
 describe("createXAxisTickFormatter", () => {
-	const formatter = createXAxisTickFormatter();
+	const formatter = createXAxisTickFormatter("12h");
 
 	it("formats milliseconds when crossing millisecond boundary", () => {
 		const date = new Date("2024-01-15T12:30:45.123Z");
@@ -249,6 +350,90 @@ describe("createXAxisTickFormatter", () => {
 		const date = new Date("2024-01-15T12:00:00.000Z");
 		const result = formatter(date.getTime());
 		expect(result).toMatch(/12|PM|AM|noon/i);
+	});
+
+	describe("with a 24-hour clock", () => {
+		const formatter = createXAxisTickFormatter("24h");
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("formats minutes past midnight as 00:mm, not 24:mm", () => {
+			const date = new Date(2024, 0, 15, 0, 30);
+			// en-US pads the hour ("00:30"), en-GB doesn't ("0:30").
+			expect(formatter(date.getTime())).toMatch(/^0?0:30$/);
+		});
+
+		// `hour12: false` resolves to the "h24" cycle on some ICU versions
+		// (e.g. Node 20 / older Chromium) and renders midnight as "24:30".
+		it.each([[new Date(2024, 0, 15, 0, 30)], [new Date(2024, 0, 15, 13, 0)]])(
+			"requests the h23 hour cycle instead of hour12: false (%s)",
+			(date) => {
+				const toLocaleTimeString = vi.spyOn(
+					Date.prototype,
+					"toLocaleTimeString",
+				);
+				formatter(date.getTime());
+				const options = toLocaleTimeString.mock.calls[0]?.[1];
+				expect(options).toMatchObject({ hourCycle: "h23" });
+				expect(options?.hour12).toBeUndefined();
+			},
+		);
+
+		it("formats afternoon hours without AM/PM", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(formatter(date.getTime())).toBe("13");
+		});
+	});
+
+	describe("with an explicit time format", () => {
+		beforeEach(() => {
+			vi.spyOn(localStorage, "getItem").mockReturnValue('"12h"');
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("uses the given time format instead of the saved preference", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(createXAxisTickFormatter("24h")(date.getTime())).toBe("13");
+			expect(createXAxisTickFormatter("12h")(date.getTime())).toMatch(
+				/^1\sPM$/i,
+			);
+		});
+	});
+
+	describe("with a 12-hour clock preference", () => {
+		beforeEach(() => {
+			vi.spyOn(localStorage, "getItem").mockReturnValue('"12h"');
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("formats afternoon hours with AM/PM", () => {
+			const date = new Date(2024, 0, 15, 13, 0);
+			expect(formatter(date.getTime())).toMatch(/^1\sPM$/i);
+		});
+
+		// en-GB defaults to a 24-hour clock, so minute ticks must request the
+		// 12-hour clock explicitly to match the hour ticks next to them.
+		it("uses the 12-hour clock for minute ticks in a 24-hour locale", () => {
+			vi.spyOn(Date.prototype, "toLocaleTimeString").mockImplementation(
+				function (this: Date, _locales, options) {
+					return new Intl.DateTimeFormat("en-GB", options).format(this);
+				},
+			);
+
+			const hourTick = formatter(new Date(2024, 0, 15, 13, 0).getTime());
+			const minuteTick = formatter(new Date(2024, 0, 15, 13, 30).getTime());
+
+			expect(hourTick).toMatch(/^1\s?pm$/i);
+			expect(minuteTick).toMatch(/^1:30\s?pm$/i);
+		});
 	});
 
 	it("formats weekday and day when crossing day boundary", () => {

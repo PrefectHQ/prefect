@@ -1,7 +1,8 @@
-import { format } from "date-fns";
 import type { Event } from "@/api/events";
 import { Badge } from "@/components/ui/badge";
 import { Icon } from "@/components/ui/icons";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { formatWithTimeFormat } from "@/utils/date";
 import {
 	EventResourceDisplay,
 	EventResourceLink,
@@ -42,9 +43,11 @@ function getResourceName(resource: Record<string, string>): string | null {
 }
 
 export function EventDetailsDisplay({ event }: EventDetailsDisplayProps) {
-	const occurredFormatted = format(
-		new Date(event.occurred),
+	const { timeFormat } = useTimeFormat();
+	const occurredFormatted = formatWithTimeFormat(
+		event.occurred,
 		"yyyy/MM/dd hh:mm:ss a",
+		timeFormat,
 	);
 
 	const relatedResources = (event.related ?? []).filter((resource) => {

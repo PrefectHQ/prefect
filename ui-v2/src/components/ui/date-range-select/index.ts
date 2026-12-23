@@ -14,3 +14,4 @@ export type {
 	RichDateRangeSelectorProps,
 } from "./rich-date-range-selector";
 export { RichDateRangeSelector } from "./rich-date-range-selector";
+export { TimeInput, type TimeInputProps } from "./time-input";
