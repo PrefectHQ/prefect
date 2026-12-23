@@ -5,6 +5,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect.server.database import orm_models
 from prefect.server.models.variables import create_variable
 from prefect.server.schemas import core, sorting
 from prefect.server.schemas.actions import VariableCreate, VariableUpdate
@@ -150,6 +151,19 @@ class TestCreateVariable:
             "Variable name must only contain lowercase letters, numbers, and dashes or underscores."
             in res.json()["exception_detail"][0]["msg"]
         )
+
+    async def test_name_cannot_be_empty(
+        self,
+        client: AsyncClient,
+    ):
+        res = await client.post(
+            "/variables/",
+            json={"name": "", "value": "my-value"},
+        )
+        assert res.status_code == 422
+
+        res = await client.post("/variables/filter")
+        assert res.json() == []
 
     async def test_name_unique(
         self,
@@ -565,6 +579,17 @@ class TestUpdateVariable:
         )
         assert res.status_code == 404
 
+    async def test_name_cannot_be_empty(
+        self,
+        client: AsyncClient,
+        variable: orm_models.Variable,
+    ):
+        res = await client.patch(f"/variables/{variable.id}", json={"name": ""})
+        assert res.status_code == 422
+
+        res = await client.get(f"/variables/{variable.id}")
+        assert res.json()["name"] == variable.name
+
     async def test_name_unique(
         self,
         client: AsyncClient,
@@ -694,6 +719,17 @@ class TestUpdateVariableByName:
             json=update.model_dump(mode="json"),
         )
         assert res.status_code == 404
+
+    async def test_name_cannot_be_empty(
+        self,
+        client: AsyncClient,
+        variable: orm_models.Variable,
+    ):
+        res = await client.patch(f"/variables/name/{variable.name}", json={"name": ""})
+        assert res.status_code == 422
+
+        res = await client.get(f"/variables/name/{variable.name}")
+        assert res.status_code == 200
 
     async def test_name_unique(
         self,
