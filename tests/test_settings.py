@@ -1220,6 +1220,31 @@ class TestSettingAccess:
             ):
                 assert PREFECT_TASK_DEFAULT_RETRY_DELAY_SECONDS.value() == expected
 
+    @pytest.mark.parametrize(
+        "env_var",
+        [
+            "PREFECT_SERVER_EVENTS_RELATED_RESOURCE_CACHE_TTL",
+            "PREFECT_API_EVENTS_RELATED_RESOURCE_CACHE_TTL",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("60", timedelta(seconds=60)),
+            ("90.5", timedelta(seconds=90.5)),
+            ("PT2M", timedelta(minutes=2)),
+        ],
+    )
+    def test_related_resource_cache_ttl_accepts_seconds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        env_var: str,
+        value: str,
+        expected: timedelta,
+    ):
+        monkeypatch.setenv(env_var, value)
+        assert Settings().server.events.related_resource_cache_ttl == expected
+
     def test_deprecated_ENV_VAR_attribute_access(self):
         settings = Settings()
         value = None
