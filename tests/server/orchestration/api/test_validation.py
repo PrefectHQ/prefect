@@ -330,6 +330,66 @@ class TestWorkPoolValidation:
                 malicious_block_doc_ref_template,
             )
 
+    @pytest.mark.parametrize(
+        "ref_value",
+        [
+            "#/definitions/Config",
+            None,
+            123,
+        ],
+    )
+    async def test_work_pool_template_validation_non_dict_ref_default(
+        self,
+        session: AsyncSession,
+        work_pool: ORMWorkPool,
+        ref_value: Any,
+    ):
+        template = {
+            "job_configuration": {
+                "config": "{{ config }}",
+            },
+            "variables": {
+                "properties": {
+                    "config": {
+                        "type": "object",
+                        "title": "Config",
+                        "default": {"$ref": ref_value},
+                    },
+                },
+            },
+        }
+        await validate_job_variable_defaults_for_work_pool(
+            session,
+            work_pool.name,
+            template,
+        )
+
+    async def test_work_pool_template_validation_non_dict_ref_default_preserves_type_check(
+        self,
+        session: AsyncSession,
+        work_pool: ORMWorkPool,
+    ):
+        template = {
+            "job_configuration": {
+                "config": "{{ config }}",
+            },
+            "variables": {
+                "properties": {
+                    "config": {
+                        "type": "string",
+                        "title": "Config",
+                        "default": {"$ref": "#/definitions/Config"},
+                    },
+                },
+            },
+        }
+        with pytest.raises(HTTPException, match="Validation failed for field 'config'"):
+            await validate_job_variable_defaults_for_work_pool(
+                session,
+                work_pool.name,
+                template,
+            )
+
     async def test_work_pool_template_validation_block_document_reference_incorrect_type(
         self,
         session,

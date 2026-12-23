@@ -95,7 +95,10 @@ class DockerImage:
 
     @property
     def reference(self) -> str:
-        return f"{self.name}:{self.tag}"
+        # Tags can't contain ":", so a tag that does is a digest (sha256:...),
+        # which Docker expects after "@".
+        separator = "@" if ":" in self.tag else ":"
+        return f"{self.name}{separator}{self.tag}"
 
     def build(self) -> None:
         full_image_name = self.reference
@@ -116,7 +119,7 @@ class DockerImage:
         build_kwargs["stream_progress_to"] = self.stream_progress_to
 
         if self.dockerfile == "auto":
-            with generate_default_dockerfile():
+            with generate_default_dockerfile(context=Path(build_kwargs["context"])):
                 build_image(**build_kwargs)
         else:
             build_kwargs["dockerfile"] = self.dockerfile
@@ -134,7 +137,7 @@ class DockerImage:
         build_kwargs["stream_progress_to"] = self.stream_progress_to
 
         if self.dockerfile == "auto":
-            with generate_default_dockerfile():
+            with generate_default_dockerfile(context=Path(context)):
                 buildx_build_image(
                     context=context,
                     push=push,

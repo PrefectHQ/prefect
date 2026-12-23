@@ -74,8 +74,8 @@ class SnowflakeCredentials(CredentialsBlock):
     """  # noqa E501
 
     _block_type_name = "Snowflake Credentials"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/bd359de0b4be76c2254bd329fe3a267a1a3879c2-250x250.png"  # noqa
-    _documentation_url = "https://docs.prefect.io/integrations/prefect-snowflake"  # noqa
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/snowflake.png"  # noqa
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-snowflake"  # noqa
 
     account: str = Field(
         ...,
@@ -378,10 +378,20 @@ class SnowflakeCredentials(CredentialsBlock):
             connection = snowflake_credentials_block.get_client(database="my_database")
             ```
         """  # noqa
+        # A loaded block reports every field as set and includes private block
+        # metadata (e.g. `_block_document_id`), so only pass fields that differ
+        # from their defaults. The connector rejects `None` and non-scalar options.
+        block_params = {
+            key: value
+            for key, value in self.model_dump(
+                exclude_defaults=True, exclude={"block_type_slug"}
+            ).items()
+            if not key.startswith("_")
+        }
         connect_params = {
             # required to track task's usage in the Snowflake Partner Network Portal
             "application": "Prefect_Snowflake_Collection",
-            **self.model_dump(exclude_unset=True, exclude={"block_type_slug"}),
+            **block_params,
             **connect_kwargs,
         }
 
@@ -400,6 +410,7 @@ class SnowflakeCredentials(CredentialsBlock):
         if private_der_key is not None:
             connect_params["private_key"] = private_der_key
             connect_params.pop("password", None)
+            connect_params.pop("private_key_path", None)
             connect_params.pop("private_key_passphrase", None)
 
         return snowflake.connector.connect(**connect_params)

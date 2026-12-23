@@ -8,19 +8,22 @@ from uuid import UUID
 
 import pytest
 
-from prefect.client.orchestration import PrefectClient
-from prefect.context import TagsContext, tags
+from prefect.client.orchestration import PrefectClient, get_client
+from prefect.context import SyncClientContext, TagsContext, tags
 from prefect.events import emit_event
 from prefect.events.schemas.events import Event
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import flow
 from prefect.futures import PrefectFuture, PrefectWrappedFuture
+from prefect.logging.handlers import APILogHandler
 from prefect.results import _default_storages
 from prefect.settings import (
     PREFECT_DEFAULT_RESULT_STORAGE_BLOCK,
+    PREFECT_TASK_DEFAULT_RETRIES,
     PREFECT_TASK_RUNNER_THREAD_POOL_MAX_WORKERS,
     PREFECT_TASK_SCHEDULING_DEFAULT_STORAGE_BLOCK,
     PREFECT_TASKS_RUNNER_PROCESS_POOL_MAX_WORKERS,
+    get_current_settings,
     temporary_settings,
 )
 from prefect.states import Completed, Running
@@ -31,6 +34,7 @@ from prefect.task_runners import (
 )
 from prefect.task_worker import TaskWorker
 from prefect.tasks import task
+from prefect.utilities.collections import visit_collection
 
 
 @task(task_run_name=f"my_test_task_{uuid.uuid4()}")
@@ -51,6 +55,11 @@ def context_matters(param1: Any = None, param2: Any = None) -> set[str]:
 @task(task_run_name=f"context_matters_async_{uuid.uuid4()}")
 async def context_matters_async(param1: Any = None, param2: Any = None) -> set[str]:
     return TagsContext.get().current_tags
+
+
+@task(task_run_name=f"read_default_retries_setting_{uuid.uuid4()}")
+def read_default_retries_setting() -> int:
+    return get_current_settings().tasks.default_retries
 
 
 @task(task_run_name=f"task_that_raises_exception_{uuid.uuid4()}")
@@ -292,6 +301,55 @@ class TestThreadPoolTaskRunner:
             return recursive_task.submit(33)
 
         assert test_flow().result() == 0
+
+    def test_submitted_task_keeps_submitting_context_sync_client_open(self):
+        release = threading.Event()
+
+        @task
+        def uses_client() -> int:
+            assert release.wait(timeout=10)
+            return get_client(sync_client=True).hello().status_code
+
+        with ThreadPoolTaskRunner() as runner:
+            with SyncClientContext() as client_ctx:
+                future = runner.submit(uses_client, {})
+            release.set()
+            assert future.result() == 200
+
+        assert client_ctx.client._closed
+
+    async def test_tasks_submitted_from_sync_task_in_async_flow_outlive_parent(
+        self,
+    ):
+        """
+        Regression test for https://github.com/PrefectHQ/prefect/issues/23748.
+
+        A sync task in an async flow runs with its own sync client, which is
+        closed when the task returns. Tasks it submitted must still be able to
+        use that client after the parent has returned.
+        """
+        parent_returned = threading.Event()
+
+        @task
+        def upstream() -> int:
+            assert parent_returned.wait(timeout=10)
+            return 2
+
+        @task
+        def downstream(x: int) -> int:
+            return x + 2
+
+        @task
+        def parent() -> PrefectFuture[int]:
+            return downstream.submit(x=upstream.submit())
+
+        @flow(task_runner=ThreadPoolTaskRunner(max_workers=1))
+        async def test_flow() -> int:
+            future = parent()
+            parent_returned.set()
+            return future.result()
+
+        assert await test_flow() == 4
 
     def test_warns_on_nested_submit_when_pool_is_saturated(
         self, caplog: pytest.LogCaptureFixture
@@ -665,62 +723,99 @@ class TestProcessPoolTaskRunner:
         # After exiting context, executor should be shut down
         assert runner._executor is None
 
-    def test_cached_context_initialized_to_none(self):
+    def test_cached_env_initialized_to_none(self):
         runner = ProcessPoolTaskRunner()
-        assert runner._cached_context is None
         assert runner._cached_env is None
+        assert runner._cached_env_settings is None
 
-    def test_cached_context_populated_after_submit(self):
+    def test_cached_env_populated_after_submit(self):
         with ProcessPoolTaskRunner(max_workers=1) as runner:
-            assert runner._cached_context is None
             assert runner._cached_env is None
 
             future = runner.submit(my_test_task, {"param1": 1, "param2": 2})
             future.result()
 
-            assert runner._cached_context is not None
             assert runner._cached_env is not None
+            assert runner._cached_env_settings is not None
 
-    def test_cached_context_reused_across_submits(self):
+    def test_cached_env_reused_across_submits_with_same_settings(self):
         with ProcessPoolTaskRunner(max_workers=1) as runner:
             future1 = runner.submit(my_test_task, {"param1": 1, "param2": 2})
             future1.result()
 
-            context_after_first = runner._cached_context
             env_after_first = runner._cached_env
 
             future2 = runner.submit(my_test_task, {"param1": 3, "param2": 4})
             future2.result()
 
-            # Same cached objects should be reused
-            assert runner._cached_context is context_after_first
             assert runner._cached_env is env_after_first
 
-    def test_cached_context_cleared_on_cancel_all(self):
+    def test_cached_env_recomputed_when_settings_change(self):
+        with ProcessPoolTaskRunner(max_workers=1) as runner:
+            future1 = runner.submit(my_test_task, {"param1": 1, "param2": 2})
+            future1.result()
+
+            env_after_first = runner._cached_env
+
+            with temporary_settings({PREFECT_TASK_DEFAULT_RETRIES: 7}):
+                future2 = runner.submit(my_test_task, {"param1": 3, "param2": 4})
+                future2.result()
+
+            assert runner._cached_env is not env_after_first
+            assert runner._cached_env["PREFECT_TASKS_DEFAULT_RETRIES"] == "7"
+
+    def test_cached_env_cleared_on_cancel_all(self):
         with ProcessPoolTaskRunner(max_workers=1) as runner:
             future = runner.submit(my_test_task, {"param1": 1, "param2": 2})
             future.result()
 
-            assert runner._cached_context is not None
             assert runner._cached_env is not None
 
             runner.cancel_all()
 
-            assert runner._cached_context is None
             assert runner._cached_env is None
+            assert runner._cached_env_settings is None
 
-    def test_cached_context_cleared_on_exit(self):
+    def test_cached_env_cleared_on_exit(self):
         runner = ProcessPoolTaskRunner(max_workers=1)
         with runner:
             future = runner.submit(my_test_task, {"param1": 1, "param2": 2})
             future.result()
 
-            assert runner._cached_context is not None
             assert runner._cached_env is not None
 
-        # After exiting context, cache should be cleared
-        assert runner._cached_context is None
         assert runner._cached_env is None
+        assert runner._cached_env_settings is None
+
+    def test_tags_applied_to_later_submits(self):
+        with ProcessPoolTaskRunner(max_workers=1) as runner:
+            first = runner.submit(context_matters, {}).result()
+            with tags("late"):
+                second = runner.submit(context_matters, {}).result()
+
+        assert first == set()
+        assert second == {"late"}
+
+    def test_tags_from_earlier_submits_do_not_leak(self):
+        with ProcessPoolTaskRunner(max_workers=1) as runner:
+            with tags("early"):
+                first = runner.submit(context_matters, {}).result()
+            second = runner.submit(context_matters, {}).result()
+
+        assert first == {"early"}
+        assert second == set()
+
+    def test_temporary_settings_scoped_to_submits_inside_block(self):
+        with ProcessPoolTaskRunner(max_workers=1) as runner:
+            first = runner.submit(read_default_retries_setting, {}).result()
+            with temporary_settings({PREFECT_TASK_DEFAULT_RETRIES: 7}):
+                second = runner.submit(read_default_retries_setting, {}).result()
+
+            third = runner.submit(read_default_retries_setting, {}).result()
+
+        assert first == 0
+        assert second == 7
+        assert third == 0
 
     def test_equality(self):
         runner1 = ProcessPoolTaskRunner(max_workers=4)
@@ -837,30 +932,29 @@ class TestProcessPoolTaskRunner:
         result = test_flow()
         assert result == (3, 7, 10)
 
-    def test_submit_remains_non_blocking(self):
+    def test_submit_remains_non_blocking(self, tmp_path: Path):
         """
         Test that submit() returns immediately even when waiting for futures.
         This ensures the fix maintains non-blocking behavior.
         """
+        # The task can't finish until the flow creates `release`, which only
+        # happens after both submit() calls return. If submit() blocked on
+        # `wait_for`, the flow would deadlock instead of relying on a
+        # load-sensitive wall-clock threshold.
+        release = tmp_path / "release"
 
         @task
-        def slow_add(x: int, y: int) -> int:
-            time.sleep(0.5)
+        def gated_add(x: int, y: int, release: str) -> int:
+            while not Path(release).exists():
+                time.sleep(0.05)
             return x + y
 
         @flow(task_runner=ProcessPoolTaskRunner(max_workers=2))
         def test_flow():
-            import time
+            future_a = gated_add.submit(1, 2, str(release))
+            future_b = gated_add.submit(3, 4, str(release), wait_for=[future_a])
 
-            start = time.time()
-            future_a = slow_add.submit(1, 2)
-            future_b = slow_add.submit(3, 4, wait_for=[future_a])
-
-            # submit() should return quickly, even though future_a hasn't completed
-            submit_duration = time.time() - start
-            assert submit_duration < 0.5, "submit() should be non-blocking"
-
-            # Now wait for results
+            release.touch()
             return future_a.result(), future_b.result()
 
         result = test_flow()
@@ -1031,9 +1125,14 @@ class TestProcessPoolTaskRunner:
                     or not isinstance(message_payload, dict)
                 ):
                     return message_type, message_payload
-                transformed_payload = dict(message_payload)
-                transformed_payload["message"] = (
-                    f"transformed::{transformed_payload.get('message', '')}"
+                transformed_payload = visit_collection(
+                    message_payload,
+                    visit_fn=lambda value: (
+                        f"transformed::{value}"
+                        if value == "subprocess-log-forwarding"
+                        else value
+                    ),
+                    return_data=True,
                 )
                 return message_type, transformed_payload
 
@@ -1048,12 +1147,14 @@ class TestProcessPoolTaskRunner:
         forwarded_log_worker = MagicMock()
         monkeypatch.setattr("prefect.task_runners.APILogWorker", forwarded_log_worker)
 
+        payload = APILogHandler()._serialize_log(
+            {"message": "subprocess-log-forwarding"}
+        )
         forwarder_thread = threading.Thread(
             target=runner._forward_subprocess_messages, daemon=True
         )
         forwarder_thread.start()
 
-        payload = {"message": "subprocess-log-forwarding"}
         runner._subprocess_message_queue.put(
             (task_runners_module._PROCESS_POOL_MESSAGE_TYPE_LOG, payload)
         )
@@ -1063,9 +1164,10 @@ class TestProcessPoolTaskRunner:
         forwarder_thread.join(timeout=3)
 
         assert not forwarder_thread.is_alive()
-        forwarded_log_worker.instance().send.assert_called_once_with(
-            {"message": "transformed::subprocess-log-forwarding"}
-        )
+        forwarded_log_worker.instance().send.assert_called_once()
+        forwarded_payload = forwarded_log_worker.instance().send.call_args.args[0]
+        assert isinstance(forwarded_payload, dict)
+        assert forwarded_payload["message"] == "transformed::subprocess-log-forwarding"
 
     def test_subprocess_event_forwarding_disables_after_runtime_error(
         self, monkeypatch

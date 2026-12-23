@@ -1,12 +1,13 @@
 ---
 title: Install Prefect 
+description: Install Prefect with pip, uv, or Docker, confirm the install with prefect version, and learn about Windows setup and the minimal client package.
 icon: arrow-down-to-line
 keywords: ["install", "pip", "setup", "installation", "uv", "conda", "requirements"]
 ---
 
 import Installation from '/snippets/installation.mdx'
 
-Prefect is published as a Python package, which requires Python 3.10 or newer. We recommend installing Prefect in a Python virtual environment. 
+Prefect is published as a Python package, which requires Python 3.11 or newer. We recommend installing Prefect in a Python virtual environment. 
 
 <Installation />
 
@@ -40,6 +41,27 @@ Server:
   Database:           sqlite
   SQLite version:     3.47.1
 ```
+
+## Enable shell completion
+
+Install shell completion for the Prefect CLI by running:
+
+{/* pmd-metadata: notest */}
+```bash
+prefect --install-completion
+```
+
+The command detects your shell and installs completion. Available shell choices
+depend on your Cyclopts version. To choose Bash or Zsh explicitly, pass
+`--shell bash` or `--shell zsh`. For Zsh, make sure your startup file runs
+`compinit`; Cyclopts displays a reminder if it is not configured. Restart your
+shell or source the updated startup file to use Tab completion.
+
+The built-in installer uses Cyclopts' default configuration paths. In vanilla
+Zsh, it targets `~/.zshrc` and `~/.zsh/completions` even when `ZDOTDIR` points
+elsewhere. In Fish, it targets `~/.config/fish/completions` even when
+`XDG_CONFIG_HOME` points elsewhere. If your shell does not read those default
+paths, it may not load the installed completion.
 
 <Note>
 If you self-host a Prefect server, keep your client version compatible with the server (generally, client version less than or equal to server version). Prefect Cloud is compatible with all client versions. See [Versioning and compatibility](/v3/release-notes/versioning) for the rules.

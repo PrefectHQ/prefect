@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import abc
+import asyncio
+import os
 import urllib.parse
 from pathlib import Path
 from shutil import copytree
@@ -71,9 +73,66 @@ class WritableDeploymentStorage(Block, abc.ABC):
         pass
 
 
+def _is_copy_destination(target: Path, destination: Path) -> bool:
+    """Compare the resolved root by identity when its spelling differs."""
+    root_parts = target.resolve().parts[: len(destination.parts)]
+    if root_parts == destination.parts:
+        return True
+    try:
+        return Path(*root_parts).samefile(destination)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _copy_directory(
+    source: Path,
+    destination: Path,
+    ignore_file: str | Path | None,
+    *,
+    preserve_links: bool,
+) -> None:
+    """Check each included destination before copytree merges a directory."""
+    included = None
+    if ignore_file:
+        with open(os.fspath(ignore_file)) as f:
+            included = filter_files(
+                root=str(source), ignore_patterns=f.readlines(), as_posix=True
+            )
+
+    def check_entries(directory: str, names: list[str]) -> list[str]:
+        relative = Path(directory).relative_to(source)
+        ignored: list[str] = []
+        for name in names:
+            entry = relative / name
+            if included is not None and entry.as_posix() not in included:
+                ignored.append(name)
+                continue
+            target = destination / entry
+            # copy2 appends the source filename when its target is a directory.
+            if target.is_dir() and not (source / entry).is_dir():
+                target = target / name
+            if not _is_copy_destination(target, destination):
+                raise ValueError(
+                    f"{target} resolves outside of the destination directory"
+                )
+        return ignored
+
+    copytree(
+        source,
+        destination,
+        dirs_exist_ok=True,
+        ignore=check_entries,
+        symlinks=preserve_links,
+    )
+
+
 class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
     """
     Store data as a file on a local file system.
+
+    Directory copies check that existing destination links resolve within the
+    selected destination. An automatic `.prefectignore` must resolve within
+    the block's base path. An explicit `ignore_file` can be elsewhere.
 
     Example:
         Load stored local file system config:
@@ -85,10 +144,8 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
     """
 
     _block_type_name = "Local File System"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/ad39089fa66d273b943394a68f003f7a19aa850e-48x48.png"
-    _documentation_url = (
-        "https://docs.prefect.io/latest/develop/results#specifying-a-default-filesystem"
-    )
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/filesystem.png"
+    _documentation_url = "https://www.prefect.io/docs/latest/develop/results#specifying-a-default-filesystem"
 
     basepath: Optional[str] = Field(
         default=None, description="Default local path for this block to write to."
@@ -100,7 +157,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
             return value
         return stringify_path(value)
 
-    def _resolve_path(self, path: str) -> Path:
+    def _resolve_path(self, path: str | None) -> Path:
         # Only resolve the base path at runtime, default to the current directory
         basepath = (
             Path(self.basepath).expanduser().resolve()
@@ -133,33 +190,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         Defaults to copying the entire contents of the block's basepath to the current working directory.
         """
-        if not from_path:
-            from_path = Path(self.basepath or ".").expanduser().resolve()
-        else:
-            from_path = self._resolve_path(from_path)
-
-        if not local_path:
-            local_path = Path(".").resolve()
-        else:
-            local_path = Path(local_path).resolve()
-
-        if from_path == local_path:
-            # If the paths are the same there is no need to copy
-            # and we avoid shutil.copytree raising an error
-            return
-
-        # .prefectignore exists in the original location, not the current location which
-        # is most likely temporary
-        if (from_path / Path(".prefectignore")).exists():
-            ignore_func = await self._get_ignore_func(
-                local_path=from_path, ignore_file=from_path / Path(".prefectignore")
-            )
-        else:
-            ignore_func = None
-
-        copytree(
-            from_path, local_path, dirs_exist_ok=True, ignore=ignore_func, symlinks=True
-        )
+        self._get_directory(from_path, local_path)
 
     @async_dispatch(aget_directory)
     def get_directory(
@@ -170,57 +201,22 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         Defaults to copying the entire contents of the block's basepath to the current working directory.
         """
-        if not from_path:
-            from_path = Path(self.basepath or ".").expanduser().resolve()
-        else:
-            from_path = self._resolve_path(from_path)
+        self._get_directory(from_path, local_path)
 
-        if not local_path:
-            local_path = Path(".").resolve()
-        else:
-            local_path = Path(local_path).resolve()
-
-        if from_path == local_path:
-            # If the paths are the same there is no need to copy
-            # and we avoid shutil.copytree raising an error
+    def _get_directory(self, from_path: str | None, local_path: str | None) -> None:
+        """Copy from the block with its own ignore rules and preserve links."""
+        source = self._resolve_path(from_path or ".")
+        destination = Path(local_path or ".").resolve()
+        if source == destination:
             return
 
-        # .prefectignore exists in the original location, not the current location which
-        # is most likely temporary
-        if (from_path / Path(".prefectignore")).exists():
-            with open(from_path / Path(".prefectignore")) as f:
-                ignore_patterns = f.readlines()
-            included_files = filter_files(
-                root=from_path, ignore_patterns=ignore_patterns
-            )
-
-            def ignore_func(directory, files):
-                relative_path = Path(directory).relative_to(from_path)
-                files_to_ignore = [
-                    f for f in files if str(relative_path / f) not in included_files
-                ]
-                return files_to_ignore
-        else:
-            ignore_func = None
-
-        copytree(
-            from_path, local_path, dirs_exist_ok=True, ignore=ignore_func, symlinks=True
+        ignore_file = self._resolve_path(str(source / ".prefectignore"))
+        _copy_directory(
+            source,
+            destination,
+            ignore_file if ignore_file.exists() else None,
+            preserve_links=True,
         )
-
-    async def _get_ignore_func(self, local_path: str, ignore_file: str):
-        with open(ignore_file) as f:
-            ignore_patterns = f.readlines()
-        included_files = filter_files(root=local_path, ignore_patterns=ignore_patterns)
-
-        def ignore_func(directory, files):
-            relative_path = Path(directory).relative_to(local_path)
-
-            files_to_ignore = [
-                f for f in files if str(relative_path / f) not in included_files
-            ]
-            return files_to_ignore
-
-        return ignore_func
 
     async def aput_directory(
         self,
@@ -234,27 +230,7 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Defaults to copying the entire contents of the current working directory to the block's basepath.
         An `ignore_file` path may be provided that can include gitignore style expressions for filepaths to ignore.
         """
-        destination_path = self._resolve_path(to_path)
-
-        if not local_path:
-            local_path = Path(".").absolute()
-
-        if ignore_file:
-            ignore_func = await self._get_ignore_func(
-                local_path=local_path, ignore_file=ignore_file
-            )
-        else:
-            ignore_func = None
-
-        if local_path == destination_path:
-            pass
-        else:
-            copytree(
-                src=local_path,
-                dst=destination_path,
-                ignore=ignore_func,
-                dirs_exist_ok=True,
-            )
+        self._put_directory(local_path, to_path, ignore_file)
 
     @async_dispatch(aput_directory)
     def put_directory(
@@ -269,36 +245,16 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Defaults to copying the entire contents of the current working directory to the block's basepath.
         An `ignore_file` path may be provided that can include gitignore style expressions for filepaths to ignore.
         """
-        destination_path = self._resolve_path(to_path)
+        self._put_directory(local_path, to_path, ignore_file)
 
-        if not local_path:
-            local_path = Path(".")
-
-        if ignore_file:
-            with open(ignore_file) as f:
-                ignore_patterns = f.readlines()
-            included_files = filter_files(
-                root=local_path, ignore_patterns=ignore_patterns
-            )
-
-            def ignore_func(directory, files):
-                relative_path = Path(directory).relative_to(local_path)
-                files_to_ignore = [
-                    f for f in files if str(relative_path / f) not in included_files
-                ]
-                return files_to_ignore
-        else:
-            ignore_func = None
-
-        if local_path == destination_path:
-            pass
-        else:
-            copytree(
-                src=local_path,
-                dst=destination_path,
-                ignore=ignore_func,
-                dirs_exist_ok=True,
-            )
+    def _put_directory(
+        self, local_path: str | None, to_path: str | None, ignore_file: str | None
+    ) -> None:
+        """Copy into the block with caller-selected ignore rules."""
+        source = Path(local_path or ".").resolve()
+        destination = self._resolve_path(to_path)
+        if source != destination:
+            _copy_directory(source, destination, ignore_file, preserve_links=False)
 
     async def aread_path(self, path: str) -> bytes:
         path: Path = self._resolve_path(path)
@@ -365,6 +321,46 @@ class LocalFileSystem(WritableFileSystem, WritableDeploymentStorage):
         return str(path)
 
 
+async def _get_directory_for_deployment(
+    storage_block: Any,
+    from_path: str | None,
+    local_path: str | None,
+) -> None:
+    """Keep local runner pulls synchronous while offloading deployment retrieval."""
+    if not isinstance(storage_block, LocalFileSystem):
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).get_directory is not LocalFileSystem.get_directory:
+        await storage_block.get_directory(from_path=from_path, local_path=local_path)
+        return
+
+    if type(storage_block).aget_directory is not LocalFileSystem.aget_directory:
+        await storage_block.aget_directory(from_path=from_path, local_path=local_path)
+        return
+
+    copy_task = asyncio.create_task(
+        anyio.to_thread.run_sync(
+            lambda: storage_block.get_directory(
+                from_path=from_path, local_path=local_path, _sync=True
+            )
+        )
+    )
+    try:
+        await asyncio.shield(copy_task)
+    except asyncio.CancelledError:
+        while not copy_task.done():
+            try:
+                await asyncio.shield(copy_task)
+            except BaseException:
+                pass
+        try:
+            copy_task.result()
+        except BaseException:
+            pass
+        raise
+
+
 class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
     """
     Store data as a file on a remote file system.
@@ -372,20 +368,43 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
     Supports any remote file system supported by `fsspec`. The file system is specified
     using a protocol. For example, "s3://my-bucket/my-folder/" will use S3.
 
-    Example:
+    Connection options for the file system are passed through `settings` as keyword
+    arguments to the `fsspec` implementation for the protocol. The accepted keys
+    depend on the implementation; see the
+    [fsspec implementations](https://filesystem-spec.readthedocs.io/en/latest/api.html#built-in-implementations)
+    and [other known implementations](https://filesystem-spec.readthedocs.io/en/latest/api.html#other-known-implementations)
+    for details. Protocols that use an external implementation require that package
+    to be installed, for example `s3fs` for `s3://` paths.
+
+    Values in `settings` are stored as plain text and are not obfuscated when the
+    block is displayed. Prefer to provide credentials through the environment where
+    the implementation supports it, or use a dedicated block, such as the `SMB` block
+    or the `S3Bucket` block from `prefect-aws`.
+
+    Examples:
         Load stored remote file system config:
         ```python
         from prefect.filesystems import RemoteFileSystem
 
         remote_file_system_block = RemoteFileSystem.load("BLOCK_NAME")
         ```
+
+        Connect to an S3-compatible service, such as MinIO, by passing `s3fs` options
+        through `settings`. Credentials are read from the standard AWS environment
+        variables, such as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`:
+        ```python
+        from prefect.filesystems import RemoteFileSystem
+
+        remote_file_system_block = RemoteFileSystem(
+            basepath="s3://my-bucket/my-folder/",
+            settings={"client_kwargs": {"endpoint_url": "http://localhost:9000"}},
+        )
+        ```
     """
 
     _block_type_name = "Remote File System"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/e86b41bc0f9c99ba9489abeee83433b43d5c9365-48x48.png"
-    _documentation_url = (
-        "https://docs.prefect.io/latest/develop/results#specifying-a-default-filesystem"
-    )
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/filesystem.png"
+    _documentation_url = "https://www.prefect.io/docs/latest/develop/results#specifying-a-default-filesystem"
 
     basepath: str = Field(
         default=...,
@@ -394,7 +413,17 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
     )
     settings: Dict[str, Any] = Field(
         default_factory=dict,
-        description="Additional settings to pass through to fsspec.",
+        description=(
+            "Additional connection options passed as keyword arguments to the fsspec"
+            " implementation for the base path's protocol. The accepted keys depend on"
+            " the implementation; see"
+            " https://filesystem-spec.readthedocs.io/en/latest/api.html#built-in-implementations"
+            " and"
+            " https://filesystem-spec.readthedocs.io/en/latest/api.html#other-known-implementations."
+            " Values are stored as plain text and are not obfuscated, so avoid storing"
+            " credentials here."
+        ),
+        examples=[{"client_kwargs": {"endpoint_url": "http://localhost:9000"}}],
     )
 
     # Cache for the configured fsspec file system used for access
@@ -513,6 +542,17 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         return self.filesystem.get(from_path, local_path, recursive=True)
 
+    def _put_file(self, local_path: str, remote_path: str, overwrite: bool) -> None:
+        if not overwrite and self.filesystem.exists(remote_path):
+            raise FileExistsError(f"File {remote_path!r} already exists.")
+
+        # fsspec's SMB implementation forwards extra keyword arguments to
+        # `smbclient.open_file`, which rejects `overwrite`
+        if overwrite and not self.basepath.startswith("smb://"):
+            self.filesystem.put_file(local_path, remote_path, overwrite=True)
+        else:
+            self.filesystem.put_file(local_path, remote_path)
+
     async def aput_directory(
         self,
         local_path: Optional[str] = None,
@@ -524,6 +564,10 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Uploads a directory from a given local path to a remote directory.
 
         Defaults to uploading the entire contents of the current working directory to the block's basepath.
+        If `overwrite` is `False`, a `FileExistsError` is raised when a file already exists at the destination.
+        This check is best-effort: it is not atomic, so concurrent writers to the same destination may still
+        overwrite each other. Files are uploaded one at a time, so files uploaded before a conflicting file
+        is found are left in place.
         """
         if to_path is None:
             to_path = str(self.basepath)
@@ -535,17 +579,20 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(ignore_file) as f:
+            with open(os.fspath(ignore_file)) as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(
-                local_path, ignore_patterns, include_dirs=True
+                local_path, ignore_patterns, include_dirs=True, as_posix=True
             )
 
         counter = 0
         for f in Path(local_path).rglob("*"):
             relative_path = f.relative_to(local_path)
-            if included_files and str(relative_path) not in included_files:
+            if (
+                included_files is not None
+                and relative_path.as_posix() not in included_files
+            ):
                 continue
 
             if to_path.endswith("/"):
@@ -556,13 +603,9 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
             if f.is_dir():
                 pass
             else:
-                f = f.as_posix()
-                if overwrite:
-                    await run_sync_in_worker_thread(
-                        self.filesystem.put_file, f, fpath, overwrite=True
-                    )
-                else:
-                    await run_sync_in_worker_thread(self.filesystem.put_file, f, fpath)
+                await run_sync_in_worker_thread(
+                    self._put_file, f.as_posix(), fpath, overwrite
+                )
 
                 counter += 1
 
@@ -580,6 +623,10 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
         Uploads a directory from a given local path to a remote directory.
 
         Defaults to uploading the entire contents of the current working directory to the block's basepath.
+        If `overwrite` is `False`, a `FileExistsError` is raised when a file already exists at the destination.
+        This check is best-effort: it is not atomic, so concurrent writers to the same destination may still
+        overwrite each other. Files are uploaded one at a time, so files uploaded before a conflicting file
+        is found are left in place.
         """
         if to_path is None:
             to_path = str(self.basepath)
@@ -591,17 +638,20 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(ignore_file) as f:
+            with open(os.fspath(ignore_file)) as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(
-                local_path, ignore_patterns, include_dirs=True
+                local_path, ignore_patterns, include_dirs=True, as_posix=True
             )
 
         counter = 0
         for f in Path(local_path).rglob("*"):
             relative_path = f.relative_to(local_path)
-            if included_files and str(relative_path) not in included_files:
+            if (
+                included_files is not None
+                and relative_path.as_posix() not in included_files
+            ):
                 continue
 
             if to_path.endswith("/"):
@@ -612,11 +662,7 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
             if f.is_dir():
                 pass
             else:
-                f = f.as_posix()
-                if overwrite:
-                    self.filesystem.put_file(f, fpath, overwrite=True)
-                else:
-                    self.filesystem.put_file(f, fpath)
+                self._put_file(f.as_posix(), fpath, overwrite)
 
                 counter += 1
 
@@ -701,10 +747,8 @@ class SMB(WritableFileSystem, WritableDeploymentStorage):
     """
 
     _block_type_name = "SMB"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/3f624663f7beb97d011d011bffd51ecf6c499efc-195x195.png"
-    _documentation_url = (
-        "https://docs.prefect.io/latest/develop/results#specifying-a-default-filesystem"
-    )
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/smb.png"
+    _documentation_url = "https://www.prefect.io/docs/latest/develop/results#specifying-a-default-filesystem"
 
     share_path: str = Field(
         default=...,
@@ -784,7 +828,6 @@ class SMB(WritableFileSystem, WritableDeploymentStorage):
             local_path=local_path,
             to_path=to_path,
             ignore_file=ignore_file,
-            overwrite=False,
         )
 
     @async_dispatch(aput_directory)
@@ -802,7 +845,6 @@ class SMB(WritableFileSystem, WritableDeploymentStorage):
             local_path=local_path,
             to_path=to_path,
             ignore_file=ignore_file,
-            overwrite=False,
         )
 
     async def aread_path(self, path: str) -> bytes:

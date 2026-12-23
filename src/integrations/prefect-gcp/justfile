@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-gcp \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect_gcp \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-gcp/api-ref \
         --anchor-name "prefect-gcp-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \

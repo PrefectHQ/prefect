@@ -1,9 +1,9 @@
 import abc
+import collections.abc
 import json
-import sys
 import warnings
 from textwrap import dedent
-from typing import Any, Dict, List, Tuple, Type, Union
+from typing import Any, Dict, List, Literal, Tuple, Type, Union
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
@@ -17,12 +17,12 @@ from pydantic_extra_types.semantic_version import SemanticVersion
 import prefect
 from prefect.blocks.core import Block, InvalidBlockRegistration
 from prefect.blocks.system import Secret
-from prefect.client.orchestration import PrefectClient
+from prefect.client.orchestration import PrefectClient, get_client
 from prefect.exceptions import PrefectHTTPStatusError
 from prefect.server import models
 from prefect.server.schemas.actions import BlockDocumentCreate
 from prefect.server.schemas.core import DEFAULT_BLOCK_SCHEMA_VERSION, BlockDocument
-from prefect.testing.utilities import assert_blocks_equal
+from prefect.testing.utilities import assert_blocks_equal, prefect_test_harness
 from prefect.types import SecretDict
 from prefect.utilities.dispatch import lookup_type, register_type
 
@@ -778,18 +778,6 @@ class TestAPICompatibility:
         )
         assert block_schema.version == DEFAULT_BLOCK_SCHEMA_VERSION
 
-    def test_create_block_schema_from_block_with_capabilities(
-        self, test_block: Type[Block], block_type_x
-    ):
-        block_schema = test_block._to_block_schema(block_type_id=block_type_x.id)
-
-        assert block_schema.checksum == test_block._calculate_schema_checksum()
-        assert block_schema.fields == test_block.model_json_schema()
-        assert block_schema.capabilities == [], (
-            "No capabilities should be defined for this Block and defaults to []"
-        )
-        assert block_schema.version == DEFAULT_BLOCK_SCHEMA_VERSION
-
     def test_create_block_schema_with_no_version_specified(
         self, test_block: Type[Block], block_type_x
     ):
@@ -927,6 +915,45 @@ class TestAPICompatibility:
         assert schema_no_alias["properties"]["alpha"]["position"] == 0
         assert schema_no_alias["properties"]["beta"]["position"] == 1
         assert schema_no_alias["properties"]["gamma"]["position"] == 2
+
+    def test_block_schema_references_for_abstract_container_fields(self):
+        """
+        Regression test for https://github.com/PrefectHQ/prefect/issues/14282
+
+        Fields annotated with abstract container types (e.g.
+        `collections.abc.Sequence[Child]`) must produce `block_schema_references`
+        like `list[Child]` does, while non-container generics like `Literal`
+        and `type` must not.
+        """
+
+        class Child(Block):
+            x: str
+
+        class ListParent(Block):
+            children: list[Child]
+
+        class SequenceParent(Block):
+            children: collections.abc.Sequence[Child]
+            generated: collections.abc.Generator[Child, None, int]
+            return_position: collections.abc.Generator[int, None, Child]
+            send_secret: collections.abc.Generator[int, SecretStr, None]
+            kind: Literal["a", "b"] = "a"
+            child_type: type[Child]
+
+        expected_reference = {
+            "block_type_slug": "child",
+            "block_schema_checksum": Child._calculate_schema_checksum(),
+        }
+
+        list_refs = ListParent.model_json_schema()["block_schema_references"]
+        assert list_refs["children"] == expected_reference
+
+        sequence_schema = SequenceParent.model_json_schema()
+        assert sequence_schema["block_schema_references"] == {
+            "children": expected_reference,
+            "generated": expected_reference,
+        }
+        assert sequence_schema["secret_fields"] == []
 
     async def test_block_load(
         self, test_block, block_document, in_memory_prefect_client
@@ -1212,9 +1239,6 @@ class TestAPICompatibility:
         block_document = await prefect_client.read_block_document(block_document_id)
         assert block_document.block_schema.version == mock_version
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 10), reason="requires python3.10 or higher for `| None`"
-    )
     def test_maintain_secrets_after_load_for_union_type(self):
         """
         Regression test for https://github.com/PrefectHQ/prefect/issues/18486
@@ -1409,10 +1433,6 @@ class TestRegisterBlockTypeAndSchema:
         )
         assert umbrella_block_schema is not None
 
-    @pytest.mark.skipif(
-        sys.version_info < (3, 10),
-        reason="requires python3.10 or higher for `|` unions",
-    )
     async def test_register_nested_block_union_pipe(
         self, prefect_client: PrefectClient
     ):
@@ -1579,6 +1599,65 @@ class TestRegisterBlockTypeAndSchema:
             checksum=DictCollection._calculate_schema_checksum()
         )
         assert dict_collection_block_type is not None
+
+    async def test_register_nested_block_sequence(self, prefect_client: PrefectClient):
+        """
+        Regression test for https://github.com/PrefectHQ/prefect/issues/14282
+        """
+
+        class A(Block):
+            a: str
+
+        class SequenceCollection(Block):
+            a_sequence: collections.abc.Sequence[A]
+
+        await SequenceCollection.register_type_and_schema()
+
+        a_block_type = await prefect_client.read_block_type_by_slug(slug="a")
+        assert a_block_type is not None
+        sequence_collection_block_type = await prefect_client.read_block_type_by_slug(
+            slug="sequencecollection"
+        )
+        assert sequence_collection_block_type is not None
+
+        a_block_schema = await prefect_client.read_block_schema_by_checksum(
+            checksum=A._calculate_schema_checksum()
+        )
+        assert a_block_schema is not None
+        sequence_collection_block_schema = (
+            await prefect_client.read_block_schema_by_checksum(
+                checksum=SequenceCollection._calculate_schema_checksum()
+            )
+        )
+        assert sequence_collection_block_schema is not None
+
+    def test_register_nested_block_sequence_sync(self):
+        """
+        Regression test for https://github.com/PrefectHQ/prefect/issues/14282
+        exercising the synchronous registration path.
+        """
+        with prefect_test_harness():
+
+            class A(Block):
+                a: str
+
+            class SequenceCollection(Block):
+                a_sequence: collections.abc.Sequence[A]
+
+            SequenceCollection.register_type_and_schema(_sync=True)
+
+            with get_client(sync_client=True) as client:
+                assert client.read_block_type_by_slug(slug="a") is not None
+                assert (
+                    client.read_block_schema_by_checksum(
+                        checksum=A._calculate_schema_checksum()
+                    )
+                    is not None
+                )
+                assert (
+                    client.read_block_type_by_slug(slug="sequencecollection")
+                    is not None
+                )
 
     async def test_register_nested_block_type_nested(
         self, prefect_client: PrefectClient
@@ -2605,18 +2684,6 @@ class TestGetCodeExample:
 
 
 class TestSyncCompatible:
-    async def test_block_in_flow_sync_test_sync_flow(self):
-        block_name = f"blk-{uuid4()}"
-        await CoolBlock(cool_factor=1000000).save(block_name)
-
-        @prefect.flow
-        def my_flow():
-            loaded_block = CoolBlock.load(block_name)
-            return loaded_block.cool_factor
-
-        result = my_flow()
-        assert result == 1000000
-
     async def test_block_in_flow_async_test_sync_flow(self):
         block_name = f"blk-{uuid4()}"
         await CoolBlock(cool_factor=1000000).save(block_name)
@@ -2639,22 +2706,6 @@ class TestSyncCompatible:
             return loaded_block.cool_factor
 
         result = await my_flow()
-        assert result == 1000000
-
-    async def test_block_in_task_sync_test_sync_flow(self):
-        block_name = f"blk-{uuid4()}"
-        await CoolBlock(cool_factor=1000000).save(block_name)
-
-        @prefect.task
-        def my_task():
-            loaded_block = CoolBlock.load(block_name)
-            return loaded_block.cool_factor
-
-        @prefect.flow()
-        def my_flow():
-            return my_task()
-
-        result = my_flow()
         assert result == 1000000
 
     async def test_block_in_task_async_test_sync_task(self):
@@ -3016,10 +3067,10 @@ class TestDeleteBlock:
 
         with pytest.raises(ValueError) as exception:
             await new_block.load(new_block_name)
-            assert (
-                f"Unable to find block document named {new_block_name}"
-                in exception.value
-            )
+
+        assert f"Unable to find block document named {new_block_name}" in str(
+            exception.value
+        )
 
     async def test_delete_block_from_base_block(self, NewBlock):
         new_block = NewBlock(a="foo", b="bar")
@@ -3034,10 +3085,10 @@ class TestDeleteBlock:
 
         with pytest.raises(ValueError) as exception:
             await new_block.load(new_block_name)
-            assert (
-                f"Unable to find block document named {new_block_name}"
-                in exception.value
-            )
+
+        assert f"Unable to find block document named {new_block_name}" in str(
+            exception.value
+        )
 
 
 class NestedFunModel(BaseModel):
@@ -3200,6 +3251,25 @@ class TestDumpSecrets:
             },
             "secret_dict": {"shoooOOOooo!": "bih! bih! bih! bih!"},
         }
+
+    def test_dump_python_secrets_in_list_of_models(self):
+        class Credential(BaseModel):
+            username: str
+            password: SecretStr
+
+        class CredentialList(Block):
+            credentials: list[Credential]
+
+        block = CredentialList(
+            credentials=[
+                Credential(username=f"user{i}", password=f"password{i}")
+                for i in range(20)
+            ]
+        )
+
+        assert block.model_dump(context={"include_secrets": True})["credentials"] == [
+            {"username": f"user{i}", "password": f"password{i}"} for i in range(20)
+        ]
 
     def test_dump_jsonable_secrets(self, secret_data):
         block = FunSecretModel.model_validate_json(secret_data)

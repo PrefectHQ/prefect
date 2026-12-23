@@ -13,6 +13,8 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -41,7 +43,9 @@ async def list_variables(
     limit: Annotated[
         int,
         cyclopts.Parameter(
-            "--limit", help="The maximum number of variables to return."
+            "--limit",
+            help="The maximum number of variables to return.",
+            validator=cyclopts.validators.Number(gte=0),
         ),
     ] = 100,
     output: Annotated[
@@ -54,7 +58,6 @@ async def list_variables(
     ] = None,
 ):
     """List variables."""
-    import orjson
     from rich.table import Table
 
     from prefect.client.orchestration import get_client
@@ -68,8 +71,8 @@ async def list_variables(
 
     if output and output.lower() == "json":
         variables_json = [variable.model_dump(mode="json") for variable in variables]
-        json_output = orjson.dumps(variables_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(variables_json)
+        print_verbatim(json_output)
     else:
         table = Table(
             title="Variables",
@@ -110,7 +113,6 @@ async def inspect(
     ] = None,
 ):
     """View details about a variable."""
-    import orjson
     from rich.pretty import Pretty
 
     from prefect.client.orchestration import get_client
@@ -125,10 +127,8 @@ async def inspect(
 
         if output and output.lower() == "json":
             variable_json = variable.model_dump(mode="json")
-            json_output = orjson.dumps(
-                variable_json, option=orjson.OPT_INDENT_2
-            ).decode()
-            _cli.console.print(json_output, soft_wrap=True)
+            json_output = format_json(variable_json)
+            print_verbatim(json_output)
         else:
             _cli.console.print(Pretty(variable))
 
@@ -142,7 +142,7 @@ async def get(name: str):
     async with get_client() as client:
         variable = await client.read_variable_by_name(name=name)
         if variable:
-            _cli.console.print(json.dumps(variable.value))
+            print_verbatim(json.dumps(variable.value))
         else:
             exit_with_error(f"Variable {name!r} not found.")
 

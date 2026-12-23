@@ -4,7 +4,7 @@ on:
     types:
       - "labeled"
   schedule:
-    - cron: "0 * * * *"
+    - cron: "30 6 * * *"
 
 jobs:
   # Add a comment to stale issues when they are manually labeled as stale
@@ -32,7 +32,7 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/stale@v11
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
         with:
           # Pull requests
           stale-pr-label: "status:stale"

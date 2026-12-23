@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import re
 from copy import deepcopy
+from math import isfinite
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, NoReturn, Optional
 
 import yaml
 from pydantic import ValidationError
@@ -66,7 +67,7 @@ def _format_validation_error(exc: ValidationError, raw_data: dict[str, Any]) -> 
         for field_name, msg in top_level_errors:
             lines.append(f"  • {field_name}: {msg}")
         lines.append(
-            "\nFor valid prefect.yaml fields, see: https://docs.prefect.io/v3/how-to-guides/deployments/prefect-yaml"
+            "\nFor valid prefect.yaml fields, see: https://www.prefect.io/docs/v3/how-to-guides/deployments/prefect-yaml"
         )
 
     # Format deployment-level errors
@@ -77,7 +78,7 @@ def _format_validation_error(exc: ValidationError, raw_data: dict[str, Any]) -> 
         for name, fields in sorted(deployment_errors.items()):
             lines.append(f"  • {name}: {', '.join(sorted(fields))}")
         lines.append(
-            "\nFor valid deployment fields and examples, go to: https://docs.prefect.io/v3/concepts/deployments#deployment-schema"
+            "\nFor valid deployment fields and examples, go to: https://www.prefect.io/docs/v3/concepts/deployments#deployment-schema"
         )
 
     return "\n".join(lines)
@@ -170,6 +171,17 @@ def _load_deploy_configs_and_actions(
     return deploy_configs, actions
 
 
+def _reject_non_json_constant(value: str) -> NoReturn:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def _parse_finite_float(value: str) -> float:
+    parsed = float(value)
+    if not isfinite(parsed):
+        raise ValueError(f"JSON number is out of range: {value}")
+    return parsed
+
+
 def _extract_variable(variable: str) -> dict[str, Any]:
     """
     Extracts a variable from a string. Variables can be in the format
@@ -180,6 +192,14 @@ def _extract_variable(variable: str) -> dict[str, Any]:
     except ValueError:
         pass
     else:
+        try:
+            value = json.loads(
+                value,
+                parse_float=_parse_finite_float,
+                parse_constant=_reject_non_json_constant,
+            )
+        except ValueError:
+            pass
         return {key: value}
 
     try:
@@ -251,7 +271,9 @@ def _apply_cli_options_to_deploy_config(
             elif cli_option == "variables":
                 for variable in cli_value or []:
                     variable_overrides.update(**_extract_variable(variable))
-                if not isinstance(deploy_config["work_pool"].get("variables"), dict):
+                if not isinstance(
+                    deploy_config["work_pool"].get("job_variables"), dict
+                ):
                     deploy_config["work_pool"]["job_variables"] = {}
                 deploy_config["work_pool"]["job_variables"].update(variable_overrides)
             else:
@@ -268,7 +290,12 @@ def _apply_cli_options_to_deploy_config(
             parameters: dict[str, Any] = {}
             if cli_option == "param":
                 for p in cli_value or []:
-                    k, unparsed_value = p.split("=", 1)
+                    k, separator, unparsed_value = p.partition("=")
+                    if not separator or not k:
+                        raise ValueError(
+                            f"Invalid parameter option {p!r}. Expected format"
+                            " 'key=value'."
+                        )
                     try:
                         v = json.loads(unparsed_value)
                         console.print(
@@ -381,30 +408,28 @@ def _parse_name_from_pattern(
     name_pattern = re.escape(name_pattern).replace(r"\*", ".*")
 
     if "/" in name_pattern:
-        flow_name, deploy_name = name_pattern.split("/", 1)
-        flow_name = (
-            re.compile(flow_name.replace("*", ".*"))
-            if "*" in flow_name
-            else re.compile(flow_name)
-        )
-        deploy_name = (
-            re.compile(deploy_name.replace("*", ".*"))
-            if "*" in deploy_name
-            else re.compile(deploy_name)
-        )
+        flow_pattern, deploy_pattern = name_pattern.split("/", 1)
+        flow_name = re.compile(flow_pattern)
+        deploy_name = re.compile(deploy_pattern)
     else:
         flow_name = None
-        deploy_name = re.compile(name_pattern.replace("*", ".*"))
+        deploy_name = re.compile(name_pattern)
 
     for deploy_config in deploy_configs:
         if not deploy_config.get("entrypoint"):
             continue
-        entrypoint = deploy_config.get("entrypoint").split(":")[-1].replace("_", "-")
+        flow_func_name = deploy_config.get("entrypoint").split(":")[-1]
         deployment_name = deploy_config.get("name")
-        flow_match = flow_name.fullmatch(entrypoint) if flow_name else True
+        flow_match = (
+            flow_name.fullmatch(flow_func_name.replace("_", "-")) if flow_name else True
+        )
         deploy_match = deploy_name.fullmatch(deployment_name)
         if flow_match and deploy_match:
-            parsed_names.append(deployment_name)
+            # Keep the flow qualifier so deployments with the same name in other
+            # flows aren't selected too
+            parsed_names.append(
+                f"{flow_func_name}/{deployment_name}" if flow_name else deployment_name
+            )
 
     return parsed_names
 

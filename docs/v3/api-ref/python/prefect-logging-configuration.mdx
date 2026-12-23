@@ -1,9 +1,8 @@
 ---
-title: configuration
+title: prefect.logging.configuration
 sidebarTitle: configuration
+description: "API reference for the prefect.logging.configuration module."
 ---
-
-# `prefect.logging.configuration`
 
 ## Functions
 
@@ -17,7 +16,7 @@ load_logging_config(path: Path) -> dict[str, Any]
 Loads logging configuration from a path allowing override from the environment
 
 
-### `ensure_logging_setup` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/logging/configuration.py#L68" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `ensure_logging_setup` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/logging/configuration.py#L73" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 ensure_logging_setup() -> None
@@ -32,7 +31,7 @@ the normal SDK entry point (`import prefect`) may not have triggered
 logging configuration.
 
 
-### `setup_logging` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/logging/configuration.py#L81" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `setup_logging` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/logging/configuration.py#L86" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 setup_logging(incremental: bool | None = None) -> dict[str, Any]

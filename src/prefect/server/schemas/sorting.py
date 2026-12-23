@@ -66,6 +66,8 @@ class TaskRunSort(AutoEnum):
     NAME_DESC = AutoEnum.auto()
     NEXT_SCHEDULED_START_TIME_ASC = AutoEnum.auto()
     END_TIME_DESC = AutoEnum.auto()
+    DURATION_DESC = AutoEnum.auto()
+    DURATION_ASC = AutoEnum.auto()
 
     def as_sql_sort(self) -> Iterable[sa.ColumnElement[Any]]:
         """Return an expression used to sort task runs"""
@@ -82,6 +84,18 @@ class TaskRunSort(AutoEnum):
                 db.TaskRun.next_scheduled_start_time.asc()
             ],
             "END_TIME_DESC": [db.TaskRun.end_time.desc()],
+            # break ties (e.g. task runs that haven't started yet) so that
+            # paginated results are stable
+            "DURATION_DESC": [
+                db.TaskRun.estimated_run_time.desc(),
+                db.TaskRun.expected_start_time.desc(),
+                db.TaskRun.id.desc(),
+            ],
+            "DURATION_ASC": [
+                db.TaskRun.estimated_run_time.asc(),
+                db.TaskRun.expected_start_time.desc(),
+                db.TaskRun.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 
@@ -93,13 +107,21 @@ class LogSort(AutoEnum):
     TIMESTAMP_DESC = AutoEnum.auto()
 
     def as_sql_sort(self) -> Iterable[sa.ColumnElement[Any]]:
-        """Return an expression used to sort task runs"""
+        """Return sort keys for a consistent order across log pages."""
         from prefect.server.database.dependencies import provide_database_interface
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "TIMESTAMP_ASC": [db.Log.timestamp.asc()],
-            "TIMESTAMP_DESC": [db.Log.timestamp.desc()],
+            "TIMESTAMP_ASC": [
+                db.Log.timestamp.asc(),
+                db.Log.created.asc(),
+                db.Log.id.asc(),
+            ],
+            "TIMESTAMP_DESC": [
+                db.Log.timestamp.desc(),
+                db.Log.created.desc(),
+                db.Log.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 
@@ -107,6 +129,7 @@ class LogSort(AutoEnum):
 class FlowSort(AutoEnum):
     """Defines flow sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -118,6 +141,7 @@ class FlowSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
+            "ID_DESC": [db.Flow.id.desc()],
             "CREATED_DESC": [db.Flow.created.desc()],
             "UPDATED_DESC": [db.Flow.updated.desc()],
             "NAME_ASC": [db.Flow.name.asc()],
@@ -129,6 +153,7 @@ class FlowSort(AutoEnum):
 class DeploymentSort(AutoEnum):
     """Defines deployment sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -140,6 +165,7 @@ class DeploymentSort(AutoEnum):
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
+            "ID_DESC": [db.Deployment.id.desc()],
             "CREATED_DESC": [db.Deployment.created.desc()],
             "UPDATED_DESC": [db.Deployment.updated.desc()],
             "NAME_ASC": [db.Deployment.name.asc()],

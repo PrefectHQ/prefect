@@ -10,12 +10,13 @@ from typing import Annotated, Any, Optional, cast
 from uuid import UUID
 
 import cyclopts
-import orjson
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -74,14 +75,12 @@ async def inspect(
             )
 
         await run_sync_in_worker_thread(webbrowser.open_new_tab, task_run_url)
-        exit_with_success(f"Opened task run {id!r} in browser.")
+        exit_with_success(f"Opened task run '{id}' in browser.")
     else:
         if output and output.lower() == "json":
             task_run_json = task_run.model_dump(mode="json")
-            json_output = orjson.dumps(
-                task_run_json, option=orjson.OPT_INDENT_2
-            ).decode()
-            _cli.console.print(json_output, soft_wrap=True)
+            json_output = format_json(task_run_json)
+            print_verbatim(json_output)
         else:
             _cli.console.print(Pretty(task_run))
 
@@ -96,7 +95,11 @@ async def ls(
     ] = None,
     limit: Annotated[
         int,
-        cyclopts.Parameter("--limit", help="Maximum number of task runs to list"),
+        cyclopts.Parameter(
+            "--limit",
+            help="Maximum number of task runs to list",
+            validator=cyclopts.validators.Number(gte=0),
+        ),
     ] = 15,
     state: Annotated[
         Optional[list[str]],
@@ -118,7 +121,6 @@ async def ls(
     """View recent task runs."""
     from datetime import datetime
 
-    import orjson
     from rich.table import Table
 
     from prefect.client.orchestration import get_client
@@ -180,8 +182,8 @@ async def ls(
 
     if output and output.lower() == "json":
         task_runs_json = [task_run.model_dump(mode="json") for task_run in task_runs]
-        json_output = orjson.dumps(task_runs_json, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(task_runs_json)
+        print_verbatim(json_output)
     else:
         table = Table(title="Task Runs")
         table.add_column("ID", justify="right", style="cyan", no_wrap=True)
@@ -231,7 +233,7 @@ async def logs(
         ),
     ] = False,
     num_logs: Annotated[
-        int,
+        Optional[int],
         cyclopts.Parameter(
             "--num-logs",
             alias="-n",
@@ -240,7 +242,7 @@ async def logs(
                 f" defaults to {LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS}."
             ),
         ),
-    ] = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS,
+    ] = None,
     reverse: Annotated[
         bool,
         cyclopts.Parameter(
@@ -281,12 +283,18 @@ async def logs(
 
     output_json = bool(output and output.lower() == "json")
 
-    if num_logs < 1:
+    if num_logs is not None and num_logs < 1:
         exit_with_error("--num-logs must be >= 1.")
+
+    # Only cap the number of logs when --head, --tail, or --num-logs is given
+    limit_num_logs = head or tail or num_logs is not None
+    if num_logs is None:
+        num_logs = LOGS_WITH_LIMIT_FLAG_DEFAULT_NUM_LOGS
 
     offset = 0
     more_logs = True
     num_logs_returned = 0
+    page_size: Optional[int] = None
     collected_logs: list[dict[str, Any]] = []
 
     if head and tail:
@@ -304,8 +312,12 @@ async def logs(
             exit_with_error(f"task run {str(id)!r} not found!")
 
         while more_logs:
-            num_logs_to_return_from_page = min(
-                LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned
+            # Without a limit, let the server pick the page size so a lowered
+            # `PREFECT_SERVER_API_DEFAULT_LIMIT` is respected
+            num_logs_to_return_from_page = (
+                min(LOGS_DEFAULT_PAGE_SIZE, num_logs - num_logs_returned)
+                if limit_num_logs
+                else None
             )
 
             page_logs = await client.read_logs(
@@ -336,6 +348,17 @@ async def logs(
                         soft_wrap=True,
                     )
 
+            if not limit_num_logs:
+                # The first page tells us the server's page size; a shorter page
+                # (or an empty one) means there are no more logs
+                if page_size is None:
+                    page_size = len(page_logs)
+                if page_logs and len(page_logs) == page_size:
+                    offset += len(page_logs)
+                else:
+                    more_logs = False
+                continue
+
             num_logs_returned += num_logs_to_return_from_page
 
             if tail:
@@ -354,5 +377,5 @@ async def logs(
                     more_logs = False
 
     if output_json:
-        json_output = orjson.dumps(collected_logs, option=orjson.OPT_INDENT_2).decode()
-        _cli.console.print(json_output, soft_wrap=True)
+        json_output = format_json(collected_logs)
+        print_verbatim(json_output)

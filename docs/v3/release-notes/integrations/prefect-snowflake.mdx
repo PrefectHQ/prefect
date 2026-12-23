@@ -1,5 +1,50 @@
 ---
-title: prefect-snowflake
+title: prefect-snowflake release notes
+sidebarTitle: prefect-snowflake
+description: Release notes for prefect-snowflake 0.28.7 through 0.29.0, including the end of Python 3.10 support, a `SnowflakeCredentials.get_client` fix for snowflake-connector-python 5.x, and cursor reset error handling when closing SnowflakeConnector.
+---
+
+## 0.29.0
+
+_Released on December 02, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+  Python 3.10 users should stay on `prefect-snowflake` 0.28.x.
+
+**Bug Fixes**
+
+- Fix `SnowflakeCredentials.get_client` for loaded blocks on `snowflake-connector-python` 5.x [#24105](https://github.com/PrefectHQ/prefect/pull/24105) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Update classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Replace Sanity-hosted logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.28.9
+
+_Released on September 08, 2026_
+
+**Bug Fixes**
+
+- Preserve cursor reset errors when closing `SnowflakeConnector` [#22800](https://github.com/PrefectHQ/prefect/pull/22800) by [@noron12234](https://github.com/noron12234)
+
+**Documentation**
+
+- Regenerate API references with mdxify `>=0.2.45` [#22344](https://github.com/PrefectHQ/prefect/pull/22344) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Enhancements**
+
+- Set SF_PARTNER in SPCS flow-run containers for Snowflake partner attribution [#22881](https://github.com/PrefectHQ/prefect/pull/22881) by [@bdalpe](https://github.com/bdalpe)
+
 ---
 
 ## 0.28.8
@@ -18,9 +63,9 @@ _Released on June 05, 2026_
 **Maintenance**
 
 - Bump `prefect` lower bound to `>=3.6.22`
-- Set up automatic API reference docs via `mdxify` [#20707](https://github.com/PrefectHQ/prefect/pull/20707) by [@app/devin-ai-integration](https://github.com/app/devin-ai-integration)
+- Set up automatic API reference docs via `mdxify` [#20707](https://github.com/PrefectHQ/prefect/pull/20707) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
 - Fix integration API reference generation [#20789](https://github.com/PrefectHQ/prefect/pull/20789) by [@desertaxle](https://github.com/desertaxle)
-- Bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@app/dependabot](https://github.com/app/dependabot)
+- Bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@dependabot](https://github.com/apps/dependabot)
 
 ---
 

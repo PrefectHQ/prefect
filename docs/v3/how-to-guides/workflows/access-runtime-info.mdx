@@ -1,5 +1,6 @@
 ---
 title: How to access runtime information
+description: Use the prefect.runtime module to read flow run, task run, and deployment information from inside a workflow.
 sidebarTitle: Access runtime information
 keywords: ["runtime", "context", "flow run id", "task run id", "metadata"]
 ---
@@ -19,9 +20,10 @@ def moody_workflow(name: str):
 The value of `flow_run.name` will change between workflow runs to match the name of the flow run.
 
 <Note>
-**Attributes of `prefect.runtime` are `None` if a value is not available**
+**Runtime attributes have defaults outside a run**
 
-Attributes of `prefect.runtime` will never error when accessed. If a value is not available, the attribute will be `None`.
+When a value is unavailable, the default depends on the attribute. For example,
+`flow_run.name` is `None`, `task_run.run_count` is `0`, and `task_run.tags` is an empty list.
 
 ```python
 from prefect.runtime import flow_run
@@ -31,4 +33,6 @@ assert flow_run.name is None
 
 </Note>
 
-See the `prefect.runtime` module [reference](/v3/api-ref/python) for all available attributes.
+See the runtime references for [flow runs](/v3/api-ref/python/prefect-runtime-flow_run),
+[task runs](/v3/api-ref/python/prefect-runtime-task_run), and [deployments](/v3/api-ref/python/prefect-runtime-deployment)
+for available attributes.

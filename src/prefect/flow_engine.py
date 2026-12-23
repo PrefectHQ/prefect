@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import (
     AsyncExitStack,
     ExitStack,
@@ -46,8 +46,12 @@ from typing_extensions import ParamSpec
 from prefect import Task, __version__
 from prefect._flow_run_suspension import (
     FlowRunSuspensionRequest,
+    PrestartedFlowRunSuspensionObserver,
+    adopt_prestarted_flow_run_suspension_observer,
     is_suspended_flow_run_state,
     observe_flow_run_suspension,
+    observe_flow_run_suspension_async,
+    prestart_flow_run_suspension_observer,
     raise_if_flow_run_suspension_requested,
     register_flow_run_suspension_request,
 )
@@ -59,7 +63,11 @@ from prefect._internal.control_listener import (
     get_intent,
     report_engine_outcome,
 )
-from prefect._internal.engine import get_hook_name, resolve_custom_flow_run_name
+from prefect._internal.engine import (
+    get_hook_name,
+    resolve_custom_flow_run_name,
+    resolve_flow_hook_arguments,
+)
 from prefect._internal.metrics import RunMetrics
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient, get_client
 from prefect.client.schemas import FlowRun, TaskRun
@@ -260,8 +268,13 @@ def load_flow_and_flow_run(flow_run_id: UUID) -> tuple[FlowRun, Flow[..., Any]]:
 def _run_flow_from_runtime_entrypoint(flow_run_id: UUID, entrypoint: str) -> None:
     configure_from_env()
 
-    with handle_engine_signals(flow_run_id):
+    with (
+        handle_engine_signals(flow_run_id),
+        prestart_flow_run_suspension_observer(flow_run_id) as stop_suspension_observer,
+    ):
         flow_run = load_flow_run(flow_run_id=flow_run_id)
+        if not flow_run.deployment_id:
+            stop_suspension_observer()
         run_logger = flow_run_logger(flow_run=flow_run)
 
         try:
@@ -330,28 +343,40 @@ def _send_heartbeats(
     resource, related = engine._build_heartbeat_event_template()
 
     stop_event = threading.Event()
+    # The heartbeat thread checks for a stop and emits while holding this lock,
+    # so once `stop_heartbeats` returns, no heartbeat is mid-emit and none will
+    # be emitted.
+    emit_lock = threading.Lock()
+
+    def stop_heartbeats() -> None:
+        with emit_lock:
+            stop_event.set()
 
     def heartbeat_loop() -> None:
-        while not stop_event.is_set():
-            # Check state before emitting - don't emit if final
-            if (
-                engine.flow_run
-                and engine.flow_run.state
-                and engine.flow_run.state.is_final()
-            ):
-                engine.logger.debug("Flow run in terminal state, stopping heartbeat")
-                return
-
-            try:
-                engine._emit_flow_run_heartbeat(resource, related)
-            except Exception:
-                engine.logger.debug("Failed to emit heartbeat", exc_info=True)
-
-            # Sleep in increments to allow quick shutdown
-            for _ in range(heartbeat_seconds):
+        while True:
+            with emit_lock:
                 if stop_event.is_set():
                     return
-                time.sleep(1)
+
+                # Check state before emitting - don't emit if final
+                if (
+                    engine.flow_run
+                    and engine.flow_run.state
+                    and engine.flow_run.state.is_final()
+                ):
+                    engine.logger.debug(
+                        "Flow run in terminal state, stopping heartbeat"
+                    )
+                    return
+
+                try:
+                    engine._emit_flow_run_heartbeat(resource, related)
+                except Exception:
+                    engine.logger.debug("Failed to emit heartbeat", exc_info=True)
+
+            # Waiting on the event wakes the thread as soon as heartbeats stop
+            if stop_event.wait(heartbeat_seconds):
+                return
 
     # Copy the current context so the heartbeat thread sees the same
     # `SettingsContext` (and therefore the same `PREFECT_API_URL`) as the
@@ -366,13 +391,14 @@ def _send_heartbeats(
     thread = threading.Thread(
         target=heartbeat_ctx.run, args=(heartbeat_loop,), daemon=True
     )
+    engine._stop_heartbeats = stop_heartbeats
     thread.start()
     engine.logger.debug("Started flow run heartbeat context")
 
     try:
         yield
     finally:
-        stop_event.set()
+        stop_heartbeats()
         if join_on_exit:
             thread.join(timeout=2)
         engine.logger.debug("Stopped flow run heartbeat context")
@@ -424,6 +450,15 @@ class BaseFlowRunEngine(Generic[P, R]):
         default_factory=FlowRunSuspensionRequest
     )
     _attempt_conclusion: EngineOutcomeReceipt | None = field(default=None, init=False)
+    # Stops the heartbeat thread started by the most recent `_send_heartbeats`.
+    # `set_state` calls it before proposing a terminal state: the server
+    # timestamps that state when it accepts it, but the heartbeat thread sees
+    # it only after the response arrives.  A heartbeat sent in that gap occurs
+    # after the terminal state, and an automation that expects every heartbeat
+    # to be followed by another event then fires on the finished run.
+    _stop_heartbeats: Callable[[], None] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.flow is None and self.flow_run_id is None:
@@ -455,8 +490,11 @@ class BaseFlowRunEngine(Generic[P, R]):
         return value
 
     def cancel_all_tasks(self) -> None:
-        if hasattr(self.flow.task_runner, "cancel_all"):
-            self.flow.task_runner.cancel_all()  # type: ignore
+        task_runner = getattr(
+            FlowRunContext.get(), "task_runner", self.flow.task_runner
+        )
+        if hasattr(task_runner, "cancel_all"):
+            task_runner.cancel_all()  # type: ignore
 
     def _capture_state_report(self, state: State) -> None:
         if (
@@ -472,12 +510,33 @@ class BaseFlowRunEngine(Generic[P, R]):
         else:
             self._attempt_conclusion = None
 
-    def _report_attempt_conclusion(self) -> None:
-        if (
-            not self._started_with_in_process_parent_flow_run_context
-            and self._attempt_conclusion is not None
-        ):
-            report_engine_outcome(self._attempt_conclusion)
+    def _report_run_finished(self, *, non_completed_log_level: int) -> None:
+        """Report the attempt and log its final state while SIGTERM is captured."""
+        try:
+            if (
+                not self._started_with_in_process_parent_flow_run_context
+                and self._attempt_conclusion is not None
+            ):
+                report_engine_outcome(self._attempt_conclusion)
+
+            state = self.state
+            display_state = repr(state) if PREFECT_DEBUG_MODE else str(state)
+            self.logger.log(
+                logging.INFO
+                if state and state.is_completed()
+                else non_completed_log_level,
+                f"Finished in state {display_state}",
+            )
+        except TerminationSignal as exc:
+            # A raw signal can arrive while waiting for the outcome acknowledgment.
+            if (
+                not self._started_with_in_process_parent_flow_run_context
+                and self.flow_run
+                and self.flow_run.state
+                and self.flow_run.state.is_final()
+            ):
+                exc._after_final_state = True
+            raise
 
     def _build_heartbeat_event_template(
         self,
@@ -609,6 +668,27 @@ class BaseFlowRunEngine(Generic[P, R]):
             return parent_flow_run_context.flow_run_suspension_request
         return self._flow_run_suspension_request
 
+    def _adopt_flow_run_suspension_request(
+        self, flow_run: FlowRun
+    ) -> tuple[FlowRunSuspensionRequest, PrestartedFlowRunSuspensionObserver | None]:
+        """
+        Returns the suspension request of `flow_run`, and the observer prestarted
+        for it if the engine adopts one.
+        """
+        flow_run_suspension_request = self._get_flow_run_suspension_request()
+        prestarted_observer = (
+            adopt_prestarted_flow_run_suspension_observer(flow_run.id)
+            if flow_run.deployment_id
+            and flow_run_suspension_request is self._flow_run_suspension_request
+            else None
+        )
+        if prestarted_observer is not None:
+            # The prestarted observer marks its own request, so the engine and
+            # its tasks must check that same object.
+            self._flow_run_suspension_request = prestarted_observer.suspension_request
+            flow_run_suspension_request = prestarted_observer.suspension_request
+        return flow_run_suspension_request, prestarted_observer
+
     @contextmanager
     def setup_flow_run_suspension_request(
         self,
@@ -616,14 +696,18 @@ class BaseFlowRunEngine(Generic[P, R]):
         if not self.flow_run:
             raise ValueError("Flow run not set")
 
-        flow_run_suspension_request = self._get_flow_run_suspension_request()
+        flow_run_suspension_request, prestarted_observer = (
+            self._adopt_flow_run_suspension_request(self.flow_run)
+        )
         with ExitStack() as stack:
             stack.enter_context(
                 register_flow_run_suspension_request(
                     self.flow_run.id, flow_run_suspension_request
                 )
             )
-            if self.flow_run.deployment_id:
+            if prestarted_observer is not None:
+                prestarted_observer.ready_event.wait()
+            elif self.flow_run.deployment_id:
                 stack.enter_context(
                     observe_flow_run_suspension(
                         self.flow_run.id, flow_run_suspension_request
@@ -757,6 +841,9 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         if self.short_circuit:
             return self.state
 
+        if state.is_final() and self._stop_heartbeats is not None:
+            self._stop_heartbeats()
+
         state = propose_state_sync(
             self.client, state, flow_run_id=self.flow_run.id, force=force
         )  # type: ignore
@@ -810,8 +897,17 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             )
         )
         raise_if_flow_run_suspension_requested()
-        self.set_state(terminal_state)
         self._return_value = resolved_result
+        state = self.set_state(terminal_state)
+        if terminal_state.is_failed() and state.is_scheduled():
+            self.logger.info(
+                f"Received non-final state {state.name!r} when proposing final"
+                f" state {terminal_state.name!r} and will attempt to run again..."
+            )
+            raise_if_flow_run_suspension_requested()
+            self._return_value = NotSet
+            self.set_state(Running())
+            return result
 
         link_state_to_flow_run_result(terminal_state, resolved_result)
         self._telemetry.end_span_on_success()
@@ -889,11 +985,50 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         self._telemetry.record_exception(exc)
         self._telemetry.end_span_on_failure(message)
 
+    def _handle_crash_unless_final_on_server(self, exc: Exception) -> None:
+        """
+        Crash the run unless the server already has a final or paused state,
+        e.g. a `Completed` proposal that committed but whose response was lost.
+        """
+        if self._adopt_final_or_paused_server_state():
+            return
+        try:
+            # Not forced, so the server rejects the crash if the run became
+            # final after the read above
+            self._set_crashed_state(exc, force=False)
+        except Abort as abort:
+            self.logger.debug(f"Crash not reported: {abort}")
+            self._attempt_conclusion = EngineOutcomeReceipt.orchestration_aborted()
+        except Exception:
+            self.logger.debug("Unable to report crash", exc_info=True)
+            # The crash may have committed even though its response was lost
+            self._adopt_final_or_paused_server_state()
+
+    def _adopt_final_or_paused_server_state(self) -> bool:
+        try:
+            server_state = self.client.read_flow_run(self.flow_run.id).state
+        except Exception:
+            self.logger.debug("Unable to read flow run state", exc_info=True)
+            return False
+        if server_state and (server_state.is_final() or server_state.is_paused()):
+            self.flow_run.state = server_state
+            self._capture_state_report(server_state)
+            self._telemetry.update_state(server_state)
+            if server_state.is_completed():
+                self._telemetry.end_span_on_success()
+            elif server_state.is_final():
+                self._telemetry.end_span_on_failure(server_state.message)
+            return True
+        return False
+
     def handle_crash(self, exc: BaseException) -> None:
+        self._set_crashed_state(exc, force=True)
+
+    def _set_crashed_state(self, exc: BaseException, force: bool) -> None:
         state = run_coro_as_sync(exception_to_crashed_state(exc))
         self.logger.error(f"Crash detected! {state.message}")
         self.logger.debug("Crash details:", exc_info=exc)
-        self.set_state(state, force=True)
+        self.set_state(state, force=force)
         self._raised = exc
         self._telemetry.record_exception(exc)
         self._telemetry.end_span_on_failure(state.message if state else None)
@@ -930,9 +1065,10 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         run, if appropriate.
 
         If the parent task run is in a final state, we return the existing
-        subflow run to avoid re-execution (unless the parent is being rerun
-        and the subflow did not complete, in which case a fresh run is
-        desired).
+        subflow run unless the parent is being rerun and the subflow either
+        did not complete or has no persisted result. In those cases a fresh
+        run gives the subflow its full retry budget while preserving the
+        previous run's history.
 
         If the parent task run is in a non-final state (e.g. still Running
         after a process restart), we also look for an existing subflow run
@@ -972,8 +1108,18 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
         )
         if flow_runs:
             loaded_flow_run = flow_runs[0]
-            # When the parent task run is final the subflow has already
-            # finished; cache the result so the engine skips re-execution.
+            if (
+                rerunning
+                and parent_task_run.state.is_completed()
+                and loaded_flow_run.state is not None
+                and loaded_flow_run.state.is_completed()
+                and loaded_flow_run.state.data is None
+            ):
+                # Without a persisted result the child must execute again. A
+                # fresh run preserves its history and restores its retry budget.
+                return None
+
+            # Keep the previous state available when reusing a finished run.
             if parent_task_run.state.is_final():
                 self._return_value = loaded_flow_run.state
             return loaded_flow_run
@@ -1052,7 +1198,8 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                     f"Running hook {hook_name!r} in response to entering state"
                     f" {state.name!r}"
                 )
-                result = hook(flow, flow_run, state)
+                args, kwargs = resolve_flow_hook_arguments(hook, flow, flow_run, state)
+                result = hook(*args, **kwargs)
                 if asyncio.iscoroutine(result):
                     run_coro_as_sync(result)
             except Exception:
@@ -1117,7 +1264,10 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             if lease_id := self.state.state_details.deployment_concurrency_lease_id:
                 stack.enter_context(
                     maintain_concurrency_lease(
-                        lease_id, 300, raise_on_lease_renewal_failure=True
+                        lease_id,
+                        300,
+                        raise_on_lease_renewal_failure=True,
+                        flow_run_id=self.flow_run.id,
                     )
                 )
 
@@ -1213,9 +1363,10 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                         intent = _termination_intent()
                         if intent == "cancel":
                             self.handle_cancellation(exc)
-                        elif intent is None:
-                            self.handle_crash(exc)
-                        elif intent not in _SUPERVISOR_OWNED_INTENTS:
+                            raise
+                        if intent in _SUPERVISOR_OWNED_INTENTS:
+                            raise
+                        if intent is not None:
                             # Defensive: an unknown intent means the control
                             # listener was extended (e.g. "suspend" in a
                             # follow-up PR) without extending this dispatch.
@@ -1227,10 +1378,25 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                                 " dispatch branch.",
                                 intent,
                             )
+                        if self.flow_run.state and self.flow_run.state.is_final():
+                            # A termination signal that lands during teardown
+                            # must not overwrite an already-reported final state
+                            if not self._started_with_in_process_parent_flow_run_context:
+                                exc._after_final_state = True
+                            self.logger.debug(
+                                "Termination signal was received after the flow"
+                                " run reached a final state",
+                                exc_info=exc,
+                            )
+                        else:
                             self.handle_crash(exc)
                         raise
-                    except Exception:
-                        # regular exceptions are caught and re-raised to the user
+                    except Exception as exc:
+                        # Exceptions from user code are handled in `run_context`;
+                        # one that escapes before the run is final (e.g. from
+                        # `setup_run_context`) would otherwise leave it Running
+                        if self.flow_run.state and not self.flow_run.state.is_final():
+                            self._handle_crash_unless_final_on_server(exc)
                         raise
                     except (Abort, Pause) as exc:
                         if state := getattr(exc, "state", None):
@@ -1258,17 +1424,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                                 exc_info=exc,
                             )
                     finally:
-                        self._report_attempt_conclusion()
-
-                        # If debugging, use the more complete `repr` than the usual `str` description
-                        display_state = (
-                            repr(self.state) if PREFECT_DEBUG_MODE else str(self.state)
-                        )
-                        self.logger.log(
-                            level=logging.INFO,
-                            msg=f"Finished in state {display_state}",
-                        )
-
+                        self._report_run_finished(non_completed_log_level=logging.INFO)
                         self._is_started = False
                         self._client = None
 
@@ -1307,10 +1463,15 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                             f"Executing flow {self.flow.name!r} for flow run {self.flow_run.name!r}..."
                         )
                         yield self
+            except TerminationSignal:
+                self.cancel_all_tasks()
+                raise
             except TimeoutError as exc:
                 self.handle_timeout(exc)
             except Exception as exc:
                 self.logger.exception("Encountered exception during execution: %r", exc)
+                if self.state.is_final() or self._return_value is not NotSet:
+                    raise
                 self.handle_exception(exc)
 
     def call_flow_fn(self) -> Union[R, Coroutine[Any, Any, R]]:
@@ -1460,6 +1621,9 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         if self.short_circuit:
             return self.state
 
+        if state.is_final() and self._stop_heartbeats is not None:
+            self._stop_heartbeats()
+
         state = await propose_state(
             self.client, state, flow_run_id=self.flow_run.id, force=force
         )  # type: ignore
@@ -1510,8 +1674,17 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             write_result=should_persist_result(),
         )
         raise_if_flow_run_suspension_requested()
-        await self.set_state(terminal_state)
         self._return_value = resolved_result
+        state = await self.set_state(terminal_state)
+        if terminal_state.is_failed() and state.is_scheduled():
+            self.logger.info(
+                f"Received non-final state {state.name!r} when proposing final"
+                f" state {terminal_state.name!r} and will attempt to run again..."
+            )
+            raise_if_flow_run_suspension_requested()
+            self._return_value = NotSet
+            await self.set_state(Running())
+            return result
 
         self._telemetry.end_span_on_success()
 
@@ -1587,14 +1760,56 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         self._telemetry.record_exception(exc)
         self._telemetry.end_span_on_failure(message)
 
+    async def _handle_crash_unless_final_on_server(self, exc: Exception) -> None:
+        """
+        Crash the run unless the server already has a final or paused state,
+        e.g. a `Completed` proposal that committed but whose response was lost.
+        """
+        # need to shield from asyncio cancellation to ensure we update the state
+        # on the server before exiting
+        with CancelScope(shield=True):
+            if await self._adopt_final_or_paused_server_state():
+                return
+            try:
+                # Not forced, so the server rejects the crash if the run became
+                # final after the read above
+                await self._set_crashed_state(exc, force=False)
+            except Abort as abort:
+                self.logger.debug(f"Crash not reported: {abort}")
+                self._attempt_conclusion = EngineOutcomeReceipt.orchestration_aborted()
+            except Exception:
+                self.logger.debug("Unable to report crash", exc_info=True)
+                # The crash may have committed even though its response was lost
+                await self._adopt_final_or_paused_server_state()
+
+    async def _adopt_final_or_paused_server_state(self) -> bool:
+        try:
+            server_state = (await self.client.read_flow_run(self.flow_run.id)).state
+        except Exception:
+            self.logger.debug("Unable to read flow run state", exc_info=True)
+            return False
+        if server_state and (server_state.is_final() or server_state.is_paused()):
+            self.flow_run.state = server_state
+            self._capture_state_report(server_state)
+            self._telemetry.update_state(server_state)
+            if server_state.is_completed():
+                self._telemetry.end_span_on_success()
+            elif server_state.is_final():
+                self._telemetry.end_span_on_failure(server_state.message)
+            return True
+        return False
+
     async def handle_crash(self, exc: BaseException) -> None:
+        await self._set_crashed_state(exc, force=True)
+
+    async def _set_crashed_state(self, exc: BaseException, force: bool) -> None:
         # need to shield from asyncio cancellation to ensure we update the state
         # on the server before exiting
         with CancelScope(shield=True):
             state = await exception_to_crashed_state(exc)
             self.logger.error(f"Crash detected! {state.message}")
             self.logger.debug("Crash details:", exc_info=exc)
-            await self.set_state(state, force=True)
+            await self.set_state(state, force=force)
             self._raised = exc
 
             self._telemetry.record_exception(exc)
@@ -1628,9 +1843,10 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         run, if appropriate.
 
         If the parent task run is in a final state, we return the existing
-        subflow run to avoid re-execution (unless the parent is being rerun
-        and the subflow did not complete, in which case a fresh run is
-        desired).
+        subflow run unless the parent is being rerun and the subflow either
+        did not complete or has no persisted result. In those cases a fresh
+        run gives the subflow its full retry budget while preserving the
+        previous run's history.
 
         If the parent task run is in a non-final state (e.g. still Running
         after a process restart), we also look for an existing subflow run
@@ -1670,8 +1886,18 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
         )
         if flow_runs:
             loaded_flow_run = flow_runs[0]
-            # When the parent task run is final the subflow has already
-            # finished; cache the result so the engine skips re-execution.
+            if (
+                rerunning
+                and parent_task_run.state.is_completed()
+                and loaded_flow_run.state is not None
+                and loaded_flow_run.state.is_completed()
+                and loaded_flow_run.state.data is None
+            ):
+                # Without a persisted result the child must execute again. A
+                # fresh run preserves its history and restores its retry budget.
+                return None
+
+            # Keep the previous state available when reusing a finished run.
             if parent_task_run.state.is_final():
                 self._return_value = loaded_flow_run.state
             return loaded_flow_run
@@ -1748,7 +1974,8 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                     f"Running hook {hook_name!r} in response to entering state"
                     f" {state.name!r}"
                 )
-                result = hook(flow, flow_run, state)
+                args, kwargs = resolve_flow_hook_arguments(hook, flow, flow_run, state)
+                result = hook(*args, **kwargs)
                 if asyncio.iscoroutine(result):
                     await result
             except Exception:
@@ -1813,7 +2040,10 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             if lease_id := self.state.state_details.deployment_concurrency_lease_id:
                 await stack.enter_async_context(
                     amaintain_concurrency_lease(
-                        lease_id, 300, raise_on_lease_renewal_failure=True
+                        lease_id,
+                        300,
+                        raise_on_lease_renewal_failure=True,
+                        flow_run_id=self.flow_run.id,
                     )
                 )
 
@@ -1913,9 +2143,10 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                         intent = _termination_intent()
                         if intent == "cancel":
                             await self.handle_cancellation(exc)
-                        elif intent is None:
-                            await self.handle_crash(exc)
-                        elif intent not in _SUPERVISOR_OWNED_INTENTS:
+                            raise
+                        if intent in _SUPERVISOR_OWNED_INTENTS:
+                            raise
+                        if intent is not None:
                             # Defensive: see sync engine's dispatch for why.
                             self.logger.error(
                                 "Unhandled termination intent %r; treating as"
@@ -1923,10 +2154,25 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                                 " dispatch branch.",
                                 intent,
                             )
+                        if self.flow_run.state and self.flow_run.state.is_final():
+                            # A termination signal that lands during teardown
+                            # must not overwrite an already-reported final state
+                            if not self._started_with_in_process_parent_flow_run_context:
+                                exc._after_final_state = True
+                            self.logger.debug(
+                                "Termination signal was received after the flow"
+                                " run reached a final state",
+                                exc_info=exc,
+                            )
+                        else:
                             await self.handle_crash(exc)
                         raise
-                    except Exception:
-                        # regular exceptions are caught and re-raised to the user
+                    except Exception as exc:
+                        # Exceptions from user code are handled in `run_context`;
+                        # one that escapes before the run is final (e.g. from
+                        # `setup_run_context`) would otherwise leave it Running
+                        if self.flow_run.state and not self.flow_run.state.is_final():
+                            await self._handle_crash_unless_final_on_server(exc)
                         raise
                     except (Abort, Pause) as exc:
                         if state := getattr(exc, "state", None):
@@ -1978,19 +2224,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                                 exc_info=exc,
                             )
                     finally:
-                        self._report_attempt_conclusion()
-
-                        # If debugging, use the more complete `repr` than the usual `str` description
-                        display_state = (
-                            repr(self.state) if PREFECT_DEBUG_MODE else str(self.state)
-                        )
-                        self.logger.log(
-                            level=logging.INFO
-                            if self.state.is_completed()
-                            else logging.ERROR,
-                            msg=f"Finished in state {display_state}",
-                        )
-
+                        self._report_run_finished(non_completed_log_level=logging.ERROR)
                         self._is_started = False
                         self._client = None
 
@@ -2001,6 +2235,38 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
     # --------------------------
 
     @asynccontextmanager
+    async def _setup_flow_run_suspension_request_async(
+        self,
+    ) -> AsyncGenerator[FlowRunSuspensionRequest, None]:
+        """
+        Async counterpart of `setup_flow_run_suspension_request`, which waits for
+        the observer's first check without blocking the event loop.
+        """
+        if not self.flow_run:
+            raise ValueError("Flow run not set")
+
+        flow_run_suspension_request, prestarted_observer = (
+            self._adopt_flow_run_suspension_request(self.flow_run)
+        )
+        async with AsyncExitStack() as stack:
+            stack.enter_context(
+                register_flow_run_suspension_request(
+                    self.flow_run.id, flow_run_suspension_request
+                )
+            )
+            if prestarted_observer is not None:
+                await prestarted_observer.ready_event.wait_async()
+            elif self.flow_run.deployment_id:
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        self.flow_run.id, flow_run_suspension_request
+                    )
+                )
+
+            flow_run_suspension_request.raise_if_requested()
+            yield flow_run_suspension_request
+
+    @asynccontextmanager
     async def start(self) -> AsyncGenerator[None, None]:
         async with self.initialize_run():
             with (
@@ -2008,7 +2274,16 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                 if self._telemetry.span
                 else nullcontext()
             ):
-                with self.setup_flow_run_suspension_request():
+                async with AsyncExitStack() as stack:
+                    if (
+                        type(self).setup_flow_run_suspension_request
+                        is BaseFlowRunEngine.setup_flow_run_suspension_request
+                    ):
+                        await stack.enter_async_context(
+                            self._setup_flow_run_suspension_request_async()
+                        )
+                    else:
+                        stack.enter_context(self.setup_flow_run_suspension_request())
                     await self.begin_run()
 
                     yield
@@ -2029,10 +2304,15 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                             f"Executing flow {self.flow.name!r} for flow run {self.flow_run.name!r}..."
                         )
                         yield self
+            except TerminationSignal:
+                self.cancel_all_tasks()
+                raise
             except TimeoutError as exc:
                 await self.handle_timeout(exc)
             except Exception as exc:
                 self.logger.exception("Encountered exception during execution: %r", exc)
+                if self.state.is_final() or self._return_value is not NotSet:
+                    raise
                 await self.handle_exception(exc)
 
     async def call_flow_fn(self) -> Coroutine[Any, Any, R]:
@@ -2169,10 +2449,12 @@ async def run_generator_flow_async(
                         # link the current state to the result for dependency tracking
                         link_state_to_flow_run_result(engine.state, gen_result)
                         yield gen_result
-                except (StopAsyncIteration, GeneratorExit) as exc:
+                except StopAsyncIteration:
                     await engine.handle_success(None)
-                    if isinstance(exc, GeneratorExit):
-                        gen.throw(exc)
+                except GeneratorExit:
+                    await engine.handle_success(None)
+                    await gen.aclose()
+                    raise
 
     # async generators can't return, but we can raise failures here
     if engine.state.is_failed():
@@ -2238,12 +2520,13 @@ def run_flow(
         # intentionally preserves per-run error logging for interrupts such
         # as KeyboardInterrupt and SystemExit that would otherwise bypass
         # the Exception handler above. Runner-delivered control intents
-        # (cancel today; suspend in a follow-up) already have dedicated
-        # engine handling, so logging them again here is just noisy.
-        is_control_termination = isinstance(exc, TerminationSignal) and (
-            _termination_intent() is not None
+        # (cancel today; suspend in a follow-up) and termination signals that
+        # arrive after the run has already reached a final state already have
+        # dedicated engine handling, so logging them again here is just noisy.
+        is_handled_termination = isinstance(exc, TerminationSignal) and (
+            _termination_intent() is not None or exc._after_final_state
         )
-        if error_logger and not is_control_termination:
+        if error_logger and not is_handled_termination:
             error_logger.error(
                 "Engine execution interrupted by base exception", exc_info=True
             )

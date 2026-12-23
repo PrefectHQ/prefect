@@ -14,22 +14,22 @@ from typing import (
     Dict,
     List,
     Optional,
-    Set,
     Tuple,
 )
 from uuid import UUID
 
-import orjson
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Literal, TypeAlias
 
 import prefect.types._datetime
 from prefect._internal.retries import retry_async_fn
+from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
 from prefect.server.database import PrefectDBInterface, db_injector
 from prefect.server.events import messaging
 from prefect.server.events.actions import ServerActionTypes
+from prefect.server.events.models import automation_held_events
 from prefect.server.events.models.automations import (
     AUTOMATION_CHANGES_CHANNEL,
     AutomationChangeEvent,
@@ -83,6 +83,10 @@ AutomationStateSnapshot: TypeAlias = Tuple[
 
 
 AUTOMATION_BUCKET_BATCH_SIZE = 500
+
+# How long a process that has not handled any events waits before assuming that it is
+# caught up with the event stream
+EVENTS_CLOCK_IDLE_THRESHOLD = timedelta(seconds=30)
 
 
 async def evaluate(
@@ -153,6 +157,10 @@ async def evaluate(
             extra=logging_context,
         )
         return bucket
+
+    # increment_bucket replaces the bucket's last_event, and the proactive same-event
+    # reset below may keep the one it replaced as the next window's firing context.
+    previous_last_event = bucket.last_event
 
     if count and (trigger.immediate or bucket.start <= now < bucket.end):
         # we are still within the automation time period, so spend the count in the
@@ -231,6 +239,11 @@ async def evaluate(
         #
         # If we've already reached the proactive threshold, we need to remove the
         # current bucket and start a new one for the latest event.
+        #
+        # The new window counts its `expect`-only events, such as a terminal flow
+        # run state that races the final heartbeat, from the held events, because
+        # every one of them is held whatever order they were evaluated in.  The
+        # count in the current bucket cannot be split by when each event occurred.
         if (
             triggering_event
             and trigger.posture == Posture.Proactive
@@ -239,6 +252,16 @@ async def evaluate(
             and trigger.expects(triggering_event.event)
         ):
             await remove_bucket(session, bucket)
+
+            last_event = triggering_event
+            if (
+                previous_last_event
+                and trigger.expects(previous_last_event.event)
+                and not trigger.starts_after(previous_last_event.event)
+                and previous_last_event.occurred >= triggering_event.occurred
+            ):
+                last_event = previous_last_event
+
             return await start_new_bucket(
                 session,
                 trigger,
@@ -246,7 +269,7 @@ async def evaluate(
                 start=triggering_event.occurred,
                 end=triggering_event.occurred + trigger.within,
                 count=0,
-                last_event=triggering_event,
+                last_event=last_event,
             )
 
         return bucket
@@ -501,6 +524,8 @@ async def act(firing: Firing) -> None:
 __events_clock_lock: Optional[asyncio.Lock] = None
 _events_clock: Optional[float] = None
 _events_clock_updated: Optional[float] = None
+_events_clock_reset: Optional[float] = None
+_events_clock_paused: bool = False
 
 
 def _events_clock_lock() -> asyncio.Lock:
@@ -513,6 +538,10 @@ def _events_clock_lock() -> asyncio.Lock:
 async def update_events_clock(event: ReceivedEvent) -> None:
     global _events_clock, _events_clock_updated
     async with _events_clock_lock():
+        # An in-flight handler can finish after the consumer has stopped polling.
+        if _events_clock_paused:
+            return
+
         # we want the offset to be negative to represent that we are always
         # processing events behind realtime...
         now = prefect.types._datetime.now("UTC").timestamp()
@@ -545,17 +574,51 @@ async def get_events_clock_offset() -> float:
         if _events_clock is None or _events_clock_updated is None:
             return 0.0
 
-        now: float = prefect.types._datetime.now("UTC").timestamp()
-        offset = (_events_clock - now) + (now - _events_clock_updated)
-
-    return offset
+        return _events_clock - _events_clock_updated
 
 
-async def reset_events_clock() -> None:
-    global _events_clock, _events_clock_updated
+async def get_known_events_clock_offset(
+    now: prefect.types._datetime.DateTime,
+) -> Optional[float]:
+    """The current clock offset, or `None` if the events clock can't be trusted as of
+    `now`.  Until this process has handled an event, it can't tell how far behind the
+    event stream it is, so the clock is only trusted once the process has been idle
+    long enough to assume that it is caught up.  The offset is read under the same
+    lock as the check, so a concurrent reset can't swap in an unknown clock's offset."""
+    global _events_clock_reset
+
+    async with _events_clock_lock():
+        if _events_clock is not None and _events_clock_updated is not None:
+            return _events_clock - _events_clock_updated
+
+        # A consumer that isn't polling yet can't tell whether the stream is idle
+        if _events_clock_paused:
+            return None
+
+        # A new process starts idling when it first needs the clock rather than at
+        # import, since server startup can take a while before any events are consumed
+        if _events_clock_reset is None:
+            _events_clock_reset = now.timestamp()
+
+        idle = now.timestamp() - _events_clock_reset
+        if idle >= EVENTS_CLOCK_IDLE_THRESHOLD.total_seconds():
+            return 0.0
+
+        return None
+
+
+async def reset_events_clock(paused: bool = False) -> None:
+    """Forget the events clock.  If `paused`, the clock stays unknown until it is reset
+    again, otherwise the idle timer starts now."""
+    global _events_clock, _events_clock_updated, _events_clock_reset
+    global _events_clock_paused
     async with _events_clock_lock():
         _events_clock = None
         _events_clock_updated = None
+        _events_clock_paused = paused
+        _events_clock_reset = (
+            None if paused else prefect.types._datetime.now("UTC").timestamp()
+        )
 
 
 async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
@@ -595,9 +658,20 @@ async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
 
             bucketing_key = trigger.bucketing_key(event)
 
-            async with automations_session(begin_transaction=True) as session:
+            # `with_for_update=True` makes SQLite start with `BEGIN IMMEDIATE` so the
+            # write lock is held before the bucket is read; a deferred transaction
+            # that reads first cannot be upgraded to a write if another connection
+            # commits in between and fails immediately with "database is locked".
+            async with automations_session(
+                begin_transaction=True, with_for_update=True
+            ) as session:
                 try:
                     bucket: Optional["ORMAutomationBucket"] = None
+
+                    if automation_held_events.holds_expect_events(trigger):
+                        await automation_held_events.acquire_bucketing_key_lock(
+                            session, trigger, bucketing_key
+                        )
 
                     if trigger.after and trigger.starts_after(event.event):
                         # When an event matches both the after and expect, each event
@@ -655,7 +729,14 @@ async def reactive_evaluation(event: ReceivedEvent, depth: int = 0) -> None:
                         continue
 
                     if not bucket:
-                        bucket = await read_bucket(session, trigger, bucketing_key)
+                        if automation_held_events.holds_expect_events(trigger):
+                            # Only an `expect`-only event reaches this point.  It
+                            # is held for any bucket that opens later over it.
+                            bucket = await hold_expect_event(
+                                session, trigger, bucketing_key, event
+                            )
+                        else:
+                            bucket = await read_bucket(session, trigger, bucketing_key)
                         if not bucket:
                             continue
 
@@ -679,10 +760,19 @@ async def get_lost_followers() -> List[ReceivedEvent]:
 
 async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     """Periodic tasks that should be run regularly, but not as often as every event"""
-    offset = await get_events_clock_offset()
-    as_of = now + timedelta(seconds=offset)
+    # Keep the clock at entry as an upper bound on how far this pass can sweep.
+    offset = await get_known_events_clock_offset(now)
 
-    logger.debug("Running periodic evaluation as of %s (offset %ss)", as_of, offset)
+    logger.debug("Running periodic evaluation at %s (offset %ss)", now, offset)
+
+    # Held events are bounded only by this sweep, so a failure in the steps below
+    # must not skip it.
+    try:
+        async with automations_session() as session:
+            await automation_held_events.sweep_held_events(session, now)
+            await session.commit()
+    except Exception:
+        logger.exception("Error sweeping held events")
 
     await reconcile_automations()
 
@@ -692,11 +782,31 @@ async def periodic_evaluation(now: prefect.types._datetime.DateTime) -> None:
     for event in await get_lost_followers():
         await reactive_evaluation(event)
 
+    # A lost follower can reveal a backlog even after the idle timeout. Never
+    # use the wall-time fallback to sweep buckets it just opened.
+    current_offset = await get_known_events_clock_offset(now)
+    if offset is None or current_offset is None:
+        logger.debug("Skipping sweep of closed buckets until the events clock is known")
+        return
+
+    as_of = now + timedelta(seconds=min(offset, current_offset))
+    buffer = PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value()
+    if _events_clock_reset is not None:
+        elapsed = timedelta(seconds=now.timestamp() - _events_clock_reset)
+        interval = get_current_settings().server.events.proactive_granularity
+        # A trigger gets its next run only after evaluation succeeds. Protect
+        # recent buckets while the first evaluation is pending, allowing for a
+        # missed tick. Bound the wait because Docket may run on another worker.
+        grace = max(buffer, 2 * interval)
+        if elapsed <= EVENTS_CLOCK_IDLE_THRESHOLD + grace and any(
+            trigger.posture == Posture.Proactive
+            and trigger.id not in next_proactive_runs
+            for trigger in triggers.values()
+        ):
+            as_of = min(as_of, now - elapsed)
+
     async with automations_session() as session:
-        await sweep_closed_buckets(
-            session,
-            as_of - PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER.value(),
-        )
+        await sweep_closed_buckets(session, as_of - buffer)
         await session.commit()
 
 
@@ -719,9 +829,9 @@ async def evaluate_periodically(periodic_granularity: timedelta) -> None:
 # account and workspace
 automations_by_id: Dict[UUID, Automation] = {}
 triggers: Dict[TriggerID, EventTrigger] = {}
-# Index from expect/after pattern → trigger IDs, so find_interested_triggers
-# checks a handful of patterns instead of scanning all triggers.
-_triggers_by_expect: Dict[str, Set[TriggerID]] = {}
+# Event pattern -> exact related name -> trigger IDs; None is the fallback.
+# covers() checks all conditions after candidate selection.
+_triggers_by_expect: dict[str, dict[str | None, set[TriggerID]]] = {}
 next_proactive_runs: Dict[TriggerID, prefect.types._datetime.DateTime] = {}
 automation_state_snapshot: Optional[AutomationStateSnapshot] = None
 
@@ -739,10 +849,15 @@ def _automations_lock() -> asyncio.Lock:
 
 
 def find_interested_triggers(event: ReceivedEvent) -> Collection[EventTrigger]:
+    related_names: set[str | None] = {None}
+    related_names.update(
+        resource.get("prefect.resource.name") for resource in event.related
+    )
     candidate_ids: set[TriggerID] = set()
-    for expect_pattern, trigger_ids in _triggers_by_expect.items():
+    for expect_pattern, name_buckets in _triggers_by_expect.items():
         if fnmatch.fnmatchcase(event.event, expect_pattern):
-            candidate_ids.update(trigger_ids)
+            for name in related_names:
+                candidate_ids.update(name_buckets.get(name, ()))
     candidates = [triggers[tid] for tid in candidate_ids if tid in triggers]
     return [trigger for trigger in candidates if trigger.covers(event)]
 
@@ -762,17 +877,45 @@ def _index_keys_for(trigger: EventTrigger) -> set[str]:
     return trigger.expect | trigger.after
 
 
+def _index_related_names_for(trigger: EventTrigger) -> set[str | None]:
+    """Use one required literal-name selector, or None for fallback matching."""
+    specifications = trigger.match_related
+    if not isinstance(specifications, list):
+        specifications = [specifications]
+    # All specifications are required; one all-literal selector is enough.
+    for specification in specifications:
+        names = specification.get("prefect.resource.name")
+        if names and all(
+            not name.startswith("!")
+            and not any(character in name for character in "*?[")
+            for name in names
+        ):
+            return set(names)
+    return {None}
+
+
 def _index_trigger(trigger: EventTrigger) -> None:
+    related_names = _index_related_names_for(trigger)
     for key in _index_keys_for(trigger):
-        _triggers_by_expect.setdefault(key, set()).add(trigger.id)
+        name_buckets = _triggers_by_expect.setdefault(key, {})
+        for name in related_names:
+            name_buckets.setdefault(name, set()).add(trigger.id)
 
 
 def _unindex_trigger(trigger: EventTrigger) -> None:
+    related_names = _index_related_names_for(trigger)
     for key in _index_keys_for(trigger):
-        if key in _triggers_by_expect:
-            _triggers_by_expect[key].discard(trigger.id)
-            if not _triggers_by_expect[key]:
-                del _triggers_by_expect[key]
+        name_buckets = _triggers_by_expect.get(key)
+        if name_buckets is None:
+            continue
+        for name in related_names:
+            trigger_ids = name_buckets.get(name)
+            if trigger_ids is not None:
+                trigger_ids.discard(trigger.id)
+                if not trigger_ids:
+                    del name_buckets[name]
+        if not name_buckets:
+            del _triggers_by_expect[key]
 
 
 def load_automation(automation: Optional[Automation]) -> None:
@@ -811,26 +954,55 @@ async def automation_changed(
     global automation_state_snapshot
 
     async with _automations_lock():
-        if event in ("automation__deleted", "automation__updated"):
+        if event == "automation__deleted":
             forget_automation(automation_id)
 
         async with automations_session() as session:
             if event in ("automation__created", "automation__updated"):
                 automation = await read_automation(session, automation_id)
+
+                # Swap the automation without awaiting so that concurrent
+                # evaluations never see it missing while it is being re-read
+                if event == "automation__updated":
+                    forget_automation(automation_id)
                 load_automation(automation)
+
             automation_state_snapshot = await read_automation_state_snapshot(session)
 
 
 @db_injector
 async def load_automations(db: PrefectDBInterface, session: AsyncSession):
-    """Loads all automations for the given set of accounts"""
+    """Replaces the loaded automations with all automations from the database"""
     query = sa.select(db.Automation)
 
     logger.debug("Loading automations")
 
     result = await session.execute(query)
-    for automation in result.scalars().all():
-        load_automation(Automation.model_validate(automation, from_attributes=True))
+    automations = [
+        Automation.model_validate(automation, from_attributes=True)
+        for automation in result.scalars().all()
+    ]
+
+    # Swap the loaded automations without awaiting so that concurrent evaluations
+    # see either the previous set of automations or the new one, never an empty or
+    # partially loaded set
+    previous_automations = automations_by_id.copy()
+    previous_triggers = triggers.copy()
+    # Reload clears the outer index, leaving saved buckets intact.
+    previous_triggers_by_expect = _triggers_by_expect.copy()
+    previous_next_proactive_runs = next_proactive_runs.copy()
+
+    clear_loaded_automations()
+    try:
+        for automation in automations:
+            load_automation(automation)
+    except Exception:
+        clear_loaded_automations()
+        automations_by_id.update(previous_automations)
+        triggers.update(previous_triggers)
+        _triggers_by_expect.update(previous_triggers_by_expect)
+        next_proactive_runs.update(previous_next_proactive_runs)
+        raise
 
     logger.debug(
         "Loaded %s automations with %s triggers", len(automations_by_id), len(triggers)
@@ -865,24 +1037,7 @@ async def reconcile_automations(force: bool = False) -> bool:
             if not force and current_snapshot == automation_state_snapshot:
                 return False
 
-            previous_automations = automations_by_id.copy()
-            previous_triggers = triggers.copy()
-            previous_triggers_by_expect = {
-                k: v.copy() for k, v in _triggers_by_expect.items()
-            }
-            previous_next_proactive_runs = next_proactive_runs.copy()
-
-            clear_loaded_automations()
-
-            try:
-                await load_automations(session)
-            except Exception:
-                clear_loaded_automations()
-                automations_by_id.update(previous_automations)
-                triggers.update(previous_triggers)
-                _triggers_by_expect.update(previous_triggers_by_expect)
-                next_proactive_runs.update(previous_next_proactive_runs)
-                raise
+            await load_automations(session)
 
             automation_state_snapshot = current_snapshot
             return True
@@ -964,17 +1119,39 @@ async def read_bucket_by_trigger_id(
 ) -> "ORMAutomationBucket | None":
     """Gets the bucket this event would fall into for the given Automation, if there is
     one currently"""
-    query = sa.select(db.AutomationBucket).where(
-        db.AutomationBucket.automation_id == automation_id,
-        db.AutomationBucket.trigger_id == trigger_id,
-        db.AutomationBucket.bucketing_key == bucketing_key,
+    query = (
+        sa.select(db.AutomationBucket)
+        .where(
+            db.AutomationBucket.automation_id == automation_id,
+            db.AutomationBucket.trigger_id == trigger_id,
+            db.AutomationBucket.bucketing_key == bucketing_key,
+        )
+        .execution_options(populate_existing=True)
     )
     result = await session.execute(query)
-    bucket = result.scalars().first()
-    if bucket:
-        await session.refresh(bucket)
+    return result.scalars().first()
 
-    return bucket
+
+async def hold_expect_event(
+    session: AsyncSession,
+    trigger: EventTrigger,
+    bucketing_key: Tuple[str, ...],
+    event: ReceivedEvent,
+) -> "ORMAutomationBucket | None":
+    """Holds the event for every bucket that opens later over it, and returns this
+    key's current bucket for the caller to evaluate the event against.  Returns None
+    when the caller has nothing to evaluate: no bucket exists, or an earlier
+    evaluation of the same event held it."""
+    # A held event was already counted by the bucket it was evaluated against or by
+    # a bucket that opened over it, so evaluating it again would count it twice.
+    if await automation_held_events.is_held(session, trigger, bucketing_key, event):
+        return None
+
+    # A bucket that opens later counts the held events in its window, and a bucket
+    # that exists now counts this event only through the caller's evaluation, so
+    # no bucket counts it twice.
+    await automation_held_events.hold_event(session, trigger, bucketing_key, event)
+    return await read_bucket(session, trigger, bucketing_key)
 
 
 @db_injector
@@ -1040,9 +1217,18 @@ async def start_new_bucket(
     triggered_at: Optional[prefect.types._datetime.DateTime] = None,
     last_event: Optional[ReceivedEvent] = None,
 ) -> "ORMAutomationBucket":
-    """Ensures that a bucket with the given start and end exists with the given count,
-    returning the new bucket"""
+    """Ensures that a bucket with the given start and end exists with the given count
+    plus any held `expect` events that occurred inside its window, returning the new
+    bucket"""
     automation = trigger.automation
+
+    # The held events are counted inside the upsert rather than in a query of their
+    # own, because this runs on every window roll of a heartbeat-style trigger.
+    new_count: int | sa.ColumnElement[int] = count
+    if automation_held_events.holds_expect_events(trigger):
+        new_count = count + automation_held_events.held_events_in_window(
+            trigger, bucketing_key, start, end
+        )
 
     await session.execute(
         db.queries.insert(db.AutomationBucket)
@@ -1052,7 +1238,7 @@ async def start_new_bucket(
             bucketing_key=bucketing_key,
             start=start,
             end=end,
-            count=count,
+            count=new_count,
             last_operation="start_new_bucket[insert]",
             triggered_at=triggered_at,
             last_event=last_event,
@@ -1066,7 +1252,7 @@ async def start_new_bucket(
             set_=dict(
                 start=start,
                 end=end,
-                count=count,
+                count=new_count,
                 last_operation="start_new_bucket[update]",
                 updated=prefect.types._datetime.now("UTC"),
                 triggered_at=triggered_at,
@@ -1100,11 +1286,20 @@ async def ensure_bucket(
     initial_count: int = 0,
 ) -> "ORMAutomationBucket":
     """Ensures that a bucket has been started for the given automation and key,
-    returning the current bucket.  Will not modify the existing bucket."""
+    returning the current bucket.  Will not modify the existing bucket.  A new bucket
+    starts at `initial_count` plus any held `expect` events that occurred inside its
+    window."""
     automation = trigger.automation
-    additional_updates: dict[str, ReceivedEvent] = (
-        {"last_event": last_event} if last_event else {}
-    )
+
+    # The held events are counted inside the upsert rather than in a query of their
+    # own, because this runs on every `after` event, and the count only matters when
+    # the bucket is new.
+    new_count: int | sa.ColumnElement[int] = initial_count
+    if automation_held_events.holds_expect_events(trigger):
+        new_count = initial_count + automation_held_events.held_events_in_window(
+            trigger, bucketing_key, start, end
+        )
+
     await session.execute(
         db.queries.insert(db.AutomationBucket)
         .values(
@@ -1114,7 +1309,7 @@ async def ensure_bucket(
             last_event=last_event,
             start=start,
             end=end,
-            count=initial_count,
+            count=new_count,
             last_operation="ensure_bucket[insert]",
         )
         .on_conflict_do_update(
@@ -1124,9 +1319,11 @@ async def ensure_bucket(
                 db.AutomationBucket.bucketing_key,
             ],
             set_=dict(
-                # no-op, but this counts as an update so the query returns a row
+                # no-op, but this counts as an update so the query returns a row.
+                # The existing last_event stays, because evaluation may keep an
+                # `expect`-only event that counted in this bucket as the firing
+                # context of the next window.
                 count=db.AutomationBucket.count,
-                **additional_updates,
             ),
         )
     )
@@ -1205,7 +1402,7 @@ async def listen_for_automation_changes() -> None:
                 heartbeat_interval=get_current_settings().server.services.triggers.pg_notify_heartbeat_interval_seconds,
             ):
                 try:
-                    data = orjson.loads(payload)
+                    data = from_json(payload)
                     automation_id = UUID(data["automation_id"])
                     event_type = data["event_type"]
 
@@ -1252,12 +1449,14 @@ async def consumer(
     """The `triggers.consumer` processes all Events arriving on the event bus to
     determine if they meet the automation criteria, queuing up a corresponding
     `TriggeredAction` for the `actions` service if the automation criteria is met."""
+    # The clock only describes the stream while this consumer is handling it, and the
+    # consumer may be starting behind the stream, so the clock is unknown until it
+    # handles an event or has been polling an idle stream for a while
+    await reset_events_clock(paused=True)
+
     # Start the automation change listener task
     sync_task = asyncio.create_task(listen_for_automation_changes())
-
-    await reconcile_automations(force=True)
-
-    proactive_task = asyncio.create_task(evaluate_periodically(periodic_granularity))
+    proactive_task: asyncio.Task[None] | None = None
 
     ordering = get_triggers_causal_ordering()
 
@@ -1295,23 +1494,39 @@ async def consumer(
             pass  # it's fine to ACK this message, since it is safe in the DB
 
     try:
+        await reconcile_automations(force=True)
+
+        # Reconciling can be slow, so only start the idle timer once this consumer is
+        # about to start handling events
+        await reset_events_clock()
+
+        proactive_task = asyncio.create_task(
+            evaluate_periodically(periodic_granularity)
+        )
+
         logger.debug("Starting reactive evaluation task")
         yield message_handler
     finally:
-        sync_task.cancel()
-        proactive_task.cancel()
+        # Docket can still evaluate proactive triggers while these tasks drain.
+        await reset_events_clock(paused=True)
+        background_tasks = [t for t in (sync_task, proactive_task) if t is not None]
+        for task in background_tasks:
+            task.cancel()
         # Wait for tasks to finish
-        await asyncio.gather(sync_task, proactive_task, return_exceptions=True)
+        await asyncio.gather(*background_tasks, return_exceptions=True)
 
 
 async def proactive_evaluation(
-    trigger: EventTrigger, as_of: prefect.types._datetime.DateTime
+    trigger: EventTrigger,
+    as_of: prefect.types._datetime.DateTime,
+    offset: Optional[float] = None,
 ) -> prefect.types._datetime.DateTime:
     """The core proactive evaluation operation for a single Automation"""
     assert isinstance(trigger, EventTrigger), repr(trigger)
     automation = trigger.automation
 
-    offset = await get_events_clock_offset()
+    if offset is None:
+        offset = await get_events_clock_offset()
     as_of += timedelta(seconds=offset)
 
     logger.debug(
@@ -1329,6 +1544,10 @@ async def proactive_evaluation(
     async with automations_session() as session:
         try:
             if not trigger.for_each:
+                if automation_held_events.holds_expect_events(trigger):
+                    await automation_held_events.acquire_bucketing_key_lock(
+                        session, trigger, tuple()
+                    )
                 await ensure_bucket(
                     session,
                     trigger,
@@ -1361,16 +1580,20 @@ async def evaluate_proactive_triggers() -> None:
         if trigger.posture != Posture.Proactive:
             continue
 
-        next_run = next_proactive_runs.get(
-            trigger.id, prefect.types._datetime.now("UTC")
-        )
-        if next_run > prefect.types._datetime.now("UTC"):
+        now = prefect.types._datetime.now("UTC")
+        if next_proactive_runs.get(trigger.id, now) > now:
             continue
 
-        try:
-            run_again_at = await proactive_evaluation(
-                trigger, prefect.types._datetime.now("UTC")
+        # The consumer can reset the clock while a previous trigger is evaluated.
+        offset = await get_known_events_clock_offset(now)
+        if offset is None:
+            logger.debug(
+                "Skipping proactive evaluation until the events clock is known"
             )
+            return
+
+        try:
+            run_again_at = await proactive_evaluation(trigger, now, offset=offset)
             logger.debug(
                 "Automation %s trigger %s will run again at %s",
                 trigger.automation.id,

@@ -5,8 +5,13 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect._internal.testing import retry_asserts
 from prefect.server import models, schemas
-from prefect.server.database import orm_models
+from prefect.server.concurrency.lease_storage import (
+    ConcurrencyLimitLeaseMetadata,
+    get_concurrency_lease_storage,
+)
+from prefect.server.database import PrefectDBInterface, orm_models
 from prefect.server.exceptions import ObjectNotFoundError
 from prefect.server.schemas.core import TaskRunResult
 from prefect.types import KeyValueLabels
@@ -586,6 +591,69 @@ class TestReadFlowRuns:
             ),
         )
         assert len(result) == 0
+
+    async def test_read_flow_runs_filters_by_states_any_and_not_any(
+        self, flow, session
+    ):
+        flow_run_1 = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                state=schemas.states.Running(name="My Running State"),
+            ),
+        )
+        await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                state=schemas.states.Completed(name="My Completed State"),
+            ),
+        )
+        flow_run_3 = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, state=schemas.states.Failed(name="RIP")
+            ),
+        )
+
+        result = await models.flow_runs.read_flow_runs(
+            session=session,
+            flow_run_filter=schemas.filters.FlowRunFilter(
+                state=dict(
+                    type=schemas.filters.FlowRunFilterStateType(
+                        any_=["RUNNING", "COMPLETED"], not_any_=["COMPLETED"]
+                    )
+                )
+            ),
+        )
+        assert {res.id for res in result} == {flow_run_1.id}
+
+        result = await models.flow_runs.read_flow_runs(
+            session=session,
+            flow_run_filter=schemas.filters.FlowRunFilter(
+                state=dict(
+                    name=schemas.filters.FlowRunFilterStateName(
+                        any_=["My Running State", "My Completed State"],
+                        not_any_=["My Completed State"],
+                    )
+                )
+            ),
+        )
+        assert {res.id for res in result} == {flow_run_1.id}
+
+        result = await models.flow_runs.read_flow_runs(
+            session=session,
+            flow_run_filter=schemas.filters.FlowRunFilter(
+                state=dict(
+                    operator="or_",
+                    type=schemas.filters.FlowRunFilterStateType(
+                        any_=["RUNNING", "COMPLETED"], not_any_=["COMPLETED"]
+                    ),
+                    name=schemas.filters.FlowRunFilterStateName(any_=["RIP"]),
+                )
+            ),
+        )
+        assert {res.id for res in result} == {flow_run_1.id, flow_run_3.id}
 
     async def test_read_flow_runs_filters_by_flow_versions_any(self, flow, session):
         flow_run_1 = await models.flow_runs.create_flow_run(
@@ -1204,11 +1272,12 @@ class TestReadFlowRuns:
         assert {r.id for r in result} == {fr.id for fr in flow_runs}
 
         # name and state_type were not loaded and raise an error
-        # because the async session is closed
+        # because the async session is closed (SQLAlchemy 2.1 wraps the
+        # MissingGreenlet in a StatementError)
         for r in result:
-            with pytest.raises(sa.exc.MissingGreenlet):
+            with pytest.raises((sa.exc.MissingGreenlet, sa.exc.StatementError)):
                 r.name
-            with pytest.raises(sa.exc.MissingGreenlet):
+            with pytest.raises((sa.exc.MissingGreenlet, sa.exc.StatementError)):
                 r.state_type
 
     @pytest.mark.filterwarnings(
@@ -1229,7 +1298,7 @@ class TestReadFlowRuns:
         # state_type was not loaded and raises an error
         # because the async session is closed
         for r in result:
-            with pytest.raises(sa.exc.MissingGreenlet):
+            with pytest.raises((sa.exc.MissingGreenlet, sa.exc.StatementError)):
                 r.state_type
 
     async def test_read_flow_runs_filters_by_created_by(self, flow, session):
@@ -1493,6 +1562,120 @@ class TestDeleteFlowRun:
 
         await session.refresh(concurrency_limit)
         assert concurrency_limit.active_slots == expected_slots
+
+    @pytest.mark.parametrize("lease_exists", [True, False])
+    async def test_delete_blocking_paused_flow_run_releases_leased_slot(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+        deployment_with_concurrency_limit: orm_models.Deployment,
+        lease_exists: bool,
+    ):
+        concurrency_limit_id = deployment_with_concurrency_limit.concurrency_limit_id
+        assert concurrency_limit_id is not None
+        await models.concurrency_limits_v2.bulk_increment_active_slots(
+            session=session, concurrency_limit_ids=[concurrency_limit_id], slots=1
+        )
+        lease_storage = get_concurrency_lease_storage()
+        lease = await lease_storage.create_lease(
+            resource_ids=[concurrency_limit_id],
+            ttl=datetime.timedelta(seconds=60),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        if not lease_exists:
+            # The slot was released when the lease expired and now belongs
+            # to another run.
+            await lease_storage.revoke_lease(lease.id)
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment_with_concurrency_limit.id,
+                state=schemas.states.Paused(
+                    reschedule=False,
+                    state_details={"deployment_concurrency_lease_id": lease.id},
+                ),
+            ),
+        )
+        await session.commit()
+
+        assert await models.flow_runs.delete_flow_run(
+            session=session, flow_run_id=flow_run.id
+        )
+        await session.commit()
+
+        concurrency_limit = await models.concurrency_limits_v2.read_concurrency_limit(
+            session=session, concurrency_limit_id=concurrency_limit_id
+        )
+        assert concurrency_limit is not None
+        await session.refresh(concurrency_limit)
+        assert concurrency_limit.active_slots == (0 if lease_exists else 1)
+        async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+            with attempt:
+                assert await lease_storage.read_lease(lease.id) is None
+
+    async def test_retrying_rolled_back_delete_of_blocking_paused_flow_run_releases_slot(
+        self,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        flow: orm_models.Flow,
+        deployment_with_concurrency_limit: orm_models.Deployment,
+    ):
+        concurrency_limit_id = deployment_with_concurrency_limit.concurrency_limit_id
+        assert concurrency_limit_id is not None
+        await models.concurrency_limits_v2.bulk_increment_active_slots(
+            session=session, concurrency_limit_ids=[concurrency_limit_id], slots=1
+        )
+        lease_storage = get_concurrency_lease_storage()
+        lease = await lease_storage.create_lease(
+            resource_ids=[concurrency_limit_id],
+            ttl=datetime.timedelta(seconds=60),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment_with_concurrency_limit.id,
+                state=schemas.states.Paused(
+                    reschedule=False,
+                    state_details={"deployment_concurrency_lease_id": lease.id},
+                ),
+            ),
+        )
+        flow_run_id = flow_run.id
+        await session.commit()
+
+        class DeleteFailed(Exception):
+            pass
+
+        async def read_active_slots() -> int:
+            async with db.session_context() as read_session:
+                limit = await models.concurrency_limits_v2.read_concurrency_limit(
+                    session=read_session, concurrency_limit_id=concurrency_limit_id
+                )
+                assert limit is not None
+                return limit.active_slots
+
+        with pytest.raises(DeleteFailed):
+            async with db.session_context(begin_transaction=True) as failed_session:
+                assert await models.flow_runs.delete_flow_run(
+                    session=failed_session, flow_run_id=flow_run_id
+                )
+                raise DeleteFailed
+
+        assert await lease_storage.read_lease(lease.id) is not None
+        assert await read_active_slots() == 1
+
+        async with db.session_context(begin_transaction=True) as retry_session:
+            assert await models.flow_runs.delete_flow_run(
+                session=retry_session, flow_run_id=flow_run_id
+            )
+
+        assert await read_active_slots() == 0
+        async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+            with attempt:
+                assert await lease_storage.read_lease(lease.id) is None
 
 
 class TestCountFlowRunsJoinFastPath:

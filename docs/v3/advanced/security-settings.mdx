@@ -14,7 +14,7 @@ Self-hosted Prefect servers can be equipped with Basic Authentication through tw
 - **`server.api.auth_string="admin:pass"`**: this setting should be set with an administrator / password combination, separated by a colon, on any process that hosts the Prefect webserver (for example `prefect server start`).
 - **`api.auth_string="admin:pass"`**: this setting should be set with the same administrator / password combination as the server on any client process that needs to communicate with the Prefect API (for example, any process that runs a workflow).
 
-With these settings, the UI will prompt for the full authentication string `"admin:pass"` (no quotes) upon first load. It is recommended to store this information in a secure way, such as a Kubernetes Secret or in a private `.env` file.
+With these settings, the UI will prompt for the full authentication string `"admin:pass"` (no quotes) upon first load. It is recommended to store this information in a secure way, such as a Kubernetes Secret or in a private `.env` file. The authentication string must only contain ASCII characters. 
 
 <Warning>
 **Note on API keys**
@@ -37,27 +37,27 @@ PREFECT_API_AUTH_STRING="admin:pass"
 
 When using a reverse proxy (such as [Nginx](https://nginx.org) or [Traefik](https://traefik.io)) to proxy traffic to a 
  hosted Prefect UI instance, you must also configure the self-hosted Prefect server instance to connect to the API. 
-The [`ui.api_url`](/v3/develop/settings-ref/#api_url) setting should be set to the external proxy URL.
+The [`server.ui.api_url`](/v3/api-ref/settings-ref#serveruisettings) setting should be set to the external proxy URL.
 
 For example, if your external URL is `https://prefect-server.example.com` then you can configure a `prefect.toml` file for your server like this:
 
 ```toml prefect.toml
-[ui]
+[server.ui]
 api_url = "https://prefect-server.example.com/api"
 ```
 
-If you do not set `ui.api_url`, then `api.url` will be used as a fallback.
+If you do not set `server.ui.api_url`, then `api.url` will be used as a fallback.
 
 ## CSRF protection settings
 
 If using self-hosted Prefect server, you can configure CSRF protection settings.
 
-- [`server.api.csrf_protection_enabled`](/v3/develop/settings-ref/#csrf-protection-enabled): activates CSRF protection on the server, 
+- [`server.api.csrf_protection_enabled`](/v3/api-ref/settings-ref#csrf_protection_enabled): activates CSRF protection on the server, 
 requiring valid CSRF tokens for applicable requests. Recommended for production to prevent CSRF attacks. 
 Defaults to `False`.
-- [`server.api.csrf_token_expiration`](/v3/develop/settings-ref/#csrf-token-expiration): sets the expiration duration for server-issued CSRF tokens, 
+- [`server.api.csrf_token_expiration`](/v3/api-ref/settings-ref#csrf_token_expiration): sets the expiration duration for server-issued CSRF tokens, 
 influencing how often tokens need to be refreshed. The default is 1 hour.
-- [`client.csrf_support_enabled`](/v3/develop/settings-ref/#csrf-support-enabled): enables or disables CSRF token handling in the Prefect client. 
+- [`client.csrf_support_enabled`](/v3/api-ref/settings-ref#csrf_support_enabled): enables or disables CSRF token handling in the Prefect client. 
 When enabled, the client manages CSRF tokens for state-changing API requests. Defaults to `True`.
 
 By default clients expect that CSRF protection is enabled on the server. If you are running a server without CSRF protection, 
@@ -67,13 +67,13 @@ you can disable CSRF support in the client.
 
 If using self-hosted Prefect server, you can configure CORS settings to control which origins are allowed to make cross-origin requests to your server.
 
-- [`server.api.cors_allowed_origins`](/v3/develop/settings-ref/#cors-allowed-origins): a list of origins that are allowed to make cross-origin requests.
-- [`server.api.cors_allowed_methods`](/v3/develop/settings-ref/#cors-allowed-methods): a list of HTTP methods that are allowed to be used during cross-origin requests.
-- [`server.api.cors_allowed_headers`](/v3/develop/settings-ref/#cors-allowed-headers): a list of headers that are allowed to be used during cross-origin requests.
+- [`server.api.cors_allowed_origins`](/v3/api-ref/settings-ref#cors_allowed_origins): a list of origins that are allowed to make cross-origin requests.
+- [`server.api.cors_allowed_methods`](/v3/api-ref/settings-ref#cors_allowed_methods): a list of HTTP methods that are allowed to be used during cross-origin requests.
+- [`server.api.cors_allowed_headers`](/v3/api-ref/settings-ref#cors_allowed_headers): a list of headers that are allowed to be used during cross-origin requests.
 
 ## Custom client headers
 
-The [`client.custom_headers`](/v3/develop/settings-ref/#custom-headers) setting allows you to configure custom HTTP headers that are included with every API request. This is particularly useful for authentication with proxies, CDNs, or security services that protect your Prefect server.
+The [`client.custom_headers`](/v3/api-ref/settings-ref#custom_headers) setting allows you to configure custom HTTP headers that are included with every API request. This is particularly useful for authentication with proxies, CDNs, or security services that protect your Prefect server.
 
 <CodeGroup>
 

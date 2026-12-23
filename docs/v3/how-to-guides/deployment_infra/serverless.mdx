@@ -7,7 +7,7 @@ keywords: ["serverless", "push work pool", "AWS ECS", "Azure ACI", "Google Cloud
 
 <span class="badge cloud"></span>
 
-Push [work pools](/v3/deploy/infrastructure-concepts/work-pools/) are a special type of work pool. They allow
+Push [work pools](/v3/concepts/work-pools) are a special type of work pool. They allow
 Prefect Cloud to submit flow runs for execution to serverless computing infrastructure without requiring you to run a worker.
 Push work pools currently support execution in AWS ECS tasks, Azure Container Instances, Google Cloud Run jobs, Modal, and Coiled.
 
@@ -74,6 +74,8 @@ To use automatic infrastructure provisioning, you need:
     - iam:CreateRole
     - iam:GetRole
     - iam:AttachRolePolicy
+    - iam:GetRolePolicy
+    - iam:PutRolePolicy
     - iam:ListRoles
     - iam:PassRole
 
@@ -208,7 +210,7 @@ run this command for your particular cloud provider:
     In your AWS account, this command creates a new IAM user, IAM policy, and
     ECS cluster that uses AWS Fargate, VPC, and ECR repository (if they don't already exist).
     In your Prefect workspace, this command creates an
-    [`AWSCredentials` block](/integrations/prefect-aws/index#save-credentials-to-an-aws-credentials-block) for storing the generated credentials.
+    [`AWSCredentials` block](/integrations/prefect-aws#credentials) for storing the generated credentials.
 
     Here's an abbreviated example output from running the command:
 
@@ -374,7 +376,7 @@ configures it to execute flows through Cloud Run.
 In your GCP project, this command activates the Cloud Run API, creates a service account, and creates a key for the
 service account, (if they don't already exist).
 In your Prefect workspace, this command creates a
-[`GCPCredentials` block](/integrations/prefect-gcp/index#authenticate-using-a-gcp-credentials-block) to store the service account key.
+[`GCPCredentials` block](/integrations/prefect-gcp#credentials) to store the service account key.
 
 Here's an abbreviated example output from running the command:
 
@@ -672,7 +674,7 @@ Click **Create** to configure your push work pool by selecting a push option in 
   <Tab title="AWS ECS">
 
     Each step has several optional fields that are detailed in the
-     [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+     [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the AWS Credentials field.
     This allows Prefect Cloud to securely interact with your ECS cluster.
  </Tab>
@@ -684,21 +686,50 @@ Click **Create** to configure your push work pool by selecting a push option in 
  <Tab title="Google Cloud Run">
 
     Each step has several optional fields that are detailed in
-    [Manage infrastructure with work pools](/v3/deploy/infrastructure-concepts/work-pools/).
+    [Manage infrastructure with work pools](/v3/concepts/work-pools).
     Select the block you created under the GCP Credentials field.
     This allows Prefect Cloud to securely interact with your GCP project.
  </Tab>
  <Tab title="Modal">
 
     Each step has several optional fields that are detailed in the
-    [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+    [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the Modal Credentials field.
     This allows Prefect Cloud to securely interact with your Modal account.
+
+    To let flow runs authenticate with AWS without static keys, enable **Include OIDC Identity Token**. Modal then
+    injects a signed identity token into each sandbox as the `MODAL_IDENTITY_TOKEN` environment variable; see
+    Modal's [OIDC integration guide](https://modal.com/docs/guide/oidc-integration) to configure AWS to trust it and
+    create the IAM role to assume. Set `AWS_ROLE_ARN` to that role in the work pool's environment variables, then
+    write the token to a file and point `AWS_WEB_IDENTITY_TOKEN_FILE` at it before creating any boto3 clients.
+    boto3 then assumes the role from the token file and re-assumes it whenever the temporary credentials expire,
+    so runs that last longer than the role's maximum session duration keep working. Each re-assumption reuses the
+    same token, because Modal sets `MODAL_IDENTITY_TOKEN` once when the sandbox starts. Further credential
+    refreshes require an unexpired identity token; its `exp` claim gives the expiration time:
+
+    {/* pmd-metadata: notest */}
+    ```python
+    import os
+    from pathlib import Path
+
+    import boto3
+    from prefect import flow
+
+
+    @flow
+    def list_reports():
+        token_file = Path("/tmp/modal-identity-token")
+        token_file.write_text(os.environ["MODAL_IDENTITY_TOKEN"])
+        os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"] = str(token_file)
+
+        s3 = boto3.client("s3")
+        print(s3.list_objects_v2(Bucket="my-reports-bucket").get("KeyCount"))
+    ```
  </Tab>
  <Tab title="Coiled">
 
     Each step has several optional fields that are detailed in the
-    [work pools documentation](/v3/deploy/infrastructure-concepts/work-pools/).
+    [work pools documentation](/v3/concepts/work-pools).
     Select the block you created under the Coiled Credentials field.
     This allows Prefect Cloud to securely interact with your Coiled account.
  </Tab>
@@ -739,6 +770,6 @@ Push work pool usage is unlimited. However push work pools limit flow runs to 24
 
 ## Next steps
 
-Learn more about [work pools](/v3/deploy/infrastructure-concepts/work-pools/) and [workers](/v3/deploy/infrastructure-concepts/workers/).
+Learn more about [work pools](/v3/concepts/work-pools) and [workers](/v3/concepts/workers).
 
 Learn about installing dependencies at runtime or baking them into your Docker image in the [Deploy to Docker](/v3/how-to-guides/deployment_infra/docker#automatically-build-a-custom-docker-image-with-a-local-dockerfile) guide.

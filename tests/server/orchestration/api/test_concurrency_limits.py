@@ -45,6 +45,40 @@ class TestConcurrencyLimits:
         assert upsert_response.json()["concurrency_limit"] == 4242
         assert first_update < upsert_response.json()["updated"]
 
+    async def test_creating_concurrency_limit_of_zero(self, client: AsyncClient):
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": "zero", "concurrency_limit": 0}
+        )
+        assert response.status_code == status.HTTP_201_CREATED
+        assert response.json()["concurrency_limit"] == 0
+
+    async def test_creating_negative_concurrency_limit_is_rejected(
+        self, client: AsyncClient
+    ):
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": "negative", "concurrency_limit": -1}
+        )
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        read_response = await client.get("/concurrency_limits/tag/negative")
+        assert read_response.status_code == status.HTTP_404_NOT_FOUND
+
+    async def test_upserting_negative_concurrency_limit_is_rejected(
+        self, client: AsyncClient
+    ):
+        create_response = await client.post(
+            "/concurrency_limits/", json={"tag": "existing", "concurrency_limit": 3}
+        )
+        assert create_response.status_code == status.HTTP_201_CREATED
+
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": "existing", "concurrency_limit": -1}
+        )
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        read_response = await client.get("/concurrency_limits/tag/existing")
+        assert read_response.json()["concurrency_limit"] == 3
+
     async def test_reading_concurrency_limits_by_id(self, session, client):
         data = ConcurrencyLimitCreate(
             tag="dummytag",
@@ -353,6 +387,27 @@ class TestAcquiringAndReleasing:
 
 class TestV1ToV2Adapter:
     """Test the V1 API adapter that routes to V2 system."""
+
+    @pytest.mark.parametrize("active", [True, False])
+    async def test_decrement_preserves_v2_limit_active_status(
+        self, client: AsyncClient, active: bool
+    ):
+        create_response = await client.post(
+            "/v2/concurrency_limits/",
+            json={"name": "tag:active-status", "limit": 1, "active": active},
+        )
+        assert create_response.status_code == status.HTTP_201_CREATED
+
+        response = await client.post(
+            "/concurrency_limits/decrement",
+            json={"names": ["active-status"], "task_run_id": str(uuid4())},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        limits = response.json()
+        assert len(limits) == 1
+        assert limits[0]["id"] == create_response.json()["id"]
+        assert limits[0]["active"] is active
 
     async def test_create_creates_v2_limit_only(self, session, client):
         """Creating via V1 API should only create V2 limit, no V1 record."""

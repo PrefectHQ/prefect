@@ -4,8 +4,9 @@ from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Dict, Optional, TypeVar, Union
 from typing_extensions import Literal
-import orjson
 import pydantic
+
+from prefect._internal.schemas.serializers import from_json, to_json_bytes
 
 from ._datetime import DateTime, Date, Interval, PositiveInterval
 from .names import (
@@ -27,6 +28,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     TypeAdapter,
+    WithJsonSchema,
 )
 from zoneinfo import available_timezones
 
@@ -46,8 +48,36 @@ def _validate_non_negative_timedelta(v: timedelta) -> timedelta:
     return v
 
 
+# Models serialize timedeltas as seconds via `ser_json_timedelta="float"`, but
+# pydantic 2.14+ leaves the JSON Schema as `{"format": "duration"}`, so declare
+# both accepted input representations explicitly. Serialization stays numeric.
+# Some fields accept negative durations, so this schema has no lower bound.
+# Pydantic leaves a timedelta field's `ge` out of the JSON Schema, so a field
+# that rejects negative durations must publish `minimum` itself.
+DurationOrSecondsTimeDelta = Annotated[
+    timedelta,
+    WithJsonSchema(
+        {"anyOf": [{"type": "number"}, {"type": "string", "format": "duration"}]},
+        mode="validation",
+    ),
+    WithJsonSchema({"type": "number"}, mode="serialization"),
+]
+
+# These `WithJsonSchema` annotations replace the ones on
+# `DurationOrSecondsTimeDelta` and add the bound that the validator enforces.
 NonNegativeTimeDelta = Annotated[
-    timedelta, AfterValidator(_validate_non_negative_timedelta)
+    DurationOrSecondsTimeDelta,
+    AfterValidator(_validate_non_negative_timedelta),
+    WithJsonSchema(
+        {
+            "anyOf": [
+                {"type": "number", "minimum": 0},
+                {"type": "string", "format": "duration"},
+            ]
+        },
+        mode="validation",
+    ),
+    WithJsonSchema({"type": "number", "minimum": 0}, mode="serialization"),
 ]
 
 
@@ -106,11 +136,11 @@ VariableValue = Union[
 
 def check_variable_value(value: object) -> object:
     try:
-        json_string = orjson.dumps(value)
-    except orjson.JSONEncodeError:
-        raise ValueError("Variable value must be serializable to JSON")
+        encoded = to_json_bytes(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Variable value must be serializable to JSON") from exc
 
-    if value is not None and len(json_string) > MAX_VARIABLE_VALUE_LENGTH:
+    if value is not None and len(encoded) > MAX_VARIABLE_VALUE_LENGTH:
         raise ValueError(
             f"Variable value must be less than {MAX_VARIABLE_VALUE_LENGTH} characters"
         )
@@ -154,6 +184,10 @@ def validate_set_T_from_delim_string(
 
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429,502,503` -> `{429, 502, 503}`
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429` -> `{429}`
+
+    Empty items, e.g. from a trailing comma in `429,502,`, are ignored as long as at
+    least one item is not empty. A value made only of separators, such as `,`, is
+    validated as before, so e.g. `PREFECT_PLUGINS_ALLOW=,` still allows no plugin.
     """
     if not value:
         return set()
@@ -161,7 +195,10 @@ def validate_set_T_from_delim_string(
     T_adapter = TypeAdapter(type_)
     delim = delim or ","
     if isinstance(value, str):
-        return {T_adapter.validate_strings(s.strip()) for s in value.split(delim)}
+        items = [s.strip() for s in value.split(delim)]
+        if any(items):
+            items = [s for s in items if s]
+        return {T_adapter.validate_strings(s) for s in items}
     errors: list[pydantic.ValidationError] = []
     try:
         return {T_adapter.validate_python(value)}
@@ -256,7 +293,7 @@ def _deserialize_dict_if_string(value: Any) -> dict[str, str]:
     ```
     """
     if isinstance(value, str):
-        return orjson.loads(value)
+        return from_json(value)
     return value
 
 
@@ -274,6 +311,7 @@ __all__ = [
     "ClientRetryExtraCodes",
     "Date",
     "DateTime",
+    "DurationOrSecondsTimeDelta",
     "JsonStringOrDict",
     "LogLevel",
     "KeyValueLabelsField",

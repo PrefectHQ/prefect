@@ -1,5 +1,6 @@
 ---
 title: How to write interactive workflows
+description: Pause or suspend a flow until it receives typed input in the Prefect UI, and send and receive input while a flow is running.
 sidebarTitle: Write interactive workflows
 keywords: ["interactive", "human-in-the-loop", "pause", "resume", "input", "approval"]
 ---
@@ -331,7 +332,7 @@ def get_shirt_order():
 
 This code causes the flow run to continually pause until the user enters a valid age.
 
-As an additional step, you can use an [automation](/v3/automate/events/automations-triggers) to alert the user to the error.
+As an additional step, you can use an [automation](/v3/concepts/automations) to alert the user to the error.
 
 ## Send and receive input at runtime
 

@@ -1,5 +1,5 @@
 import createClient, { type Middleware } from "openapi-fetch";
-import { csrfMiddleware } from "./csrf";
+import { applyCsrfHeaders, csrfMiddleware } from "./csrf";
 import type { paths } from "./prefect.ts";
 import { uiSettings } from "./ui-settings";
 
@@ -28,18 +28,24 @@ const throwOnError: Middleware = {
 	},
 };
 
+const applyAuthHeader = (request: Request): Request => {
+	const password = localStorage.getItem(AUTH_STORAGE_KEY);
+	if (password) {
+		request.headers.set("Authorization", `Basic ${password}`);
+	}
+	return request;
+};
+
 const authMiddleware: Middleware = {
 	onRequest({ request }) {
-		const password = localStorage.getItem(AUTH_STORAGE_KEY);
-		if (password) {
-			request.headers.set("Authorization", `Basic ${password}`);
-		}
-		return request;
+		return applyAuthHeader(request);
 	},
 };
 
 let client: ReturnType<typeof createClient<paths>> | null = null;
 let clientBaseUrl: string | null = null;
+let rawClient: ReturnType<typeof createClient<paths>> | null = null;
+let rawClientBaseUrl: string | null = null;
 
 /**
  * Get the API query service client.
@@ -65,9 +71,39 @@ export const getQueryService = async () => {
 };
 
 /**
+ * Get an API client with CSRF, auth, and 401 handling middleware,
+ * without the error-throwing middleware (for callers that inspect non-2xx bodies).
+ */
+export const getRawQueryService = async () => {
+	const apiUrl = await uiSettings.getApiUrl();
+
+	if (!rawClient || rawClientBaseUrl !== apiUrl) {
+		rawClient = createClient<paths>({
+			baseUrl: apiUrl,
+		});
+		rawClient.use(csrfMiddleware);
+		rawClient.use(authMiddleware);
+		rawClient.use(handleUnauthorized);
+		rawClientBaseUrl = apiUrl;
+	}
+
+	return rawClient;
+};
+
+/**
  * Get API URL for use in raw fetch calls.
  * Prefer using getQueryService() when possible.
  */
 export const getApiUrl = async (): Promise<string> => {
 	return uiSettings.getApiUrl();
+};
+
+/**
+ * Apply the auth and CSRF headers that `getQueryService()` adds via middleware.
+ * Use this for raw fetch calls so they work when auth or CSRF is enabled.
+ */
+export const applyRequestHeaders = async (
+	request: Request,
+): Promise<Request> => {
+	return applyCsrfHeaders(applyAuthHeader(request));
 };

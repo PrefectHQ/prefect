@@ -5,7 +5,7 @@ This module contains all the core concepts necessary to implement Prefect's stat
 orchestration engine. These states correspond to intuitive descriptions of all the
 points that a Prefect flow or task can observe executing user code and intervene, if
 necessary. A detailed description of states can be found in our concept
-[documentation](https://docs.prefect.io/v3/concepts/states).
+[documentation](https://www.prefect.io/docs/v3/concepts/states).
 
 Prefect's orchestration engine operates under the assumption that no governed user code
 will execute without first requesting Prefect REST API validate a change in state and record
@@ -858,6 +858,17 @@ class BaseOrchestrationRule(
             self.to_state_type = None
             self.context.proposed_state = None
         else:
+            # carry the client's transition id onto the substitute state so that
+            # `PreventDuplicateTransitions` recognizes a resend of this request
+            proposed_state = self.context.proposed_state
+            if (
+                proposed_state is not None
+                and proposed_state.state_details.transition_id is not None
+            ):
+                state.state_details.transition_id = (
+                    proposed_state.state_details.transition_id
+                )
+
             # a rule that mutates state should not fizzle itself
             self.to_state_type = state.type
             self.context.proposed_state = state

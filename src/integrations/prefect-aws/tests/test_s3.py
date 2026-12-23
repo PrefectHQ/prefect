@@ -1,6 +1,8 @@
 import io
 import os
+import stat
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest.mock import Mock
 
 import boto3
 import pytest
@@ -628,6 +630,21 @@ async def test_get_directory_respects_from_path(
     assert (tmp_path / "level2" / "object2_level2.txt").exists()
 
 
+def test_put_directory_skips_special_files(s3_bucket, tmp_path, monkeypatch):
+    (tmp_path / "data.txt").write_bytes(b"data")
+    special = tmp_path / "local.sock"
+    special.touch()
+    original_stat = Path.stat
+
+    def stat_entry(path, *args, **kwargs):
+        if path == special:
+            return Mock(st_mode=stat.S_IFSOCK)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_entry)
+    assert s3_bucket.put_directory(local_path=str(tmp_path)) == 1
+
+
 async def test_put_directory(s3_bucket: S3Bucket, tmp_path: Path):
     (tmp_path / "file1.txt").write_text("FILE 1")
     (tmp_path / "file2.txt").write_text("FILE 2")
@@ -751,6 +768,138 @@ def test_write_path_in_sync_context(s3_bucket):
     key = s3_bucket.write_path("test.txt", content=b"hello")
     content = s3_bucket.read_path(key)
     assert content == b"hello"
+
+
+@pytest.mark.parametrize(
+    "bucket_folder, path, expected_key, object_path",
+    [
+        ("", "/reports/file.txt", "/reports/file.txt", "/reports/file.txt"),
+        ("prefix", "/reports/file.txt", "prefix/reports/file.txt", "reports/file.txt"),
+        ("prefix/", "/reports/file.txt", "prefix/reports/file.txt", "reports/file.txt"),
+        (
+            "/prefix",
+            "/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "/prefix/",
+            "/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "prefix",
+            "/prefix/reports/file.txt",
+            "prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "prefix/",
+            "/prefix/reports/file.txt",
+            "prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "/prefix/",
+            "/prefix/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        ("prefix/", "", "prefix", ""),
+        ("/prefix/", "", "/prefix", ""),
+        ("/", "", "/", ""),
+        (
+            "prefix",
+            "/prefix-other/file.txt",
+            "prefix/prefix-other/file.txt",
+            "prefix-other/file.txt",
+        ),
+    ],
+)
+def test_write_path_resolves_bucket_folder(
+    s3_bucket, s3, tmp_path, bucket_folder, path, expected_key, object_path
+):
+    s3_bucket.bucket_folder = bucket_folder
+
+    key = s3_bucket.write_path(path, content=b"hello")
+
+    assert key == expected_key
+    assert [
+        obj["Key"] for obj in s3.list_objects_v2(Bucket=BUCKET_NAME)["Contents"]
+    ] == [expected_key]
+    assert s3_bucket.read_path(path) == b"hello"
+    assert s3_bucket.read_path(key) == b"hello"
+    downloaded = s3_bucket.download_object_to_path(
+        object_path, tmp_path / "download.txt"
+    )
+    assert downloaded.read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize(
+    "bucket_folder, path, expected_key, object_path",
+    [
+        ("", "/reports/file.txt", "/reports/file.txt", "/reports/file.txt"),
+        ("prefix", "/reports/file.txt", "prefix/reports/file.txt", "reports/file.txt"),
+        ("prefix/", "/reports/file.txt", "prefix/reports/file.txt", "reports/file.txt"),
+        (
+            "/prefix",
+            "/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "/prefix/",
+            "/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "prefix",
+            "/prefix/reports/file.txt",
+            "prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "prefix/",
+            "/prefix/reports/file.txt",
+            "prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        (
+            "/prefix/",
+            "/prefix/reports/file.txt",
+            "/prefix/reports/file.txt",
+            "reports/file.txt",
+        ),
+        ("prefix/", "", "prefix", ""),
+        ("/prefix/", "", "/prefix", ""),
+        ("/", "", "/", ""),
+        (
+            "prefix",
+            "/prefix-other/file.txt",
+            "prefix/prefix-other/file.txt",
+            "prefix-other/file.txt",
+        ),
+    ],
+)
+async def test_awrite_path_resolves_bucket_folder(
+    s3_bucket, s3, tmp_path, bucket_folder, path, expected_key, object_path
+):
+    s3_bucket.bucket_folder = bucket_folder
+
+    key = await s3_bucket.awrite_path(path, content=b"hello")
+
+    assert key == expected_key
+    assert [
+        obj["Key"] for obj in s3.list_objects_v2(Bucket=BUCKET_NAME)["Contents"]
+    ] == [expected_key]
+    assert await s3_bucket.aread_path(path) == b"hello"
+    assert await s3_bucket.aread_path(key) == b"hello"
+    downloaded = await s3_bucket.adownload_object_to_path(
+        object_path, tmp_path / "download.txt"
+    )
+    assert downloaded.read_bytes() == b"hello"
 
 
 def test_resolve_path(s3_bucket):

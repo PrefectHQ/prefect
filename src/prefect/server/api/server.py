@@ -11,7 +11,9 @@ import contextlib
 import gc
 import hmac
 import importlib.metadata
+import json
 import logging
+import math
 import mimetypes
 import os
 import random
@@ -21,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections.abc import Iterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import timedelta
 from functools import wraps
@@ -56,16 +59,17 @@ from prefect.logging import get_logger
 from prefect.server.api._ui_static import UIBundle, UIVersion, log_ui_static_copy_error
 from prefect.server.api.background_workers import background_worker
 from prefect.server.api.dependencies import EnforceMinimumAPIVersion
+from prefect.server.database import (
+    aprovide_database_interface,
+    provide_database_interface,
+)
 from prefect.server.exceptions import ObjectNotFoundError
-from prefect.server.schemas.ui import UISettings
+from prefect.server.schemas.responses import HTTPErrorResponse, InvalidRequestResponse
+from prefect.server.schemas.ui import UISchedulerLookaheadSettings, UISettings
 from prefect.server.services.base import RunInEphemeralServers, RunInWebservers, Service
 from prefect.server.utilities.database import get_dialect
 from prefect.settings import (
-    PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_LOG_RETRYABLE_ERRORS,
-    PREFECT_DEBUG_MODE,
-    PREFECT_MEMO_STORE_PATH,
-    PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION,
     PREFECT_SERVER_API_BASE_PATH,
     PREFECT_SERVER_EPHEMERAL_STARTUP_TIMEOUT_SECONDS,
     PREFECT_UI_SERVE_BASE,
@@ -105,6 +109,7 @@ API_ROUTERS = (
     api.task_runs.router,
     api.flow_run_states.router,
     api.task_run_states.router,
+    api.observed_states.router,
     api.deployments.router,
     api.saved_searches.router,
     api.logs.router,
@@ -291,14 +296,32 @@ async def validation_exception_handler(
     """Provide a detailed message for request validation errors."""
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content=jsonable_encoder(
-            {
-                "exception_message": "Invalid request received.",
-                "exception_detail": exc.errors(),
-                "request_body": exc.body,
-            }
+        content=_json_safe(
+            jsonable_encoder(
+                {
+                    "exception_message": "Invalid request received.",
+                    "exception_detail": exc.errors(),
+                    "request_body": exc.body,
+                }
+            )
         ),
     )
+
+
+def _json_safe(value: Any) -> Any:
+    """
+    Replace values that cannot be rendered as strict JSON, such as `NaN` or strings
+    containing unpaired surrogates, so that invalid input can be echoed back.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return json.dumps(value)
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_json_safe(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 async def integrity_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -316,7 +339,20 @@ async def integrity_exception_handler(request: Request, exc: Exception) -> JSONR
     )
 
 
+def is_invalid_data_exception(exc: Exception) -> bool:
+    """
+    Whether the database rejected a value as invalid (SQLSTATE class 22, "data
+    exception"), e.g. a NUL character or `NaN` in a PostgreSQL JSON value.
+    """
+    orig = exc.orig if isinstance(exc, sqlalchemy.exc.DBAPIError) else exc
+    sqlstate = getattr(orig, "sqlstate", None)
+    return isinstance(sqlstate, str) and sqlstate.startswith("22")
+
+
 def is_client_retryable_exception(exc: Exception) -> bool:
+    if is_invalid_data_exception(exc):
+        return False
+
     if isinstance(exc, sqlalchemy.exc.OperationalError) and isinstance(
         exc.orig, sqlite3.OperationalError
     ):
@@ -333,9 +369,16 @@ def is_client_retryable_exception(exc: Exception) -> bool:
         exc,
         (
             sqlalchemy.exc.DBAPIError,
+            sqlalchemy.exc.TimeoutError,
+            TimeoutError,
             asyncpg.exceptions.QueryCanceledError,
             asyncpg.exceptions.ConnectionDoesNotExistError,
             asyncpg.exceptions.CannotConnectNowError,
+            asyncpg.exceptions.PostgresConnectionError,
+            # raised unwrapped by asyncpg when the database host does not
+            # resolve or refuses the connection, e.g. during a restart
+            socket.gaierror,
+            ConnectionRefusedError,
             sqlalchemy.exc.InvalidRequestError,
             sqlalchemy.orm.exc.DetachedInstanceError,
         ),
@@ -398,8 +441,29 @@ async def custom_internal_exception_handler(
     """
     Log a detailed exception for internal server errors before returning.
 
-    Send 503 for errors clients can retry on.
+    Send 422 for values the database rejected and 503 for errors clients can retry on.
     """
+    if is_invalid_data_exception(exc):
+        logger.warning("Database rejected a value in request:", exc_info=True)
+        return JSONResponse(
+            content={
+                "exception_message": "Invalid request received.",
+                "exception_detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body"],
+                        "msg": (
+                            "The database rejected a value in the request. This "
+                            "usually means a string contains a NUL character or a "
+                            "JSON value contains NaN or Infinity. See server logs "
+                            "for details."
+                        ),
+                    }
+                ],
+            },
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+
     if is_client_retryable_exception(exc):
         if PREFECT_API_LOG_RETRYABLE_ERRORS.value():
             logger.error("Encountered retryable exception in request:", exc_info=True)
@@ -427,6 +491,67 @@ async def prefect_object_not_found_exception_handler(
 
 
 API_APP_CACHE: dict[tuple[str, str | None], FastAPI] = {}
+
+
+# API routes depend on async variants of these dependencies so FastAPI resolves
+# them on the event loop. Overrides registered for an original dependency still
+# apply to the routes.
+_ORIGINAL_DEPENDENCIES: dict[Callable[..., Any], Callable[..., Any]] = {
+    aprovide_database_interface: provide_database_interface,
+    api.dependencies.aprovide_request_api_version: (
+        api.dependencies.provide_request_api_version
+    ),
+    api.dependencies.aget_created_by: api.dependencies.get_created_by,
+    api.dependencies.aget_updated_by: api.dependencies.get_updated_by,
+    api.dependencies.ais_ephemeral_request: api.dependencies.is_ephemeral_request,
+    api.dependencies.aget_prefect_client_version: (
+        api.dependencies.get_prefect_client_version
+    ),
+    api.dependencies.adocket: api.dependencies.docket,
+    api.events.averified_page_token: api.events.verified_page_token,
+    api.workers.provide_worker_lookups: api.workers.WorkerLookups,
+}
+
+
+class _DependencyOverrides(Mapping[Callable[..., Any], Callable[..., Any]]):
+    """
+    An app's dependency overrides, where an override registered for a route's
+    dependency takes precedence over one registered for its original dependency.
+    """
+
+    def __init__(self, overrides: Mapping[Callable[..., Any], Callable[..., Any]]):
+        self._overrides = overrides
+
+    def __getitem__(self, dependency: Callable[..., Any]) -> Callable[..., Any]:
+        try:
+            return self._overrides[dependency]
+        except KeyError:
+            if dependency not in _ORIGINAL_DEPENDENCIES:
+                raise
+            return self._overrides[_ORIGINAL_DEPENDENCIES[dependency]]
+
+    def __iter__(self) -> Iterator[Callable[..., Any]]:
+        return iter(self._overrides)
+
+    def __len__(self) -> int:
+        return len(self._overrides)
+
+
+class _DependencyOverridesProvider:
+    """Provides an app's dependency overrides to the routes it includes."""
+
+    def __init__(self, app: FastAPI):
+        self._app = app
+
+    @property
+    def dependency_overrides(
+        self,
+    ) -> Mapping[Callable[..., Any], Callable[..., Any]]:
+        overrides = self._app.dependency_overrides
+        if not overrides:
+            # FastAPI skips override lookups for an empty mapping.
+            return overrides
+        return _DependencyOverrides(overrides)
 
 
 def create_api_app(
@@ -461,7 +586,14 @@ def create_api_app(
         return API_APP_CACHE[cache_key]
 
     fast_api_app_kwargs = fast_api_app_kwargs or {}
-    api_app = FastAPI(title=API_TITLE, **fast_api_app_kwargs)
+    api_app = FastAPI(
+        title=API_TITLE,
+        **{
+            "generate_unique_id_function": lambda route: route.name,
+            **fast_api_app_kwargs,
+        },
+    )
+    api_app.router.dependency_overrides_provider = _DependencyOverridesProvider(api_app)
 
     if logfire:
         logfire.instrument_fastapi(api_app)  # pyright: ignore
@@ -565,6 +697,12 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
     configured_default_ui: UIVersion = (
         "v2" if prefect.settings.get_current_settings().server.ui.v2_enabled else "v1"
     )
+    if configured_default_ui == "v1":
+        logger.warning(
+            "Setting `PREFECT_SERVER_UI_V2_ENABLED=false` is deprecated. The V1 UI"
+            " will be removed in Prefect 3.10, and this setting will no longer have"
+            " any effect. Unset `PREFECT_SERVER_UI_V2_ENABLED` to use the V2 UI."
+        )
     v1_base_url, v2_base_url = _resolve_ui_base_urls(PREFECT_UI_SERVE_BASE.value())
     ui_settings_path = _join_ui_path(v1_base_url, "ui-settings")
     static_directory_root = prefect.settings.PREFECT_UI_STATIC_DIRECTORY.value()
@@ -612,6 +750,7 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
 
     @ui_app.get(ui_settings_path)
     def ui_settings() -> UISettings:  # type: ignore[reportUnusedFunction]
+        scheduler_settings = get_current_settings().server.services.scheduler
         return UISettings(
             api_url=prefect.settings.PREFECT_UI_API_URL.value(),
             csrf_enabled=prefect.settings.PREFECT_SERVER_CSRF_PROTECTION_ENABLED.value(),
@@ -623,6 +762,16 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
             available_uis=available_ui_versions(),
             v1_base_url=v1_base_url if "v1" in mounted_bundles else None,
             v2_base_url=v2_base_url if "v2" in mounted_bundles else None,
+            scheduler_lookahead=UISchedulerLookaheadSettings(
+                min_runs=scheduler_settings.min_runs,
+                min_scheduled_time_seconds=(
+                    scheduler_settings.min_scheduled_time.total_seconds()
+                ),
+                max_runs=scheduler_settings.max_runs,
+                max_scheduled_time_seconds=(
+                    scheduler_settings.max_scheduled_time.total_seconds()
+                ),
+            ),
         )
 
     @ui_app.middleware("http")
@@ -768,17 +917,19 @@ def _memoize_block_auto_registration(
     Decorator to handle skipping the wrapped function if the block registry has
     not changed since the last invocation
     """
-    import toml
-
     import prefect.plugins
-    from prefect._internal.compatibility.backports import tomllib
     from prefect.blocks.core import Block
-    from prefect.server.models.block_registration import _load_collection_blocks_data
+    from prefect.server.models.block_registration import (
+        _load_collection_blocks_data,
+        read_block_auto_registration_hash,
+        write_block_auto_registration_hash,
+    )
     from prefect.utilities.dispatch import get_registry_for_type
 
     @wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> None:
-        if not PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION.value():
+        settings = get_current_settings()
+        if not settings.server.memoize_block_auto_registration:
             await fn(*args, **kwargs)
             return
 
@@ -791,50 +942,45 @@ def _memoize_block_auto_registration(
         current_blocks_loading_hash = hash_objects(
             blocks_registry,
             collection_blocks_data,
-            PREFECT_API_DATABASE_CONNECTION_URL.value(),
             hash_algo=sha256,
         )
 
-        memo_store_path = PREFECT_MEMO_STORE_PATH.value()
-        try:
-            if memo_store_path.exists():
-                saved_blocks_loading_hash = tomllib.loads(
-                    memo_store_path.read_text(encoding="utf-8")
-                ).get("block_auto_registration")
-                if (
-                    saved_blocks_loading_hash is not None
-                    and current_blocks_loading_hash == saved_blocks_loading_hash
-                ):
-                    if PREFECT_DEBUG_MODE.value():
+        if current_blocks_loading_hash is not None:
+            try:
+                db = provide_database_interface()
+                async with db.session_context() as session:
+                    saved_blocks_loading_hash = await read_block_auto_registration_hash(
+                        session
+                    )
+
+                if saved_blocks_loading_hash == current_blocks_loading_hash:
+                    if settings.debug_mode:
                         logger.debug(
                             "Skipping block loading due to matching hash for block "
-                            "auto-registration found in memo store."
+                            "auto-registration found in the server database."
                         )
                     return
-        except Exception as exc:
-            logger.warning(
-                ""
-                f"Unable to read memo_store.toml from {PREFECT_MEMO_STORE_PATH} during "
-                f"block auto-registration: {exc!r}.\n"
-                "All blocks will be registered."
-            )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to read the block auto-registration memo from the server "
+                    f"database: {exc!r}.\nAll blocks will be registered."
+                )
 
         await fn(*args, **kwargs)
 
         if current_blocks_loading_hash is not None:
             try:
-                if not memo_store_path.exists():
-                    memo_store_path.touch(mode=0o0600)
-
-                memo_store_path.write_text(
-                    toml.dumps({"block_auto_registration": current_blocks_loading_hash})
-                )
+                db = provide_database_interface()
+                async with db.session_context(begin_transaction=True) as session:
+                    await write_block_auto_registration_hash(
+                        session, current_blocks_loading_hash
+                    )
             except Exception as exc:
                 logger.warning(
-                    "Unable to write to memo_store.toml at"
-                    f" {PREFECT_MEMO_STORE_PATH} after block auto-registration:"
-                    f" {exc!r}.\n Subsequent server start ups will perform block"
-                    " auto-registration, which may result in slower server startup."
+                    "Unable to write the block auto-registration memo to the server "
+                    f"database after block auto-registration: {exc!r}.\n"
+                    "Subsequent server startups may perform block auto-registration, "
+                    "which may result in slower server startup."
                 )
 
     return wrapper
@@ -939,7 +1085,7 @@ def create_app(
             docket = await stack.enter_async_context(
                 Docket(
                     name=settings.server.docket.name,
-                    url=settings.server.docket.url,
+                    url=settings.server.docket.url.get_secret_value(),
                     execution_ttl=timedelta(0),
                 )
             )
@@ -973,6 +1119,12 @@ def create_app(
     )
     api_app = create_api_app(
         fast_api_app_kwargs={
+            "responses": {
+                422: {
+                    "model": InvalidRequestResponse | HTTPErrorResponse,
+                    "description": "Validation Error",
+                }
+            },
             "exception_handlers": {
                 # NOTE: FastAPI special cases the generic `Exception` handler and
                 #       registers it as a separate middleware from the others
@@ -980,7 +1132,7 @@ def create_app(
                 RequestValidationError: validation_exception_handler,
                 sa.exc.IntegrityError: integrity_exception_handler,
                 ObjectNotFoundError: prefect_object_not_found_exception_handler,
-            }
+            },
         },
         final=final,
         ignore_cache=ignore_cache,
@@ -1127,7 +1279,7 @@ class SubprocessASGIServer:
             assert self.port is not None, "Port must be provided or available"
             help_message = (
                 f"Starting temporary server on {self.address}\nSee "
-                "https://docs.prefect.io/v3/concepts/server#how-to-guides "
+                "https://www.prefect.io/docs/v3/concepts/server#how-to-guides "
                 "for more information on running a dedicated Prefect server."
             )
             subprocess_server_logger.info(help_message)
@@ -1149,7 +1301,15 @@ class SubprocessASGIServer:
                             continue
                         try:
                             response = client.get(f"{self.api_url}/health")
-                        except httpx.ConnectError:
+                        # uvicorn only binds the port after application startup,
+                        # so until then another process that reused the port can
+                        # accept and drop the connection. Keep polling; if the port
+                        # is taken, uvicorn exits with code 3 and we pick a new one.
+                        except (
+                            httpx.ConnectError,
+                            httpx.RemoteProtocolError,
+                            httpx.ReadError,
+                        ):
                             pass
                         else:
                             if response.status_code == 200:

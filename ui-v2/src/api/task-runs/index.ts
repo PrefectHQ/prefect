@@ -10,14 +10,12 @@ import { getQueryService } from "../service";
 export type TaskRun = components["schemas"]["UITaskRun"];
 export type TaskRunResponse = components["schemas"]["TaskRunResponse"];
 
-export type TaskRunsFilter =
-	components["schemas"]["Body_read_task_runs_task_runs_filter_post"];
+export type TaskRunsFilter = components["schemas"]["Body_read_task_runs"];
 
 export type TaskRunsPaginateFilter =
-	components["schemas"]["Body_paginate_task_runs_task_runs_paginate_post"];
+	components["schemas"]["Body_paginate_task_runs"];
 
-type SetTaskRunStateBody =
-	components["schemas"]["Body_set_task_run_state_task_runs__id__set_state_post"];
+type SetTaskRunStateBody = components["schemas"]["Body_set_task_run_state"];
 
 type SetTaskRunStateParams = {
 	id: string;
@@ -40,14 +38,14 @@ type SetTaskRunStateParams = {
  * lists		=>   ['taskRuns', 'list']
  * list			=>   ['taskRuns', 'list', { ...filter }]
  * paginate		=>   ['taskRuns', 'list', 'paginate', { ...filter }]
+ * paginateRelative	=>   ['taskRuns', 'list', 'paginate', { ...filter }, range]
  * counts		=>   ['taskRuns', 'count']
  * flowRunsCount	=>   ['taskRuns', 'count', 'flow-runs', ["id-0", "id-1"]]
  * details		=>   ['taskRuns', 'details']
  * detail		=>   ['taskRuns', 'details', id]
  * ```
  */
-export type TaskRunsCountFilter =
-	components["schemas"]["Body_count_task_runs_task_runs_count_post"];
+export type TaskRunsCountFilter = components["schemas"]["Body_count_task_runs"];
 
 export const queryKeyFactory = {
 	all: () => ["taskRuns"] as const,
@@ -56,6 +54,8 @@ export const queryKeyFactory = {
 		[...queryKeyFactory.lists(), filter] as const,
 	paginate: (filter: TaskRunsPaginateFilter) =>
 		[...queryKeyFactory.lists(), "paginate", filter] as const,
+	paginateRelative: (filter: TaskRunsPaginateFilter, range?: string) =>
+		[...queryKeyFactory.lists(), "paginate", filter, range] as const,
 	counts: () => [...queryKeyFactory.all(), "count"] as const,
 	count: (filter: TaskRunsCountFilter) =>
 		[...queryKeyFactory.counts(), filter] as const,
@@ -126,19 +126,41 @@ export const buildPaginateTaskRunsQuery = (
 ) => {
 	return queryOptions({
 		queryKey: queryKeyFactory.paginate(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST("/task_runs/paginate", {
-				body: filter,
-			});
-			if (!res.data) {
-				throw new Error("'data' expected");
-			}
-			return res.data;
-		},
+		queryFn: () => paginateTaskRuns(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+};
+
+/**
+ * Like `buildPaginateTaskRunsQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildPaginateTaskRunsRelativeQuery = (
+	filter: TaskRunsPaginateFilter,
+	range: string | undefined,
+	getFilter: () => TaskRunsPaginateFilter,
+	refetchInterval = 30_000,
+) => {
+	return queryOptions({
+		queryKey: queryKeyFactory.paginateRelative(filter, range),
+		queryFn: () => paginateTaskRuns(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval,
+	});
+};
+
+const paginateTaskRuns = async (filter: TaskRunsPaginateFilter) => {
+	const res = await (await getQueryService()).POST("/task_runs/paginate", {
+		body: filter,
+	});
+	if (!res.data) {
+		throw new Error("'data' expected");
+	}
+	return res.data;
 };
 
 /**
@@ -361,7 +383,7 @@ export const useDeleteTaskRun = () => {
 };
 
 export type TaskRunsHistoryFilter =
-	components["schemas"]["Body_task_run_history_task_runs_history_post"];
+	components["schemas"]["Body_task_run_history"];
 
 export type HistoryResponse = components["schemas"]["HistoryResponse"];
 

@@ -1,5 +1,80 @@
 ---
-title: prefect-gcp
+title: prefect-gcp release notes
+sidebarTitle: prefect-gcp
+description: Release notes for prefect-gcp 0.6.11 through 0.7.1, including opt-in stale-file cleanup for GCS deployment pushes.
+---
+
+## 0.7.2
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Skip sockets and other non-regular files in GCS directory uploads and deployment pushes [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Treat local BigQuery and GCS inputs as filesystem paths rather than open file descriptors [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Generate full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Reduce Cloud Run worker log noise in warning assertions [#24200](https://github.com/PrefectHQ/prefect/pull/24200) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.7.1
+
+_Released on December 03, 2026_
+
+**Features**
+
+- Add opt-in `delete_stale_files` cleanup to `push_to_gcs`; it must be an unquoted YAML boolean, also deletes files excluded by the ignore file, clears files under the whole prefix when the source is empty, and requires list and delete permissions [#24165](https://github.com/PrefectHQ/prefect/pull/24165) and [#24194](https://github.com/PrefectHQ/prefect/pull/24194) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.7.0
+
+_Released on November 30, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support — Python 3.10 users should stay on `prefect-gcp<0.7` or upgrade to Python 3.11+ [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Fix dbt Cloud and Vertex AI timeout errors printing their placeholders [#23502](https://github.com/PrefectHQ/prefect/pull/23502) by [@alleyxd](https://github.com/alleyxd)
+- Stop the Cloud Run V2 worker from waiting forever on a job that failed to become ready — Cloud Run V2 jobs that can't become ready now fail fast with `RuntimeError`; set `keep_job: true` to keep the job for debugging [#23920](https://github.com/PrefectHQ/prefect/pull/23920) by [@CassianoE](https://github.com/CassianoE)
+
+**Documentation**
+
+- Fix dead and chained redirects, CLI page titles and stale links [#23941](https://github.com/PrefectHQ/prefect/pull/23941) by [@madureira-gabriel](https://github.com/madureira-gabriel)
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Update classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Replace Sanity-hosted logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.6.22
+
+_Released on September 08, 2026_
+
+**Features**
+
+- Add configurable base directory for included files [#22855](https://github.com/PrefectHQ/prefect/pull/22855) by [@desertaxle](https://github.com/desertaxle)
+
+**Bug Fixes**
+
+- Restore BigQuery dry-run job config flags when the dry run fails [#22888](https://github.com/PrefectHQ/prefect/pull/22888) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Crash flow runs when a Vertex AI job fails before the container starts [#22728](https://github.com/PrefectHQ/prefect/pull/22728) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Bump `prefect` lower bound to `>=3.8.4`
+
 ---
 
 ## 0.6.21
@@ -87,7 +162,7 @@ _Released on February 12, 2026_
 **Maintenance**
 
 - Bump `prefect` lower bound to `>=3.6.17` [#20659](https://github.com/PrefectHQ/prefect/pull/20659) by [@desertaxle](https://github.com/desertaxle)
-- chore(deps-dev): bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@dependabot](https://github.com/apps/dependabot)
+- Bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@dependabot](https://github.com/apps/dependabot)
 
 ---
 
@@ -97,14 +172,14 @@ _Released on February 03, 2026_
 
 **Features**
 
-- feat(cloud-run-v2): Add configurable UUID length for job names [#20468](https://github.com/PrefectHQ/prefect/pull/20468) by [@yukiyan](https://github.com/yukiyan)
-- feat: retry Cloud Run V2 job creation on transient errors [#20387](https://github.com/PrefectHQ/prefect/pull/20387) by [@Rodrigorm33](https://github.com/Rodrigorm33)
+- Add configurable UUID length for Cloud Run V2 job names [#20468](https://github.com/PrefectHQ/prefect/pull/20468) by [@yukiyan](https://github.com/yukiyan)
+- Retry Cloud Run V2 job creation on transient errors [#20387](https://github.com/PrefectHQ/prefect/pull/20387) by [@Rodrigorm33](https://github.com/Rodrigorm33)
 
-**Other**
+**Maintenance**
 
-- migrate prefect-gcp cloud_storage from [@sync](https://github.com/sync)_compatible to [@async](https://github.com/async)_dispatch [#20522](https://github.com/PrefectHQ/prefect/pull/20522) by [@zzstoatzz](https://github.com/zzstoatzz)
-- migrate prefect-gcp bigquery from [@sync](https://github.com/sync)_compatible to [@async](https://github.com/async)_dispatch [#20521](https://github.com/PrefectHQ/prefect/pull/20521) by [@zzstoatzz](https://github.com/zzstoatzz)
-- migrate prefect-gcp secret_manager from [@sync](https://github.com/sync)_compatible to [@async](https://github.com/async)_dispatch [#20513](https://github.com/PrefectHQ/prefect/pull/20513) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Migrate `prefect-gcp` `cloud_storage` from `sync_compatible` to `async_dispatch` [#20522](https://github.com/PrefectHQ/prefect/pull/20522) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Migrate `prefect-gcp` `bigquery` from `sync_compatible` to `async_dispatch` [#20521](https://github.com/PrefectHQ/prefect/pull/20521) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Migrate `prefect-gcp` `secret_manager` from `sync_compatible` to `async_dispatch` [#20513](https://github.com/PrefectHQ/prefect/pull/20513) by [@zzstoatzz](https://github.com/zzstoatzz)
 
 ---
 

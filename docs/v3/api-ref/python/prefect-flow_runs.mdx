@@ -1,9 +1,8 @@
 ---
-title: flow_runs
+title: prefect.flow_runs
 sidebarTitle: flow_runs
+description: "API reference for the prefect.flow_runs module."
 ---
-
-# `prefect.flow_runs`
 
 ## Functions
 
@@ -73,7 +72,7 @@ Trigger multiple flow runs and wait for them to finish:
     ```
 
 
-### `apause_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L183" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `apause_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L196" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 apause_flow_run(wait_for_input: Type[T] | None = None, timeout: int = 3600, poll_interval: int = 10, key: str | None = None) -> T | None
@@ -115,7 +114,7 @@ async def task_one():
 
 @flow
 async def my_flow():
-    terminal_state = await task_one.submit(return_state=True)
+    terminal_state = await task_one(return_state=True)
     if terminal_state.type == StateType.COMPLETED:
         print("Task one succeeded! Pausing flow run..")
         await apause_flow_run(timeout=2)
@@ -124,7 +123,7 @@ async def my_flow():
 ```
 
 
-### `pause_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L335" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `pause_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L350" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 pause_flow_run(wait_for_input: Type[T] | None = None, timeout: int = 3600, poll_interval: int = 10, key: str | None = None) -> T | None
@@ -166,7 +165,7 @@ def task_one():
 
 @flow
 def my_flow():
-    terminal_state = task_one.submit(return_state=True)
+    terminal_state = task_one(return_state=True)
     if terminal_state.type == StateType.COMPLETED:
         print("Task one succeeded! Pausing flow run..")
         pause_flow_run(timeout=2)
@@ -175,7 +174,7 @@ def my_flow():
 ```
 
 
-### `asuspend_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L490" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `asuspend_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L508" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 asuspend_flow_run(wait_for_input: Type[T] | None = None, flow_run_id: UUID | None = None, timeout: int | None = None, key: str | None = None) -> T | None
@@ -213,7 +212,7 @@ resumed with the input, the flow will resume and the input will be
 loaded and returned from this function.
 
 
-### `suspend_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L617" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `suspend_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L637" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 suspend_flow_run(wait_for_input: Type[T] | None = None, flow_run_id: UUID | None = None, timeout: int | None = None, key: str | None = None) -> T | None
@@ -251,7 +250,7 @@ resumed with the input, the flow will resume and the input will be
 loaded and returned from this function.
 
 
-### `aresume_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L725" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `aresume_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L747" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 aresume_flow_run(flow_run_id: UUID, run_input: dict[str, Any] | None = None) -> None
@@ -265,7 +264,7 @@ Resumes a paused flow asynchronously.
 - `run_input`: a dictionary of inputs to provide to the flow run.
 
 
-### `resume_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L751" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `resume_flow_run` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/flow_runs.py#L773" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 resume_flow_run(flow_run_id: UUID, run_input: dict[str, Any] | None = None) -> None

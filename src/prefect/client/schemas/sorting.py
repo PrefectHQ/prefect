@@ -25,6 +25,8 @@ class TaskRunSort(AutoEnum):
     NAME_DESC = AutoEnum.auto()
     NEXT_SCHEDULED_START_TIME_ASC = AutoEnum.auto()
     END_TIME_DESC = AutoEnum.auto()
+    DURATION_DESC = AutoEnum.auto()
+    DURATION_ASC = AutoEnum.auto()
 
 
 class AutomationSort(AutoEnum):
@@ -46,6 +48,7 @@ class LogSort(AutoEnum):
 class FlowSort(AutoEnum):
     """Defines flow sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()
@@ -55,6 +58,7 @@ class FlowSort(AutoEnum):
 class DeploymentSort(AutoEnum):
     """Defines deployment sorting options."""
 
+    ID_DESC = AutoEnum.auto()
     CREATED_DESC = AutoEnum.auto()
     UPDATED_DESC = AutoEnum.auto()
     NAME_ASC = AutoEnum.auto()

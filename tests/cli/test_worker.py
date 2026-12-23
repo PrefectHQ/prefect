@@ -2,7 +2,10 @@ import os
 import signal
 import sys
 import tempfile
+import threading
+import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import ANY, AsyncMock, MagicMock
 
 import anyio
@@ -11,12 +14,16 @@ import pytest
 import readchar
 import respx
 import uv
+import uvicorn
 
+from prefect._internal.server_maintenance import reset_maintenance_backoff
 from prefect.client.orchestration import PrefectClient
 from prefect.client.schemas.actions import WorkPoolCreate
 from prefect.settings import (
     PREFECT_API_URL,
+    PREFECT_CLIENT_RETRY_JITTER_FACTOR,
     PREFECT_WORKER_PREFETCH_SECONDS,
+    PREFECT_WORKER_WEBSERVER_PORT,
     get_current_settings,
     temporary_settings,
 )
@@ -215,6 +222,91 @@ def test_start_worker_when_api_is_unreachable(mock_worker: MagicMock):
         ],
         expected_code=0,
     )
+    mock_worker.return_value.start.assert_awaited_once_with(
+        run_once=True, with_healthcheck=False, printer=ANY
+    )
+
+
+@pytest.mark.usefixtures("use_hosted_api_server")
+def test_start_worker_healthcheck_answers_while_pool_check_waits_out_maintenance(
+    mock_worker: MagicMock,
+    process_work_pool,
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port: int,
+):
+    healthcheck_created = threading.Event()
+    healthcheck_serving = threading.Event()
+    original_init = uvicorn.Server.__init__
+    original_startup = uvicorn.Server.startup
+
+    def init(self: uvicorn.Server, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        healthcheck_created.set()
+
+    async def startup(self: uvicorn.Server, *args: Any, **kwargs: Any) -> None:
+        await original_startup(self, *args, **kwargs)
+        healthcheck_serving.set()
+
+    monkeypatch.setattr(uvicorn.Server, "__init__", init)
+    monkeypatch.setattr(uvicorn.Server, "startup", startup)
+
+    health_during_maintenance: list[int | str] = []
+    original_sleep = anyio.sleep
+
+    async def sleep(delay: float) -> None:
+        if delay != 600:
+            await original_sleep(delay)
+            return
+        # Waiting out maintenance: check the healthcheck instead of sleeping.
+        if not healthcheck_created.is_set():
+            health_during_maintenance.append("healthcheck not created")
+            return
+        if not await anyio.to_thread.run_sync(healthcheck_serving.wait, 30):
+            health_during_maintenance.append("healthcheck did not start")
+            return
+        async with httpx.AsyncClient() as http:
+            response = await http.get(f"http://localhost:{unused_tcp_port}/health")
+        health_during_maintenance.append(response.status_code)
+
+    monkeypatch.setattr("anyio.sleep", sleep)
+
+    def in_maintenance_once(request: httpx.Request) -> httpx.Response | httpx.Request:
+        if work_pool_route.call_count == 0:
+            return httpx.Response(
+                503, headers={"Prefect-Maintenance": "true", "Retry-After": "600"}
+            )
+        return request
+
+    work_pool_route = respx_mock.get(
+        path__regex=rf"/work_pools/{process_work_pool.name}$"
+    ).mock(side_effect=in_maintenance_once)
+    respx_mock.route().pass_through()
+
+    try:
+        with temporary_settings(
+            {
+                PREFECT_CLIENT_RETRY_JITTER_FACTOR: 0,
+                PREFECT_WORKER_WEBSERVER_PORT: unused_tcp_port,
+            }
+        ):
+            invoke_and_assert(
+                command=[
+                    "worker",
+                    "start",
+                    "-p",
+                    process_work_pool.name,
+                    "-t",
+                    "process",
+                    "--run-once",
+                    "--with-healthcheck",
+                ],
+                expected_code=0,
+            )
+    finally:
+        reset_maintenance_backoff()
+
+    assert health_during_maintenance == [200]
     mock_worker.return_value.start.assert_awaited_once_with(
         run_once=True, with_healthcheck=False, printer=ANY
     )
@@ -641,7 +733,7 @@ async def test_worker_does_not_run_with_push_pool(push_work_pool):
             ),
             (
                 "Workers are not required for push work pools. "
-                "See https://docs.prefect.io/latest/deploy/infrastructure-examples/serverless "
+                "See https://www.prefect.io/docs/latest/deploy/infrastructure-examples/serverless "
                 "for more details."
             ),
         ],
@@ -928,26 +1020,67 @@ class TestInstallPolicyOption:
 
         run_process_mock.assert_not_called()
 
-        def test_start_with_prefect_agent_type(worker_type):
-            invoke_and_assert(
-                command=[
-                    "worker",
-                    "start",
-                    "--run-once",
-                    "-p",
-                    "test-work-pool",
-                    "-n",
-                    "test-worker",
-                    "-t",
-                    "prefect-agent",
-                ],
-                expected_code=1,
-                expected_output_contains=(
-                    "'prefect-agent' typed work pools work with Prefect Agents instead"
-                    " of Workers. Please use the 'prefect agent start' to start a"
-                    " Prefect Agent."
-                ),
-            )
+
+async def test_start_with_prefect_agent_type_pool(prefect_client: PrefectClient):
+    work_pool = await prefect_client.create_work_pool(
+        work_pool=WorkPoolCreate(
+            name=f"test-agent-pool-{uuid.uuid4()}", type="prefect-agent"
+        )
+    )
+
+    await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=[
+            "worker",
+            "start",
+            "--run-once",
+            "-p",
+            work_pool.name,
+            "-n",
+            "test-worker",
+        ],
+        expected_code=1,
+        expected_output_contains=[
+            "Workers cannot poll 'prefect-agent' typed work pools, and Prefect"
+            " Agents were removed in Prefect 3.",
+            "prefect work-pool create '<WORK POOL NAME>' --type process",
+            "https://www.prefect.io/docs/v3/how-to-guides/migrate/upgrade-agents-to-workers",
+        ],
+        expected_output_does_not_contain="prefect agent start",
+    )
+
+
+async def test_start_with_explicit_prefect_agent_type(prefect_client: PrefectClient):
+    work_pool = await prefect_client.create_work_pool(
+        work_pool=WorkPoolCreate(
+            name=f"test-process-pool-{uuid.uuid4()}", type="process"
+        )
+    )
+
+    await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=[
+            "worker",
+            "start",
+            "--run-once",
+            "-p",
+            work_pool.name,
+            "-n",
+            "test-worker",
+            "-t",
+            "prefect-agent",
+        ],
+        expected_code=1,
+        expected_output_contains=[
+            "'prefect-agent' is not a worker type; Prefect Agents were removed in"
+            " Prefect 3.",
+            "Remove `--type` to use the work pool's type",
+        ],
+        expected_output_does_not_contain=[
+            "prefect agent start",
+            "Workers cannot poll 'prefect-agent' typed work pools",
+        ],
+    )
 
 
 POLL_INTERVAL = 0.5

@@ -22,6 +22,7 @@ from prefect.server.utilities.database import (
     Pydantic,
     Timestamp,
     bindparams_from_clause,
+    is_unique_violation,
 )
 
 pytestmark = pytest.mark.clear_db
@@ -611,14 +612,21 @@ class TestDateFunctions:
         value = datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(
             seconds=17
         )
-        result: Optional[float] = await session.scalar(
-            sa.select(sa.func.date_diff_seconds(value))
-        )
+        # Compare against the database's own "now" from the same statement rather
+        # than Python's clock, since the time between creating `value` and the
+        # database evaluating "now" is unbounded on a loaded CI runner.
+        row = (
+            await session.execute(
+                sa.select(
+                    sa.func.date_diff_seconds(value),
+                    sa.func.now(type_=Timestamp()),
+                )
+            )
+        ).one()
+        result: Optional[float] = row[0]
+        db_now: datetime.datetime = row[1]
         assert result is not None
-        # Use pytest.approx with tolerance to account for clock precision differences
-        # between Python's datetime.now() and the database's "now", as well as
-        # database round-trip time
-        assert result == pytest.approx(17, abs=0.2)
+        assert result == pytest.approx((db_now - value).total_seconds(), abs=0.01)
 
     async def test_date_diff_seconds_from_now_column(self, session: AsyncSession):
         value = datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(
@@ -628,24 +636,30 @@ class TestDateFunctions:
         session.add(model)
         await session.commit()
 
-        result: Optional[float] = await session.scalar(
-            sa.select(sa.func.date_diff_seconds(SQLTimestampModel.ts_1)).where(
-                SQLTimestampModel.id == model.id
+        # Compare against the database's own "now" from the same statement rather
+        # than Python's clock, since the time between creating `value` and the
+        # database evaluating "now" (including the commit) is unbounded on a
+        # loaded CI runner.
+        row = (
+            await session.execute(
+                sa.select(
+                    sa.func.date_diff_seconds(SQLTimestampModel.ts_1),
+                    sa.func.now(type_=Timestamp()),
+                ).where(SQLTimestampModel.id == model.id)
             )
-        )
+        ).one()
+        result: Optional[float] = row[0]
+        db_now: datetime.datetime = row[1]
         assert result is not None
-        # Use pytest.approx with tolerance to account for clock precision differences
-        # between Python's datetime.now() and the database's "now", as well as
-        # database round-trip time
-        assert result == pytest.approx(17, abs=0.2)
+        assert result == pytest.approx((db_now - value).total_seconds(), abs=0.01)
 
 
 async def test_error_thrown_if_sqlite_version_is_below_minimum():
-    with mock.patch.object(sqlite3, "sqlite_version_info", (3, 23, 9)):
-        with mock.patch.object(sqlite3, "sqlite_version", "3.23.9"):
+    with mock.patch.object(sqlite3, "sqlite_version_info", (3, 24, 9)):
+        with mock.patch.object(sqlite3, "sqlite_version", "3.24.9"):
             with pytest.raises(
                 RuntimeError,
-                match="Prefect requires sqlite >= 3.24.0 but we found version 3.23.9",
+                match="Prefect requires sqlite >= 3.25.0 but we found version 3.24.9",
             ):
                 db = PrefectDBInterface(
                     database_config=AioSqliteConfiguration(
@@ -661,3 +675,34 @@ def test_bind_params_from_clause() -> None:
     bp = sa.bindparam("foo", 42, sa.Integer)
     statement = 17 < bp
     assert bindparams_from_clause(statement) == {"foo": bp}
+
+
+class _FakeDriverError(Exception):
+    def __init__(self, **attrs: Any):
+        super().__init__("driver error")
+        for name, value in attrs.items():
+            setattr(self, name, value)
+
+
+@pytest.mark.parametrize(
+    "orig, expected",
+    [
+        (_FakeDriverError(sqlstate="23505"), True),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_UNIQUE"), True),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_PRIMARYKEY"), True),
+        (_FakeDriverError(sqlstate="23503"), False),
+        (_FakeDriverError(sqlite_errorname="SQLITE_CONSTRAINT_FOREIGNKEY"), False),
+        (_FakeDriverError(), False),
+    ],
+    ids=[
+        "postgres-unique",
+        "sqlite-unique",
+        "sqlite-primary-key",
+        "postgres-foreign-key",
+        "sqlite-foreign-key",
+        "no-error-code",
+    ],
+)
+def test_is_unique_violation(orig: Exception, expected: bool) -> None:
+    exc = sa.exc.IntegrityError("INSERT ...", {}, orig)
+    assert is_unique_violation(exc) is expected

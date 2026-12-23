@@ -213,8 +213,9 @@ class _SSRFProtectedAsyncBackend(httpcore.AsyncNetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectTimeout(f"Timed out connecting to {host!r}")
 
     async def connect_unix_socket(
         self,
@@ -261,8 +262,9 @@ class _SSRFProtectedSyncBackend(httpcore.NetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectTimeout(f"Timed out connecting to {host!r}")
 
     def connect_unix_socket(
         self,
@@ -343,6 +345,11 @@ def convert_class_to_name(obj: Any) -> str:
     cls = obj if inspect.isclass(obj) else obj.__class__
     name = cls.__name__
     return "".join(["-" + i.lower() if i.isupper() else i for i in name]).lstrip("-")
+
+
+def _quote_path_segment(value: Any) -> str:
+    """Percent-encode a value so it is interpolated as a single URL path segment."""
+    return urllib.parse.quote(str(value), safe="")
 
 
 def url_for(
@@ -473,6 +480,8 @@ def url_for(
     )
     assert url_format is not None
 
+    obj_id = _quote_path_segment(obj_id)
+
     # Use duck-typing to handle both client-side and server-side ReceivedEvent
     if name == "received-event" and hasattr(obj, "occurred"):
         # Cast to ReceivedEvent for type checking - we've verified it has the
@@ -493,7 +502,13 @@ def url_for(
                 f"Unable to generate URL for {name} because the following keys are missing: {', '.join(obj_keys)}"
             )
 
-        url = url_format.format(obj_id=obj_id, **additional_format_kwargs)
+        url = url_format.format(
+            obj_id=obj_id,
+            **{
+                key: _quote_path_segment(additional_format_kwargs[key])
+                for key in obj_keys
+            },
+        )
 
     if not base_url.endswith("/"):
         base_url += "/"

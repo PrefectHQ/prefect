@@ -1,15 +1,20 @@
 import datetime
+import json
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, AsyncIterable
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from starlette.status import (
     WS_1002_PROTOCOL_ERROR,
     WS_1008_POLICY_VIOLATION,
 )
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+from websockets.typing import Subprotocol
 
 from prefect.server.schemas.core import Log
 from prefect.server.schemas.filters import LogFilter, LogFilterLevel
@@ -176,6 +181,28 @@ async def test_streaming_requires_a_valid_filter(
 
     assert exception.value.code == WS_1002_PROTOCOL_ERROR
     assert exception.value.reason.startswith("Invalid filter:")
+
+
+async def test_invalid_filter_closes_with_a_reason_over_a_real_connection(
+    hosted_api_server: str,
+):
+    with pytest.raises(ValidationError) as validation_error:
+        LogFilter.model_validate("invalid_filter")
+    assert len(str(validation_error.value).encode()) > 123
+
+    url = hosted_api_server.replace("http", "ws", 1) + "/logs/out"
+    async with connect(url, subprotocols=[Subprotocol("prefect")]) as websocket:
+        await websocket.send(json.dumps({"type": "auth", "token": None}))
+        assert json.loads(await websocket.recv())["type"] == "auth_success"
+
+        await websocket.send(json.dumps({"type": "filter", "filter": "invalid_filter"}))
+        with pytest.raises(ConnectionClosed) as exception:
+            await websocket.recv()
+
+    close_frame = exception.value.rcvd
+    assert close_frame is not None, "the server dropped the connection unclosed"
+    assert close_frame.code == WS_1002_PROTOCOL_ERROR
+    assert close_frame.reason.startswith("Invalid filter: 1 validation error")
 
 
 async def test_successful_log_streaming(

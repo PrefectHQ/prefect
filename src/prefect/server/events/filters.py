@@ -255,12 +255,17 @@ class EventNameFilter(EventDataFilter):
 
         if self.prefix:
             filters.append(
-                sa.or_(*(db.Event.event.startswith(prefix) for prefix in self.prefix))
+                sa.or_(
+                    *(
+                        db.Event.event.startswith(prefix, autoescape=True)
+                        for prefix in self.prefix
+                    )
+                )
             )
 
         if self.exclude_prefix:
             filters.extend(
-                sa.not_(db.Event.event.startswith(prefix))
+                sa.not_(db.Event.event.startswith(prefix, autoescape=True))
                 for prefix in self.exclude_prefix
             )
 
@@ -341,7 +346,7 @@ class EventResourceFilter(EventDataFilter):
             filters.append(
                 sa.or_(
                     *(
-                        db.Event.resource_id.startswith(prefix)
+                        db.Event.resource_id.startswith(prefix, autoescape=True)
                         for prefix in self.id_prefix
                     )
                 )
@@ -532,7 +537,7 @@ class EventAnyResourceFilter(EventDataFilter):
             filters.append(
                 sa.or_(
                     *[
-                        db.EventResource.resource_id.startswith(prefix)
+                        db.EventResource.resource_id.startswith(prefix, autoescape=True)
                         for prefix in self.id_prefix
                     ]
                 )
@@ -705,7 +710,9 @@ class EventTextFilter(EventDataFilter):
             include_conditions = []
             for term in parsed.include:
                 include_conditions.append(
-                    sa.func.lower(searchable_field).contains(term.lower())
+                    sa.func.lower(searchable_field).contains(
+                        term.lower(), autoescape=True
+                    )
                 )
 
             if include_conditions:
@@ -716,7 +723,9 @@ class EventTextFilter(EventDataFilter):
             exclude_conditions = []
             for term in parsed.exclude:
                 exclude_conditions.append(
-                    ~sa.func.lower(searchable_field).contains(term.lower())
+                    ~sa.func.lower(searchable_field).contains(
+                        term.lower(), autoescape=True
+                    )
                 )
 
             if exclude_conditions:
@@ -727,7 +736,9 @@ class EventTextFilter(EventDataFilter):
             required_conditions = []
             for term in parsed.required:
                 required_conditions.append(
-                    sa.func.lower(searchable_field).contains(term.lower())
+                    sa.func.lower(searchable_field).contains(
+                        term.lower(), autoescape=True
+                    )
                 )
 
             if required_conditions:

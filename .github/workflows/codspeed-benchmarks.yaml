@@ -8,8 +8,10 @@ on:
     paths:
       - .github/workflows/codspeed-benchmarks.yaml
       - .github/workflows/python-tests.yaml
+      - "benches/**/*.py"
       - "src/prefect/**/*.py"
       - pyproject.toml
+      - uv.lock
       - Dockerfile
   push:
     branches:
@@ -27,17 +29,17 @@ jobs:
   run-benchmarks:
     name: Benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.0.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -55,7 +57,7 @@ jobs:
           #       https://github.com/PrefectHQ/prefect/issues/6990
 
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@v5
+        uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         env:
           PREFECT_API_URL: "http://127.0.0.1:4200/api"
         with:
@@ -71,9 +73,17 @@ jobs:
           # reference prefect.* warning classes, which would otherwise
           # trigger a prefect import during pytest startup.
           #
+          # --timeout=600 raises the global 90s pytest-timeout for the import
+          # benchmarks: cold imports run far slower under simulation mode and
+          # the heavier ones (e.g. prefect.server.api.server) exceed 90s.
+          #
           # pytest-codspeed writes each invocation's results to a unique file
           # (keyed by PID), so the CodSpeed action collects all of them.
+          #
+          # Failures are tracked in `status` so every benchmark still runs,
+          # but any failing invocation fails the job.
           run: |
+            status=0
             for module in \
               prefect \
               prefect.client.schemas.objects \
@@ -84,16 +94,25 @@ jobs:
               prefect.task_runners \
             ; do
               uv run pytest "benches/bench_import.py::bench_import_module[$module]" \
-                --codspeed -vv -o 'filterwarnings='
+                --codspeed -vv -o 'filterwarnings=' --timeout=600 || status=1
             done
             uv run pytest benches/bench_import.py::bench_import_prefect_flow \
-              --codspeed -vv -o 'filterwarnings='
+              --codspeed -vv -o 'filterwarnings=' --timeout=600 || status=1
+            uv run pytest \
+              benches/bench_block_schemas.py \
+              benches/bench_count_flow_runs.py \
+              --codspeed \
+              -vv || status=1
             uv run pytest \
               benches/bench_tasks.py \
               benches/bench_flows.py::bench_flow_decorator \
               benches/bench_flows.py::bench_flow_call \
+              "benches/bench_flows.py::bench_flow_with_called_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_submitted_tasks[10]" \
+              "benches/bench_flows.py::bench_async_flow_with_async_tasks[10]" \
+              "benches/bench_flows.py::bench_flow_with_subflows[5]" \
+              "benches/bench_flows.py::bench_async_flow_with_sequential_subflows[5]" \
               --codspeed \
-              --numprocesses auto \
-              --dist worksteal \
-              -vv
+              -vv || status=1
+            exit $status
           token: ${{ secrets.CODSPEED_TOKEN }}

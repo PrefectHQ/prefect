@@ -3,7 +3,6 @@ from datetime import timedelta
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
-    Any,
     MutableMapping,
     Optional,
     Tuple,
@@ -12,11 +11,10 @@ from typing import (
 )
 from uuid import UUID
 
-import orjson
 from cachetools import TTLCache
 from prometheus_client import Counter
+from pydantic_core import to_json
 from typing_extensions import Self
-from websockets import Subprotocol
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import (
     ConnectionClosed,
@@ -24,11 +22,9 @@ from websockets.exceptions import (
     ConnectionClosedOK,
 )
 
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import (
-    create_ssl_context_for_websocket,
-    websocket_connect,
-)
+from prefect._internal.websockets import subscriber_connect
 from prefect.client.schemas.objects import Log
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -159,6 +155,7 @@ class PrefectLogsSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "LogFilter"
     _seen_logs: MutableMapping[UUID, bool]
@@ -177,8 +174,9 @@ class PrefectLogsSubscriber:
         Args:
             api_url: The base URL for a Prefect workspace
             filter: Log filter to apply
-            reconnection_attempts: When the client is disconnected, how many times
-                the client should attempt to reconnect
+            reconnection_attempts: Retry limit for consecutive failures. A
+                successful reconnect resets the failure count. Clean closes use
+                a separate count when reconnecting after them is enabled.
             reconnect_on_clean_close: Whether to reconnect when the server closes
                 the connection normally instead of ending iteration
         """
@@ -196,16 +194,8 @@ class PrefectLogsSubscriber:
         self._seen_logs = TTLCache(maxsize=SEEN_LOGS_SIZE, ttl=SEEN_LOGS_TTL)
 
         socket_url = logs_out_socket_from_api_url(api_url)
-
         logger.debug("Connecting to %s", socket_url)
-
-        # Configure SSL context for the connection
-        ssl_context = create_ssl_context_for_websocket(socket_url)
-        connect_kwargs: dict[str, Any] = {"subprotocols": [Subprotocol("prefect")]}
-        if ssl_context:
-            connect_kwargs["ssl"] = ssl_context
-
-        self._connect = websocket_connect(socket_url, **connect_kwargs)
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -222,9 +212,19 @@ class PrefectLogsSubscriber:
         # likely a permission or configuration issue that should propagate
         try:
             await self._reconnect()
+        except BaseException:
+            # Callers do not exit a context that failed to enter, so close any
+            # socket left open by a partial (failed or cancelled) setup here.
+            await self._close_partial_connection()
+            raise
         finally:
             LOG_WEBSOCKET_CONNECTIONS.labels(self.client_name, "out", "initial").inc()
         return self
+
+    async def _close_partial_connection(self) -> None:
+        if self._websocket:
+            self._websocket = None
+            await self._connect.__aexit__(None, None, None)
 
     async def _reconnect(self) -> None:
         logger.debug("Reconnecting...")
@@ -243,11 +243,11 @@ class PrefectLogsSubscriber:
         auth_token = self._api_key or self._auth_token
         auth_message = {"type": "auth", "token": auth_token}
         logger.debug("  authenticating...")
-        await self._websocket.send(orjson.dumps(auth_message).decode())
+        await self._websocket.send(to_json(auth_message).decode())
 
         # Wait for auth response
         try:
-            message = orjson.loads(await self._websocket.recv())
+            message = from_json(await self._websocket.recv())
             logger.debug("  auth result %s", message)
             assert message["type"] == "auth_success", message.get("reason", "")
         except AssertionError as e:
@@ -276,7 +276,7 @@ class PrefectLogsSubscriber:
             "type": "filter",
             "filter": self._filter.model_dump(mode="json"),
         }
-        await self._websocket.send(orjson.dumps(filter_message).decode())
+        await self._websocket.send(to_json(filter_message).decode())
 
     async def __aexit__(
         self,
@@ -292,15 +292,16 @@ class PrefectLogsSubscriber:
 
     async def __anext__(self) -> Log:
         assert self._reconnection_attempts >= 0
-        attempts = 0
-        while attempts <= self._reconnection_attempts:
+        consecutive_failures = 0
+        consecutive_clean_closes = 0
+        while consecutive_failures <= self._reconnection_attempts:
             try:
                 # If we're here and the websocket is None, then we've had a failure in a
                 # previous reconnection attempt.
                 #
                 # Otherwise, after the first time through this loop, we're recovering
                 # from a ConnectionClosed, so reconnect now.
-                if not self._websocket or attempts > 0:
+                if not self._websocket or consecutive_failures > 0:
                     try:
                         await self._reconnect()
                     finally:
@@ -308,9 +309,10 @@ class PrefectLogsSubscriber:
                             self.client_name, "out", "reconnect"
                         ).inc()
                     assert self._websocket
+                    consecutive_failures = 0
 
                 while True:
-                    message = orjson.loads(await self._websocket.recv())
+                    message = from_json(await self._websocket.recv())
                     log: Log = Log.model_validate(message["log"])
 
                     if log.id in self._seen_logs:
@@ -327,14 +329,23 @@ class PrefectLogsSubscriber:
                     if not self._reconnect_on_clean_close:
                         logger.debug('Connection closed with "OK" status')
                         raise StopAsyncIteration
+                    consecutive_clean_closes += 1
 
-                attempts += 1
+                consecutive_failures += 1
+                attempts = (
+                    consecutive_clean_closes
+                    if isinstance(exc, ConnectionClosedOK)
+                    else consecutive_failures
+                )
                 logger.debug(
                     "Retryable error with %s/%s attempts",
                     attempts,
                     self._reconnection_attempts,
                 )
-                if attempts > self._reconnection_attempts:
+                if (
+                    consecutive_failures > self._reconnection_attempts
+                    or consecutive_clean_closes > self._reconnection_attempts
+                ):
                     raise
 
                 if attempts > 2:
@@ -347,6 +358,8 @@ class PrefectLogsSubscriber:
 
 class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
     """Logs subscriber for Prefect Cloud"""
+
+    _cloud = True
 
     def __init__(
         self,
@@ -361,8 +374,9 @@ class PrefectCloudLogsSubscriber(PrefectLogsSubscriber):
             api_url: The base URL for a Prefect Cloud workspace
             api_key: The API key of an actor with the see_flows scope
             filter: Log filter to apply
-            reconnection_attempts: When the client is disconnected, how many times
-                the client should attempt to reconnect
+            reconnection_attempts: Retry limit for consecutive failures. A
+                successful reconnect resets the failure count. Clean closes use
+                a separate count when reconnecting after them is enabled.
             reconnect_on_clean_close: Whether to reconnect when the server closes
                 the connection normally instead of ending iteration
         """

@@ -9,12 +9,15 @@ task run ID with a stable order across test machines.
 from datetime import timedelta
 from unittest import mock
 from unittest.mock import patch
-from uuid import uuid1
+from uuid import UUID, uuid1
 
 import pytest
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import FlushError
 
 from prefect.server import models
+from prefect.server.database import PrefectDBInterface
 from prefect.server.schemas.actions import LogCreate
 from prefect.server.schemas.core import Log
 from prefect.server.schemas.filters import LogFilter
@@ -178,6 +181,49 @@ class TestReadLogs:
         api_logs = [Log(**log_data) for log_data in response.json()]
         assert api_logs[0].timestamp > api_logs[1].timestamp
         assert api_logs[0].message == "Black flag ahead, captain!"
+
+    @pytest.mark.parametrize(
+        ("sort", "expected_ids"),
+        [("TIMESTAMP_ASC", [3, 1, 2]), ("TIMESTAMP_DESC", [2, 1, 3])],
+    )
+    async def test_timestamp_ties_across_pages(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        flow_run_id: UUID,
+        sort: str,
+        expected_ids: list[int],
+    ):
+        for log_id, created_delay in [(2, 1), (3, 0), (1, 1)]:
+            session.add(
+                db.Log(
+                    id=UUID(int=log_id),
+                    name="prefect.flow_run",
+                    message=f"step {log_id}",
+                    level=20,
+                    flow_run_id=flow_run_id,
+                    timestamp=NOW,
+                    created=NOW + timedelta(seconds=created_delay),
+                )
+            )
+        await session.commit()
+
+        ids = []
+        for offset in (0, 2):
+            response = await client.post(
+                READ_LOGS_URL,
+                json={
+                    "logs": {"flow_run_id": {"any_": [str(flow_run_id)]}},
+                    "sort": sort,
+                    "offset": offset,
+                    "limit": 2,
+                },
+            )
+            assert response.status_code == 200
+            ids.extend(UUID(log["id"]).int for log in response.json())
+
+        assert ids == expected_ids
 
 
 class TestLogSchemaConversionAPI:

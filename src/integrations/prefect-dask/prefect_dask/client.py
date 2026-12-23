@@ -1,5 +1,7 @@
 import asyncio
+import threading
 from uuid import uuid4
+from weakref import WeakSet
 
 import cloudpickle
 from distributed import Client, Future
@@ -24,6 +26,18 @@ def _run_prefect_task(*args, **kwargs):
 
 
 class PrefectDaskClient(Client):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._prefect_futures: WeakSet[Future] = WeakSet()
+        self._prefect_futures_lock = threading.Lock()
+
+    def cancel_all(self) -> None:
+        """Cancel all Prefect futures submitted through this client."""
+        with self._prefect_futures_lock:
+            futures = list(self._prefect_futures)
+        if futures:
+            self.cancel(futures, force=True)
+
     def _submit_payload(self, value, key_prefix: str) -> Future:
         """Submit payload data as a dependency without waiting for a worker."""
         payload = cloudpickle.dumps(value)
@@ -139,6 +153,8 @@ class PrefectDaskClient(Client):
             context_future.release()
 
         future.task_run_id = task_run_id
+        with self._prefect_futures_lock:
+            self._prefect_futures.add(future)
         return future
 
     def submit(

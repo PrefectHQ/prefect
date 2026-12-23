@@ -23,6 +23,8 @@ from prefect.server.services.cancellation_cleanup import (
     ensure_cancelling_timeout_checks,
     handle_cancelling_timeout,
     maybe_schedule_cancelling_timeout_check_for_state,
+    monitor_cancelled_flow_runs,
+    monitor_subflow_runs,
     schedule_cancelling_timeout_check,
 )
 from prefect.server.worker_communication.cleanup_queue.memory import WorkerCleanupQueue
@@ -32,6 +34,7 @@ from prefect.settings import (
     temporary_settings,
 )
 from prefect.types._datetime import Duration, now
+from tests.server import ConcurrentCommits
 
 pytestmark = pytest.mark.clear_db
 
@@ -325,6 +328,109 @@ async def test_ensure_cancelling_timeout_checks_pages_past_first_batch(
     task_keys = [task.key for task in snapshot.future]
     task_keys.extend(task.key for task in snapshot.running)
     assert cancelling_timeout_check_key(max(flow_run_ids)) in task_keys
+
+
+async def test_monitor_cancelled_flow_runs_pages_past_first_batch(
+    session: AsyncSession,
+    flow: Flow,
+):
+    flow_run_ids = []
+    async with session.begin():
+        for _ in range(201):
+            flow_run = await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+                ),
+            )
+            await models.task_runs.create_task_run(
+                session=session,
+                task_run=schemas.core.TaskRun(
+                    flow_run_id=flow_run.id,
+                    task_key="a task",
+                    dynamic_key="a dynamic key",
+                    state=states.Running(),
+                ),
+            )
+            flow_run_ids.append(flow_run.id)
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        # the second pass checks that pending cleanups aren't enqueued again
+        for _ in range(2):
+            await monitor_cancelled_flow_runs(
+                docket=docket, db=provide_database_interface()
+            )
+        snapshot = await docket.snapshot()
+
+    scheduled_ids = [execution.args[0] for execution in snapshot.future]
+    assert sorted(scheduled_ids) == sorted(flow_run_ids)
+
+
+async def test_monitor_cancelled_flow_runs_skips_runs_without_unfinished_task_runs(
+    session: AsyncSession,
+    flow: Flow,
+    orphaned_task_run_maker: Callable[..., Any],
+):
+    """Runs cancelled before they started (e.g. CANCEL_NEW collisions) have no task
+    runs to cancel and must not get a cleanup task on every pass."""
+    async with session.begin():
+        runs = [
+            await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id, state=states.Cancelled(), end_time=THE_PAST
+                ),
+            )
+            for _ in range(3)
+        ]
+    with_open_task, with_finished_task, never_started = runs
+    await orphaned_task_run_maker(with_open_task, states.Running)
+    await orphaned_task_run_maker(with_finished_task, states.Completed)
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        await monitor_cancelled_flow_runs(
+            docket=docket, db=provide_database_interface()
+        )
+        snapshot = await docket.snapshot()
+
+    assert [execution.args[0] for execution in snapshot.future] == [with_open_task.id]
+
+
+async def test_monitor_subflow_runs_pages_past_first_batch(
+    session: AsyncSession,
+    flow: Flow,
+    cancelled_flow_run: FlowRun,
+):
+    subflow_run_ids = []
+    async with session.begin():
+        virtual_task = await models.task_runs.create_task_run(
+            session=session,
+            task_run=schemas.core.TaskRun(
+                flow_run_id=cancelled_flow_run.id,
+                task_key="a virtual task",
+                dynamic_key="a virtual dynamic key",
+                state=states.Running(),
+            ),
+        )
+        for _ in range(201):
+            subflow_run = await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    parent_task_run_id=virtual_task.id,
+                    state=states.Running(),
+                ),
+            )
+            subflow_run_ids.append(subflow_run.id)
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        # the second pass checks that pending cleanups aren't enqueued again
+        for _ in range(2):
+            await monitor_subflow_runs(docket=docket, db=provide_database_interface())
+        snapshot = await docket.snapshot()
+
+    scheduled_ids = [execution.args[0] for execution in snapshot.future]
+    assert sorted(scheduled_ids) == sorted(subflow_run_ids)
 
 
 async def test_handle_cancelling_timeout_cancels_and_enqueues_cleanup(
@@ -996,3 +1102,58 @@ async def test_cancel_subflow_run_handles_deleted_flow_run(
     # Call with a non-existent flow run ID - should not raise
     db = provide_database_interface()
     await cancel_subflow_run(uuid4(), db=db)
+
+
+async def test_cancel_child_task_runs_despite_concurrent_sqlite_write(
+    session: AsyncSession,
+    cancelled_flow_run: FlowRun,
+    orphaned_task_run_maker: Callable[..., Any],
+    commit_after_run_read: ConcurrentCommits,
+):
+    task_run = await orphaned_task_run_maker(cancelled_flow_run, states.Running)
+
+    commit_after_run_read.armed = True
+    await cancel_child_task_runs(cancelled_flow_run.id, db=provide_database_interface())
+
+    assert commit_after_run_read.writers
+    await session.refresh(task_run)
+    assert task_run.state.type == states.StateType.CANCELLED
+
+
+async def test_cancel_subflow_run_despite_concurrent_sqlite_write(
+    session: AsyncSession,
+    cancelled_flow_run: FlowRun,
+    orphaned_subflow_run_maker: Callable[..., Any],
+    commit_after_run_read: ConcurrentCommits,
+):
+    subflow_run = await orphaned_subflow_run_maker(cancelled_flow_run, states.Running)
+
+    commit_after_run_read.armed = True
+    await cancel_subflow_run(subflow_run.id, db=provide_database_interface())
+
+    assert commit_after_run_read.writers
+    await session.refresh(subflow_run)
+    assert subflow_run.state.type == states.StateType.CANCELLED
+
+
+async def test_handle_cancelling_timeout_despite_concurrent_sqlite_write(
+    cleanup_queue: WorkerCleanupQueue,
+    cancelling_flow_run_maker: Callable[..., Awaitable[Any]],
+    session: AsyncSession,
+    work_pool: Any,
+    commit_after_run_read: ConcurrentCommits,
+):
+    flow_run = await cancelling_flow_run_maker(infrastructure_pid="infra-pid-1")
+
+    commit_after_run_read.armed = True
+    with temporary_settings(
+        {PREFECT_SERVER_SERVICES_CANCELLATION_CLEANUP_CANCELLING_TIMEOUT_SECONDS: 60}
+    ):
+        message, timeout_state_id = await _handle_cancelling_timeout_for_run(
+            flow_run, cleanup_queue
+        )
+
+    assert commit_after_run_read.writers
+    await session.refresh(flow_run)
+    assert flow_run.state_id == timeout_state_id
+    assert message is not None

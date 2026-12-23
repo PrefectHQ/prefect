@@ -1,8 +1,10 @@
 import asyncio
 import contextlib
+import errno
 import os
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 from collections.abc import AsyncIterator, Iterator
@@ -16,7 +18,11 @@ import pytest
 import readchar
 from anyio.abc import Process
 
-from prefect.cli._server_utils import SERVER_PID_FILE_NAME, _format_host_for_url
+from prefect.cli._server_utils import (
+    SERVER_PID_FILE_NAME,
+    _format_host_for_url,
+    _run_in_background,
+)
 from prefect.context import get_settings_context
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
@@ -35,7 +41,6 @@ from prefect.settings import (
     temporary_settings,
 )
 from prefect.testing.cli import invoke_and_assert
-from prefect.testing.fixtures import is_port_in_use
 from prefect.utilities.asyncutils import run_sync_in_worker_thread
 from prefect.utilities.processutils import open_process
 
@@ -71,29 +76,22 @@ async def wait_for_server(api_url: str, timeout: float | None = None) -> None:
 
 @contextlib.asynccontextmanager
 async def start_server_process(
+    port: int,
     host: str = "127.0.0.1",
 ) -> AsyncIterator[Process]:
     """
-    Runs an instance of the server. Requires a port from 2222-2229 to be available.
-    Uses the same database as the rest of the tests.
+    Runs an instance of the server. Uses the same database as the rest of the tests.
 
     Args:
+        port: The port to bind the server to. Use an OS-assigned port (e.g. the
+            `unused_tcp_port` fixture) so that concurrent xdist workers don't race
+            for the same port; otherwise a test can end up talking to another
+            worker's server while its own process exits with a bind error.
         host: The host address to bind the server to. Defaults to 127.0.0.1.
 
     Yields:
         The anyio Process.
     """
-
-    ports = list(range(2222, 2230))
-
-    while True:
-        try:
-            port = ports.pop()
-        except IndexError as exc:
-            raise RuntimeError("No ports available to run test API.") from exc
-
-        if not is_port_in_use(port):
-            break
 
     out = tempfile.TemporaryFile()  # capture output for test assertions
 
@@ -398,6 +396,62 @@ class TestBackgroundServer:
             "Server PID file exists"
         )
 
+    @pytest.mark.parametrize("contents", ["", "not-a-pid"])
+    def test_stop_invalid_pid_file_keeps_pid_file(self, contents: str):
+        pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
+        pid_file.write_text(contents)
+        try:
+            invoke_and_assert(
+                command=["server", "stop"],
+                expected_output_contains="does not contain a valid PID",
+                expected_output_does_not_contain="Server stopped!",
+                expected_code=1,
+            )
+            assert pid_file.read_text() == contents
+        finally:
+            pid_file.unlink(missing_ok=True)
+
+    def test_stop_unreadable_pid_file_keeps_pid_file_and_server(
+        self, unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch
+    ):
+        invoke_and_assert(
+            command=[
+                "server",
+                "start",
+                "--port",
+                str(unused_tcp_port),
+                "--background",
+            ],
+            expected_output_contains="The Prefect server is running in the background.",
+            expected_code=0,
+        )
+        pid_file = PREFECT_HOME.value() / SERVER_PID_FILE_NAME
+        pid = int(pid_file.read_text())
+        try:
+            original_read_text = Path.read_text
+
+            def read_text(self: Path, *args: object, **kwargs: object) -> str:
+                if self == pid_file:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                return original_read_text(self, *args, **kwargs)
+
+            with monkeypatch.context() as m:
+                m.setattr(Path, "read_text", read_text)
+                invoke_and_assert(
+                    command=["server", "stop"],
+                    expected_output_contains="Could not read the server PID file",
+                    expected_output_does_not_contain="Server stopped!",
+                    expected_code=1,
+                )
+
+            assert pid_file.read_text() == str(pid)
+        finally:
+            invoke_and_assert(
+                command=["server", "stop"],
+                expected_output_contains="Server stopped!",
+                expected_code=0,
+            )
+
 
 @pytest.mark.service("process")
 class TestUvicornSignalForwarding:
@@ -405,8 +459,8 @@ class TestUvicornSignalForwarding:
         sys.platform == "win32",
         reason="SIGTERM is only used in non-Windows environments",
     )
-    async def test_sigint_shutsdown_cleanly(self):
-        async with start_server_process() as server_process:
+    async def test_sigint_shutsdown_cleanly(self, unused_tcp_port: int):
+        async with start_server_process(unused_tcp_port) as server_process:
             server_process.send_signal(signal.SIGINT)
             with anyio.fail_after(SHUTDOWN_TIMEOUT):
                 exit_code = await server_process.wait()
@@ -427,8 +481,8 @@ class TestUvicornSignalForwarding:
         sys.platform == "win32",
         reason="SIGTERM is only used in non-Windows environments",
     )
-    async def test_sigterm_shutsdown_cleanly(self):
-        async with start_server_process() as server_process:
+    async def test_sigterm_shutsdown_cleanly(self, unused_tcp_port: int):
+        async with start_server_process(unused_tcp_port) as server_process:
             server_process.send_signal(signal.SIGTERM)
             with anyio.fail_after(SHUTDOWN_TIMEOUT):
                 exit_code = await server_process.wait()
@@ -449,8 +503,8 @@ class TestUvicornSignalForwarding:
         sys.platform != "win32",
         reason="CTRL_BREAK_EVENT is only defined in Windows",
     )
-    async def test_ctrl_break_shutsdown_cleanly(self):
-        async with start_server_process() as server_process:
+    async def test_ctrl_break_shutsdown_cleanly(self, unused_tcp_port: int):
+        async with start_server_process(unused_tcp_port) as server_process:
             server_process.send_signal(signal.SIGINT)
             with anyio.fail_after(SHUTDOWN_TIMEOUT):
                 exit_code = await server_process.wait()
@@ -476,12 +530,12 @@ class TestIPv6Support:
         sys.platform == "win32",
         reason="SIGTERM is only used in non-Windows environments",
     )
-    async def test_server_starts_with_ipv6_host(self):
+    async def test_server_starts_with_ipv6_host(self, unused_tcp_port: int):
         """Test that the server can start and respond on an IPv6 address.
 
         Regression test for https://github.com/PrefectHQ/prefect/issues/20343
         """
-        async with start_server_process(host="::1") as server_process:
+        async with start_server_process(unused_tcp_port, host="::1") as server_process:
             server_process.send_signal(signal.SIGTERM)
             with anyio.fail_after(SHUTDOWN_TIMEOUT):
                 await server_process.wait()
@@ -847,6 +901,80 @@ class TestWebsocketPingSettings:
         idx_timeout = command.index("--ws-ping-timeout")
         assert command[idx_interval + 1] == "60.0"
         assert command[idx_timeout + 1] == "45.0"
+
+
+class TestRunInBackground:
+    @pytest.fixture
+    def spawned(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict]]:
+        """Replace the uvicorn command with a long-running placeholder process."""
+        real_popen = subprocess.Popen
+        spawned: list[dict] = []
+
+        def fake_popen(command: list[str], **kwargs) -> subprocess.Popen[bytes]:
+            process = real_popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"], **kwargs
+            )
+            spawned.append({"process": process, "kwargs": kwargs})
+            return process
+
+        monkeypatch.setattr("prefect.cli._server_utils.subprocess.Popen", fake_popen)
+        try:
+            yield spawned
+        finally:
+            for entry in spawned:
+                if entry["process"].poll() is None:
+                    entry["process"].kill()
+                entry["process"].wait()
+
+    def _run(self, pid_file: Path) -> None:
+        _run_in_background(MagicMock(), pid_file, {}, "127.0.0.1", 4200, 5, False, 1)
+
+    def test_does_not_pipe_output_of_background_server(
+        self, tmp_path: Path, spawned: list[dict]
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        self._run(pid_file)
+
+        (entry,) = spawned
+        assert entry["kwargs"]["stdout"] == subprocess.DEVNULL
+        assert entry["kwargs"]["stderr"] == subprocess.DEVNULL
+        assert entry["process"].stdout is None
+        assert entry["process"].stderr is None
+        assert entry["process"].poll() is None
+        assert pid_file.read_text() == str(entry["process"].pid)
+
+    def test_pid_file_write_failure_stops_server_and_removes_pid_file(
+        self, tmp_path: Path, spawned: list[dict], monkeypatch: pytest.MonkeyPatch
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        pid_file.touch(mode=0o600, exist_ok=False)
+
+        def fail_write_text(self: Path, *args, **kwargs) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(Path, "write_text", fail_write_text)
+
+        with pytest.raises(OSError, match="No space left on device"):
+            self._run(pid_file)
+
+        (entry,) = spawned
+        assert entry["process"].poll() is not None, "Server process is still running"
+        assert not pid_file.exists(), "Server PID file exists"
+
+    def test_spawn_failure_removes_pid_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        pid_file = tmp_path / SERVER_PID_FILE_NAME
+        pid_file.touch(mode=0o600, exist_ok=False)
+        monkeypatch.setattr(
+            "prefect.cli._server_utils.subprocess.Popen",
+            MagicMock(side_effect=OSError("spawn failed")),
+        )
+
+        with pytest.raises(OSError, match="spawn failed"):
+            self._run(pid_file)
+
+        assert not pid_file.exists(), "Server PID file exists"
 
 
 class TestFormatHostForUrl:

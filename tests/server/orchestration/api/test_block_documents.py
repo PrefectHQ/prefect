@@ -1,8 +1,9 @@
 import string
-from typing import List
+from typing import Any, List
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from pydantic import SecretBytes, SecretStr
 
 from prefect._internal.compatibility.starlette import status
@@ -329,6 +330,15 @@ class TestCreateBlockDocument:
             ),
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    @pytest.mark.parametrize("body", [[None, None], "not-an-object", 1])
+    async def test_create_block_document_with_non_object_body_returns_422(
+        self, client: AsyncClient, body: Any
+    ):
+        response = await client.post("/block_documents/", json=body)
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, (
+            response.text
+        )
 
 
 class TestReadBlockDocument:

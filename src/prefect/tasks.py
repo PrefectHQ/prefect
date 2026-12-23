@@ -43,6 +43,7 @@ from typing_extensions import (
 import prefect.states
 from prefect._flow_run_suspension import raise_if_flow_run_suspension_requested
 from prefect._internal.compatibility.async_dispatch import async_dispatch
+from prefect._internal.compatibility.deprecated import deprecated_parameter
 from prefect._internal.uuid7 import uuid7
 from prefect.assets import Asset
 from prefect.cache_policies import DEFAULT, NO_CACHE, CachePolicy
@@ -162,6 +163,15 @@ class TaskOptions(TypedDict, total=False):
     asset_deps: Optional[list[Union[Asset, str]]]
 
 
+def _get_task_source(fn: Callable[..., Any]) -> Callable[..., Any]:
+    # Compatibility decorators can preserve code identity without unwrapping
+    # user decorators, including those that copy this attribute with wraps().
+    source = getattr(fn, "__prefect_task_source__", None)
+    if source is not None and source is getattr(fn, "__wrapped__", None):
+        return source
+    return fn
+
+
 def task_input_hash(
     context: "TaskRunContext", arguments: dict[str, Any]
 ) -> Optional[str]:
@@ -183,7 +193,7 @@ def task_input_hash(
         # task functions `co_code` bytes to avoid caching when the underlying function
         # changes
         context.task.task_key,
-        context.task.fn.__code__.co_code.hex(),
+        _get_task_source(context.task.fn).__code__.co_code.hex(),
         arguments,
     )
 
@@ -283,6 +293,7 @@ def _generate_task_key(fn: Callable[..., Any]) -> str:
     Args:
         fn: The function to generate a task key for.
     """
+    fn = _get_task_source(fn)
     if not hasattr(fn, "__qualname__"):
         return to_qualified_name(type(fn))
 
@@ -791,7 +802,8 @@ class Task(Generic[P, R]):
             fn=self.fn,
             name=name or self.name,
             description=description or self.description,
-            tags=tags or copy(self.tags),
+            tags=tags if tags is not None else copy(self.tags),
+            version=self.version,
             cache_policy=cache_policy
             if cache_policy is not NotSet
             else self._user_cache_policy,
@@ -841,9 +853,19 @@ class Task(Generic[P, R]):
             refresh_cache=(
                 refresh_cache if refresh_cache is not NotSet else self.refresh_cache
             ),
-            on_completion=on_completion or self.on_completion_hooks,
-            on_failure=on_failure or self.on_failure_hooks,
-            on_running=on_running or self.on_running_hooks,
+            on_completion=(
+                on_completion
+                if on_completion is not None
+                else copy(self.on_completion_hooks)
+            ),
+            on_failure=(
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
+            ),
+            on_running=(
+                on_running if on_running is not None else copy(self.on_running_hooks)
+            ),
+            on_rollback=copy(self.on_rollback_hooks),
+            on_commit=copy(self.on_commit_hooks),
             retry_condition_fn=retry_condition_fn or self.retry_condition_fn,
             viz_return_value=viz_return_value or self.viz_return_value,
             asset_deps=asset_deps or self.asset_deps,
@@ -1274,6 +1296,11 @@ class Task(Generic[P, R]):
         **kwargs: P.kwargs,
     ) -> State[R]: ...
 
+    @deprecated_parameter(
+        "return_state",
+        start_date=datetime.datetime(2026, 12, 10),
+        help="Submit without `return_state`, then call `wait()` on the returned future and use its `state` property instead.",
+    )
     def submit(
         self: "Union[Task[P, R], Task[P, Coroutine[Any, Any, R]]]",
         *args: Any,
@@ -1285,23 +1312,25 @@ class Task(Generic[P, R]):
         Submit a run of the task to the engine.
 
         Will create a new task run in the backing API and submit the task to the flow's
-        task runner. This call only blocks execution while the task is being submitted,
-        once it is submitted, the flow function will continue executing.
+        task runner. By default, this call only blocks execution while the task is
+        being submitted; once it is submitted, the flow function will continue
+        executing. If `return_state` is True, this call blocks until the task run
+        completes.
 
         This method is always synchronous, even if the underlying user function is asynchronous.
 
         Args:
             *args: Arguments to run the task with
-            return_state: Return the result of the flow run wrapped in a
-                Prefect State.
+            return_state: Return the final state of the task run. Deprecated;
+                submit without `return_state`, then use the returned future's
+                `wait()` method and `state` property instead.
             wait_for: Upstream task futures to wait for before starting the task
             **kwargs: Keyword arguments to run the task with
 
         Returns:
-            If `return_state` is False a future allowing asynchronous access to
-                the state of the task
-            If `return_state` is True a future wrapped in a Prefect State allowing asynchronous access to
-                the state of the task
+            If `return_state` is False, a future allowing asynchronous access to
+                the state of the task. If `return_state` is True, the final state
+                of the task after waiting for completion.
 
         Examples:
 
@@ -2255,9 +2284,10 @@ class MaterializingTask(Task[P, R]):
                 continue
 
             attr_name = param_to_attr.get(param_name, param_name)
-            init_kwargs[param_name] = task_kwargs.get(
-                param_name, getattr(self, attr_name)
-            )
+            value = getattr(self, attr_name)
+            if attr_name.endswith("_hooks"):
+                value = copy(value)
+            init_kwargs[param_name] = task_kwargs.get(param_name, value)
 
         return MaterializingTask(
             fn=self.fn,

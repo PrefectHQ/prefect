@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import sys
 import uuid
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
@@ -252,20 +253,23 @@ class TestJSONSerializer:
         serialized = serializer.dumps(data)
         assert serializer.loads(serialized) == data
 
-    def test_allows_orjson(self):
-        # orjson does not support hooks
+    def test_reads_result_with_legacy_json_backend(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setitem(sys.modules, "orjson", None)
         serializer = JSONSerializer(
             jsonlib="orjson", object_encoder=None, object_decoder=None
         )
-        serialized = serializer.dumps("test")
-        assert serializer.loads(serialized) == "test"
+        assert serializer.loads('{"notes":["café",null]}'.encode()) == {
+            "notes": ["café", None]
+        }
 
     def test_uses_alternative_json_library(self, monkeypatch: pytest.MonkeyPatch):
         dumps_mock = MagicMock()
         loads_mock = MagicMock()
-        monkeypatch.setattr("orjson.dumps", dumps_mock)
-        monkeypatch.setattr("orjson.loads", loads_mock)
-        serializer = JSONSerializer(jsonlib="orjson")
+        backend = MagicMock(dumps=dumps_mock, loads=loads_mock)
+        monkeypatch.setitem(sys.modules, "custom_json", backend)
+        serializer = JSONSerializer(jsonlib="custom_json")
         serializer.dumps("test")
         serializer.loads(b"test")
         dumps_mock.assert_called_once_with("test", default=prefect_json_object_encoder)

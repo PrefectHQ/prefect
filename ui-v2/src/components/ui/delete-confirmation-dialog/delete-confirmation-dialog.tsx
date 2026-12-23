@@ -48,14 +48,19 @@ export const DeleteConfirmationDialog = ({
 
 	return (
 		<AlertDialog open={isOpen} onOpenChange={handleClose}>
-			<AlertDialogContent>
-				<AlertDialogHeader>
+			<AlertDialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto">
+				<AlertDialogHeader className="min-w-0">
 					<AlertDialogTitle>{title}</AlertDialogTitle>
-					<AlertDialogDescription>{description}</AlertDialogDescription>
+					<AlertDialogDescription className="max-h-60 overflow-y-auto wrap-anywhere">
+						{description}
+					</AlertDialogDescription>
 				</AlertDialogHeader>
 				{confirmText && (
 					<div className="space-y-2">
-						<Label htmlFor="confirm-text">
+						<Label
+							htmlFor="confirm-text"
+							className="block cursor-text select-text"
+						>
 							Type <strong>{confirmText}</strong> to confirm:
 						</Label>
 						<Input

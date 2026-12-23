@@ -173,8 +173,7 @@ class ScheduledRunPoller:
             starter = self._resolve_starter(flow_run)
 
             # Adhoc storage pull: if the deployment has storage with a
-            # pull_interval, pull code before starting the process (mirrors
-            # original Runner._run_process adhoc pull logic).
+            # pull_interval, pull code before starting the process.
             storage = (
                 self._deployment_registry.get_storage(flow_run.deployment_id)
                 if flow_run.deployment_id
@@ -185,7 +184,7 @@ class ScheduledRunPoller:
                 last_adhoc_pull = getattr(storage, "last_adhoc_pull", None)
                 if last_adhoc_pull is None or last_adhoc_pull < now(
                     "UTC"
-                ) - datetime.timedelta(seconds=storage.pull_interval):
+                ) - datetime.timedelta(seconds=pull_interval):
                     self._logger.debug(
                         "Performing adhoc pull of code for flow run %s",
                         flow_run.id,

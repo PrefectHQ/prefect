@@ -1,15 +1,19 @@
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { createFileRoute } from "@tanstack/react-router";
-import { buildListAutomationsQuery } from "@/api/automations";
+import { buildListAllAutomationsQuery } from "@/api/automations";
 import { categorizeError } from "@/api/error-utils";
 import { AutomationsHeader } from "@/components/automations/automations-header";
 import { AutomationsPage } from "@/components/automations/automations-page";
 import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
+import { usePageTitle } from "@/hooks/use-page-title";
 
 // nb: Currently there is no filtering or search params used on this page
 export const Route = createFileRoute("/automations/")({
-	component: AutomationsPage,
+	component: function RouteComponent() {
+		usePageTitle("Automations");
+		return <AutomationsPage />;
+	},
 	errorComponent: function AutomationsErrorComponent({
 		error,
 		reset,
@@ -33,7 +37,7 @@ export const Route = createFileRoute("/automations/")({
 		);
 	},
 	loader: ({ context }) =>
-		context.queryClient.ensureQueryData(buildListAutomationsQuery()),
+		context.queryClient.ensureQueryData(buildListAllAutomationsQuery()),
 	wrapInSuspense: true,
 	pendingComponent: PrefectLoading,
 });

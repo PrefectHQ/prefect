@@ -14,7 +14,7 @@ In addition to manually triggering and managing flow runs, deploying a flow expo
 
 - trigger new runs, [cancel active runs](/v3/advanced/cancel-workflows), pause scheduled runs, [customize parameters](/v3/concepts/flows#specify-flow-parameters), and more
 - remotely configure [schedules](/v3/concepts/schedules) and [automation rules](/v3/how-to-guides/automations/creating-deployment-triggers)
-- dynamically provision infrastructure with [work pools](/v3/deploy/infrastructure-concepts/work-pools) - optionally with templated guardrails for other users
+- dynamically provision infrastructure with [work pools](/v3/concepts/work-pools) - optionally with templated guardrails for other users
 
 In Prefect Cloud, deployment configuration is versioned, and a new [deployment version](/v3/how-to-guides/deployments/versioning) is created each time a deployment is updated.
 
@@ -341,6 +341,29 @@ deployment can be active at once. To enable this behavior, deployments have the 
   - **`grace_period_seconds`**: the time in seconds to allow infrastructure to start before the concurrency
   slot is released. This is useful for deployments with slow-starting infrastructure. Must be between 60 and
   86400 seconds. If not set, falls back to the server setting (default 300 seconds / 5 minutes).
+
+A flow run acquires a deployment concurrency slot when it enters `Pending`, before its infrastructure starts.
+It keeps that slot while `Pending`, `Running`, or `Cancelling`, and releases it when it transitions outside those
+three states, for example when it completes, fails, or is cancelled.
+
+Workers [prefetch runs](/v3/concepts/workers#configure-prefetch) ahead of their scheduled start, so even a short flow
+can occupy a slot long enough to overlap the next submission. Allow for the prefetch window or infrastructure
+startup time, whichever is longer, plus the run's duration. With `CANCEL_NEW` and a `concurrency_limit` of 1,
+the schedule interval should exceed this whole period to avoid cancelling the next run before it starts.
+
+<Note>
+In-process retries keep the slot during the retry delay.
+
+A blocking pause (`pause_flow_run`) keeps the slot until the run resumes and finishes or the pause times out,
+because the flow run process keeps running while it waits. A suspended run (`suspend_flow_run`) releases its slot,
+because its process exits.
+
+A run must reach `Running` within `grace_period_seconds` of acquiring its slot to keep it reserved; otherwise,
+another run can take the slot.
+</Note>
+
+Deployments served with `flow.serve()` use a runner that prefetches runs up to 10 seconds ahead of their scheduled
+start. The worker's `PREFECT_WORKER_PREFETCH_SECONDS` setting does not configure this runner.
 
 <CodeGroup>
 

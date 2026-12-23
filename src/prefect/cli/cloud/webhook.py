@@ -6,7 +6,6 @@ from typing import Annotated
 from uuid import UUID
 
 import cyclopts
-import orjson
 
 import prefect.cli._app as _cli
 from prefect.cli._cloud_utils import (
@@ -15,6 +14,8 @@ from prefect.cli._cloud_utils import (
 )
 from prefect.cli._utilities import (
     exit_with_error,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -52,10 +53,8 @@ async def webhook_ls(
     async with get_cloud_client(host=get_current_settings().api.url) as client:
         retrieved_webhooks = await client.request("POST", "/webhooks/filter")
         if output and output.lower() == "json":
-            json_output = orjson.dumps(
-                retrieved_webhooks, option=orjson.OPT_INDENT_2
-            ).decode()
-            _cli.console.print(json_output, soft_wrap=True)
+            json_output = format_json(retrieved_webhooks)
+            print_verbatim(json_output)
             return
         display_table = render_webhooks_into_table(retrieved_webhooks)
         _cli.console.print(display_table)
@@ -87,8 +86,8 @@ async def webhook_get(
     async with get_cloud_client(host=get_current_settings().api.url) as client:
         webhook = await client.request("GET", f"/webhooks/{webhook_id}")
         if output and output.lower() == "json":
-            json_output = orjson.dumps(webhook, option=orjson.OPT_INDENT_2).decode()
-            _cli.console.print(json_output, soft_wrap=True)
+            json_output = format_json(webhook)
+            print_verbatim(json_output)
             return
         display_table = render_webhooks_into_table([webhook])
         _cli.console.print(display_table)
@@ -120,7 +119,7 @@ async def webhook_create(
             ' should define (at minimum) the following attributes: \n{ "event":'
             ' "your.event.name", "resource": { "prefect.resource.id":'
             ' "your.resource.id" } }'
-            " \nhttps://docs.prefect.io/latest/automate/events/webhook-triggers#webhook-templates"
+            " \nhttps://www.prefect.io/docs/latest/automate/events/webhook-triggers#webhook-templates"
         )
 
     confirm_logged_in(console=_cli.console)

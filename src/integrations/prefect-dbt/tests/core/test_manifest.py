@@ -446,6 +446,10 @@ class TestExecutionWave:
 class TestManifestParser:
     """Tests for the ManifestParser class."""
 
+    def test_manifest_must_be_a_regular_file(self, tmp_path: Path):
+        with pytest.raises(ValueError, match="regular file"):
+            ManifestParser(tmp_path)
+
     def test_file_not_found(self, tmp_path: Path):
         """Should raise FileNotFoundError for missing manifest."""
         with pytest.raises(FileNotFoundError, match="Manifest file not found"):

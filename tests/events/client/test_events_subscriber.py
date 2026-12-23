@@ -1,14 +1,20 @@
+import asyncio
+import json
 from datetime import timedelta
 from typing import Optional, Type
 from unittest.mock import AsyncMock
 
-import orjson
 import pytest
+from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
 from websockets.exceptions import (
     ConnectionClosed,
     ConnectionClosedError,
     ConnectionClosedOK,
 )
+from websockets.headers import build_authorization_basic
+from websockets.protocol import State as WebsocketState
 
 from prefect.events import Event, get_events_subscriber
 from prefect.events.clients import (
@@ -18,8 +24,11 @@ from prefect.events.clients import (
 )
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_KEY,
     PREFECT_API_URL,
+    PREFECT_CLIENT_CUSTOM_HEADERS,
+    PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED,
     PREFECT_CLOUD_API_URL,
     PREFECT_SERVER_ALLOW_EPHEMERAL_MODE,
     temporary_settings,
@@ -360,9 +369,9 @@ async def test_subscriber_reconnects_on_clean_disconnect_when_configured(
     subscriber._websocket.recv.side_effect = ConnectionClosedOK(None, None, None)
 
     reconnected_websocket = AsyncMock()
-    reconnected_websocket.recv.return_value = orjson.dumps(
+    reconnected_websocket.recv.return_value = json.dumps(
         {"type": "event", "event": example_event_1.model_dump(mode="json")}
-    )
+    ).encode()
 
     async def reconnect() -> None:
         subscriber._websocket = reconnected_websocket
@@ -389,6 +398,27 @@ async def test_subscriber_limits_consecutive_clean_disconnects(
 
     with pytest.raises(ConnectionClosedOK):
         await subscriber.__anext__()
+
+
+async def test_subscriber_raises_when_clean_close_during_reconnect_exhausts_retries():
+    subscriber = PrefectEventSubscriber(
+        "http://example.com",
+        reconnection_attempts=1,
+        reconnect_on_clean_close=True,
+    )
+    subscriber._websocket = AsyncMock(spec=ClientConnection)
+    subscriber._websocket.recv.side_effect = ConnectionClosedError(None, None)
+
+    reconnect_error = ConnectionClosedOK(None, None, None)
+    reconnect_socket = AsyncMock(spec=ClientConnection)
+    reconnect_socket.ping.side_effect = reconnect_error
+    subscriber._connect = AsyncMock()
+    subscriber._connect.__aenter__.return_value = reconnect_socket
+
+    with pytest.raises(ConnectionClosedOK) as exc_info:
+        await anext(subscriber)
+
+    assert exc_info.value is reconnect_error
 
 
 async def test_subscriber_gives_up_after_so_many_attempts(
@@ -617,9 +647,9 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
         reconnection_attempts=2,
     ) as subscriber:
         reconnect_count = 0
-        event_json = orjson.dumps(
+        event_json = json.dumps(
             {"type": "event", "event": example_event_1.model_dump(mode="json")}
-        )
+        ).encode()
 
         async def mock_reconnect():
             nonlocal reconnect_count
@@ -642,3 +672,134 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
 
     assert reconnect_count == 4
     assert recorder.events == [example_event_1]
+
+
+async def test_subscriber_closes_socket_when_setup_is_cancelled(
+    Subscriber: Type[PrefectEventSubscriber],
+    socket_path: str,
+    token: Optional[str],
+    recorder: Recorder,
+    puppeteer: Puppeteer,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A setup abandoned mid-handshake must not leak its open socket, since a
+    context that fails to enter is never exited by its caller."""
+    puppeteer.token = token
+
+    awaiting_auth_response = asyncio.Event()
+    websocket: ClientConnection | None = None
+
+    async def never_respond(self: ClientConnection, *args: object, **kwargs: object):
+        nonlocal websocket
+        websocket = self
+        awaiting_auth_response.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ClientConnection, "recv", never_respond)
+
+    subscriber = Subscriber(
+        filter=EventFilter(event=EventNameFilter(name=["example.event"])),
+        reconnection_attempts=0,
+    )
+    # Cancel only once the handshake is actually in flight, rather than after a
+    # fixed timeout that can elapse before the socket is even opened under load
+    setup = asyncio.create_task(subscriber.__aenter__())
+    handshake = asyncio.create_task(awaiting_auth_response.wait())
+    await asyncio.wait({setup, handshake}, return_when=asyncio.FIRST_COMPLETED)
+    handshake.cancel()
+    if setup.done():
+        setup.result()  # surface an early setup failure
+        pytest.fail("setup completed without waiting on the auth response")
+    setup.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await setup
+
+    assert recorder.connections == 1
+    assert websocket is not None
+    assert websocket.state is WebsocketState.CLOSED
+
+
+@pytest.mark.parametrize(
+    "userinfo,custom_headers,expected_authorization",
+    [
+        pytest.param("", {}, [build_authorization_basic("admin", "pass")], id="basic"),
+        pytest.param(
+            "gateway:secret@",
+            {},
+            [build_authorization_basic("gateway", "secret")],
+            id="url-credentials",
+        ),
+        pytest.param(
+            "", {"authorization": "Bearer custom"}, ["Bearer custom"], id="bearer"
+        ),
+        pytest.param("", {"Cookie": "session=custom"}, [], id="cookie"),
+        pytest.param("", {"X-Gateway-Key": "custom"}, [], id="gateway-key"),
+        pytest.param(
+            "",
+            {
+                "X-Trace": "trace",
+                "Authorization": build_authorization_basic("gw", "pw"),
+            },
+            [build_authorization_basic("gw", "pw")],
+            id="trace-and-explicit-basic",
+        ),
+    ],
+)
+async def test_subscriber_gateway_credentials_and_prefect_auth_frame(
+    userinfo: str, custom_headers: dict[str, str], expected_authorization: list[str]
+):
+    handshakes: list[tuple[Headers, dict[str, str]]] = []
+
+    async def handler(socket: ServerConnection) -> None:
+        assert socket.request is not None
+        handshakes.append((socket.request.headers, json.loads(await socket.recv())))
+        await socket.send('{"type":"auth_success"}')
+        await socket.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0, subprotocols=["prefect"]) as server:
+        port = server.sockets[0].getsockname()[1]
+        with temporary_settings(
+            {
+                PREFECT_API_URL: f"http://{userinfo}127.0.0.1:{port}/api",
+                PREFECT_API_AUTH_STRING: "admin:pass",
+                PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
+                PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED: False,
+            }
+        ):
+            async with PrefectEventSubscriber():
+                headers, auth_frame = handshakes[0]
+                assert headers.get_all("Authorization") == expected_authorization
+                for name, value in custom_headers.items():
+                    assert headers.get_all(name) == [value]
+                assert auth_frame == {"type": "auth", "token": "admin:pass"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    assert not subscriber._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "subscriber_class",
+    [PrefectCloudEventSubscriber, PrefectCloudAccountEventSubscriber],
+)
+def test_cloud_subscribers_omit_basic_auth_header(
+    subscriber_class: Type[PrefectEventSubscriber],
+):
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api/accounts/1/workspaces/2",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = subscriber_class()
+
+    assert not subscriber._connect.additional_headers

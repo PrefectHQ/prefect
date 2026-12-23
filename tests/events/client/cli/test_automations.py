@@ -1,3 +1,4 @@
+import json
 import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING, Generator, List
@@ -7,7 +8,6 @@ from uuid import UUID, uuid4
 if TYPE_CHECKING:
     from prefect.client.orchestration import PrefectClient
 
-import orjson
 import pytest
 import yaml
 
@@ -42,7 +42,10 @@ def interactive_console(monkeypatch):
             sys.stdin.seek(position)
         return sys.stdin.read(1)
 
-    monkeypatch.setattr("readchar._posix_read.readchar", readchar)
+    try:
+        monkeypatch.setattr("readchar._posix_read.readchar", readchar)
+    except (ImportError, AttributeError):
+        monkeypatch.setattr("readchar._win_read.readchar", readchar)
 
 
 @pytest.fixture
@@ -239,11 +242,14 @@ def test_inspecting_by_name_not_found(
 def test_inspecting_by_name_in_json(
     various_automations: List[Automation], read_automations_by_name: mock.AsyncMock
 ):
-    read_automations_by_name.return_value = [various_automations[0]]
+    automation = various_automations[0]
+    automation.description = "Café"
+    read_automations_by_name.return_value = [automation]
     result = invoke_and_assert(
         ["automations", "inspect", "My First Reactive", "--json"], expected_code=0
     )
-    loaded = orjson.loads(result.output)
+    assert '\n    "description": "Café"' in result.output
+    loaded = json.loads(result.output)
     assert loaded[0]["name"] == "My First Reactive"
     assert loaded[0]["id"] == "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
@@ -262,7 +268,7 @@ def test_inspecting_by_id_in_json(
         ],
         expected_code=0,
     )
-    loaded = orjson.loads(result.output)
+    loaded = json.loads(result.output)
     assert loaded["name"] == "My Other Reactive Automation"
     assert loaded["id"] == "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
@@ -627,7 +633,7 @@ def test_creating_automation_from_json_file(
         },
         "actions": [{"type": "do-nothing"}],
     }
-    json_file.write_text(orjson.dumps(automation_data).decode())
+    json_file.write_text(json.dumps(automation_data))
 
     invoke_and_assert(
         ["automations", "create", "--from-file", str(json_file)],
@@ -658,7 +664,7 @@ def test_creating_automation_from_json_string(
         },
         "actions": [{"type": "do-nothing"}],
     }
-    json_string = orjson.dumps(automation_data).decode()
+    json_string = json.dumps(automation_data)
 
     invoke_and_assert(
         ["automations", "create", "--from-json", json_string],
@@ -702,11 +708,14 @@ def test_creating_automation_file_not_found(
     create_automation.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "invalid_json", ["not-a-valid-json", '{"value":NaN}', '{"value":1e500}']
+)
 def test_creating_automation_invalid_json_string(
-    create_automation: mock.AsyncMock,
+    create_automation: mock.AsyncMock, invalid_json: str
 ):
     invoke_and_assert(
-        ["automations", "create", "--from-json", "not-a-valid-json"],
+        ["automations", "create", "--from-json", invalid_json],
         expected_code=1,
         expected_output_contains=["Invalid JSON:"],
     )
@@ -859,7 +868,7 @@ def test_creating_multiple_automations_as_list(
             "actions": [{"type": "do-nothing"}],
         },
     ]
-    json_file.write_text(orjson.dumps(data).decode())
+    json_file.write_text(json.dumps(data))
 
     invoke_and_assert(
         ["automations", "create", "--from-file", str(json_file)],
@@ -933,7 +942,12 @@ def test_deleting_all_automations(
     read_automations: mock.AsyncMock,
     various_automations: List[Automation],
 ):
-    read_automations.return_value = various_automations
+    read_automations.side_effect = [
+        various_automations,
+        [],
+        various_automations,
+        [],
+    ]
     invoke_and_assert(
         ["automations", "delete", "--all"],
         prompts_and_responses=[
@@ -954,7 +968,10 @@ def test_deleting_all_automations_aborted(
     read_automations: mock.AsyncMock,
     various_automations: List[Automation],
 ):
-    read_automations.return_value = various_automations
+    read_automations.side_effect = [
+        various_automations,
+        [],
+    ]
     invoke_and_assert(
         ["automations", "delete", "--all"],
         prompts_and_responses=[
@@ -968,6 +985,35 @@ def test_deleting_all_automations_aborted(
     )
 
     delete_automation.assert_not_called()
+
+
+def test_deleting_all_automations_across_pages(
+    delete_automation: mock.AsyncMock,
+    read_automations: mock.AsyncMock,
+    various_automations: List[Automation],
+):
+    page1 = various_automations[:3]
+    page2 = various_automations[3:]
+    read_automations.side_effect = [
+        page1,
+        page2,
+        [],
+        page1,
+        page2,
+        [],
+    ]
+    invoke_and_assert(
+        ["automations", "delete", "--all"],
+        prompts_and_responses=[
+            (
+                f"Are you sure you want to delete all {len(various_automations)} automations?",
+                "y",
+            )
+        ],
+        expected_code=0,
+        expected_output_contains=[f"Deleted {len(various_automations)} automations."],
+    )
+    assert delete_automation.await_count == len(various_automations)
 
 
 def test_deleting_all_automations_when_none_exist(
@@ -1066,7 +1112,7 @@ async def test_updating_automation_from_file(
         file_path.write_text(yaml.dump(automation_data))
     else:
         file_path = tmp_path / "automation.json"
-        file_path.write_text(orjson.dumps(automation_data).decode())
+        file_path.write_text(json.dumps(automation_data))
 
     await run_sync_in_worker_thread(
         invoke_and_assert,
@@ -1107,7 +1153,7 @@ async def test_updating_automation_from_json_string(
         },
         "actions": [{"type": "do-nothing"}],
     }
-    json_string = orjson.dumps(automation_data).decode()
+    json_string = json.dumps(automation_data)
 
     await run_sync_in_worker_thread(
         invoke_and_assert,
@@ -1142,7 +1188,7 @@ def test_updating_automation_not_found():
         },
         "actions": [{"type": "do-nothing"}],
     }
-    json_string = orjson.dumps(automation_data).decode()
+    json_string = json.dumps(automation_data)
 
     invoke_and_assert(
         [

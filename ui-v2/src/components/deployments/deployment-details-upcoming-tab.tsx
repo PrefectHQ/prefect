@@ -1,9 +1,11 @@
+import { useSuspenseQuery } from "@tanstack/react-query";
 import { getRouteApi } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import type { Deployment } from "@/api/deployments";
+import type { StateType } from "@/api/flow-runs/constants";
 import { usePaginateFlowRunswithFlows } from "@/api/flow-runs/use-paginate-flow-runs-with-flows";
+import { buildUiSettingsQuery } from "@/api/ui-settings";
 import {
-	type FlowRunState,
 	FlowRunsFilters,
 	FlowRunsList,
 	FlowRunsPagination,
@@ -12,6 +14,15 @@ import {
 	type SortFilters,
 	useFlowRunsSelectedRows,
 } from "@/components/flow-runs/flow-runs-list";
+import { buildStateFilter } from "@/components/flow-runs/flow-runs-list/flow-runs-filters/state-filter-utils";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icons";
+import {
+	Popover,
+	PopoverContent,
+	PopoverTrigger,
+} from "@/components/ui/popover";
+import { secondsToString } from "@/utils/seconds";
 
 const routeApi = getRouteApi("/deployments/deployment/$id");
 
@@ -27,8 +38,10 @@ export const DeploymentDetailsUpcomingTab = ({
 	const [pagination, onChangePagination] = usePagination();
 	const [search, setSearch] = useSearch();
 	const [sort, setSort] = useSort();
-	const [filter, setFilter] = useFilter();
+	const [filter, setFilter, stateTypes, setStateTypes] = useFilter();
 	const resetFilters = useResetFilters();
+	const { data: uiSettings } = useSuspenseQuery(buildUiSettingsQuery());
+	const schedulerLookahead = uiSettings.schedulerLookahead;
 
 	const { data } = usePaginateFlowRunswithFlows({
 		deployments: {
@@ -37,10 +50,7 @@ export const DeploymentDetailsUpcomingTab = ({
 		},
 		flow_runs: {
 			name: { like_: search || undefined },
-			state: {
-				name: { any_: filter.length === 0 ? undefined : filter },
-				operator: "or_",
-			},
+			state: buildStateFilter(filter, stateTypes),
 			operator: "and_",
 		},
 		limit: pagination.limit,
@@ -67,16 +77,57 @@ export const DeploymentDetailsUpcomingTab = ({
 
 	return (
 		<div className="flex flex-col gap-2">
-			<div className="flex items-center justify-between">
-				<FlowRunsRowCount
-					count={dataWithDeployment?.count}
-					results={dataWithDeployment?.results}
-					selectedRows={selectedRows}
-					setSelectedRows={setSelectedRows}
-				/>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-1">
+					<FlowRunsRowCount
+						count={dataWithDeployment?.count}
+						results={dataWithDeployment?.results}
+						selectedRows={selectedRows}
+						setSelectedRows={setSelectedRows}
+					/>
+					<Popover>
+						<PopoverTrigger asChild>
+							<Button
+								type="button"
+								variant="ghost"
+								aria-label="Scheduled run lookahead"
+								className="size-7 p-0 text-muted-foreground"
+							>
+								<Icon id="Info" className="size-4" />
+							</Button>
+						</PopoverTrigger>
+						<PopoverContent
+							align="start"
+							aria-label="Scheduled run lookahead"
+							className="max-w-xs"
+						>
+							<div className="space-y-2">
+								<p>
+									{schedulerLookahead
+										? `Prefect schedules the next ${formatRunCount(schedulerLookahead.minRuns)}, adding more if needed to cover the next ${formatLookaheadDuration(schedulerLookahead.minScheduledTimeSeconds)}. It stops at ${formatRunCount(schedulerLookahead.maxRuns)} or ${formatLookaheadDuration(schedulerLookahead.maxScheduledTimeSeconds)} ahead, whichever comes first.`
+										: "Prefect's scheduler uses the configured lookahead limits."}
+								</p>
+								<p>
+									<a
+										href="https://docs.prefect.io/v3/concepts/schedules#how-scheduling-works"
+										target="_blank"
+										rel="noreferrer"
+										className="text-link hover:text-link-hover hover:underline"
+									>
+										How to change scheduling limits
+									</a>
+								</p>
+							</div>
+						</PopoverContent>
+					</Popover>
+				</div>
 				<FlowRunsFilters
 					search={{ value: search, onChange: setSearch }}
 					sort={{ value: sort, onSelect: setSort }}
+					stateTypeFilter={{
+						value: new Set(stateTypes),
+						onSelect: setStateTypes,
+					}}
 					stateFilter={{
 						value: new Set(filter),
 						onSelect: setFilter,
@@ -102,6 +153,16 @@ export const DeploymentDetailsUpcomingTab = ({
 		</div>
 	);
 };
+
+/** Keep singular values grammatical in the scheduler help text. */
+function formatRunCount(count: number) {
+	return `${count} ${count === 1 ? "run" : "runs"}`;
+}
+
+/** Display zero explicitly instead of returning an empty duration. */
+function formatLookaheadDuration(seconds: number) {
+	return secondsToString(seconds) || "0 seconds";
+}
 
 function useResetFilters() {
 	const { upcoming } = routeApi.useSearch();
@@ -164,6 +225,7 @@ function useSearch() {
 					...prev,
 					upcoming: {
 						...upcoming,
+						page: 1,
 						flowRuns: {
 							...upcoming?.flowRuns,
 							name: value,
@@ -213,31 +275,57 @@ function useFilter() {
 	const { upcoming } = routeApi.useSearch();
 	const navigate = routeApi.useNavigate();
 
+	const flowRuns = upcoming?.flowRuns;
+	const filter = useMemo(() => flowRuns?.state ?? [], [flowRuns]);
+	const stateTypes = useMemo<StateType[]>(
+		() =>
+			flowRuns?.stateTypes ??
+			(flowRuns?.state === undefined ? ["SCHEDULED"] : []),
+		[flowRuns],
+	);
+
 	const onFilter = useCallback(
-		(value?: Set<FlowRunState>) => {
+		(value?: Set<string>) => {
 			void navigate({
 				to: ".",
 				search: (prev) => ({
 					...prev,
 					upcoming: {
 						...upcoming,
+						page: 1,
 						flowRuns: {
 							...upcoming?.flowRuns,
 							state: value ? Array.from(value) : undefined,
+							stateTypes,
 						},
 					},
 				}),
 				replace: true,
 			});
 		},
-		[navigate, upcoming],
+		[navigate, upcoming, stateTypes],
 	);
 
-	const filter = useMemo(
-		() =>
-			upcoming?.flowRuns?.state ??
-			(["Scheduled"] satisfies Array<FlowRunState>),
-		[upcoming?.flowRuns?.state],
+	const setStateTypes = useCallback(
+		(types: Set<StateType>) => {
+			void navigate({
+				to: ".",
+				search: (prev) => ({
+					...prev,
+					upcoming: {
+						...prev.upcoming,
+						page: 1,
+						flowRuns: {
+							...prev.upcoming?.flowRuns,
+							state: filter,
+							stateTypes: [...types],
+						},
+					},
+				}),
+				replace: true,
+			});
+		},
+		[navigate, filter],
 	);
-	return [filter, onFilter] as const;
+	return [filter, onFilter, stateTypes, setStateTypes] as const;
 }

@@ -1,5 +1,82 @@
 ---
-title: prefect-azure
+title: prefect-azure release notes
+sidebarTitle: prefect-azure
+description: Release notes for prefect-azure, including safer Azure Blob pull destinations and corrected Cosmos DB query typing.
+---
+
+## 0.5.2
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Skip sockets and other non-regular files when uploading Azure Blob directories or deployment files [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Treat Azure Blob file inputs as filesystem paths rather than open file descriptors [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.5.1
+
+_Released on December 14, 2026_
+
+**Bug Fixes**
+
+- Raise `ValueError` when an Azure Blob pull destination resolves outside the workspace, including through an escaping symlink [#24364](https://github.com/PrefectHQ/prefect/pull/24364) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Correct Cosmos DB query return typing to `Iterable` [#24368](https://github.com/PrefectHQ/prefect/pull/24368) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Use resolved `Path` objects for Azure Blob downloads [#24377](https://github.com/PrefectHQ/prefect/pull/24377) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.5.0
+
+_Released on November 19, 2026_
+
+**Breaking Changes**
+
+- Drop support for Python 3.10 and require Python 3.11 or later [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Detect Azure Container Instances startup from the container group without waiting for the Azure Resource Manager deployment to finish [#23756](https://github.com/PrefectHQ/prefect/pull/23756) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Allow Azure Blob Storage bundle uploads to overwrite existing included-file sidecars when submissions reuse the same key [#23170](https://github.com/PrefectHQ/prefect/pull/23170) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Fix the documentation link in the Azure deployment steps [#23941](https://github.com/PrefectHQ/prefect/pull/23941) by [@madureira-gabriel](https://github.com/madureira-gabriel)
+- Update Azure block and worker links to the current Prefect docs site [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Limit the `setuptools<81` runtime dependency to extras that include Azure Machine Learning [#23593](https://github.com/PrefectHQ/prefect/pull/23593) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Add the Python 3.14 package classifier and run integration tests on Python 3.14 [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Move Azure block and worker logos from Sanity to the Prefect repository [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.4.13
+
+_Released on September 08, 2026_
+
+**Features**
+
+- Add configurable base directory for included files [#22855](https://github.com/PrefectHQ/prefect/pull/22855) by [@desertaxle](https://github.com/desertaxle)
+
+**Documentation**
+
+- Fix stale Azure Container Instance examples [#22830](https://github.com/PrefectHQ/prefect/pull/22830) by [@samrusani](https://github.com/samrusani)
+- Canonicalize legacy setting names and update generators [#22503](https://github.com/PrefectHQ/prefect/pull/22503) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Bump `prefect` lower bound to `>=3.8.4`
+
 ---
 
 ## 0.4.12
@@ -63,12 +140,12 @@ _Released on February 12, 2026_
 
 **Bug Fixes**
 
-- fix: pin azure-mgmt-resource`<25` to avoid breaking import change [#20588](https://github.com/PrefectHQ/prefect/pull/20588) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Pin `azure-mgmt-resource<25` to avoid a breaking import change [#20588](https://github.com/PrefectHQ/prefect/pull/20588) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
 
 **Maintenance**
 
 - Bump `prefect` lower bound to `>=3.6.17` [#20659](https://github.com/PrefectHQ/prefect/pull/20659) by [@desertaxle](https://github.com/desertaxle)
-- chore(deps-dev): bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@dependabot](https://github.com/apps/dependabot)
+- Bump ruff from 0.14.14 to 0.15.0 [#20540](https://github.com/PrefectHQ/prefect/pull/20540) by [@dependabot](https://github.com/apps/dependabot)
 
 ---
 
@@ -88,8 +165,8 @@ _Released on December 05, 2025_
 
 **Features**
 
-- feat(azure): add SPN authentication support to deployment steps [#19656](https://github.com/PrefectHQ/prefect/pull/19656) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
-- feat(azure): add service principal authentication for AzureBlobStorageCredentials [#19645](https://github.com/PrefectHQ/prefect/pull/19645) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Add SPN authentication support to deployment steps [#19656](https://github.com/PrefectHQ/prefect/pull/19656) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Add service principal authentication for `AzureBlobStorageCredentials` [#19645](https://github.com/PrefectHQ/prefect/pull/19645) by [@zzstoatzz](https://github.com/zzstoatzz)
 
 **Documentation**
 
@@ -108,4 +185,3 @@ _Released on October 16, 2025_
 **Bug Fixes**
 
 - Ensure ACI log timestamps are tz aware [#19021](https://github.com/PrefectHQ/prefect/pull/19021) by [@solms](https://github.com/solms)
-

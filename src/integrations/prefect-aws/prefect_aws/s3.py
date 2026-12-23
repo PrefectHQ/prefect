@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import stat
 import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union, get_args
@@ -818,9 +819,9 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             for reading and writing objects.
     """
 
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/d74b16fe84ce626345adf235a47008fea2869a60-225x225.png"  # noqa
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/aws.png"  # noqa
     _block_type_name = "S3 Bucket"
-    _documentation_url = "https://docs.prefect.io/integrations/prefect-aws"  # noqa
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-aws"  # noqa
 
     bucket_name: str = Field(default=..., description="Name of your bucket.")
 
@@ -898,13 +899,17 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 bucket has a unique key (or key name).
 
         """
+        if not self.bucket_folder:
+            return path
+
+        if not self.bucket_folder.startswith("/"):
+            path = path.lstrip("/")
+
         # Avoid double prefix when path already contains bucket_folder (e.g. when
         # Prefect ResultStore pre-resolves paths for blocks without block_document_id).
         # See https://github.com/PrefectHQ/prefect-aws/issues/141 and GCS equivalent.
-        if self.bucket_folder and (
-            path == self.bucket_folder
-            or path.startswith(self.bucket_folder.rstrip("/") + "/")
-        ):
+        bucket_folder = self.bucket_folder.rstrip("/")
+        if path and (path == bucket_folder or path.startswith(bucket_folder + "/")):
             return path
 
         # If bucket_folder provided, it means we won't write to the root dir of
@@ -912,9 +917,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         #
         # AWS object key naming guidelines require '/' for bucket folders.
         # Get POSIX path to prevent `pathlib` from inferring '\' on Windows OS
-        path = (
-            (Path(self.bucket_folder) / path).as_posix() if self.bucket_folder else path
-        )
+        path = (Path(self.bucket_folder) / path.lstrip("/")).as_posix()
 
         return path
 
@@ -1038,7 +1041,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -1050,7 +1053,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -1093,7 +1096,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -1105,7 +1108,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -1139,7 +1142,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         Provide the entire path to the key in S3.
 
         Args:
-            path: Entire path to (and including) the key.
+            path: Entire path to (and including) the key. A leading slash
+                does not bypass a configured `bucket_folder`.
 
         Example:
             Read "subfolder/file1" contents from an S3 bucket named "bucket":
@@ -1171,7 +1175,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         path to the key in S3.
 
         Args:
-            path: Entire path to (and including) the key.
+            path: Entire path to (and including) the key. A leading slash
+                does not bypass a configured `bucket_folder`.
 
         Example:
             Read "subfolder/file1" contents from an S3 bucket named "bucket":
@@ -1215,7 +1220,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         Args:
 
             path: The key name. Each object in your bucket has a unique
-                key (or key name).
+                key (or key name). A leading slash does not bypass a
+                configured `bucket_folder`.
             content: What you are uploading to S3.
 
         Example:
@@ -1254,7 +1260,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         Args:
 
             path: The key name. Each object in your bucket has a unique
-                key (or key name).
+                key (or key name). A leading slash does not bypass a
+                configured `bucket_folder`.
             content: What you are uploading to S3.
 
         Example:
@@ -2160,7 +2167,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)
@@ -2230,7 +2237,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)

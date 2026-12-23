@@ -1,9 +1,8 @@
 ---
-title: cosmos_db
+title: prefect_azure.cosmos_db
 sidebarTitle: cosmos_db
+description: "Tasks for interacting with Azure Cosmos DB."
 ---
-
-# `prefect_azure.cosmos_db`
 
 
 Tasks for interacting with Azure Cosmos DB
@@ -13,7 +12,7 @@ Tasks for interacting with Azure Cosmos DB
 ### `cosmos_db_query_items` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-azure/prefect_azure/cosmos_db.py#L17" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-cosmos_db_query_items(query: str, container: Union[str, 'ContainerProxy', Dict[str, Any]], database: Union[str, 'DatabaseProxy', Dict[str, Any]], cosmos_db_credentials: AzureCosmosDbCredentials, parameters: Optional[List[Dict[str, object]]] = None, partition_key: Optional[Any] = None, **kwargs: Any) -> List[Union[str, dict]]
+cosmos_db_query_items(query: str, container: Union[str, 'ContainerProxy', Dict[str, Any]], database: Union[str, 'DatabaseProxy', Dict[str, Any]], cosmos_db_credentials: AzureCosmosDbCredentials, parameters: Optional[List[Dict[str, object]]] = None, partition_key: Optional[Any] = None, **kwargs: Any) -> Iterable[Union[str, dict]]
 ```
 
 
@@ -37,7 +36,7 @@ Each parameter is a dict() with 'name' and 'value' keys.
 - `**kwargs`: Additional keyword arguments to pass.
 
 **Returns:**
-- An `list` of results.
+- An iterable of results. The Azure SDK pages results lazily.
 
 
 ### `cosmos_db_read_item` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-azure/prefect_azure/cosmos_db.py#L96" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>

@@ -1,6 +1,6 @@
 ---
 title: Develop a new worker type
-description: Learn how to create a Prefect worker to run your flows.
+description: Contribute a new worker type to Prefect, from its job configuration and template variables to its run method and CLI integration.
 ---
 
 Prefect workers set up execution infrastructure and start flow runs.
@@ -9,7 +9,7 @@ Prefect workers set up execution infrastructure and start flow runs.
 **Advanced topic**
 
 Extending the Prefect framework by developing a worker requires deep knowledge of 
-Prefect. For standard needs, we recommend using one of the [available worker types](/v3/deploy/infrastructure-concepts/workers/#worker-types).
+Prefect. For standard needs, we recommend using one of the [available worker types](/v3/concepts/workers#worker-types).
 </Tip>
 
 This guide walks you through creating a custom worker that can run your flows on your chosen infrastructure.
@@ -23,7 +23,7 @@ The worker uses this configuration to create the execution environment and start
 <Tip>
 **How are the configuration values populated?**
 
-The work pool that a worker polls for flow runs has a [base job template](/v3/deploy/infrastructure-concepts/work-pools/#base-job-template) 
+The work pool that a worker polls for flow runs has a [base job template](/v3/advanced/customize-base-job-templates) 
 associated with it. 
 The template is the contract for how configuration values populate for each flow run.
 
@@ -151,12 +151,12 @@ from prefect.workers.base import BaseJobConfiguration
 class MyWorkerConfiguration(BaseJobConfiguration):
     memory: str = Field(
         default="1024Mi",
-        description="Memory allocation for the execution environment."
+        description="Memory allocation for the execution environment.",
         json_schema_extra=dict(template="{{ memory_request }}Mi")
     )
     cpu: str = Field(
         default="500m", 
-        description="CPU allocation for the execution environment."
+        description="CPU allocation for the execution environment.",
         json_schema_extra=dict(template="{{ cpu_request }}m")
     )
 ```
@@ -364,7 +364,7 @@ the worker receives for execution from the work pool.
 The `run` method has the following signature:
 
 ```python
- async def run(
+async def run(
     self,
     flow_run: FlowRun,
     configuration: BaseJobConfiguration,
@@ -394,17 +394,23 @@ Below is an example of a worker implementation. This example is not intended as 
 illustrate the previously mentioned concepts.
 
 ```python
+from typing import Optional
+
+import anyio
+from pydantic import Field
+
+from prefect.client.schemas.objects import FlowRun
 from prefect.workers.base import BaseWorker, BaseWorkerResult, BaseJobConfiguration, BaseVariables
 
 class MyWorkerConfiguration(BaseJobConfiguration):
     memory: str = Field(
         default="1024Mi",
-        description="Memory allocation for the execution environment."
+        description="Memory allocation for the execution environment.",
         json_schema_extra=dict(template="{{ memory_request }}Mi")
     )
     cpu: str = Field(
         default="500m", 
-        description="CPU allocation for the execution environment."
+        description="CPU allocation for the execution environment.",
         json_schema_extra=dict(template="{{ cpu_request }}m")
     )
 

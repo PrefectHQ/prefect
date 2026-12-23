@@ -1,6 +1,7 @@
 import concurrent.futures
 import socket
 import threading
+import urllib.parse
 import uuid
 from datetime import timedelta
 from typing import Any, Literal, cast
@@ -11,6 +12,7 @@ import httpx
 import pytest
 
 from prefect.blocks.webhook import Webhook
+from prefect.client.schemas.objects import WorkPool
 from prefect.events.schemas.automations import Automation, EventTrigger, Posture
 from prefect.events.schemas.events import ReceivedEvent, Resource
 from prefect.futures import PrefectConcurrentFuture, PrefectDistributedFuture
@@ -265,6 +267,13 @@ def test_url_for_received_event_ui(received_event):
         assert url_for(obj=received_event, url_type="ui") == expected_url
 
 
+def test_received_event_url_property(received_event):
+    """Test that the client-side ReceivedEvent.url property returns the correct URL"""
+    expected_url = f"{MOCK_PREFECT_UI_URL}/events/event/{received_event.occurred.strftime('%Y-%m-%d')}/{received_event.id}"
+    with temporary_settings({PREFECT_UI_URL: MOCK_PREFECT_UI_URL}):
+        assert received_event.url == expected_url
+
+
 def test_url_for_server_side_received_event_ui():
     """Test that url_for works with server-side ReceivedEvent (different class from client-side)"""
     from prefect.server.events.schemas.events import (
@@ -463,6 +472,42 @@ def test_url_for_with_additional_format_kwargs():
             url
             == f"{MOCK_PREFECT_UI_URL}/work-pools/work-pool/my-work-pool/worker/123e4567-e89b-12d3-a456-426614174000"
         )
+
+
+@pytest.mark.parametrize(
+    "url_type, base_url, expected_path",
+    [
+        ("ui", MOCK_PREFECT_UI_URL, "work-pools/work-pool/gpu%23west%3Fblue"),
+        ("api", MOCK_PREFECT_API_URL, "work_pools/gpu%23west%3Fblue"),
+    ],
+)
+def test_url_for_work_pool_encodes_name_as_single_path_segment(
+    url_type: Literal["ui", "api"], base_url: str, expected_path: str
+):
+    work_pool = WorkPool(name="gpu#west?blue", type="process")
+    with temporary_settings(
+        {PREFECT_UI_URL: MOCK_PREFECT_UI_URL, PREFECT_API_URL: MOCK_PREFECT_API_URL}
+    ):
+        url = url_for(obj=work_pool, url_type=url_type)
+
+    assert url == f"{base_url}/{expected_path}"
+    parsed = urllib.parse.urlparse(url)
+    assert parsed.query == ""
+    assert parsed.fragment == ""
+
+
+def test_url_for_worker_encodes_work_pool_name():
+    with temporary_settings({PREFECT_UI_URL: MOCK_PREFECT_UI_URL}):
+        url = url_for(
+            obj="worker",
+            obj_id="123e4567-e89b-12d3-a456-426614174000",
+            work_pool_name="gpu#west?blue",
+        )
+
+    assert (
+        url
+        == f"{MOCK_PREFECT_UI_URL}/work-pools/work-pool/gpu%23west%3Fblue/worker/123e4567-e89b-12d3-a456-426614174000"
+    )
 
 
 def test_url_for_with_additional_format_kwargs_raises_if_placeholder_not_replaced():
@@ -796,6 +841,129 @@ class TestSSRFProtectedBackendTimeoutBudget:
             assert t is not None
             assert t <= 5.0
         assert inner.timeouts[1] <= inner.timeouts[0]
+
+    @pytest.mark.parametrize("timeout", [0.0, -1.0])
+    async def test_async_backend_nonpositive_timeout_raises_connect_timeout(
+        self, timeout: float
+    ):
+        class UnusedBackend(httpcore.AsyncNetworkBackend):
+            def __init__(self) -> None:
+                self.called = False
+
+            async def connect_tcp(
+                self,
+                host: str,
+                port: int,
+                timeout: float | None = None,
+                local_address: str | None = None,
+                socket_options: Any = None,
+            ) -> httpcore.AsyncNetworkStream:
+                self.called = True
+                raise httpcore.ConnectError("should not be called")
+
+            async def connect_unix_socket(
+                self, *args: Any, **kwargs: Any
+            ) -> httpcore.AsyncNetworkStream:
+                raise NotImplementedError
+
+            async def sleep(self, seconds: float) -> None:
+                pass
+
+        inner = UnusedBackend()
+        backend = _SSRFProtectedAsyncBackend(inner)
+
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            with pytest.raises(httpcore.ConnectTimeout, match="example.com"):
+                await backend.connect_tcp("example.com", 443, timeout=timeout)
+
+        assert inner.called is False
+
+    @pytest.mark.parametrize("timeout", [0.0, -1.0])
+    def test_sync_backend_nonpositive_timeout_raises_connect_timeout(
+        self, timeout: float
+    ):
+        class UnusedBackend(httpcore.NetworkBackend):
+            def __init__(self) -> None:
+                self.called = False
+
+            def connect_tcp(
+                self,
+                host: str,
+                port: int,
+                timeout: float | None = None,
+                local_address: str | None = None,
+                socket_options: Any = None,
+            ) -> httpcore.NetworkStream:
+                self.called = True
+                raise httpcore.ConnectError("should not be called")
+
+            def connect_unix_socket(
+                self, *args: Any, **kwargs: Any
+            ) -> httpcore.NetworkStream:
+                raise NotImplementedError
+
+            def sleep(self, seconds: float) -> None:
+                pass
+
+        inner = UnusedBackend()
+        backend = _SSRFProtectedSyncBackend(inner)
+
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            with pytest.raises(httpcore.ConnectTimeout, match="example.com"):
+                backend.connect_tcp("example.com", 443, timeout=timeout)
+
+        assert inner.called is False
+
+    async def test_async_transport_zero_connect_timeout_raises_httpx_connect_timeout(
+        self,
+    ):
+        transport = SSRFProtectedAsyncHTTPTransport()
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            async with httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(5.0, connect=0.0),
+            ) as client:
+                with pytest.raises(httpx.ConnectTimeout):
+                    await client.get("http://example.com")
+
+    def test_sync_transport_zero_connect_timeout_raises_httpx_connect_timeout(self):
+        transport = SSRFProtectedHTTPTransport()
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["93.184.216.34"]),
+        ):
+            with httpx.Client(
+                transport=transport,
+                timeout=httpx.Timeout(5.0, connect=0.0),
+            ) as client:
+                with pytest.raises(httpx.ConnectTimeout):
+                    client.get("http://example.com")
+
+    async def test_async_transport_zero_connect_timeout_still_rejects_private_ip(
+        self,
+    ):
+        transport = SSRFProtectedAsyncHTTPTransport()
+        with patch(
+            "prefect.utilities.urls.socket.getaddrinfo",
+            side_effect=_fake_getaddrinfo(["127.0.0.1"]),
+        ):
+            async with httpx.AsyncClient(
+                transport=transport,
+                timeout=httpx.Timeout(5.0, connect=0.0),
+            ) as client:
+                with pytest.raises(
+                    httpx.ConnectError, match="private address 127.0.0.1"
+                ):
+                    await client.get("http://example.com")
 
 
 class TestSSRFProtectedAsyncBackendNonBlockingDNS:

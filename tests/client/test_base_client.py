@@ -1,20 +1,31 @@
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncGenerator, Dict, List, Tuple
+from email.utils import format_datetime
+from typing import Any, AsyncGenerator, Dict, Generator, List, Tuple
 from unittest import mock
 from unittest.mock import AsyncMock
 
+import anyio
 import httpx
 import pytest
-from httpx import AsyncClient, Request, Response
+import respx
+from httpx import AsyncClient, Client, Request, Response
 
 import prefect
 import prefect.client
 import prefect.client.constants
+import prefect.types._datetime
 from prefect._internal.compatibility.starlette import status
+from prefect._internal.server_maintenance import (
+    maintenance_backoff_ends_at,
+    reset_maintenance_backoff,
+)
 from prefect.client.base import (
     PrefectHttpxAsyncClient,
+    PrefectHttpxSyncClient,
     PrefectResponse,
     ServerType,
     determine_server_type,
@@ -395,6 +406,45 @@ class TestPrefectHttpxAsyncClient:
         mock_anyio_sleep.assert_has_awaits([mock.call(2), mock.call(4), mock.call(8)])
 
     @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "max_retries, retry_after, expected_sleeps",
+        [
+            (2, None, [2, 4]),
+            (2, "5", [5, 5]),
+            (0, None, []),
+            (0, "5", []),
+        ],
+    )
+    async def test_prefect_httpx_client_does_not_sleep_after_final_retry(
+        self,
+        mock_anyio_sleep: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+        max_retries: int,
+        retry_after: str | None,
+        expected_sleeps: list[float],
+    ):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        retry_response = Response(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            headers=headers,
+            request=Request("POST", "fake.url/fake/route"),
+        )
+        base_client_send = AsyncMock(return_value=retry_response)
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        client = PrefectHttpxAsyncClient()
+
+        with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: max_retries}):
+            with pytest.raises(httpx.HTTPStatusError):
+                async with client:
+                    await client.post(
+                        url="fake.url/fake/route", data={"evenmorefake": "data"}
+                    )
+
+        assert base_client_send.call_count == max_retries + 1
+        assert [c.args[0] for c in mock_anyio_sleep.await_args_list] == expected_sleeps
+
+    @pytest.mark.usefixtures("disable_jitter")
     async def test_prefect_httpx_client_respects_retry_header_per_response(
         self, mock_anyio_sleep, monkeypatch
     ):
@@ -422,6 +472,90 @@ class TestPrefectHttpxAsyncClient:
         mock_anyio_sleep.assert_has_awaits(
             [mock.call(5), mock.call(0), mock.call(10), mock.call(2.0)]
         )
+
+    @pytest.mark.usefixtures("disable_jitter")
+    async def test_prefect_httpx_client_respects_http_date_retry_header(
+        self, mock_anyio_sleep, monkeypatch
+    ):
+        base_client_send = AsyncMock()
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        frozen_now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+                return frozen_now
+
+        monkeypatch.setattr("prefect.client.base.datetime", FrozenDatetime)
+
+        retry_at = frozen_now + timedelta(seconds=30)
+        base_client_send.side_effect = [
+            Response(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": format_datetime(retry_at, usegmt=True)},
+                request=Request("a test request", "fake.url/fake/route"),
+            ),
+            RESPONSE_200,
+        ]
+
+        async with PrefectHttpxAsyncClient() as client:
+            response = await client.post(
+                url="fake.url/fake/route", data={"evenmorefake": "data"}
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        mock_anyio_sleep.assert_has_awaits([mock.call(30)])
+
+    @pytest.mark.usefixtures("disable_jitter")
+    async def test_prefect_httpx_client_does_not_wait_for_past_http_date_retry_header(
+        self, mock_anyio_sleep, monkeypatch
+    ):
+        base_client_send = AsyncMock()
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        base_client_send.side_effect = [
+            Response(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"},
+                request=Request("a test request", "fake.url/fake/route"),
+            ),
+            RESPONSE_200,
+        ]
+
+        async with PrefectHttpxAsyncClient() as client:
+            response = await client.post(
+                url="fake.url/fake/route", data={"evenmorefake": "data"}
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        mock_anyio_sleep.assert_has_awaits([mock.call(0)])
+
+    @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "retry_after",
+        ["later", "", "inf", "nan", "Wed, 21 Oct 2026 07:28:00 +9999999999999999"],
+    )
+    async def test_prefect_httpx_client_uses_exponential_backoff_with_invalid_retry_header(
+        self, mock_anyio_sleep, monkeypatch, retry_after
+    ):
+        base_client_send = AsyncMock()
+        monkeypatch.setattr(AsyncClient, "send", base_client_send)
+
+        retry_response = Response(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": retry_after},
+            request=Request("a test request", "fake.url/fake/route"),
+        )
+        base_client_send.side_effect = [retry_response, retry_response, RESPONSE_200]
+
+        async with PrefectHttpxAsyncClient() as client:
+            response = await client.post(
+                url="fake.url/fake/route", data={"evenmorefake": "data"}
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        mock_anyio_sleep.assert_has_awaits([mock.call(2), mock.call(4)])
 
     async def test_prefect_httpx_client_adds_jitter_with_retry_header(
         self, monkeypatch, mock_anyio_sleep
@@ -663,6 +797,120 @@ class TestPrefectHttpxAsyncClient:
         assert base_client_send.call_count == retry_count + 1
 
 
+@pytest.fixture
+def clear_maintenance_backoff() -> Generator[None, None, None]:
+    reset_maintenance_backoff()
+    yield
+    reset_maintenance_backoff()
+
+
+def maintenance_response(retry_after: str) -> Response:
+    return Response(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Prefect-Maintenance": "true", "Retry-After": retry_after},
+    )
+
+
+@pytest.mark.usefixtures("clear_maintenance_backoff", "disable_jitter")
+class TestMaintenanceBackoff:
+    async def test_async_client_records_when_its_maintenance_backoff_ends(
+        self, respx_mock: respx.MockRouter, mock_anyio_sleep: AsyncMock
+    ):
+        respx_mock.get("http://prefect.test/api/flows").mock(
+            side_effect=[maintenance_response("120"), Response(status.HTTP_200_OK)]
+        )
+
+        before = prefect.types._datetime.now("UTC")
+        async with PrefectHttpxAsyncClient(
+            base_url="http://prefect.test/api"
+        ) as client:
+            await client.get("/flows")
+
+        backoff_ends_at = maintenance_backoff_ends_at()
+        assert backoff_ends_at is not None
+        assert before + timedelta(seconds=120) <= backoff_ends_at
+        assert backoff_ends_at <= prefect.types._datetime.now("UTC")
+
+    async def test_ordinary_retry_is_not_a_maintenance_backoff(
+        self, respx_mock: respx.MockRouter, mock_anyio_sleep: AsyncMock
+    ):
+        respx_mock.get("http://prefect.test/api/flows").mock(
+            side_effect=[
+                Response(
+                    status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "120"}
+                ),
+                Response(status.HTTP_200_OK),
+            ]
+        )
+
+        async with PrefectHttpxAsyncClient(
+            base_url="http://prefect.test/api"
+        ) as client:
+            await client.get("/flows")
+
+        assert maintenance_backoff_ends_at() is None
+
+    def test_sync_client_records_when_its_maintenance_backoff_ends(
+        self, respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        respx_mock.get("http://prefect.test/api/flows").mock(
+            side_effect=[maintenance_response("60"), Response(status.HTTP_200_OK)]
+        )
+
+        before = prefect.types._datetime.now("UTC")
+        with PrefectHttpxSyncClient(base_url="http://prefect.test/api") as client:
+            client.get("/flows")
+        after = prefect.types._datetime.now("UTC")
+
+        backoff_ends_at = maintenance_backoff_ends_at()
+        assert backoff_ends_at is not None
+        assert before + timedelta(seconds=60) <= backoff_ends_at
+        assert backoff_ends_at <= after + timedelta(seconds=60)
+
+    def test_a_shorter_backoff_does_not_cut_a_longer_one_short(
+        self, respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        respx_mock.get("http://prefect.test/api/flows").mock(
+            side_effect=[
+                maintenance_response("300"),
+                Response(status.HTTP_200_OK),
+                maintenance_response("10"),
+                Response(status.HTTP_200_OK),
+            ]
+        )
+
+        with PrefectHttpxSyncClient(base_url="http://prefect.test/api") as client:
+            client.get("/flows")
+            longer_backoff_ends_at = maintenance_backoff_ends_at()
+            client.get("/flows")
+
+        assert maintenance_backoff_ends_at() == longer_backoff_ends_at
+
+    def test_retrying_an_exception_after_maintenance_is_not_a_maintenance_backoff(
+        self, respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr("time.sleep", lambda _: None)
+        respx_mock.get("http://prefect.test/api/flows").mock(
+            side_effect=[
+                maintenance_response("0"),
+                httpx.ReadTimeout("timed out"),
+                Response(status.HTTP_200_OK),
+            ]
+        )
+
+        with PrefectHttpxSyncClient(base_url="http://prefect.test/api") as client:
+            client.get("/flows")
+        after = prefect.types._datetime.now("UTC")
+
+        # The exponential back-off after the timeout (2s) is not recorded, even
+        # though the last response seen was a maintenance response.
+        backoff_ends_at = maintenance_backoff_ends_at()
+        assert backoff_ends_at is not None
+        assert backoff_ends_at <= after
+
+
 @asynccontextmanager
 async def mocked_client(
     responses: List[Response],
@@ -684,6 +932,85 @@ async def mocked_csrf_client(
 ) -> AsyncGenerator[Tuple[PrefectHttpxAsyncClient, mock.AsyncMock], None]:
     async with mocked_client(responses, enable_csrf_support=True) as (client, send):
         yield client, send
+
+
+class TestPrefectHttpxSyncClientRetryAfter:
+    @pytest.fixture
+    def mock_time_sleep(self, monkeypatch: pytest.MonkeyPatch) -> mock.MagicMock:
+        sleep = mock.MagicMock()
+        monkeypatch.setattr("prefect.client.base.time.sleep", sleep)
+        return sleep
+
+    @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "retry_after, expected_sleeps",
+        [
+            ("5", [5]),
+            ("Wed, 21 Oct 2015 07:28:00 GMT", [0]),
+            ("later", [2]),
+        ],
+    )
+    def test_sync_client_handles_retry_after_header_forms(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_time_sleep: mock.MagicMock,
+        retry_after: str,
+        expected_sleeps: list[float],
+    ):
+        base_client_send = mock.MagicMock()
+        monkeypatch.setattr(Client, "send", base_client_send)
+        base_client_send.side_effect = [
+            Response(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": retry_after},
+                request=Request("a test request", "fake.url/fake/route"),
+            ),
+            RESPONSE_200,
+        ]
+
+        with PrefectHttpxSyncClient() as client:
+            response = client.post(
+                url="fake.url/fake/route", data={"evenmorefake": "data"}
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [c.args[0] for c in mock_time_sleep.call_args_list] == expected_sleeps
+
+    @pytest.mark.usefixtures("disable_jitter")
+    @pytest.mark.parametrize(
+        "max_retries, retry_after, expected_sleeps",
+        [
+            (2, None, [2, 4]),
+            (2, "5", [5, 5]),
+            (0, None, []),
+        ],
+    )
+    def test_sync_client_does_not_sleep_after_final_retry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mock_time_sleep: mock.MagicMock,
+        max_retries: int,
+        retry_after: str | None,
+        expected_sleeps: list[float],
+    ):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        retry_response = Response(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            headers=headers,
+            request=Request("POST", "fake.url/fake/route"),
+        )
+        base_client_send = mock.MagicMock(return_value=retry_response)
+        monkeypatch.setattr(Client, "send", base_client_send)
+
+        with temporary_settings({PREFECT_CLIENT_MAX_RETRIES: max_retries}):
+            with pytest.raises(httpx.HTTPStatusError):
+                with PrefectHttpxSyncClient() as client:
+                    client.post(
+                        url="fake.url/fake/route", data={"evenmorefake": "data"}
+                    )
+
+        assert base_client_send.call_count == max_retries + 1
+        assert [c.args[0] for c in mock_time_sleep.call_args_list] == expected_sleeps
 
 
 class TestCsrfSupport:
@@ -842,6 +1169,358 @@ class TestCsrfSupport:
             assert client.enable_csrf_support is True
             await client.post(url="fake.url/fake/route")
             assert client.enable_csrf_support is False
+
+
+CSRF_TEST_API_URL = "http://prefect.test/api"
+CSRF_TOKEN_URL = f"{CSRF_TEST_API_URL}/csrf-token"
+CHANGE_REQUEST_URL = f"{CSRF_TEST_API_URL}/flows/filter"
+
+# Upper bound for the handoffs between threads in the sync CSRF tests. Reaching it
+# means the test has already failed, so it only has to be shorter than the session's
+# pytest-timeout.
+WAIT_TIMEOUT = 30
+
+
+class CsrfTokenServer:
+    """
+    A fake Prefect server with CSRF protection enabled. Like the real server, it
+    issues a new token for every token request, replacing the client's previous
+    token, and accepts change requests only with the latest token.
+    """
+
+    def __init__(self, token: str | None = None) -> None:
+        self.token = token
+        self.token_requests = 0
+        self.rejected_tokens: list[str | None] = []
+        self._lock = threading.Lock()
+
+    def issue_token(self, request: Request) -> Response:
+        with self._lock:
+            self.token_requests += 1
+            self.token = f"token-{self.token_requests}"
+            return Response(
+                status.HTTP_200_OK,
+                json=CsrfToken(
+                    client=request.url.params["client"],
+                    token=self.token,
+                    expiration=now + timedelta(days=1),
+                ).model_dump(mode="json", exclude_unset=True),
+            )
+
+    def handle_change(self, request: Request) -> Response:
+        with self._lock:
+            sent_token = request.headers.get("Prefect-Csrf-Token")
+            if sent_token != self.token:
+                self.rejected_tokens.append(sent_token)
+                return Response(
+                    status.HTTP_403_FORBIDDEN,
+                    json={"detail": "Invalid CSRF token or client identifier."},
+                )
+            return Response(status.HTTP_200_OK, json=[])
+
+
+def csrf_async_client() -> PrefectHttpxAsyncClient:
+    return PrefectHttpxAsyncClient(base_url=CSRF_TEST_API_URL, enable_csrf_support=True)
+
+
+def csrf_sync_client() -> PrefectHttpxSyncClient:
+    return PrefectHttpxSyncClient(base_url=CSRF_TEST_API_URL, enable_csrf_support=True)
+
+
+@pytest.mark.usefixtures("mock_anyio_sleep")
+class TestSharedCsrfToken:
+    """
+    Change requests sent concurrently through one client share its CSRF token, and
+    every refresh replaces the token the other requests are sending.
+    """
+
+    async def test_concurrent_requests_refresh_an_expired_token_once(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer()
+        refresh_started = anyio.Event()
+        refresh_released = anyio.Event()
+
+        async def issue_token(request: Request) -> Response:
+            refresh_started.set()
+            await refresh_released.wait()
+            return server.issue_token(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=server.handle_change)
+
+        async with csrf_async_client() as client:
+            client.csrf_token = "expired-token"
+            client.csrf_token_expiration = now - timedelta(days=1)
+
+            async with anyio.create_task_group() as tg:
+                for _ in range(5):
+                    tg.start_soon(client.post, "/flows/filter")
+                # The other requests run before this task resumes, so each of them
+                # finds the token expired while the first refresh is in flight
+                await refresh_started.wait()
+                refresh_released.set()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == []
+
+    async def test_requests_rejected_together_refresh_the_token_once(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        in_flight = 0
+        all_in_flight = anyio.Event()
+        responses_released = anyio.Event()
+
+        async def handle_change(request: Request) -> Response:
+            nonlocal in_flight
+            if not responses_released.is_set():
+                in_flight += 1
+                if in_flight == 5:
+                    all_in_flight.set()
+                await responses_released.wait()
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        async with csrf_async_client() as client:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            async with anyio.create_task_group() as tg:
+                for _ in range(5):
+                    tg.start_soon(client.post, "/flows/filter")
+                await all_in_flight.wait()
+                # The server no longer accepts the token they carry, as when the token
+                # expires on the server before the client notices
+                server.token = None
+                responses_released.set()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == ["token-0"] * 5
+
+    async def test_retries_with_the_current_token_after_a_403_for_a_replaced_token(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        first_request_arrived = anyio.Event()
+        first_request_released = anyio.Event()
+
+        async def handle_change(request: Request) -> Response:
+            if not first_request_arrived.is_set():
+                first_request_arrived.set()
+                await first_request_released.wait()
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        async with csrf_async_client() as client:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(client.post, "/flows/filter")
+                await first_request_arrived.wait()
+                # While the first request is in flight, its token expires and another
+                # request replaces it
+                client.csrf_token_expiration = now - timedelta(days=1)
+                await client.post("/flows/filter")
+                first_request_released.set()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == ["token-0"]
+        assert client.csrf_token == "token-1"
+
+    async def test_retry_after_a_503_sends_the_token_refreshed_in_the_meantime(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        first_request_arrived = anyio.Event()
+        first_request_released = anyio.Event()
+
+        async def handle_change(request: Request) -> Response:
+            if not first_request_arrived.is_set():
+                first_request_arrived.set()
+                await first_request_released.wait()
+                return Response(status.HTTP_503_SERVICE_UNAVAILABLE)
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        async with csrf_async_client() as client:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(client.post, "/flows/filter")
+                await first_request_arrived.wait()
+                # Before the first request retries, its token expires and another
+                # request replaces it
+                client.csrf_token_expiration = now - timedelta(days=1)
+                await client.post("/flows/filter")
+                first_request_released.set()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == []
+
+    async def test_requests_waiting_for_a_refresh_send_no_token_once_csrf_is_disabled(
+        self, respx_mock: respx.MockRouter
+    ):
+        refresh_started = anyio.Event()
+        refresh_released = anyio.Event()
+
+        async def reject_token_request(request: Request) -> Response:
+            refresh_started.set()
+            await refresh_released.wait()
+            return Response(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                json={"detail": "CSRF protection is disabled."},
+            )
+
+        token_route = respx_mock.get(CSRF_TOKEN_URL).mock(
+            side_effect=reject_token_request
+        )
+        change_route = respx_mock.post(CHANGE_REQUEST_URL).mock(
+            side_effect=lambda request: Response(status.HTTP_200_OK, json=[])
+        )
+
+        async with csrf_async_client() as client, anyio.create_task_group() as tg:
+            for _ in range(5):
+                tg.start_soon(client.post, "/flows/filter")
+            await refresh_started.wait()
+            refresh_released.set()
+
+        assert token_route.call_count == 1
+        assert [
+            call.request.headers.get("Prefect-Csrf-Token")
+            for call in change_route.calls
+        ] == [None] * 5
+        assert client.enable_csrf_support is False
+
+
+class TestSyncClientSharedCsrfToken:
+    """
+    Threads sending change requests through one sync client share its CSRF token,
+    and every refresh replaces the token the other threads are sending.
+    """
+
+    @pytest.fixture(autouse=True)
+    def mock_time_sleep(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("prefect.client.base.time.sleep", lambda _: None)
+
+    def test_requests_rejected_together_refresh_the_token_once(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        # Passed by the five requests in flight and by the test
+        all_in_flight = threading.Barrier(6)
+        responses_released = threading.Event()
+
+        def handle_change(request: Request) -> Response:
+            if not responses_released.is_set():
+                all_in_flight.wait(WAIT_TIMEOUT)
+                responses_released.wait(WAIT_TIMEOUT)
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        with csrf_sync_client() as client, ThreadPoolExecutor(5) as executor:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            futures = [executor.submit(client.post, "/flows/filter") for _ in range(5)]
+            try:
+                all_in_flight.wait(WAIT_TIMEOUT)
+                # The server no longer accepts the token they carry, as when the token
+                # expires on the server before the client notices
+                server.token = None
+            finally:
+                # Release the parked threads even on failure, so the executor can
+                # shut down instead of hanging the session
+                responses_released.set()
+            for future in futures:
+                future.result()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == ["token-0"] * 5
+
+    def test_retries_with_the_current_token_after_a_403_for_a_replaced_token(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        first_request_arrived = threading.Event()
+        first_request_released = threading.Event()
+
+        def handle_change(request: Request) -> Response:
+            if not first_request_arrived.is_set():
+                first_request_arrived.set()
+                first_request_released.wait(WAIT_TIMEOUT)
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        with csrf_sync_client() as client, ThreadPoolExecutor(1) as executor:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            future = executor.submit(client.post, "/flows/filter")
+            try:
+                assert first_request_arrived.wait(WAIT_TIMEOUT)
+                # While the first request is in flight, its token expires and another
+                # request replaces it
+                client.csrf_token_expiration = now - timedelta(days=1)
+                client.post("/flows/filter")
+            finally:
+                # Release the parked thread even on failure, so the executor can
+                # shut down instead of hanging the session
+                first_request_released.set()
+            future.result()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == ["token-0"]
+        assert client.csrf_token == "token-1"
+
+    def test_retry_after_a_503_sends_the_token_refreshed_in_the_meantime(
+        self, respx_mock: respx.MockRouter
+    ):
+        server = CsrfTokenServer(token="token-0")
+        first_request_arrived = threading.Event()
+        first_request_released = threading.Event()
+
+        def handle_change(request: Request) -> Response:
+            if not first_request_arrived.is_set():
+                first_request_arrived.set()
+                first_request_released.wait(WAIT_TIMEOUT)
+                return Response(status.HTTP_503_SERVICE_UNAVAILABLE)
+            return server.handle_change(request)
+
+        respx_mock.get(CSRF_TOKEN_URL).mock(side_effect=server.issue_token)
+        respx_mock.post(CHANGE_REQUEST_URL).mock(side_effect=handle_change)
+
+        with csrf_sync_client() as client, ThreadPoolExecutor(1) as executor:
+            client.csrf_token = "token-0"
+            client.csrf_token_expiration = now + timedelta(days=1)
+
+            future = executor.submit(client.post, "/flows/filter")
+            try:
+                assert first_request_arrived.wait(WAIT_TIMEOUT)
+                # Before the first request retries, its token expires and another
+                # request replaces it
+                client.csrf_token_expiration = now - timedelta(days=1)
+                client.post("/flows/filter")
+            finally:
+                # Release the parked thread even on failure, so the executor can
+                # shut down instead of hanging the session
+                first_request_released.set()
+            future.result()
+
+        assert server.token_requests == 1
+        assert server.rejected_tokens == []
 
 
 class TestUserAgent:

@@ -40,7 +40,7 @@ api-ref-all:
     uvx --with-editable . \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \
@@ -48,19 +48,23 @@ api-ref-all:
         --repo-url https://github.com/PrefectHQ/prefect \
         --exclude prefect.agent \
         --exclude prefect.analytics \
-        --include-inheritance
+        --include-inheritance \
+        --full-titles \
+        --descriptions
 
 # Generate API reference for specific modules (e.g., just api-ref prefect.flows prefect.tasks)
 api-ref *MODULES:
     uvx --with-editable . \
         --refresh-package mdxify \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         {{MODULES}} \
         --root-module prefect \
         --output-dir docs/v3/api-ref/python \
         --anchor-name "Python SDK Reference" \
         --repo-url https://github.com/PrefectHQ/prefect \
-        --include-inheritance
+        --include-inheritance \
+        --full-titles \
+        --descriptions
 
 # Clean up API reference documentation
 api-ref-clean:
@@ -72,17 +76,17 @@ generate-examples:
 
 # Generate OpenAPI documentation
 generate-openapi:
-    uv run --isolated -p 3.10 --with 'pydantic>=2.9.0' ./scripts/generate_mintlify_openapi_docs.py
+    uv run --isolated -p 3.11 --with 'pydantic>=2.9.0' ./scripts/generate_mintlify_openapi_docs.py
 
 # Generate settings schema and reference
 generate-settings:
-    uv run --isolated -p 3.10 --with 'pydantic>=2.9.0' ./scripts/generate_settings_schema.py
-    uv run --isolated -p 3.10 --with 'pydantic>=2.9.0' ./scripts/generate_settings_ref.py
-    uv run --isolated -p 3.10 --with 'pydantic>=2.9.0' ./scripts/generate_settings_types.py
+    uv run --isolated -p 3.11 --with 'pydantic>=2.9.0' ./scripts/generate_settings_schema.py
+    uv run --isolated -p 3.11 --with 'pydantic>=2.9.0' ./scripts/generate_settings_ref.py
+    uv run --isolated -p 3.11 --with 'pydantic>=2.9.0' ./scripts/generate_settings_types.py
 
 # Generate prefect.yaml JSON schema for IDE support
 generate-prefect-yaml-schema:
-    uv run --isolated -p 3.10 --with 'pydantic>=2.9.0' ./scripts/generate_prefect_yaml_schema.py
+    uv run --isolated -p 3.11 --with 'pydantic>=2.9.0' ./scripts/generate_prefect_yaml_schema.py
 
 generate-cli-docs:
     uv run --isolated ./scripts/generate_cli_docs.py
