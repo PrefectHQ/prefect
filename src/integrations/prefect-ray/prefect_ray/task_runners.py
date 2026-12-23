@@ -73,6 +73,7 @@ Example:
 from __future__ import annotations
 
 import asyncio  # noqa: I001
+import json
 from collections.abc import Mapping
 from contextlib import nullcontext
 from typing import (
@@ -94,7 +95,11 @@ from prefect.context import serialize_context
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger
 from prefect.settings import Settings, temporary_settings
-from prefect.settings.legacy import Setting, _get_settings_fields
+from prefect.settings.legacy import (
+    Setting,
+    _get_settings_fields,
+    _get_valid_setting_names,
+)
 from prefect.states import State, exception_to_crashed_state
 from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
@@ -116,6 +121,19 @@ P = ParamSpec("P")
 T = TypeVar("T")
 F = TypeVar("F", bound=PrefectFuture[Any])
 R = TypeVar("R")
+
+
+def _decode_env_var_value(setting: Setting, value: Any) -> Any:
+    """Decode JSON-encoded complex values (lists/dicts) from string env vars."""
+    if not isinstance(value, str) or setting._type is str:
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    if isinstance(parsed, (list, dict)):
+        return parsed
+    return value
 
 
 class PrefectRayFuture(PrefectWrappedFuture[R, "ray.ObjectRef"]):
@@ -330,7 +348,12 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
     ) -> dict[Setting, Any]:
         """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
         env_vars: dict[str, Any] = {}
-        for source in (self.init_kwargs, remote_options or {}):
+        sources: tuple[Mapping[str, Any], ...] = (
+            (self.init_kwargs, remote_options or {})
+            if self._owns_ray
+            else (remote_options or {},)
+        )
+        for source in sources:
             runtime_env = source.get("runtime_env")
             if isinstance(runtime_env, Mapping):
                 source_env_vars = runtime_env.get("env_vars")
@@ -340,14 +363,16 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         if not env_vars:
             return {}
 
+        valid_env_names = _get_valid_setting_names(Settings)
         settings_fields = _get_settings_fields(Settings)
         updates: dict[Setting, Any] = {}
         for key, value in env_vars.items():
             if (
                 isinstance(key, str)
+                and key in valid_env_names
                 and (setting := settings_fields.get(key)) is not None
             ):
-                updates[setting] = value
+                updates[setting] = _decode_env_var_value(setting, value)
         return updates
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):

@@ -6,18 +6,25 @@ import subprocess
 import sys
 import time
 import warnings
+from unittest.mock import MagicMock
 
 import pytest
 import ray
 import ray.cluster_utils
 from prefect_ray import RayTaskRunner
+from prefect_ray import task_runners as ray_task_runners
 from prefect_ray.context import remote_options
 
 from prefect import flow, task
 from prefect.assets import Asset, materialize
 from prefect.client.orchestration import get_client
-from prefect.context import get_run_context
+from prefect.context import get_run_context, hydrated_context
 from prefect.futures import as_completed
+from prefect.settings import (
+    PREFECT_API_URL,
+    get_current_settings,
+    temporary_settings,
+)
 from prefect.states import State, StateType
 from prefect.testing.fixtures import (  # noqa: F401
     hosted_api_server,
@@ -651,11 +658,9 @@ class TestRayTaskRunner:
 
 
 class TestRuntimeEnvSettingsPropagation:
-    def _submit_and_capture_context(self, runner: RayTaskRunner, monkeypatch) -> dict:
-        from unittest.mock import MagicMock
-
-        from prefect_ray import task_runners as ray_task_runners
-
+    def _submit_and_capture_context(
+        self, runner: RayTaskRunner, monkeypatch, *, owns_ray: bool = True
+    ) -> dict:
         captured: dict = {}
 
         def fake_remote(*args, **kwargs):
@@ -689,17 +694,11 @@ class TestRuntimeEnvSettingsPropagation:
             return 1
 
         runner._started = True
+        runner._owns_ray = owns_ray
         runner.submit(sample_task, parameters={})
         return captured
 
     def test_submit_propagates_runtime_env_prefect_settings(self, monkeypatch):
-        from prefect.context import hydrated_context
-        from prefect.settings import (
-            PREFECT_API_URL,
-            get_current_settings,
-            temporary_settings,
-        )
-
         driver_url = "http://localhost:4200/api"
         worker_url = "http://host.docker.internal:4200/api"
 
@@ -725,13 +724,6 @@ class TestRuntimeEnvSettingsPropagation:
             assert get_current_settings().api.url == worker_url
 
     def test_submit_remote_options_runtime_env_overrides_init_kwargs(self, monkeypatch):
-        from prefect.context import hydrated_context
-        from prefect.settings import (
-            PREFECT_API_URL,
-            get_current_settings,
-            temporary_settings,
-        )
-
         runner = RayTaskRunner(
             address="ray://localhost:10001",
             init_kwargs={
@@ -757,20 +749,60 @@ class TestRuntimeEnvSettingsPropagation:
     def test_submit_without_prefect_runtime_env_keeps_driver_settings(
         self, monkeypatch
     ):
-        from prefect.context import hydrated_context
-        from prefect.settings import (
-            PREFECT_API_URL,
-            get_current_settings,
-            temporary_settings,
-        )
-
         driver_url = "http://localhost:4200/api"
         runner = RayTaskRunner(
-            init_kwargs={"runtime_env": {"env_vars": {"CUSTOM_VAR": "hello"}}}
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "CUSTOM_VAR": "hello",
+                        # Unprefixed setting accessor name must not be treated as a Prefect env var.
+                        "debug_mode": "verbose",
+                    }
+                }
+            }
         )
 
         with temporary_settings({PREFECT_API_URL: driver_url}):
             captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            assert get_current_settings().api.url == driver_url
+
+    def test_submit_decodes_json_encoded_prefect_env_vars(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_FLOWS_DEFAULT_RETRY_DELAY_SECONDS": "[1, 2]",
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            assert get_current_settings().flows.default_retry_delay_seconds == [1, 2]
+
+    def test_submit_ignores_init_kwargs_when_reusing_existing_ray(self, monkeypatch):
+        driver_url = "http://localhost:4200/api"
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_API_URL": "http://ignored-init-kwargs:4200/api"
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: driver_url}):
+            captured = self._submit_and_capture_context(
+                runner, monkeypatch, owns_ray=False
+            )
 
         with hydrated_context(captured):
             assert get_current_settings().api.url == driver_url
