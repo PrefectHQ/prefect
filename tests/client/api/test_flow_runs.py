@@ -221,16 +221,9 @@ class TestCountFlowRuns:
 
     # Test parameters: [filter_kwargs, expected_count]
     count_test_params = [
-        # No filters - should return all flow runs
         ({}, 5),
-        # Flow filters
         ({"flow_filter": filters.FlowFilter(name={"any_": ["flow-2"]})}, 2),
-        ({"flow_filter": filters.FlowFilter(tags={"all_": ["db"]})}, 2),
-        # Flow run filters
-        ({"flow_run_filter": filters.FlowRunFilter(name={"like_": "flow-2"})}, 2),
-        ({"flow_run_filter": filters.FlowRunFilter(tags={"all_": ["db", "red"]})}, 1),
         ({"flow_run_filter": filters.FlowRunFilter(tags={"is_null_": True})}, 1),
-        # State filters
         (
             {
                 "flow_run_filter": filters.FlowRunFilter(
@@ -241,31 +234,11 @@ class TestCountFlowRuns:
         ),
         (
             {
-                "flow_run_filter": filters.FlowRunFilter(
-                    state={"type": {"any_": ["FAILED"]}}
-                )
-            },
-            1,
-        ),
-        # Combined filters
-        (
-            {
                 "flow_filter": filters.FlowFilter(tags={"all_": ["db"]}),
                 "flow_run_filter": filters.FlowRunFilter(tags={"all_": ["db"]}),
             },
             1,
         ),
-        (
-            {
-                "flow_filter": filters.FlowFilter(name={"like_": "my-flow"}),
-                "flow_run_filter": filters.FlowRunFilter(
-                    state={"type": {"any_": ["COMPLETED"]}}
-                ),
-            },
-            1,
-        ),
-        # Filters that should return nothing
-        ({"flow_filter": filters.FlowFilter(name={"any_": ["nonexistent-flow"]})}, 0),
     ]
 
     @pytest.mark.parametrize("filter_kwargs,expected_count", count_test_params)

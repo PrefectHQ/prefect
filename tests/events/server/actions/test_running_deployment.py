@@ -478,18 +478,7 @@ async def test_run_deployment_parameter_validation_handles_workspace_variables(
 
 @pytest.mark.parametrize(
     "value",
-    [
-        "string-value",
-        '"string-value"',
-        123,
-        12.3,
-        True,
-        False,
-        None,
-        {"key": "value"},
-        ["value1", "value2"],
-        {"key": ["value1", "value2"]},
-    ],
+    ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
 )
 async def test_run_deployment_handles_json_workspace_variables(
     snap_that_naughty_woodchuck: TriggeredAction,

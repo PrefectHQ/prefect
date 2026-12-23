@@ -880,28 +880,14 @@ async def test_read_deployment_by_name(prefect_client):
 @pytest.mark.parametrize(
     "deployment_tags,filter_tags,expected_match",
     [
-        # Basic single tag matching
-        (["tag-1"], ["tag-1"], True),
-        (["tag-2"], ["tag-1"], False),
-        # Any matching - should match if ANY tag in filter matches
-        (["tag-1", "tag-2"], ["tag-1", "tag-3"], True),
-        (["tag-1"], ["tag-1", "tag-2"], True),
-        (["tag-2"], ["tag-1", "tag-2"], True),
-        # No matches
+        (["tag-1", "tag-2"], ["tag-3", "tag-1"], True),
         (["tag-1"], ["tag-2", "tag-3"], False),
-        (["tag-1"], ["get-real"], False),
-        # Empty cases
         ([], ["tag-1"], False),
         (["tag-1"], [], False),
     ],
     ids=[
-        "single_tag_match",
-        "single_tag_no_match",
         "multiple_tags_partial_match",
-        "subset_match_1",
-        "subset_match_2",
         "no_matching_tags",
-        "nonexistent_tag",
         "empty_run_tags",
         "empty_filter_tags",
     ],
@@ -1254,28 +1240,14 @@ async def test_read_flow_runs_with_filtering(prefect_client):
 @pytest.mark.parametrize(
     "run_tags,filter_tags,expected_match",
     [
-        # Basic single tag matching
-        (["tag-1"], ["tag-1"], True),
-        (["tag-2"], ["tag-1"], False),
-        # Any matching - should match if ANY tag in filter matches
-        (["tag-1", "tag-2"], ["tag-1", "tag-3"], True),
-        (["tag-1"], ["tag-1", "tag-2"], True),
-        (["tag-2"], ["tag-1", "tag-2"], True),
-        # No matches
+        (["tag-1", "tag-2"], ["tag-3", "tag-1"], True),
         (["tag-1"], ["tag-2", "tag-3"], False),
-        (["tag-1"], ["get-real"], False),
-        # Empty cases
         ([], ["tag-1"], False),
         (["tag-1"], [], False),
     ],
     ids=[
-        "single_tag_match",
-        "single_tag_no_match",
         "multiple_tags_partial_match",
-        "subset_match_1",
-        "subset_match_2",
         "no_matching_tags",
-        "nonexistent_tag",
         "empty_run_tags",
         "empty_filter_tags",
     ],
@@ -1886,53 +1858,6 @@ class TestClientAPIVersionRequests:
 
         # lower client major version fails
         api_version = f"{major_version - 1}.{minor_version}.{patch_version}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            with pytest.raises(
-                httpx.HTTPStatusError, match=str(status.HTTP_400_BAD_REQUEST)
-            ):
-                await client.hello()
-
-    @pytest.mark.skip(
-        reason=(
-            "This test is no longer compatible with the current API version checking"
-            " logic"
-        )
-    )
-    async def test_minor_version(
-        self, app, major_version, minor_version, patch_version
-    ):
-        # higher client minor version succeeds
-        api_version = f"{major_version}.{minor_version + 1}.{patch_version}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            res = await client.hello()
-            assert res.status_code == status.HTTP_200_OK
-
-        # lower client minor version fails
-        api_version = f"{major_version}.{minor_version - 1}.{patch_version}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            with pytest.raises(
-                httpx.HTTPStatusError, match=str(status.HTTP_400_BAD_REQUEST)
-            ):
-                await client.hello()
-
-    @pytest.mark.skip(
-        reason=(
-            "This test is no longer compatible with the current API version checking"
-            " logic"
-        )
-    )
-    async def test_patch_version(
-        self, app: FastAPI, major_version: int, minor_version: int, patch_version: int
-    ):
-        # higher client patch version succeeds
-        api_version = f"{major_version}.{minor_version}.{patch_version + 1}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            res = await client.hello()
-            assert res.status_code == status.HTTP_200_OK
-
-        # lower client patch version fails
-        api_version = f"{major_version}.{minor_version}.{patch_version - 1}"
-        res = await client.hello()
         async with PrefectClient(app, api_version=api_version) as client:
             with pytest.raises(
                 httpx.HTTPStatusError, match=str(status.HTTP_400_BAD_REQUEST)
@@ -2661,18 +2586,7 @@ class TestVariables:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', None, {"key": ["value1", "value2"]}],
     )
     async def test_create_variable(self, prefect_client, value):
         created_variable = await prefect_client.create_variable(

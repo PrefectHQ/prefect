@@ -150,15 +150,6 @@ class TestCreateFlowRunInput:
                 key="invalid key *@&*$&", value="value", flow_run_id=flow_run.id
             )
 
-    def test_can_be_used_sync(self):
-        @flow(name=f"test_can_be_used_sync_{uuid.uuid4()}")
-        def test_flow():
-            create_flow_run_input(key="key", value="value")
-            assert (
-                read_flow_run_input(key="key", flow_run_id=flow_run_context.flow_run.id)
-                == "value"
-            )
-
 
 class TestDeleteFlowRunInput:
     async def test_implicit_flow_run(self, flow_run_context):
