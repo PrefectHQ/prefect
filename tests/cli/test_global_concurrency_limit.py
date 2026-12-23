@@ -5,6 +5,7 @@ from unittest import mock
 from uuid import UUID
 
 import pytest
+import respx
 
 from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
@@ -552,6 +553,27 @@ def test_update_gcl_not_found():
         expected_output_contains="Global concurrency limit 'not-found' not found.",
         expected_code=1,
     )
+
+
+@pytest.mark.parametrize("status_code", [403, 409, 500])
+def test_update_gcl_server_error(respx_mock: respx.MockRouter, status_code: int):
+    update_route = respx_mock.patch(
+        url__regex=r".*/v2/concurrency_limits/my-gcl$"
+    ).respond(status_code, json={"detail": "nope"})
+    respx_mock.route().pass_through()
+
+    invoke_and_assert(
+        ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
+        expected_output_contains=[
+            "Error updating global concurrency limit",
+            str(status_code),
+            "nope",
+        ],
+        expected_output_does_not_contain="Updated global concurrency limit",
+        expected_code=1,
+    )
+
+    assert update_route.called
 
 
 def test_update_gcl_no_fields():
