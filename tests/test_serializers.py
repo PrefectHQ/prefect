@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import subprocess
 import sys
 import uuid
 from dataclasses import dataclass
@@ -76,6 +77,26 @@ SERIALIZER_TEST_CASES = [
 
 # Exceptions are a little trickier to compare, so we test them separately
 EXCEPTION_TEST_CASES = [Exception("foo"), ValueError("bar")]
+
+
+class _CustomMultiArgError(Exception):
+    def __init__(self, code: int, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+class _CustomKwOnlyError(Exception):
+    def __init__(self, message: str, *, context: Any) -> None:
+        super().__init__(message)
+        self.context = context
+
+
+class _CustomOSError(OSError):
+    def __init__(self, message: str, *, context: Any) -> None:
+        super().__init__(message)
+        self.context = context
+
 
 complex_str = """
 def dog(some_param: str) -> int:
@@ -468,6 +489,109 @@ class TestJSONObjectDecoderSecurity:
         )
         assert isinstance(result, ValueError)
         assert str(result) == "test error"
+
+    def test_exception_with_multiple_args_roundtrip(self):
+        serializer = JSONSerializer()
+
+        called_proc_err = subprocess.CalledProcessError(1, ["echo", "hi"])
+        decoded_proc = serializer.loads(serializer.dumps(called_proc_err))
+        assert isinstance(decoded_proc, subprocess.CalledProcessError)
+        assert decoded_proc.returncode == 1
+        assert decoded_proc.cmd == ["echo", "hi"]
+
+        multi_val_err = ValueError("first", "second")
+        decoded_val = serializer.loads(serializer.dumps(multi_val_err))
+        assert isinstance(decoded_val, ValueError)
+        assert decoded_val.args == ("first", "second")
+
+    def test_exception_with_custom_required_params_roundtrip(self):
+        serializer = JSONSerializer()
+
+        multi_err = _CustomMultiArgError(404, "not found")
+        decoded_multi = serializer.loads(serializer.dumps(multi_err))
+        assert isinstance(decoded_multi, _CustomMultiArgError)
+        assert str(decoded_multi) == "404: not found"
+
+        kw_err = _CustomKwOnlyError("failed", context={"step": 1})
+        decoded_kw = serializer.loads(serializer.dumps(kw_err))
+        assert isinstance(decoded_kw, _CustomKwOnlyError)
+        assert str(decoded_kw) == "failed"
+
+    def test_exception_with_unserializable_args_falls_back_cleanly(self):
+        serializer = JSONSerializer()
+        err = ValueError("boom", object())
+        decoded = serializer.loads(serializer.dumps(err))
+        assert isinstance(decoded, ValueError)
+        assert "boom" in str(decoded)
+
+    def test_exception_preserves_filesystem_diagnostic_and_handles_edge_cases(self):
+        serializer = JSONSerializer()
+
+        fnf = FileNotFoundError(2, "missing", "/tmp/input.csv")
+        decoded_fnf = serializer.loads(serializer.dumps(fnf))
+        assert isinstance(decoded_fnf, FileNotFoundError)
+        assert "/tmp/input.csv" in str(decoded_fnf)
+
+        # Single string arg matching str(exc) omits redundant "args"
+        assert prefect_json_object_encoder(ValueError("missing")) == {
+            "__exc_type__": "builtins.ValueError",
+            "message": "missing",
+        }
+
+        # Deeply nested exceptions serialize without exponential recursion
+        nested: Exception = RuntimeError("root")
+        for i in range(25):
+            nested = RuntimeError(nested)
+        decoded_nested = serializer.loads(serializer.dumps(nested))
+        assert isinstance(decoded_nested, RuntimeError)
+        assert "root" in str(decoded_nested)
+
+        # Cyclic container in args falls back to message-only without RecursionError
+        cyclic: list[Any] = []
+        cyclic_err = ValueError(cyclic)
+        cyclic.append(cyclic_err)
+        decoded_cyclic = serializer.loads(serializer.dumps(cyclic_err))
+        assert isinstance(decoded_cyclic, ValueError)
+
+        # Non-finite floats in args do not break strict allow_nan=False serializers
+        strict_serializer = JSONSerializer(dumps_kwargs={"allow_nan": False})
+        nan_err = ValueError(float("nan"))
+        decoded_nan = strict_serializer.loads(strict_serializer.dumps(nan_err))
+        assert isinstance(decoded_nan, ValueError)
+        assert str(decoded_nan) == "nan"
+
+        # C-backed exceptions whose __new__ + .args yields an empty str() preserve the message
+        with pytest.raises(UnicodeDecodeError) as exc_info:
+            b"\xff".decode("utf-8")
+        decoded_unicode_err = serializer.loads(serializer.dumps(exc_info.value))
+        assert "UnicodeDecodeError" in str(decoded_unicode_err)
+        assert "invalid start byte" in str(decoded_unicode_err)
+
+    def test_exception_rejected_by_base_exception_new_uses_generic_fallback(self):
+        serializer = JSONSerializer()
+        os_err = _CustomOSError("connect failed", context=object())
+        decoded = serializer.loads(serializer.dumps(os_err))
+        assert type(decoded) is Exception
+        assert str(decoded) == "_CustomOSError: connect failed"
+
+    def test_aiohttp_client_connector_error_falls_back_cleanly(self):
+        aiohttp = pytest.importorskip("aiohttp")
+        key = aiohttp.client_reqrep.ConnectionKey(
+            host="127.0.0.1",
+            port=12345,
+            is_ssl=True,
+            ssl=True,
+            proxy=None,
+            proxy_auth=None,
+            proxy_headers_hash=None,
+        )
+        err = aiohttp.ClientConnectorError(
+            key, ConnectionRefusedError(61, "Connect call failed")
+        )
+        serializer = JSONSerializer()
+        decoded = serializer.loads(serializer.dumps(err))
+        assert type(decoded) is Exception
+        assert str(decoded) == f"ClientConnectorError: {err}"
 
     def test_exc_type_raises_on_unimportable_class(self):
         with pytest.raises(ValueError, match="Invalid exception type"):

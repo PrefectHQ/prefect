@@ -6,7 +6,8 @@ from types import TracebackType
 from typing import Any, Literal, Optional, Tuple, Type, Union
 
 from prefect._internal.schemas import serializers
-from prefect.serializers import JSONSerializer
+from prefect.serializers import JSONSerializer, prefect_json_object_encoder
+from prefect.utilities.importtools import to_qualified_name
 
 ExceptionInfoType = Union[
     Tuple[Type[BaseException], BaseException, Optional[TracebackType]],
@@ -51,6 +52,17 @@ def format_exception_info(exc_info: ExceptionInfoType) -> dict[str, Any]:
     }
 
 
+def _json_log_object_encoder(obj: Any) -> Any:
+    """
+    Encode log objects like `prefect_json_object_encoder`, omitting exception
+    `args` so unformatted values (e.g. `CalledProcessError` stdout/stderr) are
+    not leaked into JSON logs.
+    """
+    if isinstance(obj, BaseException):
+        return {"__exc_type__": to_qualified_name(obj.__class__), "message": str(obj)}
+    return prefect_json_object_encoder(obj)
+
+
 class JsonFormatter(logging.Formatter):
     """
     Formats log records as a JSON string.
@@ -69,6 +81,7 @@ class JsonFormatter(logging.Formatter):
 
         self.serializer: JSONSerializer = JSONSerializer(
             jsonlib=serializers.__name__,
+            object_encoder=to_qualified_name(_json_log_object_encoder),
             object_decoder=None,
             dumps_kwargs={"indent": 2} if fmt == "pretty" else {},
         )

@@ -2472,6 +2472,25 @@ class TestJsonFormatter:
         else:
             assert '"msg":"Réussi"' in formatted
 
+    def test_json_log_formatter_omits_exception_args(self):
+        err = subprocess.CalledProcessError(
+            1, ["echo", "hi"], "secret stdout", "secret stderr"
+        )
+        record = logging.makeLogRecord(
+            {"msg": "command failed: %s", "args": (err,), "error": err}
+        )
+        formatted = JsonFormatter("default", None, "%").format(record)
+
+        decoded = json.loads(formatted)
+        expected = {
+            "__exc_type__": "subprocess.CalledProcessError",
+            "message": str(err),
+        }
+        assert decoded["error"] == expected
+        assert decoded["args"] == [expected]
+        assert "secret stdout" not in formatted
+        assert "secret stderr" not in formatted
+
     def test_json_log_formatter(self):
         formatter = JsonFormatter("default", None, "%")
         record = logging.LogRecord(
