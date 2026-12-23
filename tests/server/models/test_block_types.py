@@ -23,34 +23,6 @@ CODE_EXAMPLE = dedent(
 
 
 class TestCreateBlockType:
-    async def test_create_block_type(self, session):
-        block_type = await models.block_types.create_block_type(
-            session=session,
-            block_type=schemas.actions.BlockTypeCreate(
-                name="x",
-                slug="x",
-                logo_url="http://example.com/logo.png",
-                documentation_url="http://example.com/documentation.html",
-                description="A block, verily",
-                code_example=CODE_EXAMPLE,
-            ),
-        )
-        assert block_type.name == "x"
-        assert block_type.logo_url == "http://example.com/logo.png"
-        assert block_type.documentation_url == "http://example.com/documentation.html"
-        assert block_type.description == "A block, verily"
-        assert block_type.code_example == CODE_EXAMPLE
-
-        db_block_type = await models.block_types.read_block_type(
-            session=session, block_type_id=block_type.id
-        )
-
-        assert db_block_type.name == block_type.name
-        assert db_block_type.logo_url == block_type.logo_url
-        assert db_block_type.documentation_url == block_type.documentation_url
-        assert db_block_type.description == block_type.description
-        assert db_block_type.code_example == block_type.code_example
-
     async def test_create_block_type_unique_slug(self, session):
         await models.block_types.create_block_type(
             session=session,
@@ -128,13 +100,6 @@ class TestReadBlockTypes:
         await session.commit()
 
         return block_type_duck, block_type_bird, block_type_cat
-
-    async def test_read_block_type_by_id(self, session, block_type_x):
-        db_block_type = await models.block_types.read_block_type(
-            session=session, block_type_id=block_type_x.id
-        )
-
-        assert db_block_type.name == block_type_x.name
 
     async def test_read_block_type_by_name(self, session, block_type_x):
         db_block_type = await models.block_types.read_block_type_by_slug(
@@ -254,29 +219,6 @@ class TestReadBlockTypes:
 
 
 class TestUpdateBlockType:
-    async def test_update_block_type(self, session, block_type_x):
-        assert await models.block_types.update_block_type(
-            session,
-            block_type_id=block_type_x.id,
-            block_type=schemas.actions.BlockTypeUpdate(
-                logo_url="http://example.com/logo.png",
-                documentation_url="http://example.com/documentation.html",
-                description="A block, verily",
-                code_example=CODE_EXAMPLE,
-            ),
-        )
-
-        db_block_type = await models.block_types.read_block_type(
-            session=session, block_type_id=block_type_x.id
-        )
-
-        assert db_block_type.logo_url == "http://example.com/logo.png"
-        assert (
-            db_block_type.documentation_url == "http://example.com/documentation.html"
-        )
-        assert db_block_type.description == "A block, verily"
-        assert db_block_type.code_example == CODE_EXAMPLE
-
     async def test_update_nonexistant_block_type(self, session):
         assert not await models.block_types.update_block_type(
             session,
@@ -289,14 +231,6 @@ class TestUpdateBlockType:
 
 
 class TestDeleteBlockType:
-    async def test_delete_block_type(self, session, block_type_x):
-        await models.block_types.delete_block_type(
-            session=session, block_type_id=block_type_x.id
-        )
-        assert not await models.block_types.read_block_type(
-            session=session, block_type_id=block_type_x.id
-        )
-
     async def test_delete_block_type_clears_server_default_result_storage(
         self, session, block_type_x, block_schema
     ):

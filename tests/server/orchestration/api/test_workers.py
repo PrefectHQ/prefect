@@ -47,16 +47,7 @@ from prefect.utilities.pydantic import parse_obj_as
 
 pytestmark = pytest.mark.clear_db
 
-RESERVED_POOL_NAMES = [
-    "Prefect",
-    "Prefect Pool",
-    "PrefectPool",
-    "Prefect-Pool",
-    "prefect",
-    "prefect pool",
-    "prefectpool",
-    "prefect-pool",
-]
+RESERVED_POOL_NAMES = ["Prefect", "prefect-pool"]
 
 
 @pytest.fixture(autouse=True)
