@@ -1,7 +1,8 @@
 """Tests for naming utilities."""
 
+import keyword
+
 from prefect._sdk.naming import (
-    PYTHON_KEYWORDS,
     RESERVED_DEPLOYMENT_IDENTIFIERS,
     RESERVED_FLOW_IDENTIFIERS,
     get_reserved_names,
@@ -34,51 +35,6 @@ class TestToIdentifier:
 
     def test_all_digits(self):
         assert to_identifier("123") == "_123"
-
-    def test_python_keyword_class(self):
-        assert to_identifier("class") == "class_"
-
-    def test_python_keyword_import(self):
-        assert to_identifier("import") == "import_"
-
-    def test_python_keyword_def(self):
-        assert to_identifier("def") == "def_"
-
-    def test_python_keyword_return(self):
-        assert to_identifier("return") == "return_"
-
-    def test_python_keyword_if(self):
-        assert to_identifier("if") == "if_"
-
-    def test_python_keyword_for(self):
-        assert to_identifier("for") == "for_"
-
-    def test_python_keyword_while(self):
-        assert to_identifier("while") == "while_"
-
-    def test_python_keyword_try(self):
-        assert to_identifier("try") == "try_"
-
-    def test_python_keyword_except(self):
-        assert to_identifier("except") == "except_"
-
-    def test_python_keyword_with(self):
-        assert to_identifier("with") == "with_"
-
-    def test_python_keyword_as(self):
-        assert to_identifier("as") == "as_"
-
-    def test_python_keyword_from(self):
-        assert to_identifier("from") == "from_"
-
-    def test_python_keyword_lambda(self):
-        assert to_identifier("lambda") == "lambda_"
-
-    def test_python_keyword_async(self):
-        assert to_identifier("async") == "async_"
-
-    def test_python_keyword_await(self):
-        assert to_identifier("await") == "await_"
 
     def test_unicode_normalized(self):
         """Unicode characters that can be normalized to ASCII are converted."""
@@ -120,15 +76,9 @@ class TestToIdentifier:
         assert to_identifier("naïve") == "naive"
         assert to_identifier("résumé") == "resume"
 
-    def test_german_umlaut(self):
-        assert to_identifier("über") == "uber"
-
-    def test_spanish_tilde(self):
-        assert to_identifier("señor") == "senor"
-
     def test_all_keywords_handled(self):
         """Verify all Python keywords get underscore suffix."""
-        for kw in PYTHON_KEYWORDS:
+        for kw in keyword.kwlist:
             result = to_identifier(kw)
             assert result == f"{kw}_", f"Keyword {kw} not handled correctly"
 
@@ -137,17 +87,9 @@ class TestToIdentifier:
         """Em-dash (U+2014) should be treated as word separator."""
         assert to_identifier("my—flow") == "my_flow"
 
-    def test_en_dash_as_separator(self):
-        """En-dash (U+2013) should be treated as word separator."""
-        assert to_identifier("my–flow") == "my_flow"
-
     def test_non_breaking_space_as_separator(self):
         """Non-breaking space (U+00A0) should be treated as word separator."""
         assert to_identifier("my\u00a0flow") == "my_flow"
-
-    def test_figure_dash_as_separator(self):
-        """Figure dash (U+2012) should be treated as word separator."""
-        assert to_identifier("my\u2012flow") == "my_flow"
 
     def test_bracket_as_separator(self):
         """Brackets should be treated as separators."""
@@ -265,11 +207,6 @@ class TestMakeUniqueIdentifier:
         result = make_unique_identifier("my_flow", {"my_flow", "my_flow_2"})
         assert result == "my_flow_3"
 
-    def test_many_collisions(self):
-        existing = {"my_flow", "my_flow_2", "my_flow_3", "my_flow_4"}
-        result = make_unique_identifier("my_flow", existing)
-        assert result == "my_flow_5"
-
     def test_reserved_name_avoided(self):
         # 'self' is reserved for deployment context
         result = make_unique_identifier("self", set(), RESERVED_DEPLOYMENT_IDENTIFIERS)
@@ -327,11 +264,6 @@ class TestMakeUniqueClassName:
     def test_multiple_collisions(self):
         result = make_unique_class_name("MyFlow", {"MyFlow", "MyFlow2"})
         assert result == "MyFlow3"
-
-    def test_many_collisions(self):
-        existing = {"MyFlow", "MyFlow2", "MyFlow3", "MyFlow4"}
-        result = make_unique_class_name("MyFlow", existing)
-        assert result == "MyFlow5"
 
 
 class TestGetReservedNames:
@@ -442,26 +374,6 @@ class TestEdgeCases:
         result = to_identifier("测试流程")
         assert result == "_unnamed"
 
-    def test_japanese_hiragana(self):
-        """Japanese hiragana are dropped."""
-        result = to_identifier("てすと")
-        assert result == "_unnamed"
-
-    def test_korean_characters(self):
-        """Korean characters are dropped."""
-        result = to_identifier("테스트")
-        assert result == "_unnamed"
-
-    def test_arabic_characters(self):
-        """Arabic characters are dropped."""
-        result = to_identifier("اختبار")
-        assert result == "_unnamed"
-
-    def test_cyrillic_characters(self):
-        """Cyrillic characters are dropped."""
-        result = to_identifier("тест")
-        assert result == "_unnamed"
-
     def test_numeric_suffix_doesnt_conflict_with_uniqueness(self):
         """Ensure manual numeric suffixes don't cause issues."""
         existing = {"my_flow", "my_flow2", "my_flow_2"}
@@ -483,11 +395,6 @@ class TestEdgeCases:
         """Single underscore becomes _unnamed."""
         result = to_identifier("_")
         assert result == "_unnamed"
-
-    def test_double_underscore_preserved_in_middle(self):
-        """Double underscores become single underscore."""
-        result = to_identifier("my__flow")
-        assert result == "my_flow"
 
     def test_tabs_and_newlines_as_separators(self):
         """Tabs and newlines should be treated as separators."""

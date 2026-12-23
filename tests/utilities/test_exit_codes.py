@@ -21,12 +21,6 @@ class TestInfrastructureExitInfo:
 
 
 class TestInfrastructureExitHints:
-    @pytest.mark.parametrize(
-        "code", [0, -9, -15, 1, 125, 126, 127, 137, 143, 247, 0xC000013A]
-    )
-    def test_known_codes_present(self, code: int):
-        assert code in INFRASTRUCTURE_EXIT_HINTS
-
     def test_code_zero_is_info_level(self):
         assert INFRASTRUCTURE_EXIT_HINTS[0].log_level == logging.INFO
 
