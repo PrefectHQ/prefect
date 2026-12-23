@@ -53,7 +53,7 @@ from prefect.server.orchestration.rules import (
     TaskRunUniversalTransform,
 )
 from prefect.server.schemas import core, filters, states
-from prefect.server.schemas.responses import SetStateStatus
+from prefect.server.schemas.responses import SetStateStatus, StateRejectDetails
 from prefect.server.schemas.states import StateType
 from prefect.server.task_queue import TaskQueue
 from prefect.settings import (
@@ -814,16 +814,23 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
                 )
 
 
+_LEASE_EXPIRY_REJECTION_REASON = (
+    "Deployment concurrency limit reached after lease expiry."
+)
+
+
 class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
     """
-    Validates and renews deployment concurrency leases at the PENDING→RUNNING transition.
+    Validates and renews deployment concurrency leases at the PENDING→RUNNING
+    and RUNNING→RUNNING transitions.
 
     This prevents concurrency violations that occur when the lease reaper reclaims slots
-    from PENDING flows. Without this validation, a flow can lose its slot while provisioning
+    from PENDING flows and allows restarted RUNNING flows to renew or reacquire leases.
+    Without this validation, a flow can lose its slot while provisioning
     infrastructure and still transition to RUNNING, violating the concurrency limit.
     """
 
-    FROM_STATES = {states.StateType.PENDING}
+    FROM_STATES = {states.StateType.PENDING, states.StateType.RUNNING}
     TO_STATES = {states.StateType.RUNNING}
 
     async def before_transition(
@@ -937,7 +944,7 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                 message="Deployment concurrency slot lost during provisioning - "
                 "no slots available to continue execution"
             ),
-            reason="Deployment concurrency limit reached after lease expiry.",
+            reason=_LEASE_EXPIRY_REJECTION_REASON,
         )
 
 
@@ -1048,6 +1055,17 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
                 := context.initial_state.state_details.deployment_concurrency_lease_id
             )
             and await get_concurrency_lease_storage().read_lease(lease_id=lease_id)
+        ):
+            return
+
+        # `ValidateDeploymentConcurrencyAtRunning` only rejects to `CANCELLED`
+        # after confirming the lease is already missing and no replacement
+        # capacity is available. Falling back to `bulk_decrement_active_slots`
+        # here would release capacity held by whichever run now owns that slot.
+        if (
+            context.response_status == SetStateStatus.REJECT
+            and isinstance(context.response_details, StateRejectDetails)
+            and context.response_details.reason == _LEASE_EXPIRY_REJECTION_REASON
         ):
             return
 
