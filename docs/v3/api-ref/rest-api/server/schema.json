@@ -25206,6 +25206,13 @@
                         },
                         "type": "array",
                         "title": "Artifacts"
+                    },
+                    "task_run_states": {
+                        "items": {
+                            "$ref": "#/components/schemas/GraphState"
+                        },
+                        "type": "array",
+                        "title": "Task Run States"
                     }
                 },
                 "type": "object",
