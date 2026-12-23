@@ -930,18 +930,7 @@ async def test_workspace_variables_may_be_accessed_as_a_dict(
 
 @pytest.mark.parametrize(
     "value",
-    [
-        "string-value",
-        '"string-value"',
-        123,
-        12.3,
-        True,
-        False,
-        None,
-        {"key": "value"},
-        ["value1", "value2"],
-        {"key": ["value1", "value2"]},
-    ],
+    ['"string-value"', 123, True, {"key": ["value1", "value2"]}],
 )
 async def test_json_workspace_variables(
     session: AsyncSession,

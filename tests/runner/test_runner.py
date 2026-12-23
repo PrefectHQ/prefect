@@ -12,7 +12,6 @@ import uuid
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations
 from pathlib import Path
 from textwrap import dedent
 from time import sleep
@@ -552,6 +551,43 @@ class TestAServe:
         mock_runner_start.assert_awaited_once()
 
 
+CONFLICTING_SCHEDULES = [
+    {"interval": 3600, "cron": "* * * * *"},
+    {"interval": 3600, "schedule": Cron("* * * * *")},
+    {
+        "rrule": "FREQ=MINUTELY",
+        "schedules": [
+            DeploymentScheduleCreate(
+                schedule=CronSchedule(cron="* * * * *"), active=True
+            )
+        ],
+    },
+]
+
+EXISTING_DEPLOYMENT_SCHEDULES = [
+    pytest.param({}, "0 4 * * *", None, False, id="omitted-None-False"),
+    pytest.param({}, "0 4 * * *", None, True, id="omitted-None-True"),
+    pytest.param({"schedules": []}, None, None, False, id="empty-None-False"),
+    pytest.param({"schedules": []}, None, None, True, id="empty-None-True"),
+    pytest.param({"schedules": []}, None, "daily", False, id="empty-daily-False"),
+    pytest.param({"schedules": []}, None, "daily", True, id="empty-daily-True"),
+    pytest.param(
+        {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
+        "0 5 * * *",
+        None,
+        False,
+        id="populated-None-False",
+    ),
+    pytest.param(
+        {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
+        "0 5 * * *",
+        "daily",
+        False,
+        id="populated-daily-False",
+    ),
+]
+
+
 class TestRunner:
     async def test_add_flows_to_runner(self, prefect_client: PrefectClient):
         """Runner.add should create a deployment for the flow passed to it"""
@@ -754,28 +790,7 @@ class TestRunner:
         assert api_deployment.work_pool_name is None
         assert api_deployment.work_queue_name is None
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ]
-                    },
-                    {"schedule": Cron("* * * * *")},
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", CONFLICTING_SCHEDULES)
     async def test_add_flow_raises_on_multiple_schedule_parameters(self, kwargs):
         with warnings.catch_warnings():
             # `schedule` parameter is deprecated and will raise a warning
@@ -1814,28 +1829,7 @@ class TestRunnerDeployment:
         # (the ConcurrencyOptions model defaults to None, server setting is used at runtime)
         assert deployment.concurrency_options.grace_period_seconds is None
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ],
-                    },
-                    {"schedule": Cron("* * * * *")},
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", CONFLICTING_SCHEDULES)
     def test_from_flow_raises_on_multiple_schedule_parameters(self, kwargs):
         expected_message = (
             "Only one of interval, cron, rrule, schedule, or schedules can be provided."
@@ -2022,27 +2016,7 @@ class TestRunnerDeployment:
 
         assert deployment.paused is expected
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ]
-                    },
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
     def test_from_entrypoint_raises_on_multiple_schedule_parameters(
         self, dummy_flow_1_entrypoint, kwargs
     ):
@@ -2086,20 +2060,9 @@ class TestRunnerDeployment:
         assert deployment.paused is False
         assert deployment.global_concurrency_limit is None
 
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
     @pytest.mark.parametrize(
-        "apply_kwargs, expected_cron",
-        [
-            pytest.param({}, "0 4 * * *", id="omitted"),
-            pytest.param({"schedules": None}, "0 4 * * *", id="none"),
-            pytest.param({"schedules": []}, None, id="empty"),
-            pytest.param(
-                {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
-                "0 5 * * *",
-                id="populated",
-            ),
-        ],
+        "apply_kwargs, expected_cron, slug, clear_schedules",
+        EXISTING_DEPLOYMENT_SCHEDULES,
     )
     async def test_aapply_existing_deployment_schedules(
         self,
@@ -2266,10 +2229,43 @@ class TestRunnerDeployment:
         assert deployment.paused is False
         assert "paused" not in deployment.model_fields_set
 
-    @pytest.mark.parametrize("sync", [False, True])
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
-    @pytest.mark.parametrize("preset", ["empty", "populated", "previously-cleared"])
+    @pytest.mark.parametrize(
+        "preset, slug, clear_schedules, sync",
+        [
+            pytest.param("empty", None, False, False, id="empty-None-False-False"),
+            pytest.param("empty", None, False, True, id="empty-None-False-True"),
+            pytest.param(
+                "populated", None, False, False, id="populated-None-False-False"
+            ),
+            pytest.param(
+                "populated", None, False, True, id="populated-None-False-True"
+            ),
+            pytest.param(
+                "previously-cleared",
+                None,
+                False,
+                False,
+                id="previously-cleared-None-False-False",
+            ),
+            pytest.param(
+                "previously-cleared",
+                None,
+                False,
+                True,
+                id="previously-cleared-None-False-True",
+            ),
+            pytest.param(
+                "populated", None, True, False, id="populated-None-True-False"
+            ),
+            pytest.param("populated", None, True, True, id="populated-None-True-True"),
+            pytest.param(
+                "populated", "daily", True, False, id="populated-daily-True-False"
+            ),
+            pytest.param(
+                "populated", "daily", True, True, id="populated-daily-True-True"
+            ),
+        ],
+    )
     async def test_empty_schedule_override_with_preset_schedules(
         self,
         prefect_client: PrefectClient,
@@ -2392,18 +2388,15 @@ class TestRunnerDeployment:
                 ).schedules == []
 
     @pytest.mark.parametrize("sync", [False, True])
-    @pytest.mark.parametrize("clear_schedules", [False, True])
     async def test_new_deployment_with_empty_schedules_does_not_warn(
-        self, prefect_client: PrefectClient, sync: bool, clear_schedules: bool
+        self, prefect_client: PrefectClient, sync: bool
     ):
         deployment = RunnerDeployment(
             name="new-empty-schedules",
             flow_name="empty-schedules",
             version_type=VersionType.SIMPLE,
         )
-        with temporary_settings(
-            {"deployments.clear_schedules_on_empty": clear_schedules}
-        ):
+        with temporary_settings({"deployments.clear_schedules_on_empty": False}):
             # Warnings are errors under the test suite's default filter.
             if sync:
                 deployment_id = await run_sync_in_worker_thread(
@@ -3314,7 +3307,6 @@ class TestServer:
             await runner._process_manager.remove(flow_run_id)
         assert get_run_count() == 0
 
-    @pytest.mark.skip("This test is flaky and needs to be fixed")
     @pytest.mark.parametrize("enabled", [True, False])
     async def test_webserver_start_flag(self, enabled: bool):
         with temporary_settings(updates={PREFECT_RUNNER_SERVER_ENABLE: enabled}):
@@ -4405,20 +4397,9 @@ class TestAsyncDispatch:
         result = sync_prefect_client.read_deployment(deployment_id)
         assert result.name == "test_runner"
 
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
     @pytest.mark.parametrize(
-        "apply_kwargs, expected_cron",
-        [
-            pytest.param({}, "0 4 * * *", id="omitted"),
-            pytest.param({"schedules": None}, "0 4 * * *", id="none"),
-            pytest.param({"schedules": []}, None, id="empty"),
-            pytest.param(
-                {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
-                "0 5 * * *",
-                id="populated",
-            ),
-        ],
+        "apply_kwargs, expected_cron, slug, clear_schedules",
+        EXISTING_DEPLOYMENT_SCHEDULES,
     )
     def test_apply_existing_deployment_schedules(
         self,

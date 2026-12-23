@@ -655,7 +655,6 @@ class TestTaskRunLogs:
             expected_line_count=10,
         )
 
-    @pytest.mark.skip(reason="we need to disable colors for this test to pass")
     async def test_when_num_logs_is_smaller_than_one_then_exit_with_error(
         self, task_run_factory: Callable[[int], Awaitable[TaskRun]]
     ):

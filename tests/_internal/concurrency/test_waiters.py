@@ -134,47 +134,6 @@ def test_sync_waiter_timeout_in_worker_thread():
     )
 
 
-@pytest.mark.skip(reason="This test is flaky and should be rewritten")
-@pytest.mark.timeout(method="thread")  # pytest-timeout alarm interefres with this test
-def test_sync_waiter_timeout_in_main_thread():
-    """
-    In this test, a timeout is raised due to a slow call that is sent back to the main
-    thread by the worker thread.
-    """
-    done_callback = Call.new(identity, 1)
-    waiting_callback = Call.new(sleep_repeatedly, 2)
-
-    with WorkerThread(run_once=True) as runner:
-
-        def on_worker_thread():
-            waiter.submit(waiting_callback)
-            waiting_callback.result()
-
-        call = Call.new(on_worker_thread)
-        waiter = SyncWaiter(call)
-        waiter.add_done_callback(done_callback)
-        call.set_timeout(0.1)
-        runner.submit(call)
-
-        t0 = time.time()
-        waiter.wait()
-        t1 = time.time()
-
-    with pytest.raises(CancelledError):
-        call.result()
-
-    with pytest.raises(CancelledError):
-        # This call had no timeout attached so it just gets cancelled
-        waiting_callback.result()
-
-    assert t1 - t0 < 2
-    assert waiting_callback.cancelled()
-    assert call.cancelled()
-    assert done_callback.result(timeout=0) == 1, (
-        "The done callback should still be called on cancel"
-    )
-
-
 async def test_async_waiter_timeout_in_worker_thread():
     done_callback = Call.new(identity, 1)
 
@@ -196,42 +155,6 @@ async def test_async_waiter_timeout_in_worker_thread():
         call.result()
 
     assert call.cancelled()
-    assert done_callback.result(timeout=0) == 1, (
-        "The done callback should still be called on cancel"
-    )
-
-
-@pytest.mark.skip(reason="This test hangs and should be rewritten")
-async def test_async_waiter_timeout_in_main_thread():
-    done_callback = Call.new(identity, 1)
-    waiting_callback = Call.new(asyncio.sleep, 2)
-
-    with WorkerThread(run_once=True) as runner:
-
-        def on_worker_thread():
-            waiter.submit(waiting_callback)
-            waiting_callback.result()
-
-        call = Call.new(on_worker_thread)
-
-        waiter = AsyncWaiter(call)
-        waiter.add_done_callback(done_callback)
-        call.set_timeout(1)
-        runner.submit(call)
-
-        t0 = time.time()
-        await waiter.wait()
-        t1 = time.time()
-
-    with pytest.raises(CancelledError):
-        call.result()
-
-    with pytest.raises(CancelledError):
-        waiting_callback.result()
-
-    assert t1 - t0 < 2
-    assert call.cancelled()
-    assert waiting_callback.cancelled()
     assert done_callback.result(timeout=0) == 1, (
         "The done callback should still be called on cancel"
     )
