@@ -190,9 +190,14 @@ with concurrency("database", occupy=1, strict=True, raise_on_lease_renewal_failu
 
 Control the frequency of operations using the `rate_limit` function.
 
-<Tip>
-The concurrency limit must have `slot_decay_per_second` configured. Without it, `rate_limit` will fail.
-</Tip>
+Before running the examples, create an active global concurrency limit with a positive slot decay:
+
+```bash
+prefect gcl create rate-limited-api --limit 1 --slot-decay-per-second 1.0
+```
+
+The examples use `strict=True` so a missing limit raises an error.
+Keep the limit active to enforce it.
 
 ### Synchronous usage
 
@@ -203,7 +208,7 @@ from prefect.concurrency.sync import rate_limit
 
 @task
 def make_http_request():
-    rate_limit("rate-limited-api")
+    rate_limit("rate-limited-api", strict=True)
     print("Making an HTTP request...")
 
 
@@ -228,7 +233,7 @@ from prefect.concurrency.asyncio import rate_limit
 
 @task
 async def make_http_request():
-    await rate_limit("rate-limited-api")
+    await rate_limit("rate-limited-api", strict=True)
     print("Making an HTTP request...")
 
 
@@ -256,7 +261,7 @@ from prefect.concurrency.asyncio import rate_limit
 
 async def main():
     for _ in range(10):
-        await rate_limit("rate-limited-api")
+        await rate_limit("rate-limited-api", strict=True)
         print("Making an HTTP request...")
 
 
