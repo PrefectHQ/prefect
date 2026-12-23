@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Dict, Optional, TypeVar, Union
@@ -112,11 +113,19 @@ def _convert_seconds_to_timedelta(value: Any) -> Any:
 
 SecondsTimeDelta = Annotated[timedelta, BeforeValidator(_convert_seconds_to_timedelta)]
 
+# The pattern is an alternation of every zone name, so it must be anchored and
+# each name escaped: unanchored, any string that merely contains a zone name
+# passes ("UTCjunk"), and names such as "Etc/GMT+5" carry a regex quantifier, so
+# "Etc/GMT5" would match the name for GMT+5.
 TimeZone = Annotated[
     str,
     Field(
-        pattern="|".join(
-            [z for z in sorted(available_timezones()) if "localtime" not in z]
+        pattern="^(?:{})$".format(
+            "|".join(
+                re.escape(z)
+                for z in sorted(available_timezones())
+                if "localtime" not in z
+            )
         ),
         examples=["America/New_York"],
     ),
