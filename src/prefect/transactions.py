@@ -85,6 +85,7 @@ class BaseTransaction(ContextModel, abc.ABC):
     _stored_values: dict[str, Any] = PrivateAttr(default_factory=dict)
     _staged_value: ResultRecord[Any] | Any = None
     _holder: str = PrivateAttr(default_factory=lambda: str(uuid.uuid4()))
+    _commit_error: Optional[Exception] = PrivateAttr(default=None)
     __var__: ClassVar[ContextVar[Self]] = ContextVar("transaction")
 
     def set(self, name: str, value: Any) -> None:
@@ -352,6 +353,8 @@ class Transaction(BaseTransaction):
                     child.commit()
 
                 if not child.is_committed():
+                    if self._commit_error is None and child._commit_error is not None:
+                        self._commit_error = child._commit_error
                     self.rollback()
                     return False
 
@@ -385,7 +388,8 @@ class Transaction(BaseTransaction):
                 )
             self.rollback()
             return False
-        except Exception:
+        except Exception as exc:
+            self._commit_error = exc
             if self.logger:
                 self.logger.exception(
                     f"An error was encountered while committing transaction {self.key!r}",
@@ -516,6 +520,8 @@ class AsyncTransaction(BaseTransaction):
                     child.commit()
 
                 if not child.is_committed():
+                    if self._commit_error is None and child._commit_error is not None:
+                        self._commit_error = child._commit_error
                     await self.rollback()
                     return False
 
@@ -549,7 +555,8 @@ class AsyncTransaction(BaseTransaction):
                 )
             await self.rollback()
             return False
-        except Exception:
+        except Exception as exc:
+            self._commit_error = exc
             if self.logger:
                 self.logger.exception(
                     f"An error was encountered while committing transaction {self.key!r}",
