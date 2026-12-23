@@ -4922,6 +4922,7 @@ class TestDeployPattern:
         name_patterns: str | tuple[str, ...],
         expected_names: list[str],
     ):
+        """Return matching deployment names for each supplied pattern."""
         deploy_configs = [
             {"name": name, "entrypoint": "./flows/hello.py:my_flow"}
             for name in deployment_names

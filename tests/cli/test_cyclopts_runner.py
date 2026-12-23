@@ -54,6 +54,7 @@ class TestGlobalStateIsolation:
     """Verify that the runner does not leak state between invocations."""
 
     def test_global_state_restored(self, runner):
+        """Restore all globals mutated by one runner invocation."""
         import prefect.cli._app as _cli
 
         original_stdout = sys.stdout
