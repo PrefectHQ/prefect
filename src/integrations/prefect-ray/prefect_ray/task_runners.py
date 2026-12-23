@@ -73,6 +73,8 @@ Example:
 from __future__ import annotations
 
 import asyncio  # noqa: I001
+from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -91,6 +93,8 @@ from prefect.client.schemas.objects import RunInput
 from prefect.context import serialize_context
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger
+from prefect.settings import Settings, temporary_settings
+from prefect.settings.legacy import Setting, _get_settings_fields
 from prefect.states import State, exception_to_crashed_state
 from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
@@ -256,20 +260,27 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             k: collect_task_run_inputs_sync(v, future_cls=PrefectRayFuture)
             for k, v in parameters.items()
         }
-        context = serialize_context(
-            asset_ctx_kwargs={
-                "task": task,
-                "task_run_id": task_run_id,
-                "task_inputs": task_inputs,
-                "copy_to_child_ctx": True,
-            }
+        remote_options = RemoteOptionsContext.get().current_remote_options
+        setting_updates = self._get_runtime_env_setting_updates(remote_options)
+        context_cm = (
+            temporary_settings(updates=setting_updates)
+            if setting_updates
+            else nullcontext()
         )
+        with context_cm:
+            context = serialize_context(
+                asset_ctx_kwargs={
+                    "task": task,
+                    "task_run_id": task_run_id,
+                    "task_inputs": task_inputs,
+                    "copy_to_child_ctx": True,
+                }
+            )
 
         parameters, upstream_ray_obj_refs = self._exchange_prefect_for_ray_futures(
             parameters
         )
 
-        remote_options = RemoteOptionsContext.get().current_remote_options
         if remote_options:
             ray_decorator = ray.remote(**remote_options)
         else:
@@ -313,6 +324,31 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         wait_for: Iterable[PrefectFuture[Any]] | None = None,
     ) -> PrefectFutureList[PrefectRayFuture[R]]:
         return super().map(task, parameters, wait_for)
+
+    def _get_runtime_env_setting_updates(
+        self, remote_options: dict[str, Any] | None = None
+    ) -> dict[Setting, Any]:
+        """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
+        env_vars: dict[str, Any] = {}
+        for source in (self.init_kwargs, remote_options or {}):
+            runtime_env = source.get("runtime_env")
+            if isinstance(runtime_env, Mapping):
+                source_env_vars = runtime_env.get("env_vars")
+                if isinstance(source_env_vars, Mapping):
+                    env_vars.update(source_env_vars)
+
+        if not env_vars:
+            return {}
+
+        settings_fields = _get_settings_fields(Settings)
+        updates: dict[Setting, Any] = {}
+        for key, value in env_vars.items():
+            if (
+                isinstance(key, str)
+                and (setting := settings_fields.get(key)) is not None
+            ):
+                updates[setting] = value
+        return updates
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):
         """Exchanges Prefect futures for Ray futures."""
