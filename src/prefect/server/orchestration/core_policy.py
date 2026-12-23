@@ -367,6 +367,7 @@ class MinimalFlowPolicy(FlowRunOrchestrationPolicy):
         return [
             PreserveDeploymentConcurrencyLeaseId,
             PreventResultDataLoss,
+            RescheduleManualRetries,
             BypassCancellingFlowRunsWithNoInfra,  # cancel scheduled or suspended runs from the UI
             InstrumentFlowRunStateTransitions,
             ReleaseFlowConcurrencySlots,
@@ -1862,6 +1863,28 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
         context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
     ) -> None:
         context.run.empirical_policy = core.FlowRunPolicy(**self.original_flow_policy)
+
+
+class RescheduleManualRetries(FlowRunUniversalTransform):
+    """Let workers pick up forced retries after an in-process attempt has ended.
+
+    Forced retries skip `HandleFlowTerminalStateTransitions`. Only reset the
+    retry type when leaving a terminal state since a scheduled run may still
+    be waiting to retry in its original process.
+    """
+
+    async def before_transition(
+        self,
+        context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
+    ) -> None:
+        if (
+            context.initial_state_type in TERMINAL_STATES
+            and context.proposed_state_type == StateType.SCHEDULED
+            and context.run.empirical_policy.retry_type == "in_process"
+        ):
+            context.run.empirical_policy = context.run.empirical_policy.model_copy(
+                update={"retry_type": "reschedule"}
+            )
 
 
 class PreventResultDataLoss(FlowRunOrchestrationRule):
