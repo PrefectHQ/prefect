@@ -28,11 +28,11 @@ DOCS_DIR = Path("docs")
 DOCS_URL = "https://www.prefect.io/docs"
 
 # Matches a docs path in a Markdown link, a reference-style link definition
-# (`[old]: /v3/...`), an href, or an absolute docs URL.
+# (`[old]: /v3/...` or `[old]:\n  /v3/...`), an href, or an absolute docs URL.
 # The whole file is scanned at once, so a link whose destination starts on the
 # next line (`[text](\n/v3/...)`) is matched too.
 LINK_PATTERN = re.compile(
-    r"(?:\]\(\s*<?|^[ \t]*\[[^\]\n]+\]:[ \t]*<?|href=[\"']|"
+    r"(?:\]\(\s*<?|^[ \t]*\[[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?<?|href=[\"']|"
     + re.escape(DOCS_URL)
     + r")(/[A-Za-z0-9_\-][A-Za-z0-9_./\-]*)",
     re.MULTILINE,
