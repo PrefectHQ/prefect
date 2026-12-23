@@ -293,6 +293,11 @@ class TestDeleteFlow:
         # make sure the flow is deleted
         assert (await models.flows.read_flow(session=session, flow_id=flow.id)) is None
 
+    async def test_delete_flow_with_deployment(self, session, flow, deployment):
+        assert deployment.flow_id == flow.id
+        assert await models.flows.delete_flow(session=session, flow_id=flow.id)
+        assert (await models.flows.read_flow(session=session, flow_id=flow.id)) is None
+
     async def test_delete_flow_returns_false_if_does_not_exist(self, session):
         result = await models.flows.delete_flow(session=session, flow_id=str(uuid4()))
         assert result is False
