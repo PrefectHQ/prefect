@@ -15,7 +15,7 @@ from prefect.server.schemas.core import (
     WorkPool,
     WorkQueue,
 )
-from prefect.server.schemas.responses import FlowRunResponse
+from prefect.server.schemas.responses import DeploymentResponse, FlowRunResponse
 from prefect.settings import PREFECT_UI_URL, temporary_settings
 from prefect.types._datetime import DateTime
 
@@ -246,3 +246,18 @@ def test_flow_run_response_model(chonk_party: Automation):
     )
 
     assert rendered == f"http://localhost:3000/runs/flow-run/{flow_run_response.id}"
+
+
+def test_deployment_response_model(chonk_party: Automation):
+    deployment_response = DeploymentResponse(
+        id=uuid4(), name="the-deployment", flow_id=uuid4()
+    )
+    template = template_environment.from_string("{{ deployment|ui_url }}")
+    rendered = template.render(
+        {"automation": chonk_party, "deployment": deployment_response}
+    )
+
+    assert (
+        rendered
+        == f"http://localhost:3000/deployments/deployment/{deployment_response.id}"
+    )
