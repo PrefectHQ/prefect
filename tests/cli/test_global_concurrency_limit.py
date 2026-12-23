@@ -4,12 +4,11 @@ from typing import Generator
 from unittest import mock
 from uuid import UUID
 
-import httpx
 import pytest
+import respx
 
 from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
-from prefect.exceptions import PrefectHTTPStatusError
 from prefect.server import models
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.testing.cli import invoke_and_assert
@@ -557,24 +556,24 @@ def test_update_gcl_not_found():
 
 
 @pytest.mark.parametrize("status_code", [403, 409, 500])
-def test_update_gcl_server_error(status_code: int):
-    request = httpx.Request("PATCH", "http://test")
-    response = httpx.Response(status_code, request=request)
-    error = PrefectHTTPStatusError("Server error", request=request, response=response)
+def test_update_gcl_server_error(respx_mock: respx.MockRouter, status_code: int):
+    update_route = respx_mock.patch(
+        url__regex=r".*/v2/concurrency_limits/my-gcl$"
+    ).respond(status_code, json={"detail": "nope"})
+    respx_mock.route().pass_through()
 
-    with mock.patch(
-        "prefect.client.orchestration.PrefectClient.update_global_concurrency_limit",
-        side_effect=error,
-    ):
-        invoke_and_assert(
-            ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
-            expected_output_contains=[
-                "Error updating global concurrency limit",
-                "Server error",
-            ],
-            expected_output_does_not_contain="Updated global concurrency limit",
-            expected_code=1,
-        )
+    invoke_and_assert(
+        ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
+        expected_output_contains=[
+            "Error updating global concurrency limit",
+            str(status_code),
+            "nope",
+        ],
+        expected_output_does_not_contain="Updated global concurrency limit",
+        expected_code=1,
+    )
+
+    assert update_route.called
 
 
 def test_update_gcl_no_fields():
