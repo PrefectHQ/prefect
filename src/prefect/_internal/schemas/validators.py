@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import urllib.parse
 import warnings
@@ -20,6 +21,8 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+import dateutil.rrule
+import dateutil.tz
 import jsonschema
 import referencing.exceptions
 
@@ -283,8 +286,6 @@ MAX_RRULE_LENGTH = 6500
 
 
 def validate_rrule_string(v: str) -> str:
-    import dateutil.rrule
-
     # attempt to parse the rrule string as an rrule object
     # this will error if the string is invalid
     try:
@@ -299,6 +300,43 @@ def validate_rrule_string(v: str) -> str:
             f"Max length is {MAX_RRULE_LENGTH}, got {len(v)}"
         )
     return v
+
+
+def parse_rrule_with_anchor(
+    value: str, anchor: datetime.date, *, cache: bool = True
+) -> dateutil.rrule.rrule | dateutil.rrule.rruleset:
+    """Parse an RRULE string using `anchor` as the implicit `DTSTART`.
+
+    When a rule omits `DTSTART` but specifies a UTC `UNTIL`, retry with a
+    UTC-aware anchor on the same calendar date so `dateutil.rrule.rrulestr`
+    succeeds before the schedule applies its own wall-clock timezone.
+    """
+    try:
+        return dateutil.rrule.rrulestr(value, dtstart=anchor, cache=cache)
+    except ValueError:
+        rule = value.upper()
+        if "DTSTART" in rule or "UNTIL=" not in rule:
+            raise
+
+        # An aware UNTIL needs an aware implicit DTSTART. Keep the same anchor
+        # date and let the schedule apply its wall-clock timezone after parsing.
+        aware_anchor = datetime.datetime.combine(anchor, datetime.time(), datetime.UTC)
+        return dateutil.rrule.rrulestr(value, dtstart=aware_anchor, cache=cache)
+
+
+def rrule_period_seconds(rule: dateutil.rrule.rrule) -> int | None:
+    """Return the phase grid's period for an advanceable high-frequency rule."""
+    freq = getattr(rule, "_freq", None)
+    interval = getattr(rule, "_interval", 0)
+    # Fall back if dateutil stops exposing one of these attributes. A rule
+    # with COUNT must keep its original anchor to preserve its occurrence count.
+    if (
+        getattr(rule, "_count", 0) is not None
+        or interval < 1
+        or freq not in (dateutil.rrule.SECONDLY, dateutil.rrule.MINUTELY)
+    ):
+        return None
+    return interval if freq == dateutil.rrule.SECONDLY else interval * 60
 
 
 # RRule's implicit anchor when no DTSTART is supplied. Kept for backward
@@ -317,98 +355,68 @@ def normalize_rrule_string(
     """Inject a `DTSTART` line into an rrule string if it doesn't already have one.
 
     See PrefectHQ/prefect#21362 for context. Without an explicit `DTSTART`,
-    `dateutil.rrule.rrulestr` falls back to the implicit anchor of
-    2020-01-01, and `xafter()` walks every occurrence from then to "now"
-    on each call. For high-frequency rules (FREQ=MINUTELY/SECONDLY without
-    COUNT) that's millions of occurrences and can saturate a CPU core
-    across a handful of deployments.
+    Prefect uses an implicit anchor of 2020-01-01, and dateutil's `xafter()`
+    walks the occurrences between then and the requested start. For
+    high-frequency rules that can mean millions of occurrences per call.
 
-    The fix is to make `DTSTART` explicit on every persisted rrule. To
-    avoid silently re-phasing existing schedules, we split the work:
-
-    - **High-frequency rules without `COUNT`** (`FREQ=SECONDLY` or
-      `FREQ=MINUTELY`): we pick a *phase-equivalent recent anchor* —
-      `DEFAULT_RRULE_ANCHOR + k * (INTERVAL * unit)` for the largest `k`
-      that keeps the new dtstart at or before `now`. This is provably
-      occurrence-set-equivalent for any query time at or after the new
-      dtstart, and shrinks dateutil's working set from millions of
-      cached datetimes to a handful.
-
-    - **Everything else** (HOURLY/DAILY/WEEKLY/MONTHLY/YEARLY, anything
-      with `COUNT` or `INTERVAL=0`, rrulesets with multiple components): we
-      inject the legacy `DTSTART:20200101T000000` so observable behavior is
-      byte-for-byte preserved. These shapes don't suffer from the
-      memory/CPU pain in practice (a 6-year HOURLY cache is ~50k
-      datetimes, ~3 MB).
+    When all inclusion and exclusion rules use `FREQ=SECONDLY` or
+    `FREQ=MINUTELY` with a positive `INTERVAL` and no `COUNT`, advance the
+    legacy anchor by a whole number of periods of each rule. The least
+    common multiple of their periods lets them share the latest anchor at
+    or before `now` while preserving each rule's wall-clock phase.
+    Explicit `RDATE` and `EXDATE` entries are left intact. A set without
+    recurrence rules or with an ineligible rule keeps the legacy anchor.
 
     Strings that already contain a `DTSTART` are returned unchanged.
 
-    The injected anchor is written as a floating (offset-less) `DTSTART`,
-    which `RRuleSchedule.to_rrule` later relabels with the schedule's
-    timezone. `timezone` is the schedule's IANA timezone (defaulting to
-    UTC); the recent anchor's wall-clock digits are computed in it so the
-    floating anchor lands on the intended local instant rather than being
-    shifted by the timezone's UTC offset (PrefectHQ/prefect#22455).
+    The injected anchor is floating by default and uses a `Z` suffix when
+    required by a UTC `UNTIL`. Its wall-clock digits are computed in the
+    schedule's timezone, which `RRuleSchedule.to_rrule` applies when
+    materializing the rule (PrefectHQ/prefect#22455).
     """
-    import dateutil.rrule
-    import dateutil.tz
-
     # Already anchored — leave it alone.
     if "DTSTART" in rrule_string.upper():
         return rrule_string
 
-    # Try to introspect the rule. We need FREQ/INTERVAL/COUNT to decide
-    # which bucket the rule falls into. If parsing fails for any reason,
-    # leave the input unchanged — synthesizing a DTSTART for an invalid
-    # rrule would just create different garbage. The real validator
-    # (`validate_rrule_string`) surfaces the error on the action-schema
-    # path; the migration's caller skips unchanged rows.
+    # Inspect the recurrence components. Let `validate_rrule_string` report
+    # invalid rules on the action-schema path and leave their text unchanged.
     try:
-        parsed = dateutil.rrule.rrulestr(
+        parsed = parse_rrule_with_anchor(
             rrule_string,
-            dtstart=DEFAULT_RRULE_ANCHOR,
+            DEFAULT_RRULE_ANCHOR,
             cache=False,
         )
     except (ValueError, TypeError):
         return rrule_string
 
-    # Rrulesets (multiple RRULEs, EXRULEs, RDATEs, EXDATEs) take the safe
-    # path. Phase-advancing them correctly would require reasoning about
-    # all components together, and they're rare enough not to matter.
-    if not isinstance(parsed, dateutil.rrule.rrule):
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
+    rules = (
+        [parsed]
+        if isinstance(parsed, dateutil.rrule.rrule)
+        else [*getattr(parsed, "_rrule", []), *getattr(parsed, "_exrule", [])]
+    )
+    utc_dtstart = any(
+        (dtstart := getattr(rule, "_dtstart", None)) is not None
+        and dtstart.tzinfo is not None
+        for rule in rules
+    )
+    if not rules:
+        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR, utc=utc_dtstart)
 
-    # dateutil exposes these only as private attributes; use `getattr`
-    # so that any future change to dateutil's internal interface
-    # degrades gracefully to the safe 2020-anchor path instead of
-    # raising `AttributeError`.
-    freq = getattr(parsed, "_freq", None)
-    interval = getattr(parsed, "_interval", None)
-    count = getattr(parsed, "_count", None)
+    period_seconds = 1
+    for rule in rules:
+        rule_period = rrule_period_seconds(rule)
+        if rule_period is None:
+            return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR, utc=utc_dtstart)
+        period_seconds = math.lcm(period_seconds, rule_period)
 
-    # Only the high-frequency, no-COUNT shapes are eligible for advance.
-    # If dateutil's internals ever stop exposing these, we fall through
-    # to the safe 2020-anchor path.
-    # `INTERVAL=0` parses but has no period to advance by.
-    if (
-        freq is None
-        or interval is None
-        or interval < 1
-        or count is not None
-        or freq not in (dateutil.rrule.SECONDLY, dateutil.rrule.MINUTELY)
-    ):
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
-
-    unit_seconds = 1 if freq == dateutil.rrule.SECONDLY else 60
-    period_seconds = unit_seconds * interval
-
-    # The injected `DTSTART` is serialized as floating (no offset/`Z`) and
-    # `RRuleSchedule.to_rrule` later relabels it with the schedule's timezone
-    # via `.replace(tzinfo=...)`, which keeps the wall-clock digits without
-    # converting the offset. The anchor's wall-clock digits must therefore be
-    # computed in the schedule's own timezone; computing them in UTC shifts
-    # every occurrence forward by the timezone's offset, suppressing runs on
-    # the deploy day (PrefectHQ/prefect#22455).
+    # The injected `DTSTART` is serialized as floating (or with `Z` when a UTC
+    # `UNTIL` requires an aware `DTSTART`), and `RRuleSchedule.to_rrule` later
+    # relabels it with the schedule's timezone via `.replace(tzinfo=...)`,
+    # which keeps the wall-clock digits without converting the offset. The
+    # anchor's wall-clock digits must therefore be computed in the schedule's
+    # own timezone; computing them in UTC shifts every occurrence forward by
+    # the timezone's offset, suppressing runs on the deploy day
+    # (PrefectHQ/prefect#22455).
     anchor_tz = dateutil.tz.gettz(timezone) if timezone else datetime.timezone.utc
     if anchor_tz is None:
         anchor_tz = datetime.timezone.utc
@@ -417,27 +425,30 @@ def normalize_rrule_string(
         now = datetime.datetime.now(datetime.timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=datetime.timezone.utc)
-    now = now.astimezone(anchor_tz).replace(tzinfo=None)
+    local_now = now.astimezone(anchor_tz)
+    wall_now = datetime.datetime.combine(local_now, local_now.time())
 
-    delta_seconds = (now - DEFAULT_RRULE_ANCHOR).total_seconds()
-    if delta_seconds <= 0:
-        # `now` is at or before the legacy anchor — nothing to advance to.
-        return _prepend_dtstart(rrule_string, DEFAULT_RRULE_ANCHOR)
-
-    k = int(delta_seconds // period_seconds)
-    new_dtstart = DEFAULT_RRULE_ANCHOR + datetime.timedelta(seconds=k * period_seconds)
-    return _prepend_dtstart(rrule_string, new_dtstart)
+    elapsed_seconds = (wall_now - DEFAULT_RRULE_ANCHOR) // datetime.timedelta(seconds=1)
+    elapsed_periods = max(0, elapsed_seconds // period_seconds)
+    new_dtstart = DEFAULT_RRULE_ANCHOR + datetime.timedelta(
+        seconds=elapsed_periods * period_seconds
+    )
+    return _prepend_dtstart(rrule_string, new_dtstart, utc=utc_dtstart)
 
 
-def _prepend_dtstart(rrule_string: str, dt: datetime.datetime) -> str:
-    """Prepend a floating-time `DTSTART` line to an rrule string.
+def _prepend_dtstart(
+    rrule_string: str, dt: datetime.datetime, *, utc: bool = False
+) -> str:
+    """Prepend a `DTSTART` line to an rrule string.
 
-    The format is RFC 5545 "floating" local time (no `Z`, no `TZID`); the
-    schedule's `timezone` field continues to handle localization at
-    materialization time. This matches what `RRuleSchedule.to_rrule` was
-    doing implicitly when it passed `DEFAULT_ANCHOR_DATE` as a naive date.
+    Uses RFC 5545 "floating" local time (no `Z`, no `TZID`) by default, or
+    appends `Z` when `utc=True` so rules with a UTC `UNTIL` remain valid under
+    `dateutil.rrule.rrulestr`. In both cases, `RRuleSchedule.to_rrule` relabels
+    the parsed `DTSTART` with the schedule's timezone via `.replace(tzinfo=...)`
+    to preserve wall-clock digits.
     """
-    return f"DTSTART:{dt.strftime('%Y%m%dT%H%M%S')}\n{rrule_string}"
+    suffix = "Z" if utc else ""
+    return f"DTSTART:{dt.strftime('%Y%m%dT%H%M%S')}{suffix}\n{rrule_string}"
 
 
 _T = TypeVar("_T")
