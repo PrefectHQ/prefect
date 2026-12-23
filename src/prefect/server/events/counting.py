@@ -60,7 +60,10 @@ class TimeUnit(AutoEnum):
     ) -> None:
         MAX_ALLOWED_BUCKETS = 1000
 
-        delta = self.as_timedelta(interval)
+        try:
+            delta = self.as_timedelta(interval)
+        except OverflowError:
+            raise InvalidEventCountParameters("The given interval is too large.")
         start_in_utc = start_datetime.astimezone(ZoneInfo("UTC"))
         end_in_utc = end_datetime.astimezone(ZoneInfo("UTC"))
 
@@ -75,6 +78,26 @@ class TimeUnit(AutoEnum):
                 f"time range to produce {MAX_ALLOWED_BUCKETS} buckets or fewer."
             )
 
+    def validate_spans(
+        self,
+        start_datetime: datetime.datetime,
+        end_datetime: datetime.datetime,
+        interval: float,
+    ) -> None:
+        """Check that the boundaries of all of the time spans are valid datetimes.
+
+        Only counts by time divide the range into spans, so only they need this.
+        Call it after `validate_buckets`, which keeps the spans to a small number.
+        """
+        try:
+            for _ in self._interval_spans(start_datetime, end_datetime, interval):
+                pass
+        except OverflowError:
+            raise InvalidEventCountParameters(
+                "The given interval is too large: the time spans would fall outside"
+                " the supported dates."
+            )
+
     def get_interval_spans(
         self,
         start_datetime: datetime.datetime,
@@ -83,7 +106,15 @@ class TimeUnit(AutoEnum):
     ) -> Generator[int | tuple[datetime.datetime, datetime.datetime], None, None]:
         """Divide the given range of dates into evenly-sized spans of interval units"""
         self.validate_buckets(start_datetime, end_datetime, interval)
+        self.validate_spans(start_datetime, end_datetime, interval)
+        yield from self._interval_spans(start_datetime, end_datetime, interval)
 
+    def _interval_spans(
+        self,
+        start_datetime: datetime.datetime,
+        end_datetime: datetime.datetime,
+        interval: float,
+    ) -> Generator[int | tuple[datetime.datetime, datetime.datetime], None, None]:
         # Our universe began on PIVOT_DATETIME and all time after that is
         # divided into `delta`-sized buckets. We want to find the bucket that
         # contains `start_datetime` and then find the all of the buckets

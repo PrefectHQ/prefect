@@ -79,6 +79,12 @@ async def count_events(
     time_unit.validate_buckets(
         filter.occurred.since, filter.occurred.until, time_interval
     )
+    if countable in (Countable.day, Countable.time):
+        # Check the time spans before the query runs, so that the database
+        # doesn't overflow on them first
+        time_unit.validate_spans(
+            filter.occurred.since, filter.occurred.until, time_interval
+        )
     results = await session.execute(
         countable.get_database_query(filter, time_unit, time_interval)
     )

@@ -486,3 +486,100 @@ async def test_counting_events_too_many_buckets(
         r"The given interval would create \d+ buckets, which is too many.",
         response.text,
     )
+
+
+@pytest.mark.parametrize("countable", ["time", "day", "event", "resource"])
+@pytest.mark.parametrize(
+    "time_unit,time_interval", [("second", 1e15), ("hour", 1.5e308)]
+)
+async def test_counting_events_interval_too_large_for_a_timedelta(
+    client: AsyncClient,
+    filter: EventFilter,
+    countable: str,
+    time_unit: str,
+    time_interval: float,
+):
+    response = await client.post(
+        f"http://test/api/events/count-by/{countable}",
+        json={
+            "filter": filter.model_dump(mode="json"),
+            "time_unit": time_unit,
+            "time_interval": time_interval,
+        },
+    )
+
+    assert response.status_code == 422, response.content
+    assert "too large" in response.text
+
+
+# Intervals that fit in a `timedelta`, but whose time spans would fall outside
+# the supported dates
+SPANS_OUTSIDE_SUPPORTED_DATES = [
+    # the span starting at the pivot date would end after the year 9999
+    pytest.param(
+        EventFilter(occurred=EventOccurredFilter()),
+        "week",
+        1e8,
+        id="past-latest-date",
+    ),
+    # the span containing the start of the range would begin before the year 1
+    pytest.param(
+        EventFilter(
+            occurred=EventOccurredFilter(
+                since=datetime.datetime(1, 1, 1, tzinfo=datetime.timezone.utc),
+                until=datetime.datetime(1, 1, 1, tzinfo=datetime.timezone.utc)
+                + datetime.timedelta(days=1000),
+            )
+        ),
+        "day",
+        1000,
+        id="before-earliest-date",
+    ),
+]
+
+
+@pytest.mark.parametrize("countable", ["time", "day"])
+@pytest.mark.parametrize(
+    "event_filter,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_events_by_time_spans_outside_supported_dates(
+    client: AsyncClient,
+    countable: str,
+    event_filter: EventFilter,
+    time_unit: str,
+    time_interval: float,
+):
+    response = await client.post(
+        f"http://test/api/events/count-by/{countable}",
+        json={
+            "filter": event_filter.model_dump(mode="json"),
+            "time_unit": time_unit,
+            "time_interval": time_interval,
+        },
+    )
+
+    assert response.status_code == 422, response.content
+    assert "too large" in response.text
+
+
+@pytest.mark.parametrize("countable", ["event", "resource"])
+@pytest.mark.parametrize(
+    "event_filter,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_events_by_event_or_resource_does_not_check_time_spans(
+    client: AsyncClient,
+    countable: str,
+    event_filter: EventFilter,
+    time_unit: str,
+    time_interval: float,
+):
+    response = await client.post(
+        f"http://test/api/events/count-by/{countable}",
+        json={
+            "filter": event_filter.model_dump(mode="json"),
+            "time_unit": time_unit,
+            "time_interval": time_interval,
+        },
+    )
+
+    assert response.status_code == 200, response.content

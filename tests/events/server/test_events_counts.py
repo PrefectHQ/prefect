@@ -9,7 +9,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 from whenever import ZonedDateTime
 
-from prefect.server.events.counting import PIVOT_DATETIME, Countable, TimeUnit
+from prefect.server.events.counting import (
+    PIVOT_DATETIME,
+    Countable,
+    InvalidEventCountParameters,
+    TimeUnit,
+)
 from prefect.server.events.filters import (
     EventFilter,
     EventOccurredFilter,
@@ -904,3 +909,183 @@ async def test_counting_by_time_must_result_in_reasonable_number_of_buckets(
             time_unit=TimeUnit.second,
             time_interval=0.01,
         )
+
+
+@pytest.mark.parametrize("countable", list(Countable))
+@pytest.mark.parametrize(
+    "time_unit,time_interval",
+    [
+        (TimeUnit.second, 1e15),
+        (TimeUnit.hour, 1.5e308),
+        (TimeUnit.hour, float("inf")),
+    ],
+)
+async def test_counting_rejects_interval_too_large_for_a_timedelta(
+    events_query_session: AsyncSession,
+    countable: Countable,
+    time_unit: TimeUnit,
+    time_interval: float,
+):
+    with pytest.raises(InvalidEventCountParameters, match="too large"):
+        await count_events(
+            session=events_query_session,
+            filter=EventFilter(
+                occurred=EventOccurredFilter(
+                    since=now("UTC") - datetime.timedelta(days=7),
+                    until=now("UTC"),
+                ),
+            ),
+            countable=countable,
+            time_unit=time_unit,
+            time_interval=time_interval,
+        )
+
+
+YEAR_ONE = datetime.datetime(1, 1, 1, tzinfo=ZoneInfo("UTC"))
+
+# Intervals that fit in a `timedelta`, but whose time spans would fall outside
+# the supported dates
+SPANS_OUTSIDE_SUPPORTED_DATES = [
+    # the span starting at the pivot date would end after the year 9999
+    pytest.param(
+        now("UTC") - datetime.timedelta(days=7),
+        now("UTC"),
+        TimeUnit.week,
+        1e8,
+        id="past-latest-date",
+    ),
+    # the span containing the start of the range would begin before the year 1
+    pytest.param(
+        YEAR_ONE,
+        YEAR_ONE + datetime.timedelta(days=1000),
+        TimeUnit.day,
+        1000,
+        id="before-earliest-date",
+    ),
+]
+
+
+@pytest.mark.parametrize("countable", [Countable.day, Countable.time])
+@pytest.mark.parametrize(
+    "since,until,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_by_time_rejects_spans_outside_supported_dates(
+    events_query_session: AsyncSession,
+    countable: Countable,
+    since: datetime.datetime,
+    until: datetime.datetime,
+    time_unit: TimeUnit,
+    time_interval: float,
+):
+    # With events stored, PostgreSQL would overflow on these spans in the
+    # query, so they must be rejected before that.
+    with pytest.raises(InvalidEventCountParameters, match="too large"):
+        await count_events(
+            session=events_query_session,
+            filter=EventFilter(
+                occurred=EventOccurredFilter(since=since, until=until),
+            ),
+            countable=countable,
+            time_unit=time_unit,
+            time_interval=time_interval,
+        )
+
+
+@pytest.mark.parametrize("countable", [Countable.event, Countable.resource])
+@pytest.mark.parametrize(
+    "since,until,time_unit,time_interval", SPANS_OUTSIDE_SUPPORTED_DATES
+)
+async def test_counting_by_event_or_resource_does_not_check_time_spans(
+    events_query_session: AsyncSession,
+    countable: Countable,
+    since: datetime.datetime,
+    until: datetime.datetime,
+    time_unit: TimeUnit,
+    time_interval: float,
+):
+    # These counts don't build time spans, so the interval doesn't change them
+    filter = EventFilter(occurred=EventOccurredFilter(since=since, until=until))
+
+    counts = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=countable,
+        time_unit=time_unit,
+        time_interval=time_interval,
+    )
+
+    assert counts == await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=countable,
+        time_unit=TimeUnit.day,
+        time_interval=1.0,
+    )
+
+
+async def test_counting_by_time_with_large_interval_within_supported_dates(
+    events_query_session: AsyncSession,
+    known_times: Tuple[DateTime, DateTime],
+):
+    # about 1,900 years: every known event falls in the span starting at the
+    # pivot date, and the span still ends before the year 9999
+    time_interval = 100_000
+    filter = EventFilter(
+        occurred=EventOccurredFilter(since=known_times[0], until=known_times[1])
+    )
+
+    counts = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.time,
+        time_unit=TimeUnit.week,
+        time_interval=time_interval,
+    )
+    counts_by_event = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.event,
+        time_unit=TimeUnit.week,
+        time_interval=time_interval,
+    )
+
+    assert len(counts) == 1
+    assert counts[0].start_time == PIVOT_DATETIME
+    assert counts[0].end_time == (
+        PIVOT_DATETIME + timedelta(weeks=time_interval) - timedelta(microseconds=1)
+    )
+    assert counts[0].count == sum(count.count for count in counts_by_event)
+
+
+async def test_counting_by_time_with_last_span_ending_on_latest_date(
+    events_query_session: AsyncSession,
+    known_times: Tuple[DateTime, DateTime],
+):
+    # The span starting at the pivot date ends on 9999-12-31, even though the
+    # end of the range plus the interval would be after the year 9999
+    latest_date = datetime.datetime(9999, 12, 31, tzinfo=ZoneInfo("UTC"))
+    time_interval = (latest_date - PIVOT_DATETIME).days
+    filter = EventFilter(
+        occurred=EventOccurredFilter(since=known_times[0], until=known_times[1])
+    )
+
+    counts = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.time,
+        time_unit=TimeUnit.day,
+        time_interval=time_interval,
+    )
+    counts_by_event = await count_events(
+        session=events_query_session,
+        filter=filter,
+        countable=Countable.event,
+        time_unit=TimeUnit.day,
+        time_interval=time_interval,
+    )
+
+    assert len(counts) == 1
+    assert counts[0].start_time == PIVOT_DATETIME
+    assert counts[0].end_time == latest_date - timedelta(microseconds=1)
+    assert counts[0].count == sum(count.count for count in counts_by_event)
+    assert counts[0].count > 0
