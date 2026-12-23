@@ -1185,6 +1185,46 @@ async def test_set_then_read_flow_run_state(prefect_client):
     assert state.state_details.flow_run_id == flow_run_id
 
 
+async def test_set_flow_run_state_recognizes_a_repeated_transition_id(
+    prefect_client: PrefectClient, flow_function: FlowObject[[int], int]
+):
+    flow_run = await prefect_client.create_flow_run(flow_function, state=Scheduled())
+    transition_id = uuid4()
+
+    first = await prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    repeated = await prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    separate = await prefect_client.set_flow_run_state(flow_run.id, Pending())
+
+    assert first.status == SetStateStatus.ACCEPT
+    assert repeated.status == SetStateStatus.REJECT
+    assert repeated.state.id == first.state.id
+    assert separate.status == SetStateStatus.ABORT
+
+
+def test_sync_set_flow_run_state_recognizes_a_repeated_transition_id(
+    sync_prefect_client: SyncPrefectClient, flow_function: FlowObject[[int], int]
+):
+    flow_run = sync_prefect_client.create_flow_run(flow_function, state=Scheduled())
+    transition_id = uuid4()
+
+    first = sync_prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    repeated = sync_prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    separate = sync_prefect_client.set_flow_run_state(flow_run.id, Pending())
+
+    assert first.status == SetStateStatus.ACCEPT
+    assert repeated.status == SetStateStatus.REJECT
+    assert repeated.state.id == first.state.id
+    assert separate.status == SetStateStatus.ABORT
+
+
 async def test_read_flow_run_state_404_is_object_not_found(prefect_client):
     with pytest.raises(prefect.exceptions.ObjectNotFound):
         await prefect_client.read_flow_run_state(uuid4())
