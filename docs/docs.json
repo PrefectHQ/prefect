@@ -803,6 +803,12 @@
                     ]
                   }
                 ]
+              },
+              {
+                "group": "Nodecode",
+                "pages": [
+                  "integrations/prefect-nodecode/index"
+                ]
               }
             ]
           }
