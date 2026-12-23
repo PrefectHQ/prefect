@@ -67,6 +67,27 @@ if TYPE_CHECKING:
 
 logger: "logging.Logger" = get_logger("server.api")
 
+
+def _resume_pause_mismatch_reason(
+    state: Any,
+    *,
+    pause_key: Optional[str],
+    state_id: Optional[UUID],
+    run_input_keyset: Optional[dict[str, str]],
+) -> Optional[str]:
+    """Return a reject reason when a resume names a different pause."""
+    if state_id is not None and state.id != state_id:
+        return "Cannot resume a different pause than the one requested."
+    if pause_key is not None and state.state_details.pause_key != pause_key:
+        return "Cannot resume a different pause than the one requested."
+    if (
+        run_input_keyset is not None
+        and state.state_details.run_input_keyset != run_input_keyset
+    ):
+        return "Cannot resume a different pause than the one requested."
+    return None
+
+
 router: PrefectRouter = PrefectRouter(prefix="/flow_runs", tags=["Flow Runs"])
 
 
@@ -445,6 +466,29 @@ async def resume_flow_run(
     flow_run_id: UUID = Path(..., description="The flow run id", alias="id"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
     run_input: Optional[dict[str, Any]] = Body(default=None, embed=True),
+    pause_key: Optional[str] = Body(
+        default=None,
+        embed=True,
+        description=(
+            "If provided, resume only when the current pause has this pause key."
+        ),
+    ),
+    state_id: Optional[UUID] = Body(
+        default=None,
+        embed=True,
+        description=(
+            "If provided, resume only when the current paused state's ID matches."
+            " Unlike pause keys, state IDs stay unique across flow-run retries."
+        ),
+    ),
+    run_input_keyset: Optional[dict[str, str]] = Body(
+        default=None,
+        embed=True,
+        description=(
+            "If provided, resume only when the current pause is waiting for this"
+            " run input keyset."
+        ),
+    ),
     flow_policy: type[FlowRunOrchestrationPolicy] = Depends(
         orchestration_dependencies.provide_flow_policy
     ),
@@ -465,7 +509,9 @@ async def resume_flow_run(
     async with db.session_context(
         begin_transaction=True, with_for_update=True
     ) as session:
-        flow_run = await models.flow_runs.read_flow_run(session, flow_run_id)
+        flow_run = await models.flow_runs.read_flow_run(
+            session, flow_run_id, for_update=True
+        )
         if not flow_run:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Flow run not found")
         state = flow_run.state
@@ -479,6 +525,19 @@ async def resume_flow_run(
                 ),
             )
             return result
+
+        mismatch_reason = _resume_pause_mismatch_reason(
+            state,
+            pause_key=pause_key,
+            state_id=state_id,
+            run_input_keyset=run_input_keyset,
+        )
+        if mismatch_reason is not None:
+            return OrchestrationResult(
+                state=state,
+                status=schemas.responses.SetStateStatus.REJECT,
+                details=schemas.responses.StateAbortDetails(reason=mismatch_reason),
+            )
 
         orchestration_parameters.update({"api-version": api_version})
 
