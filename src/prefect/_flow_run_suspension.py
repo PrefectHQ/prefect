@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import threading
+from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
-from typing import AsyncGenerator, Callable, Generator, NamedTuple
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from prefect._internal.concurrency.primitives import Event
 from prefect.client.schemas.objects import State
 from prefect.exceptions import Pause
 from prefect.logging.loggers import get_logger
-from prefect.settings import PREFECT_API_URL
+from prefect.settings import get_current_settings
 
 
 class FlowRunSuspensionRequest:
@@ -114,90 +117,446 @@ class ObserverReadyEvent:
         await self._async_event.wait()
 
 
+_SharedObserverKey = tuple[
+    type[Any],
+    str | None,
+    str | None,
+    str | None,
+    bool,
+    str | None,
+    bool,
+    float,
+    str,
+    tuple[tuple[str, str], ...],
+    bool,
+    int,
+    float,
+    frozenset[int],
+    bool,
+    float,
+]
+
+
+@dataclass(eq=False)
+class _SuspensionWatchEntry:
+    flow_run_id: UUID
+    suspension_request: FlowRunSuspensionRequest
+    ready_event: ObserverReadyEvent = field(default_factory=ObserverReadyEvent)
+    stopped: bool = False
+    started: bool = False
+    initial_check_task: asyncio.Task[None] | None = None
+    initial_check_cancelled: bool = False
+
+
+class _SharedFlowRunSuspensionObserver:
+    """
+    A single daemon thread, event loop, and `FlowRunSuspendingObserver` shared
+    by concurrent flow runs using the same connection settings.
+    """
+
+    def __init__(
+        self,
+        key: _SharedObserverKey,
+        observer_cls: type[Any],
+        polling_interval: float,
+        context: contextvars.Context,
+    ) -> None:
+        self._key = key
+        self._observer_cls = observer_cls
+        self._polling_interval = polling_interval
+        self._context = context
+        self._logger = get_logger("flow_run_suspension")
+        self._pid = os.getpid()
+        self._watches: set[_SuspensionWatchEntry] = set()
+        self._retiring_watches: set[_SuspensionWatchEntry] = set()
+        self._pending_ready: set[_SuspensionWatchEntry] = set()
+        self._stopping = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._run_task: asyncio.Task[None] | None = None
+        self._shutdown_event: asyncio.Event | None = None
+        self._observer: Any = None
+        self._watch_tasks: dict[asyncio.Task[None], _SuspensionWatchEntry] = {}
+        self.thread = threading.Thread(target=self._observer_thread, daemon=True)
+
+    @property
+    def is_stopping(self) -> bool:
+        with _shared_observers_lock:
+            return self._stopping
+
+    @property
+    def should_join_thread(self) -> bool:
+        with _shared_observers_lock:
+            return (
+                self._stopping and not self._watches and self.thread.ident is not None
+            )
+
+    def accepts_watches_locked(self) -> bool:
+        if self._stopping or self._pid != os.getpid():
+            return False
+        observer = self._observer
+        return not (observer is not None and getattr(observer, "is_failed", False))
+
+    def has_watch_for_locked(self, flow_run_id: UUID) -> bool:
+        return any(w.flow_run_id == flow_run_id for w in self._watches) or any(
+            w.flow_run_id == flow_run_id for w in self._retiring_watches
+        )
+
+    def notify_pending_watches(self, loop: asyncio.AbstractEventLoop) -> None:
+        try:
+            loop.call_soon_threadsafe(self._start_pending_watches)
+        except RuntimeError:
+            pass
+
+    def add_watch_locked(
+        self, watch: _SuspensionWatchEntry
+    ) -> asyncio.AbstractEventLoop | None:
+        self._watches.add(watch)
+        self._pending_ready.add(watch)
+        return self._loop
+
+    def stop_watch(self, watch: _SuspensionWatchEntry) -> None:
+        with _shared_observers_lock:
+            if watch.stopped:
+                return
+            watch.stopped = True
+            self._watches.discard(watch)
+
+            should_shutdown = not self._watches
+            if should_shutdown:
+                self._stopping = True
+                if _shared_observers.get(self._key) is self:
+                    _shared_observers.pop(self._key, None)
+
+            loop = self._loop
+            if loop is not None and not should_shutdown:
+                self._retiring_watches.add(watch)
+
+        if loop is not None:
+            try:
+                loop.call_soon_threadsafe(
+                    self._on_watch_stopped,
+                    watch,
+                    should_shutdown,
+                )
+            except RuntimeError:
+                with _shared_observers_lock:
+                    self._retiring_watches.discard(watch)
+                self._mark_watch_ready(watch)
+        else:
+            self._mark_watch_ready(watch)
+
+    def _mark_watch_ready(self, watch: _SuspensionWatchEntry) -> None:
+        with _shared_observers_lock:
+            self._pending_ready.discard(watch)
+        watch.ready_event.set()
+
+    def _mark_suspended(self, flow_run_id: UUID, state: State) -> None:
+        with _shared_observers_lock:
+            watches = [w for w in self._watches if w.flow_run_id == flow_run_id]
+
+        for watch in watches:
+            watch.suspension_request.mark_requested(state)
+
+    def _cancel_initial_check(self, watch: _SuspensionWatchEntry) -> None:
+        if (
+            not watch.initial_check_cancelled
+            and watch.initial_check_task is not None
+            and not watch.initial_check_task.done()
+            and not watch.ready_event.is_set()
+        ):
+            watch.initial_check_cancelled = True
+            watch.initial_check_task.cancel()
+
+    def _start_pending_watches(self) -> None:
+        if self._observer is None:
+            return
+        with _shared_observers_lock:
+            to_start = [w for w in self._watches if not w.started and not w.stopped]
+            for w in to_start:
+                w.started = True
+
+        for watch in to_start:
+            task = asyncio.create_task(self._watch_flow_run(watch))
+            watch.initial_check_task = task
+            self._watch_tasks[task] = watch
+            task.add_done_callback(
+                lambda done_task, w=watch: self._on_watch_task_done(w, done_task)
+            )
+
+    def _on_watch_task_done(
+        self,
+        watch: _SuspensionWatchEntry,
+        task: asyncio.Task[None],
+    ) -> None:
+        self._watch_tasks.pop(task, None)
+        self._mark_watch_ready(watch)
+
+    def _on_watch_stopped(
+        self,
+        watch: _SuspensionWatchEntry,
+        should_shutdown: bool,
+    ) -> None:
+        # The first check retries until it reads the flow run, so a watch still
+        # in it must be cancelled to exit. Checking `ready_event` on the loop
+        # thread, where it is set, keeps a finished check from being cancelled.
+        if watch.initial_check_task is not None:
+            self._cancel_initial_check(watch)
+        elif not watch.started:
+            self._mark_watch_ready(watch)
+
+        if self._observer is not None:
+            remove = getattr(self._observer, "remove_in_flight_flow_run_id", None)
+            if remove is not None:
+                remove(watch.flow_run_id)
+
+        with _shared_observers_lock:
+            self._retiring_watches.discard(watch)
+
+        if should_shutdown:
+            if self._observer is None and self._run_task is not None:
+                self._run_task.cancel()
+            elif self._shutdown_event is not None:
+                self._shutdown_event.set()
+
+    async def _watch_flow_run(self, watch: _SuspensionWatchEntry) -> None:
+        assert self._observer is not None
+        try:
+            await self._observer.watch_flow_run_id(watch.flow_run_id)
+        except asyncio.CancelledError:
+            if not watch.stopped:
+                raise
+        except Exception:
+            self._logger.debug(
+                "Flow run suspension initial check failed for flow run %s",
+                watch.flow_run_id,
+                exc_info=True,
+            )
+        finally:
+            self._mark_watch_ready(watch)
+            current_task = asyncio.current_task()
+            if current_task is not None:
+                self._watch_tasks.pop(current_task, None)
+
+    async def _run(self) -> None:
+        task = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+        shutdown_event = asyncio.Event()
+
+        with _shared_observers_lock:
+            if self._stopping or not self._watches or task is None:
+                return
+            self._loop = loop
+            self._run_task = task
+            self._shutdown_event = shutdown_event
+
+        try:
+            async with self._observer_cls(
+                on_suspended=self._mark_suspended,
+                polling_interval=self._polling_interval,
+            ) as observer:
+                self._observer = observer
+                self._start_pending_watches()
+                with _shared_observers_lock:
+                    if self._stopping or not self._watches:
+                        shutdown_event.set()
+                try:
+                    await shutdown_event.wait()
+                finally:
+                    while True:
+                        pending_watch_tasks = list(self._watch_tasks.items())
+                        if not pending_watch_tasks:
+                            break
+                        for _, watch in pending_watch_tasks:
+                            if watch.stopped:
+                                self._cancel_initial_check(watch)
+                        await asyncio.gather(
+                            *(watch_task for watch_task, _ in pending_watch_tasks),
+                            return_exceptions=True,
+                        )
+        except asyncio.CancelledError:
+            if not self._stopping:
+                raise
+        finally:
+            self._observer = None
+            with _shared_observers_lock:
+                self._stopping = True
+                self._loop = None
+                self._run_task = None
+                self._shutdown_event = None
+                if _shared_observers.get(self._key) is self:
+                    _shared_observers.pop(self._key, None)
+
+    def abort_startup(self) -> None:
+        with _shared_observers_lock:
+            self._stopping = True
+            self._loop = None
+            self._run_task = None
+            self._shutdown_event = None
+            if _shared_observers.get(self._key) is self:
+                _shared_observers.pop(self._key, None)
+            self._watches.clear()
+            self._retiring_watches.clear()
+            pending_ready = list(self._pending_ready)
+            self._pending_ready.clear()
+        for watch in pending_ready:
+            watch.ready_event.set()
+
+    def _observer_thread(self) -> None:
+        try:
+            self._context.run(lambda: asyncio.run(self._run()))
+        except Exception:
+            self._logger.debug(
+                "Flow run suspension observer exited with an exception",
+                exc_info=True,
+            )
+        finally:
+            with _shared_observers_lock:
+                self._stopping = True
+                self._loop = None
+                self._run_task = None
+                self._shutdown_event = None
+                if _shared_observers.get(self._key) is self:
+                    _shared_observers.pop(self._key, None)
+                self._watches.clear()
+                self._retiring_watches.clear()
+                pending_ready = list(self._pending_ready)
+                self._pending_ready.clear()
+            for watch in pending_ready:
+                watch.ready_event.set()
+
+
+class _StopWatch:
+    def __init__(
+        self,
+        shared: _SharedFlowRunSuspensionObserver,
+        watch: _SuspensionWatchEntry,
+    ) -> None:
+        self._shared = shared
+        self._watch = watch
+
+    def __call__(self) -> None:
+        self._shared.stop_watch(self._watch)
+
+    @property
+    def should_join(self) -> bool:
+        return self._shared.should_join_thread
+
+
+_shared_observers: dict[_SharedObserverKey, _SharedFlowRunSuspensionObserver] = {}
+_shared_observers_lock = threading.Lock()
+
+
+def _reset_shared_observers_after_fork() -> None:
+    global _shared_observers_lock
+    _shared_observers_lock = threading.Lock()
+    _shared_observers.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_shared_observers_after_fork)
+
+
+def _get_shared_observer_key(
+    observer_cls: type[Any],
+    polling_interval: float,
+) -> _SharedObserverKey:
+    settings = get_current_settings()
+    retry_extra_codes = settings.client.retry_extra_codes
+    if retry_extra_codes is None:
+        normalized_retry_extra_codes: frozenset[int] = frozenset()
+    elif isinstance(retry_extra_codes, int):
+        normalized_retry_extra_codes = frozenset({retry_extra_codes})
+    elif isinstance(retry_extra_codes, str):
+        normalized_retry_extra_codes = frozenset(
+            int(code.strip()) for code in retry_extra_codes.split(",") if code.strip()
+        )
+    else:
+        normalized_retry_extra_codes = frozenset(
+            int(code) for code in retry_extra_codes
+        )
+    return (
+        observer_cls,
+        settings.api.url,
+        settings.api.key.get_secret_value() if settings.api.key is not None else None,
+        (
+            settings.api.auth_string.get_secret_value()
+            if settings.api.auth_string is not None
+            else None
+        ),
+        settings.api.tls_insecure_skip_verify,
+        settings.api.ssl_cert_file,
+        settings.api.enable_http2,
+        settings.api.request_timeout,
+        settings.cloud.api_url,
+        tuple(sorted(settings.client.custom_headers.items())),
+        settings.client.csrf_support_enabled,
+        settings.client.max_retries,
+        settings.client.retry_jitter_factor,
+        normalized_retry_extra_codes,
+        settings.client.server_version_check_enabled,
+        polling_interval,
+    )
+
+
 def _start_flow_run_suspension_observer(
     flow_run_id: UUID,
     suspension_request: FlowRunSuspensionRequest,
     polling_interval: float = 10,
 ) -> tuple[threading.Thread, ObserverReadyEvent, Callable[[], None]]:
     """
-    Start a thread that watches a flow run for suspension.
+    Watch a flow run for suspension on a shared observer thread for the current
+    connection settings, starting the thread if none is running.
 
     Returns the thread, an event that is set once the observer has made its first
-    check of the flow run or has exited, and a function that stops the thread.
+    check of the flow run or has exited, and a function that stops watching this
+    flow run.
     """
     from prefect._internal.observers import FlowRunSuspendingObserver
 
-    logger = get_logger("flow_run_suspension")
-    stop_event = threading.Event()
-    ready_event = ObserverReadyEvent()
-    observer_task_lock = threading.Lock()
-    observer_task: tuple[asyncio.AbstractEventLoop, asyncio.Task[None]] | None = None
+    key = _get_shared_observer_key(FlowRunSuspendingObserver, polling_interval)
+    watch = _SuspensionWatchEntry(
+        flow_run_id=flow_run_id,
+        suspension_request=suspension_request,
+    )
 
-    def mark_suspended(flow_run_id: UUID, state: State) -> None:
-        if not mark_flow_run_suspension_requested(flow_run_id, state):
-            suspension_request.mark_requested(state)
-
-    async def watch_until_stopped() -> None:
-        async with FlowRunSuspendingObserver(
-            on_suspended=mark_suspended,
-            polling_interval=polling_interval,
-        ) as observer:
-            await observer.watch_flow_run_id(flow_run_id)
-            ready_event.set()
-            while not stop_event.is_set():
-                await asyncio.sleep(0.2)
-
-    async def run_observer() -> None:
-        nonlocal observer_task
-        task = asyncio.current_task()
-        with observer_task_lock:
-            if stop_event.is_set() or task is None:
-                return
-            observer_task = (asyncio.get_running_loop(), task)
-        try:
-            await watch_until_stopped()
-        except asyncio.CancelledError:
-            if not stop_event.is_set():
-                raise
-        finally:
-            with observer_task_lock:
-                observer_task = None
-
-    def stop() -> None:
-        nonlocal observer_task
-        with observer_task_lock:
-            stop_event.set()
-            if observer_task is None:
-                return
-            loop, task = observer_task
-            observer_task = None
-
-            # The first check retries until it reads the flow run and never polls
-            # `stop_event`, so a thread still in it must be cancelled to exit.
-            # Checking `ready_event` on the loop thread, where it is set, keeps a
-            # check that has already finished from being cancelled during cleanup.
-            def cancel_during_first_check() -> None:
-                if not ready_event.is_set():
-                    task.cancel()
-
-            loop.call_soon_threadsafe(cancel_during_first_check)
-
-    context = contextvars.copy_context()
-
-    def observer_thread() -> None:
-        try:
-            context.run(lambda: asyncio.run(run_observer()))
-        except Exception:
-            logger.debug(
-                "Flow run suspension observer exited with an exception",
-                exc_info=True,
+    with _shared_observers_lock:
+        shared = _shared_observers.get(key)
+        if shared is None or not shared.accepts_watches_locked():
+            shared = _SharedFlowRunSuspensionObserver(
+                key=key,
+                observer_cls=FlowRunSuspendingObserver,
+                polling_interval=polling_interval,
+                context=contextvars.copy_context(),
             )
-        finally:
-            ready_event.set()
+            _shared_observers[key] = shared
+            start_thread = True
+        elif shared.has_watch_for_locked(flow_run_id):
+            # An overlapping execution of the same flow run (e.g. resumed before
+            # the prior execution exited) needs its own observer checkpoint and
+            # notification lifetime so delayed events for the old execution do
+            # not suspend the resumed one.
+            shared = _SharedFlowRunSuspensionObserver(
+                key=key,
+                observer_cls=FlowRunSuspendingObserver,
+                polling_interval=polling_interval,
+                context=contextvars.copy_context(),
+            )
+            start_thread = True
+        else:
+            start_thread = False
 
-    thread = threading.Thread(target=observer_thread, daemon=True)
-    thread.start()
-    return thread, ready_event, stop
+        loop = shared.add_watch_locked(watch)
+
+    if start_thread:
+        try:
+            shared.thread.start()
+        except BaseException:
+            shared.abort_startup()
+            raise
+    elif loop is not None:
+        shared.notify_pending_watches(loop)
+
+    return shared.thread, watch.ready_event, _StopWatch(shared, watch)
 
 
 @contextmanager
@@ -216,7 +575,10 @@ def observe_flow_run_suspension(
         yield
     finally:
         stop()
-        thread.join(timeout=2)
+        if thread.ident is not None and (
+            not isinstance(stop, _StopWatch) or stop.should_join
+        ):
+            thread.join(timeout=2)
 
 
 @asynccontextmanager
@@ -270,7 +632,7 @@ def prestart_flow_run_suspension_observer(
     was prestarted. Exiting the context stops the observer. If no API URL is
     configured, no observer is started and the yielded function does nothing.
     """
-    if not PREFECT_API_URL.value():
+    if not get_current_settings().api.url:
         # Without an API URL, `get_client` starts an ephemeral server, and that
         # startup is not safe to run from the observer thread and the caller at
         # the same time.
@@ -304,11 +666,17 @@ def prestart_flow_run_suspension_observer(
         yield stop
     finally:
         stopped_early = stopped.is_set()
+        was_ready = ready_event.is_set()
         stop()
         # A thread cancelled during its first check, or stopped early for a run
         # without a deployment, can take time to close its client. Joining it
         # would delay the caller, and no engine uses it.
-        if not stopped_early and ready_event.is_set():
+        if (
+            not stopped_early
+            and was_ready
+            and thread.ident is not None
+            and (not isinstance(stop_observer, _StopWatch) or stop_observer.should_join)
+        ):
             thread.join(timeout=2)
 
 
