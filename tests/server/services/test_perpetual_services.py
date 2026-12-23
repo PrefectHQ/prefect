@@ -14,8 +14,6 @@ from prefect.server.services.perpetual_services import (
 )
 from prefect.settings.context import get_current_settings
 
-pytestmark = pytest.mark.clear_db
-
 
 @pytest.fixture
 def orphan_vacuum_config() -> PerpetualServiceConfig:
@@ -26,10 +24,27 @@ def orphan_vacuum_config() -> PerpetualServiceConfig:
     )
 
 
-def test_db_vacuum_service_registered():
-    """Test that db vacuum perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "schedule_vacuum_tasks" in service_names
+def test_expected_perpetual_services_registered():
+    """Every expected perpetual service name is present in the registry."""
+    names = {c.function.__name__ for c in _PERPETUAL_SERVICES}
+    expected = {
+        "schedule_vacuum_tasks",
+        "schedule_event_vacuum_tasks",
+        "schedule_orphan_vacuum_tasks",
+        "ensure_cancelling_timeout_checks",
+        "monitor_cancelled_flow_runs",
+        "monitor_subflow_runs",
+        "monitor_expired_pauses",
+        "monitor_late_runs",
+        "monitor_expired_leases",
+        "reconcile_cleanup_delivery",
+        "monitor_worker_health",
+        "send_telemetry_heartbeat",
+        "schedule_deployments",
+        "schedule_recent_deployments",
+        "evaluate_proactive_triggers_periodic",
+    }
+    assert not expected - names, expected - names
 
 
 def test_db_vacuum_disabled_by_default():
@@ -38,18 +53,6 @@ def test_db_vacuum_disabled_by_default():
         c for c in _PERPETUAL_SERVICES if c.function.__name__ == "schedule_vacuum_tasks"
     )
     assert config.enabled_getter() is False
-
-
-def test_event_vacuum_service_registered():
-    """Test that event vacuum perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "schedule_event_vacuum_tasks" in service_names
-
-
-def test_orphan_vacuum_service_registered():
-    """Test that the orphan vacuum service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "schedule_orphan_vacuum_tasks" in service_names
 
 
 def test_orphan_vacuum_runs_daily_by_default(
@@ -171,50 +174,6 @@ def test_event_vacuum_runs_in_ephemeral_mode():
     assert config.run_in_ephemeral is True
 
 
-def test_cancellation_cleanup_services_registered():
-    """Test that cancellation cleanup perpetual services are registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "ensure_cancelling_timeout_checks" in service_names
-    assert "monitor_cancelled_flow_runs" in service_names
-    assert "monitor_subflow_runs" in service_names
-
-
-def test_pause_expirations_service_registered():
-    """Test that pause expirations perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "monitor_expired_pauses" in service_names
-
-
-def test_late_runs_service_registered():
-    """Test that late runs perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "monitor_late_runs" in service_names
-
-
-def test_repossessor_service_registered():
-    """Test that repossessor perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "monitor_expired_leases" in service_names
-
-
-def test_cleanup_reconciler_service_registered():
-    """Test that cleanup reconciler perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "reconcile_cleanup_delivery" in service_names
-
-
-def test_foreman_service_registered():
-    """Test that foreman perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "monitor_worker_health" in service_names
-
-
-def test_telemetry_service_registered():
-    """Test that telemetry perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "send_telemetry_heartbeat" in service_names
-
-
 def test_telemetry_runs_in_all_modes():
     """Test that telemetry is configured to run in ephemeral and webserver modes."""
     config = next(
@@ -224,19 +183,6 @@ def test_telemetry_runs_in_all_modes():
     )
     assert config.run_in_ephemeral is True
     assert config.run_in_webserver is True
-
-
-def test_scheduler_services_registered():
-    """Test that scheduler perpetual services are registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "schedule_deployments" in service_names
-    assert "schedule_recent_deployments" in service_names
-
-
-def test_proactive_triggers_service_registered():
-    """Test that proactive triggers perpetual service is registered."""
-    service_names = [config.function.__name__ for config in _PERPETUAL_SERVICES]
-    assert "evaluate_proactive_triggers_periodic" in service_names
 
 
 def test_get_perpetual_services_returns_all_in_default_mode():
