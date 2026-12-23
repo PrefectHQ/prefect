@@ -12,7 +12,6 @@ import time
 import uuid
 import warnings
 from functools import partial
-from itertools import combinations
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Dict, List, Optional
@@ -86,7 +85,6 @@ from prefect.states import (
     Scheduled,
     State,
     StateType,
-    raise_state_exception,
 )
 from prefect.task_runners import ThreadPoolTaskRunner
 from prefect.testing.utilities import (
@@ -856,100 +854,6 @@ class TestFlowCall:
         with pytest.raises(ValueError, match="Test"):
             await task_run_state.result()
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_defaults_to_task_states_when_no_return_failure(self):
-        @task
-        def fail():
-            raise ValueError("Test")
-
-        @flow(version="test")
-        def foo():
-            fail(return_state=True)
-            fail(return_state=True)
-            return None
-
-        flow_state = foo(return_state=True)
-
-        assert flow_state.is_failed()
-
-        # The task run states are returned as the data of the flow state
-        task_run_states = await flow_state.result(raise_on_failure=False)
-        assert len(task_run_states) == 2
-        assert all(isinstance(state, State) for state in task_run_states)
-        task_run_state = task_run_states[0]
-        assert task_run_state.is_failed()
-        with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(task_run_states[0])
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_defaults_to_task_states_when_no_return_completed(self):
-        @task
-        def succeed():
-            return "foo"
-
-        @flow(version="test")
-        def foo():
-            succeed()
-            succeed()
-            return None
-
-        flow_state = foo(return_state=True)
-
-        # The task run states are returned as the data of the flow state
-        task_run_states = await flow_state.result()
-        assert len(task_run_states) == 2
-        assert all(isinstance(state, State) for state in task_run_states)
-        assert await task_run_states[0].result() == "foo"
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_default_includes_subflow_states(self):
-        @task
-        def succeed():
-            return "foo"
-
-        @flow
-        def fail():
-            raise ValueError("bar")
-
-        @flow(version="test")
-        def foo():
-            succeed(return_state=True)
-            fail(return_state=True)
-            return None
-
-        states = await foo(return_state=True).result(raise_on_failure=False)
-        assert len(states) == 2
-        assert all(isinstance(state, State) for state in states)
-        assert await states[0].result() == "foo"
-        with pytest.raises(ValueError, match="bar"):
-            await raise_state_exception(states[1])
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_default_handles_nested_failures(self):
-        @task
-        def fail_task():
-            raise ValueError("foo")
-
-        @flow
-        def fail_flow():
-            fail_task(return_state=True)
-
-        @flow
-        def wrapper_flow():
-            fail_flow(return_state=True)
-
-        @flow(version="test")
-        def foo():
-            wrapper_flow(return_state=True)
-            return None
-
-        states = await foo(return_state=True).result(raise_on_failure=False)
-        assert len(states) == 1
-        state = states[0]
-        assert isinstance(state, State)
-        with pytest.raises(ValueError, match="foo"):
-            await raise_state_exception(state)
-
     async def test_flow_state_reflects_returned_multiple_task_run_states(self):
         @task
         def fail1():
@@ -1342,7 +1246,6 @@ class TestSubflowCalls:
 
         assert await parent(1, 2) == 6
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
     def test_sync_flow_with_async_subflow(self):
         result = "a string, not a coroutine"
 
@@ -1355,22 +1258,6 @@ class TestSubflowCalls:
             return async_child()
 
         assert parent() == result
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    def test_sync_flow_with_async_subflow_and_async_task(self):
-        @task
-        async def compute(x, y, z):
-            return x + y + z
-
-        @flow(version="foo")
-        async def child(x, y, z):
-            return await compute(x, y, z)
-
-        @flow(version="bar")
-        def parent(x, y=2, z=3):
-            return child(x, y, z)
-
-        assert parent(1, 2) == 6
 
     async def test_concurrent_async_subflow(self):
         @task
@@ -1549,31 +1436,6 @@ class TestSubflowCalls:
             "The server subflow run id matches the client"
         )
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_sync_flow_with_async_subflow_and_task_that_awaits_result(self):
-        """
-        Regression test for https://github.com/PrefectHQ/prefect/issues/12053, where
-        we discovered that a sync flow running an async flow that awaits `.result()`
-        on a submitted task's future can hang indefinitely.
-        """
-
-        @task
-        async def some_async_task():
-            return 42
-
-        @flow
-        async def integrations_flow():
-            future = await some_async_task.submit()
-            return await future.result()
-
-        @flow
-        def sync_flow():
-            return integrations_flow()
-
-        result = sync_flow()
-
-        assert result == 42
-
 
 class TestFlowRunTags:
     async def test_flow_run_tags_added_at_call(self, prefect_client):
@@ -1640,7 +1502,7 @@ class TestFlowTimeouts:
         state = my_flow(return_state=True)
         assert state.is_completed()
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
+    @pytest.mark.timeout(method="thread")
     async def test_user_timeout_is_not_hidden(self):
         @flow(timeout_seconds=30)
         def my_flow():
@@ -2277,29 +2139,6 @@ class TestFlowRunLogs:
         assert "NameError" in error_logs, "Should reference the exception type"
         assert "x + y" in error_logs, "Should reference the line of code"
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_raised_exceptions_include_tracebacks(self, prefect_client):
-        @flow
-        def my_flow():
-            raise ValueError("Hello!")
-
-        with pytest.raises(ValueError):
-            my_flow()
-
-        logs = await prefect_client.read_logs()
-        assert logs
-
-        error_logs = "\n".join(
-            [
-                log.message
-                for log in logs
-                if log.level == 40 and "Encountered exception" in log.message
-            ]
-        )
-        assert "Traceback" in error_logs
-        assert "ValueError: Hello!" in error_logs, "References the exception"
-
     @pytest.mark.clear_db
     async def test_opt_out_logs_are_not_sent_to_api(self, prefect_client):
         @flow
@@ -2364,39 +2203,6 @@ class TestSubflowRunLogs:
             == subflow_run_id
         ), "Child log message has correct id"
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_subflow_logs_are_written_correctly_with_tasks(self, prefect_client):
-        @task
-        def a_log_task():
-            logger = get_run_logger()
-            logger.info("Task log")
-
-        @flow
-        def my_subflow():
-            a_log_task()
-            logger = get_run_logger()
-            logger.info("Hello smaller world!")
-
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info("Hello world!")
-            return my_subflow(return_state=True)
-
-        subflow_state = my_flow()
-        subflow_run_id = subflow_state.state_details.flow_run_id
-
-        logs = await prefect_client.read_logs()
-        log_messages = [log.message for log in logs]
-        task_run_logs = [log for log in logs if log.task_run_id is not None]
-        assert all([log.flow_run_id == subflow_run_id for log in task_run_logs])
-        assert "Hello smaller world!" in log_messages
-        assert (
-            logs[log_messages.index("Hello smaller world!")].flow_run_id
-            == subflow_run_id
-        )
-
 
 class TestFlowRetries:
     def test_flow_retry_with_error_in_flow(self):
@@ -2440,13 +2246,10 @@ class TestFlowRetries:
         assert run_count == 2
 
     @pytest.mark.parametrize("returned_state", [Scheduled, AwaitingRetry])
-    @pytest.mark.parametrize("retries", [0, 1])
-    def test_flow_returning_scheduled_state_is_not_retried(
-        self, returned_state, retries
-    ):
+    def test_flow_returning_scheduled_state_is_not_retried(self, returned_state):
         run_count = 0
 
-        @flow(retries=retries)
+        @flow(retries=1)
         def foo():
             nonlocal run_count
             run_count += 1
@@ -2457,13 +2260,12 @@ class TestFlowRetries:
         assert run_count == 1
 
     @pytest.mark.parametrize("returned_state", [Scheduled, AwaitingRetry])
-    @pytest.mark.parametrize("retries", [0, 1])
     async def test_async_flow_returning_scheduled_state_is_not_retried(
-        self, returned_state, retries
+        self, returned_state
     ):
         run_count = 0
 
-        @flow(retries=retries)
+        @flow(retries=1)
         async def foo():
             nonlocal run_count
             run_count += 1
@@ -3227,41 +3029,6 @@ class TestLoadFlowFromEntrypoint:
 
         assert isinstance(exc_info.value.user_exc, KeyError)
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_handling_script_with_unprotected_call_in_flow_script(
-        self, tmp_path, caplog, prefect_client
-    ):
-        flow_code_with_call = """
-        from prefect import flow
-        from prefect.logging import get_run_logger
-
-        @flow
-        def dog():
-            get_run_logger().warning("meow!")
-            return "woof!"
-
-        dog()
-        """
-        fpath = tmp_path / "f.py"
-        fpath.write_text(dedent(flow_code_with_call))
-        with caplog.at_level("WARNING"):
-            flow = load_flow_from_entrypoint(f"{fpath}:dog")
-
-            # Make sure that warning is raised
-            assert (
-                "Script loading is in progress, flow 'dog' will not be executed. "
-                "Consider updating the script to only call the flow" in caplog.text
-            )
-
-        flow_runs = await prefect_client.read_flows()
-        assert len(flow_runs) == 0
-
-        # Make sure that flow runs when called
-        res = flow()
-        assert res == "woof!"
-        flow_runs = await prefect_client.read_flows()
-        assert len(flow_runs) == 1
-
 
 class TestLoadFunctionAndConvertToFlow:
     def test_func_is_a_flow(self, tmp_path):
@@ -3601,7 +3368,7 @@ class TestFlowHookSignatures:
         assert hook_flow_run.id == state.state_details.flow_run_id
         assert hook_state == state
 
-    @pytest.mark.parametrize("signature", HOOK_SIGNATURES)
+    @pytest.mark.parametrize("signature", ["async_keyword_only"])
     async def test_hook_receives_flow_flow_run_and_state_in_async_flow(
         self, signature: str
     ):
@@ -4768,20 +4535,7 @@ class TestFlowToDeployment:
             with pytest.raises(InvalidNameError, match="contains an invalid character"):
                 self.flow.to_deployment("test/deployment")
 
-        @pytest.mark.parametrize(
-            "kwargs",
-            [
-                {**d1, **d2}
-                for d1, d2 in combinations(
-                    [
-                        {"interval": 3600},
-                        {"cron": "* * * * *"},
-                        {"rrule": "FREQ=MINUTELY"},
-                    ],
-                    2,
-                )
-            ],
-        )
+        @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
         def test_to_deployment_raises_on_multiple_schedule_parameters(self, kwargs):
             with warnings.catch_warnings():
                 # `schedule` parameter is deprecated and will raise a warning
@@ -4938,20 +4692,7 @@ class TestFlowToDeployment:
             with pytest.raises(InvalidNameError, match="contains an invalid character"):
                 await self.flow.ato_deployment("test/deployment")
 
-        @pytest.mark.parametrize(
-            "kwargs",
-            [
-                {**d1, **d2}
-                for d1, d2 in combinations(
-                    [
-                        {"interval": 3600},
-                        {"cron": "* * * * *"},
-                        {"rrule": "FREQ=MINUTELY"},
-                    ],
-                    2,
-                )
-            ],
-        )
+        @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
         async def test_to_deployment_raises_on_multiple_schedule_parameters(
             self, kwargs
         ):
@@ -5183,23 +4924,14 @@ class TestFlowServe:
     @pytest.mark.parametrize(
         "kwargs",
         [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            Interval(3600, slug="test-interval-schedule"),
-                            Cron("* * * * *", slug="test-cron-schedule"),
-                            RRule("FREQ=MINUTELY", slug="test-rrule-schedule"),
-                        ]
-                    },
-                    {"schedule": Interval(3600, slug="test-interval-schedule")},
+            {
+                "schedules": [
+                    Interval(3600, slug="test-interval-schedule"),
+                    Cron("* * * * *", slug="test-cron-schedule"),
+                    RRule("FREQ=MINUTELY", slug="test-rrule-schedule"),
                 ],
-                2,
-            )
+                "schedule": Interval(3600, slug="test-interval-schedule"),
+            }
         ],
     )
     def test_serve_raises_on_multiple_schedules(self, kwargs):

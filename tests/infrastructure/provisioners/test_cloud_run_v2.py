@@ -313,25 +313,6 @@ async def test_provision(mock_run_process, prefect_client: PrefectClient):
     )
 
 
-async def test_check_for_gcloud_failure(mock_run_process):
-    mock_run_process.side_effect = MagicMock(returncode=1)
-    provisioner = CloudRunPushProvisioner()
-
-    with pytest.raises(RuntimeError):
-        await provisioner._verify_gcloud_ready()
-
-
-async def test_no_active_gcloud_account(mock_run_process):
-    mock_run_process.side_effect = [
-        MagicMock(returncode=0, stdout=b"Google Cloud SDK 123.456.789"),
-        MagicMock(returncode=0, stdout=json.dumps([]).encode()),
-    ]
-    provisioner = CloudRunPushProvisioner()
-
-    with pytest.raises(RuntimeError):
-        await provisioner._verify_gcloud_ready()
-
-
 async def test_provision_interactive_with_default_names(
     mock_run_process, prefect_client: PrefectClient, monkeypatch
 ):

@@ -205,12 +205,8 @@ SYNC_COMPAT_TEST_CASES = [
 ]
 
 
-@pytest.mark.skip(
-    reason="Not supported with new engine",
-)
-@pytest.mark.parametrize("fn", SYNC_COMPAT_TEST_CASES)
-def test_sync_compatible_call_from_sync(fn):
-    assert fn(1, y=2) == 6
+def test_sync_compatible_call_from_sync():
+    assert sync_compatible_fn(1, y=2) == 6
 
 
 @pytest.mark.parametrize("fn", SYNC_COMPAT_TEST_CASES)
@@ -250,13 +246,9 @@ async def test_sync_compatible_call_with_taskgroup():
     assert results == [3, 3]
 
 
-@pytest.mark.skip(
-    reason="Not supported with new engine",
-)
-@pytest.mark.parametrize("fn", SYNC_COMPAT_TEST_CASES)
-async def test_sync_compatible_call_from_worker(fn):
+async def test_sync_compatible_call_from_worker():
     def run_fn():
-        return fn(1, y=2)
+        return sync_compatible_fn(1, y=2)
 
     assert await run_sync_in_worker_thread(run_fn) == 6
 

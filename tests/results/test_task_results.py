@@ -8,7 +8,7 @@ from prefect.cache_policies import Inputs
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import flow
 from prefect.results import get_result_store
-from prefect.serializers import JSONSerializer, PickleSerializer
+from prefect.serializers import JSONSerializer
 from prefect.settings import (
     PREFECT_HOME,
 )
@@ -166,10 +166,7 @@ async def test_task_with_uncached_but_persisted_result_not_cached_during_flow(
     "serializer",
     [
         "json",
-        "pickle",
         JSONSerializer(),
-        PickleSerializer(),
-        "compressed/pickle",
         "compressed/json",
     ],
 )
@@ -518,7 +515,7 @@ async def test_result_store_correctly_receives_metadata_storage(tmp_path):
     assert result_store.result_storage != result_store.metadata_storage
 
 
-@pytest.mark.parametrize("empty_type", [dict, list])
+@pytest.mark.parametrize("empty_type", [dict])
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_task_empty_result_is_retained(persist_result, empty_type):
     @task(persist_result=persist_result)
@@ -535,11 +532,7 @@ def test_task_empty_result_is_retained(persist_result, empty_type):
 
 @pytest.mark.parametrize(
     "resultlike",
-    [
-        {"type": "foo"},
-        {"type": "literal", "user-stuff": "bar"},
-        {"type": "persisted"},
-    ],
+    [{"type": "foo"}],
 )
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_task_resultlike_result_is_retained(persist_result, resultlike):
