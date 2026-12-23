@@ -1,5 +1,5 @@
-fastapi==0.165.0
-uvicorn==0.55.0
-uv==0.13.10
+fastapi==0.168.0
+uvicorn==0.57.0
+uv==0.13.15
 websockets==17.4
 httpx==0.29.0
