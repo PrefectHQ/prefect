@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
-import { getNodeCacheEndTime, shouldNodeTick } from "./node";
+import {
+	getNodeCacheEndTime,
+	getNodeTaskRunStatesCacheKey,
+	shouldNodeTick,
+} from "./node";
 
 const startTime = new Date("2024-01-01T00:00:00.000Z");
 const endTime = new Date("2024-01-01T00:00:02.000Z");
@@ -85,5 +89,25 @@ describe("getNodeCacheEndTime", () => {
 
 	it("uses the end time for terminal task runs", () => {
 		expect(getNodeCacheEndTime(createNode(), now)).toBe(endTime.getTime());
+	});
+});
+
+describe("getNodeTaskRunStatesCacheKey", () => {
+	it("changes when retry history arrives", () => {
+		const node = createNode();
+		const withRetryHistory = createNode({
+			task_run_states: [
+				{
+					id: "running",
+					timestamp: startTime,
+					type: "RUNNING",
+					name: "Running",
+				},
+			],
+		});
+
+		expect(getNodeTaskRunStatesCacheKey(node)).not.toBe(
+			getNodeTaskRunStatesCacheKey(withRetryHistory),
+		);
 	});
 });

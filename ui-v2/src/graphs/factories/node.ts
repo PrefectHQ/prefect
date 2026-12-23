@@ -244,6 +244,7 @@ export async function nodeContainerFactory(
 		const values = [
 			nodeData.state_type,
 			getNodeCacheEndTime(nodeData),
+			getNodeTaskRunStatesCacheKey(nodeData),
 			layout.horizontal,
 			layout.horizontalScaleMultiplier,
 			config.theme,
@@ -288,4 +289,15 @@ export function getNodeCacheEndTime(
 	}
 
 	return (nodeData.end_time ?? now).getTime();
+}
+
+export function getNodeTaskRunStatesCacheKey(nodeData: RunGraphNode): string {
+	return JSON.stringify(
+		nodeData.task_run_states?.map(({ id, timestamp, type, name }) => [
+			id,
+			timestamp.getTime(),
+			type,
+			name,
+		]) ?? [],
+	);
 }
