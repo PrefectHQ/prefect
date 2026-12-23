@@ -1378,6 +1378,101 @@ class TestReadFlowRuns:
         )
         assert {res.id for res in result} == {flow_run_1.id, flow_run_2.id}
 
+    @pytest.mark.parametrize(
+        "sort",
+        [
+            schemas.sorting.FlowRunSort.START_TIME_ASC,
+            schemas.sorting.FlowRunSort.START_TIME_DESC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
+            schemas.sorting.FlowRunSort.NEXT_SCHEDULED_START_TIME_ASC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        ],
+    )
+    async def test_read_flow_runs_sorts_nulls_last(
+        self,
+        flow: orm_models.Flow,
+        session: AsyncSession,
+        sort: schemas.sorting.FlowRunSort,
+    ):
+        now_dt = now("UTC")
+        null_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="null-run",
+                start_time=None,
+                expected_start_time=None,
+                end_time=None,
+                next_scheduled_start_time=None,
+            ),
+        )
+        early_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="early-run",
+                start_time=now_dt - datetime.timedelta(minutes=10),
+                expected_start_time=now_dt - datetime.timedelta(minutes=10),
+                end_time=now_dt - datetime.timedelta(minutes=5),
+                next_scheduled_start_time=now_dt + datetime.timedelta(minutes=5),
+            ),
+        )
+        late_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="late-run",
+                start_time=now_dt - datetime.timedelta(minutes=2),
+                expected_start_time=now_dt - datetime.timedelta(minutes=2),
+                end_time=now_dt,
+                next_scheduled_start_time=now_dt + datetime.timedelta(minutes=10),
+            ),
+        )
+        await session.commit()
+
+        result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
+        result_ids = [r.id for r in result]
+
+        if sort in {
+            schemas.sorting.FlowRunSort.START_TIME_DESC,
+            schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        }:
+            assert result_ids == [late_run.id, early_run.id, null_run.id]
+        else:
+            assert result_ids == [early_run.id, late_run.id, null_run.id]
+
+    async def test_read_flow_runs_paginates_stably_on_ties(
+        self, flow: orm_models.Flow, session: AsyncSession
+    ):
+        tied_runs = [
+            await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    name="same-name",
+                    end_time=None,
+                ),
+            )
+            for _ in range(4)
+        ]
+        await session.commit()
+
+        expected_ids = sorted((r.id for r in tied_runs), reverse=True)
+        for sort in [
+            schemas.sorting.FlowRunSort.NAME_ASC,
+            schemas.sorting.FlowRunSort.END_TIME_DESC,
+        ]:
+            paged_ids = []
+            for offset in range(4):
+                page = await models.flow_runs.read_flow_runs(
+                    session=session, sort=sort, offset=offset, limit=1
+                )
+                assert len(page) == 1
+                paged_ids.append(page[0].id)
+            assert paged_ids == expected_ids
+
 
 class TestReadFlowRunTaskRunDependencies:
     async def test_read_task_run_dependencies(self, flow_run, session):
