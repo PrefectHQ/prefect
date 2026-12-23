@@ -36,8 +36,10 @@ from prefect.server.utilities.database import (
     Timestamp,
     bindparams_from_clause,
     date_diff_seconds,
+    get_max_query_parameters,
 )
 from prefect.types._datetime import DateTime
+from prefect.utilities.collections import batched_iterable
 
 T = TypeVar("T", infer_variance=True)
 
@@ -428,16 +430,22 @@ class BaseQueryComponents(ABC):
             query,
             params=dict(flow_run_id=flow_run_id, since=since, max_nodes=max_nodes + 1),
         )
+        rows = results.all()
 
         graph_artifacts = await self._get_flow_run_graph_artifacts(
             db, session, flow_run_id, max_artifacts
         )
         graph_states = await self._get_flow_run_graph_states(session, flow_run_id)
+        task_run_graph_states = await self._get_task_run_graph_states(
+            db,
+            session,
+            [row.id for row in rows if row.kind == "task-run"],
+        )
 
         nodes: list[tuple[UUID, Node]] = []
         root_node_ids: list[UUID] = []
 
-        for row in results:
+        for row in rows:
             if not row.parent_ids:
                 root_node_ids.append(row.id)
 
@@ -459,6 +467,7 @@ class BaseQueryComponents(ABC):
                             for id in dict.fromkeys(row.encapsulating_ids or ())
                         ],
                         artifacts=graph_artifacts.get(row.id, []),
+                        task_run_states=task_run_graph_states.get(row.id, []),
                     ),
                 )
             )
@@ -534,6 +543,43 @@ class BaseQueryComponents(ABC):
         return [
             GraphState.model_validate(state, from_attributes=True) for state in states
         ]
+
+    async def _get_task_run_graph_states(
+        self,
+        db: PrefectDBInterface,
+        session: AsyncSession,
+        task_run_ids: Sequence[UUID],
+    ) -> dict[UUID, list[GraphState]]:
+        """Get state histories for task runs with retry transitions."""
+        states_by_task_run_id: defaultdict[UUID, list[GraphState]] = defaultdict(list)
+        state_name_filters = ("AwaitingRetry", "Retrying")
+        batch_size = get_max_query_parameters() - len(state_name_filters)
+        retry_state = orm.aliased(db.TaskRunState)
+        retry_state_exists = (
+            sa.select(1)
+            .select_from(retry_state)
+            .where(
+                retry_state.task_run_id == db.TaskRunState.task_run_id,
+                retry_state.name.in_(state_name_filters),
+            )
+            .exists()
+        )
+
+        for task_run_id_batch in batched_iterable(task_run_ids, batch_size):
+            result = await session.execute(
+                sa.select(db.TaskRunState)
+                .where(
+                    db.TaskRunState.task_run_id.in_(task_run_id_batch),
+                    retry_state_exists,
+                )
+                .order_by(db.TaskRunState.task_run_id, db.TaskRunState.timestamp)
+            )
+            for state in result.scalars():
+                states_by_task_run_id[state.task_run_id].append(
+                    GraphState.model_validate(state, from_attributes=True)
+                )
+
+        return states_by_task_run_id
 
 
 class AsyncPostgresQueryComponents(BaseQueryComponents):

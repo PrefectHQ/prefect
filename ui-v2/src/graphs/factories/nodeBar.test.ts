@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
-import { getNodeBarWidth } from "./nodeBar";
+import { getNodeBarSegments, getNodeBarWidth } from "./nodeBar";
 
 const startTime = new Date("2024-01-01T00:00:00.000Z");
 const now = new Date("2024-01-01T00:00:10.000Z");
@@ -94,5 +94,111 @@ describe("getNodeBarWidth", () => {
 		);
 
 		expect(width).toBe(columnSize);
+	});
+});
+
+describe("getNodeBarSegments", () => {
+	const state = (
+		id: string,
+		type: RunGraphNode["state_type"],
+		name: string,
+		seconds: number,
+	) => ({
+		id,
+		type,
+		name,
+		timestamp: new Date(startTime.getTime() + seconds * 1000),
+	});
+
+	it("shows failed attempts and the wait before a successful retry", () => {
+		const node = createNode({
+			end_time: new Date(startTime.getTime() + 40_000),
+			task_run_states: [
+				state("running-1", "RUNNING", "Running", 0),
+				state("awaiting-retry", "SCHEDULED", "AwaitingRetry", 10),
+				state("retrying", "RUNNING", "Retrying", 30),
+				state("completed", "COMPLETED", "Completed", 40),
+			],
+		});
+
+		expect(getNodeBarSegments(node, now)).toEqual([
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: new Date(startTime.getTime() + 10_000),
+				state_type: "FAILED",
+			},
+			{
+				kind: "waiting",
+				start_time: new Date(startTime.getTime() + 10_000),
+				end_time: new Date(startTime.getTime() + 30_000),
+				state_type: "PENDING",
+			},
+			{
+				kind: "attempt",
+				start_time: new Date(startTime.getTime() + 30_000),
+				end_time: new Date(startTime.getTime() + 40_000),
+				state_type: "COMPLETED",
+			},
+		]);
+	});
+
+	it("shows the current wait while a retry is scheduled", () => {
+		const node = createNode({
+			state_type: "SCHEDULED",
+			end_time: null,
+			task_run_states: [
+				state("running-1", "RUNNING", "Running", 0),
+				state("awaiting-retry", "SCHEDULED", "AwaitingRetry", 5),
+			],
+		});
+
+		expect(getNodeBarSegments(node, new Date(startTime.getTime() + 10_000))).toEqual([
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: new Date(startTime.getTime() + 5_000),
+				state_type: "FAILED",
+			},
+			{
+				kind: "waiting",
+				start_time: new Date(startTime.getTime() + 5_000),
+				end_time: new Date(startTime.getTime() + 10_000),
+				state_type: "PENDING",
+			},
+		]);
+	});
+
+	it("does not add a wait bar for an immediate retry", () => {
+		const node = createNode({
+			end_time: new Date(startTime.getTime() + 20_000),
+			task_run_states: [
+				state("running-1", "RUNNING", "Running", 0),
+				state("retrying", "RUNNING", "Retrying", 10),
+				state("completed", "COMPLETED", "Completed", 20),
+			],
+		});
+
+		expect(getNodeBarSegments(node, now)).toEqual([
+			{
+				kind: "attempt",
+				start_time: startTime,
+				end_time: new Date(startTime.getTime() + 10_000),
+				state_type: "FAILED",
+			},
+			{
+				kind: "attempt",
+				start_time: new Date(startTime.getTime() + 10_000),
+				end_time: new Date(startTime.getTime() + 20_000),
+				state_type: "COMPLETED",
+			},
+		]);
+	});
+
+	it("leaves nodes without retry history on the existing single-bar path", () => {
+		expect(getNodeBarSegments(createNode(), now)).toEqual([]);
+		expect(
+			getNodeBarSegments(createNode({ kind: "flow-run" }), now),
+		).toEqual([]);
 	});
 });

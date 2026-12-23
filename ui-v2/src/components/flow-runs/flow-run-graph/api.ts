@@ -206,6 +206,7 @@ function mapNode([id, node]: GraphResponseNode): [string, RunGraphNode] {
 			state_type: node.state_type,
 			start_time: parseISO(node.start_time),
 			end_time: node.end_time ? parseISO(node.end_time) : null,
+			task_run_states: node.task_run_states?.map(mapState) ?? [],
 			parents: node.parents,
 			children: node.children,
 			artifacts: node.artifacts.map(mapArtifact),
