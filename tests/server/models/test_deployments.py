@@ -4,6 +4,7 @@ import datetime
 import sqlite3
 from typing import Any, List
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import anyio
 import pytest
@@ -995,6 +996,54 @@ class TestScheduledRuns:
         )
         # because min_runs is 3, we should only get 3 runs because it satisfies the constraints
         assert len(scheduled_runs) == 3
+
+    @pytest.mark.parametrize("minutes", [15, 60])
+    async def test_schedule_runs_keeps_repeated_hour_on_dst_fall_back(
+        self, minutes: int, flow, session
+    ):
+        # On 2018-11-04 at 2am, America/New_York set its clocks back to 1am, so
+        # local times from 1:00 to 1:59 happened twice.
+        start = datetime.datetime(2018, 11, 4, 0, tzinfo=ZoneInfo("America/New_York"))
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=f"My Deployment {uuid4()}",
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.IntervalSchedule(
+                            interval=datetime.timedelta(minutes=minutes),
+                            anchor_date=start,
+                            timezone="America/New_York",
+                        ),
+                        active=True,
+                    ),
+                ],
+                flow_id=flow.id,
+            ),
+        )
+        # midnight EDT to 3am EST is 4 hours
+        start_utc = start.astimezone(datetime.timezone.utc)
+        end_utc = start_utc + datetime.timedelta(hours=4)
+        scheduled_runs = await models.deployments.schedule_runs(
+            session,
+            deployment_id=deployment.id,
+            start_time=start_utc,
+            end_time=end_utc,
+            min_runs=100,
+        )
+
+        scheduled_times = set()
+        for run_id in scheduled_runs:
+            run = await models.flow_runs.read_flow_run(
+                session=session, flow_run_id=run_id
+            )
+            scheduled_times.add(run.state.state_details.scheduled_time.timestamp())
+
+        expected_times = {
+            (start_utc + datetime.timedelta(minutes=minutes * i)).timestamp()
+            for i in range(4 * 60 // minutes + 1)
+        }
+        assert scheduled_times == expected_times
 
     async def test_schedule_runs_with_min_time(self, flow, deployment, session):
         scheduled_runs = await models.deployments.schedule_runs(

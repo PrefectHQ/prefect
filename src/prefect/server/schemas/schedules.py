@@ -577,16 +577,18 @@ class IntervalSchedule(PrefectBaseModel):
                 next_date = _next_date(next_date)
 
             counter = 0
-            dates = set()
+            dates: set[float] = set()
 
             while True:
                 # if the end date was exceeded, exit
                 if end and next_date.timestamp() > end.timestamp():
                     break
 
-                # ensure no duplicates; weird things can happen with DST
-                if next_date not in dates:
-                    dates.add(next_date)
+                # ensure no duplicates; weird things can happen with DST. Compare
+                # instants: same-zone comparisons ignore `fold`, so both 1 AMs of
+                # a fall-back day would count as one.
+                if next_date.timestamp() not in dates:
+                    dates.add(next_date.timestamp())
                     yield next_date
 
                 # if enough dates have been collected or enough attempts were made, exit
