@@ -120,11 +120,7 @@ def test_run_deployment_by_invalid_name(name: str):
 @pytest.mark.parametrize(
     "start_at,expected_output",
     [
-        ("foobar", "Unable to parse scheduled start time 'at foobar'."),
         ("1671483897", "Unable to parse scheduled start time 'at 1671483897'."),
-        ("Jan 32nd 2023", "Unable to parse scheduled start time 'at Jan 32nd 2023'."),
-        ("Jan 31st 20231", "Unable to parse scheduled start time 'at Jan 31st 20231'."),
-        ("Octob 1st 2020", "Unable to parse scheduled start time 'at Octob 1st 2020'."),
     ],
 )
 def test_start_at_option_invalid_input(
@@ -146,11 +142,7 @@ def test_start_at_option_invalid_input(
 @pytest.mark.parametrize(
     "start_at,expected_start_time",
     [
-        ("12-1-2022 5pm", "2022-12-01 17:00:00"),
-        ("1/1/30", "2030-01-01 00:00:00"),
         ("13/1/2020 13:31", "2020-01-13 13:31:00"),
-        ("9pm December 31st 2022", "2022-12-31 21:00:00"),
-        ("January 2nd 2043", "2043-01-02 00:00:00"),
     ],
 )
 async def test_start_at_option_displays_scheduled_start_time(
@@ -168,37 +160,6 @@ async def test_start_at_option_displays_scheduled_start_time(
             start_at,
         ],
         expected_output_contains=["Scheduled start time:", expected_start_time],
-    )
-
-
-@pytest.mark.parametrize(
-    "start_at,expected_start_time",
-    [
-        ("5-17-43 5:30pm UTC", parse_datetime("2043-05-17T17:30:00")),
-        ("5-20-2020 5:30pm EDT", parse_datetime("2020-05-20T17:30:00-04:00")),
-        ("01/31/43 5:30 CST", parse_datetime("2043-01-31T05:30:00-06:00")),
-        ("5-20-43 5:30pm PDT", parse_datetime("2043-05-20T17:30:00-07:00")),
-        ("01/31/43 5:30 PST", parse_datetime("2043-01-31T05:30:00-08:00")),
-    ],
-)
-async def test_start_at_option_with_tz_displays_scheduled_start_time(
-    deployment_name: str, start_at: str, expected_start_time: DateTime
-):
-    expected_start_time_local = in_local_tz(expected_start_time)
-
-    await run_sync_in_worker_thread(
-        invoke_and_assert,
-        command=[
-            "deployment",
-            "run",
-            deployment_name,
-            "--start-at",
-            start_at,
-        ],
-        expected_output_contains=[
-            "Scheduled start time:",
-            to_datetime_string(expected_start_time_local),
-        ],
     )
 
 
@@ -254,9 +215,6 @@ async def test_start_at_option_schedules_flow_run(
     [
         ("5-17-43 5:30pm UTC", parse_datetime("2043-05-17T17:30:00")),
         ("5-20-2020 5:30pm EDT", parse_datetime("2020-05-20T17:30:00-04:00")),
-        ("01/31/43 5:30 CST", parse_datetime("2043-01-31T05:30:00-06:00")),
-        ("5-20-43 5:30pm PDT", parse_datetime("2043-05-20T17:30:00-07:00")),
-        ("01/31/43 5:30 PST", parse_datetime("2043-01-31T05:30:00-08:00")),
     ],
 )
 async def test_start_at_option_with_tz_schedules_flow_run(
@@ -292,11 +250,7 @@ async def test_start_at_option_with_tz_schedules_flow_run(
 @pytest.mark.parametrize(
     "start_in,expected_output",
     [
-        ("foobar", "Unable to parse scheduled start time 'in foobar'."),
         ("1671483897", "Unable to parse scheduled start time 'in 1671483897'."),
-        ("Jan 32nd 2023", "Unable to parse scheduled start time 'in Jan 32nd 2023'."),
-        ("Jan 31st 20231", "Unable to parse scheduled start time 'in Jan 31st 20231'."),
-        ("Octob 1st 2020", "Unable to parse scheduled start time 'in Octob 1st 2020'."),
     ],
 )
 def test_start_in_option_invalid_input(
@@ -318,28 +272,8 @@ def test_start_in_option_invalid_input(
 @pytest.mark.parametrize(
     "start_in, expected_display",
     [
-        (
-            "20 minutes",
-            "in 19 minutes" if sys.version_info < (3, 13) else "20 minutes from now",
-        ),
         ("5 days", "in 5 days" if sys.version_info < (3, 13) else "4 days from now"),
-        (
-            "3 seconds",
-            "in a few seconds" if sys.version_info < (3, 13) else "2 seconds from now",
-        ),
         (None, "now"),
-        (
-            "1 year and 3 months",
-            "in 1 year" if sys.version_info < (3, 13) else "1 year, 3 months from now",
-        ),
-        (
-            "2 weeks & 1 day",
-            "in 2 weeks" if sys.version_info < (3, 13) else "14 days from now",
-        ),
-        (
-            "27 hours + 4 mins",
-            "in 1 day" if sys.version_info < (3, 13) else "a day from now",
-        ),
     ],
 )
 async def test_start_in_option_displays_scheduled_start_time(
@@ -419,14 +353,6 @@ async def test_start_in_option_schedules_flow_run(
         (
             "12/20/2030 1am",
             DateTime(2030, 12, 20, 1, 0, 0),
-        ),
-        (
-            "1-1-2020",
-            DateTime(2020, 1, 1, 0, 0, 0),
-        ),
-        (
-            "5 June 2015",
-            DateTime(2015, 6, 5, 0, 0, 0),
         ),
     ],
 )

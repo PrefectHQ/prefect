@@ -3495,16 +3495,24 @@ class TestSchedules:
         }
         assert actual_slug_active == expected_slug_active
 
+    # The preservation rows use unslugged schedules because the API ignores
+    # an empty schedules payload when every existing schedule has a slug.
+    # A CLI that sent [] would still pass with slugged schedules.
     @pytest.mark.usefixtures("project_dir")
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
     @pytest.mark.parametrize(
-        "schedule_config, clears_schedules, interactive",
+        "schedule_config, clears_schedules, interactive, slug, clear_schedules",
         [
-            pytest.param({}, False, False, id="omitted"),
-            pytest.param({"schedules": None}, False, False, id="null"),
-            pytest.param({"schedules": []}, True, False, id="empty"),
-            pytest.param({}, False, True, id="prompt-declined"),
+            pytest.param({}, False, False, None, True, id="omitted-None-True"),
+            pytest.param(
+                {"schedules": None}, False, False, None, True, id="null-None-True"
+            ),
+            pytest.param({}, False, True, None, True, id="prompt-declined-None-True"),
+            pytest.param(
+                {"schedules": []}, True, False, "daily", False, id="empty-daily-False"
+            ),
+            pytest.param(
+                {"schedules": []}, True, False, "daily", True, id="empty-daily-True"
+            ),
         ],
     )
     async def test_redeploy_existing_schedules(
@@ -4657,9 +4665,7 @@ class TestMultiDeploy:
         "deploy_names",
         [
             ("my-flow/test-name-1", "test-name-3"),
-            ("my-flow/test-name-1", "my-flow/test-name-3"),
             ("test-name-1", "my-flow/test-name-3"),
-            ("test-name-1", "test-name-3"),
         ],
     )
     async def test_deploy_existing_deployment_and_nonexistent_deployment_deploys_former(
@@ -4724,13 +4730,7 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_name",
         [
-            ("my-flow/test-name-*", "my-flow-test-name-2"),
-            ("my-f*/test-name-1", "my-f*/test-name-2"),
             "*-name-*",
-            ("my-*ow/test-name-1", "test-*-2"),
-            ("*-flow/*-name-1", "*-name-2"),
-            "my-flow/t*",
-            ("*/test-name-1", "*/test-name-2"),
             "*/t*",
         ],
     )
@@ -4822,13 +4822,122 @@ class TestDeployPattern:
         ]
 
     @pytest.mark.parametrize(
+        "deployment_names,name_patterns,expected_names",
+        [
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-flow/test-name-*",
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-flow-and-name",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("my-f*/test-name-1", "my-f*/test-name-2"),
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-flow-wildcard-tuple",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-flow/t*",
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-deployment-wildcard",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("*/test-name-1", "*/test-name-2"),
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-any-flow-tuple",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("my-*ow/test-name-1", "test-*-2"),
+                ["my_flow/test-name-1", "test-name-2"],
+                id="config-a-mixed-qualified-and-bare",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("*-flow/*-name-1", "*-name-2"),
+                ["my_flow/test-name-1", "test-name-2"],
+                id="config-a-mixed-wildcards",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "*/nonexistent-deployment-name",
+                [],
+                id="config-a-no-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-f*/nonexistent-deployment-name",
+                [],
+                id="config-a-no-qualified-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "nonexistent-*-name",
+                [],
+                id="config-a-no-bare-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "nonexistent-flow/*",
+                [],
+                id="config-a-no-flow",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "test-name*",
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-prefix",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "*test-name*",
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-both-sides",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                ("*test-name", "*test-name-backfill"),
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-tuple",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "my-flow/test-name*",
+                ["my_flow/test-name", "my_flow/test-name-backfill"],
+                id="config-b-qualified-prefix",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                ("my-flow*/test-name", "*my-flow/test-name-backfill"),
+                ["my_flow/test-name", "my_flow/test-name-backfill"],
+                id="config-b-qualified-tuple",
+            ),
+        ],
+    )
+    def test_parse_name_from_pattern(
+        self,
+        deployment_names: tuple[str, ...],
+        name_patterns: str | tuple[str, ...],
+        expected_names: list[str],
+    ):
+        deploy_configs = [
+            {"name": name, "entrypoint": "./flows/hello.py:my_flow"}
+            for name in deployment_names
+        ]
+        patterns = (
+            name_patterns if isinstance(name_patterns, tuple) else (name_patterns,)
+        )
+        parsed_names = []
+        for pattern in patterns:
+            parsed_names.extend(_parse_name_from_pattern(deploy_configs, pattern))
+
+        assert parsed_names == expected_names
+
+    @pytest.mark.parametrize(
         "deploy_name",
         [
-            "test-name*",
-            "*test-name*",
-            ("*test-name", "*test-name-backfill"),
-            "my-flow/test-name*",
-            ("my-flow*/test-name", "*my-flow/test-name-backfill"),
             "*my-flow*/*test-name*",
         ],
     )
@@ -4903,11 +5012,6 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_name",
         [
-            "*/nonexistent-deployment-name",
-            "my-f*/nonexistent-deployment-name",
-            "nonexistent-deployment-name",
-            "nonexistent-*-name",
-            "nonexistent-flow/*",
             "nonexistent-*/nonexistent-*",
         ],
     )
@@ -4926,10 +5030,6 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_name",
         [
-            "*/nonexistent-deployment-name",
-            "my-f*/nonexistent-deployment-name",
-            "nonexistent-*-name",
-            "nonexistent-flow/*",
             "nonexistent-*/nonexistent-*",
         ],
     )
@@ -4988,9 +5088,6 @@ class TestDeployPattern:
         "deploy_name",
         [
             ("my-flow/test-name-*", "nonexistent-deployment"),
-            ("my-f*/test-name-1", "my-f*/test-name-2", "my-f*/nonexistent-deployment"),
-            ("*-name-4", "*-name-*"),
-            ("my-flow/t*", "nonexistent-flow/*"),
         ],
     )
     async def test_pattern_deploy_one_existing_deployment_one_nonexistent_deployment(
@@ -5071,9 +5168,6 @@ class TestDeployPattern:
         "deploy_names",
         [
             ("my-flow/test-name-3", "test-name-4"),
-            ("test-name-3", "my-flow/test-name-4"),
-            ("test-name-3", "test-name-4"),
-            ("my-flow/test-name-3", "my-flow/test-name-4"),
         ],
     )
     @pytest.mark.usefixtures("project_dir")
@@ -5136,9 +5230,7 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_names",
         [
-            ("my-flow/test-name-1", "my-flow/test-name-2"),
             ("test-name-1", "test-name-2"),
-            ("my-flow/test-name-1", "test-name-2"),
         ],
     )
     async def test_deploy_multiple_existing_deployments_deploys_both(

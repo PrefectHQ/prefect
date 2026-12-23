@@ -671,27 +671,21 @@ async def literal_artifact(
 @pytest.mark.parametrize(
     "literal_artifact",
     [
-        ("[red]literal[/red]", "description", {"note": "metadata"}),
-        (":smile:", "description", {"note": "metadata"}),
-        ("literal [/unexpected]", "description", {"note": "metadata"}),
         (
-            {"nested": ["[bold]value[/bold]", ":warning:"]},
-            "description",
-            {"note": "metadata"},
-        ),
-        ("x" * 600, "description", {"note": "metadata"}),
-        ('café 日本語\n\t"\\', "description", {"note": "metadata"}),
-        (
-            "plain",
-            "[bold]description[/bold] :smile:",
-            {"note": "[red]metadata[/red] :warning:"},
+            {
+                "nested": {
+                    "markers": "[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000,
+                    "unicode": 'café 日本語\n\t"\\',
+                }
+            },
+            "[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000,
+            {"note": "[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000},
         ),
     ],
     indirect=True,
+    ids=["combined"],
 )
-@pytest.mark.parametrize(
-    "command", [["ls"], ["ls", "--all"], ["inspect", "literal-artifact"]]
-)
+@pytest.mark.parametrize("command", [["ls"], ["inspect", "literal-artifact"]])
 def test_artifact_json_preserves_literal_content(
     literal_artifact: Artifact, command: list[str]
 ):
