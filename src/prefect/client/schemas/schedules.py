@@ -70,6 +70,21 @@ def _find_iana_timezone_name(
     return None
 
 
+def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
+    """Return True when *tzinfo* has a constant UTC offset with no DST rules."""
+    if isinstance(
+        tzinfo, (datetime.timezone, dateutil.tz.tzoffset, dateutil.tz.tzutc)
+    ):
+        return True
+    if type(tzinfo).__name__ in ("FixedTimezone", "_FixedOffset") and (
+        type(tzinfo).__module__.startswith(("pendulum.", "pytz"))
+    ):
+        return True
+    if isinstance(tzinfo, dateutil.tz.tzlocal):
+        return not getattr(tzinfo, "_hasdst", True)
+    return False
+
+
 def _iana_timezone_name(
     tzinfo: datetime.tzinfo,
     dt: Optional[datetime.datetime] = None,
@@ -194,6 +209,11 @@ def _normalize_rrule_dtstart(
     if dtstart is None or dtstart.tzinfo is None:
         return r
     source_tz = _find_iana_timezone_name(dtstart.tzinfo, dtstart)
+    if source_tz is None and not _is_fixed_offset_timezone(dtstart.tzinfo):
+        raise ValueError(
+            "Cannot normalize transition-aware non-IANA timezone without an "
+            f"IANA name: {dtstart.tzinfo!r}"
+        )
     if target_timezone is None:
         if source_tz is not None:
             return r

@@ -495,9 +495,8 @@ class TestRRuleScheduleFromRRule:
         [
             (datetime.timezone(datetime.timedelta(hours=2)), "Etc/GMT-2"),
             (dateutil.tz.tzoffset(None, 7200), "Etc/GMT-2"),
-            (dateutil.tz.tzlocal(), "UTC"),
         ],
-        ids=["stdlib-offset", "dateutil-tzoffset", "dateutil-tzlocal"],
+        ids=["stdlib-offset", "dateutil-tzoffset"],
     )
     def test_single_rrule_normalizes_non_iana_timezone_to_utc(
         self,
@@ -517,6 +516,50 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
+
+    def test_transition_aware_non_iana_timezone_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TZ", "Europe/London")
+        if hasattr(time, "tzset"):
+            time.tzset()
+        try:
+            start = datetime.datetime(2026, 10, 24, 9, 0, tzinfo=dateutil.tz.tzlocal())
+            until = datetime.datetime(
+                2026, 10, 25, 8, 30, tzinfo=datetime.timezone.utc
+            )
+            r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, until=until)
+
+            if getattr(dateutil.tz.tzlocal(), "_hasdst", False):
+                with pytest.raises(ValueError, match="non-IANA timezone"):
+                    RRuleSchedule.from_rrule(r)
+        finally:
+            monkeypatch.undo()
+            if hasattr(time, "tzset"):
+                time.tzset()
+
+        # Also cover custom transition-aware tzinfo regardless of host TZ.
+        class _FakeTransitionTZ(datetime.tzinfo):
+            def utcoffset(self, dt: datetime.datetime | None) -> datetime.timedelta:
+                if dt is not None and (dt.month, dt.day) < (10, 25):
+                    return datetime.timedelta(hours=1)
+                return datetime.timedelta(0)
+
+            def dst(self, dt: datetime.datetime | None) -> datetime.timedelta:
+                if dt is not None and (dt.month, dt.day) < (10, 25):
+                    return datetime.timedelta(hours=1)
+                return datetime.timedelta(0)
+
+            def tzname(self, dt: datetime.datetime | None) -> str:
+                return "BST" if self.dst(dt) else "GMT"
+
+        r_custom = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 10, 24, 9, 0, tzinfo=_FakeTransitionTZ()),
+            until=datetime.datetime(2026, 10, 25, 8, 30, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="non-IANA timezone"):
+            RRuleSchedule.from_rrule(r_custom)
 
     def test_rruleset_normalizes_fixed_offset_to_utc(self) -> None:
         tzinfo = datetime.timezone(datetime.timedelta(hours=2))
