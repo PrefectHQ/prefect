@@ -354,6 +354,43 @@ class TestCreateArtifacts:
         result_data = json.loads(result.data)
         assert result_data == my_table
 
+    async def test_create_table_artifact_sanitizes_non_finite_floats(
+        self, artifact: ArtifactCreate, client: httpx.AsyncClient
+    ):
+        my_table = [
+            {"ratio": float("inf")},
+            {"ratio": float("-inf")},
+            {"ratio": float("nan")},
+            {"ratio": 1.5},
+        ]
+
+        @flow
+        async def my_flow():
+            return await acreate_table_artifact(
+                key=artifact.key,
+                table=my_table,
+                description=artifact.description,
+            )
+
+        artifact_id = await my_flow()
+        response = await client.get(f"/artifacts/{artifact_id}")
+        assert response.status_code == 200
+        result = schemas.core.Artifact.model_validate(response.json())
+        assert isinstance(result.data, str)
+        # Ensure strict JSON compliance (no NaN/Infinity/-Infinity tokens)
+        result_data = json.loads(
+            result.data,
+            parse_constant=lambda c: (_ for _ in ()).throw(
+                ValueError(f"Invalid JSON constant: {c}")
+            ),
+        )
+        assert result_data == [
+            {"ratio": None},
+            {"ratio": None},
+            {"ratio": None},
+            {"ratio": 1.5},
+        ]
+
     async def test_create_table_artifact_in_task_succeeds(
         self, client: httpx.AsyncClient
     ):
