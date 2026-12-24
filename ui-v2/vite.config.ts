@@ -1,12 +1,57 @@
+import fs from "node:fs";
 import path from "node:path";
 import { TanStackRouterVite } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+const TEST_FILE_PATTERN = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const ISOLATION_REQUIRED_PATTERN =
+	/\bvi\.(mock|doMock|unmock|resetModules|stubEnv|stubGlobal|hoisted)\s*\(|\bObject\.defineProperty\s*\(|\bserver\.(listen|close)\s*\(|\b(?:mock-json-input|mock-use-debounce)\b|["'](?:@\/|\.\.\/src\/)router["']|\.prototype\.[A-Za-z0-9_$]+\s*=/;
+const IGNORED_DIRS = new Set([
+	"node_modules",
+	"e2e",
+	"dist",
+	".storybook",
+	"playwright-report",
+	"test-results",
+]);
+
+function findIsolatedTestFiles(rootDir: string): string[] {
+	const isolated: string[] = [];
+
+	function walk(currentDir: string) {
+		for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+			if (entry.isDirectory()) {
+				if (!IGNORED_DIRS.has(entry.name)) {
+					walk(path.join(currentDir, entry.name));
+				}
+				continue;
+			}
+			if (!entry.isFile() || !TEST_FILE_PATTERN.test(entry.name)) {
+				continue;
+			}
+			const fullPath = path.join(currentDir, entry.name);
+			const content = fs.readFileSync(fullPath, "utf8");
+			if (ISOLATION_REQUIRED_PATTERN.test(content)) {
+				isolated.push(
+					path.relative(rootDir, fullPath).split(path.sep).join("/"),
+				);
+			}
+		}
+	}
+
+	walk(rootDir);
+	return isolated.sort();
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
 	const base =
 		mode === "development" ? "" : "/PREFECT_UI_SERVE_BASE_REPLACE_PLACEHOLDER";
+	const isolatedTestFiles = process.env.VITEST
+		? findIsolatedTestFiles(__dirname)
+		: [];
+	const baseExclude = ["e2e/**", "node_modules/**"];
 
 	return {
 		base,
@@ -21,13 +66,43 @@ export default defineConfig(({ mode }) => {
 			environment: "jsdom",
 			setupFiles: "./tests/setup.ts",
 			pool: "threads",
-			exclude: ["e2e/**", "node_modules/**"],
+			maxWorkers: process.env.CI ? undefined : "50%",
+			exclude: baseExclude,
 			coverage: {
 				exclude: ["**/*.stories.tsx", "**/*.test.tsx"],
 			},
 			env: {
 				TZ: "UTC",
 			},
+			projects: [
+				{
+					extends: true,
+					test: {
+						name: "dom-shared",
+						isolate: false,
+						sequence: {
+							groupOrder: 0,
+						},
+						include: ["**/*.{test,spec}.?(c|m)[jt]s?(x)"],
+						exclude: [...baseExclude, ...isolatedTestFiles],
+					},
+				},
+				...(isolatedTestFiles.length > 0
+					? [
+							{
+								extends: true,
+								test: {
+									name: "dom-isolated",
+									isolate: true,
+									sequence: {
+										groupOrder: 1,
+									},
+									include: isolatedTestFiles,
+								},
+							},
+						]
+					: []),
+			],
 		},
 		resolve: {
 			alias: {

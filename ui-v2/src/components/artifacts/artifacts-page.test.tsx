@@ -39,7 +39,7 @@ describe("Artifacts Page", () => {
 	];
 	const onFilterChange = vi.fn();
 
-	it("renders filter", () => {
+	it("renders filter", async () => {
 		const { findByTestId } = render(
 			<ArtifactsPageRouter
 				filters={defaultFilters}
@@ -52,7 +52,7 @@ describe("Artifacts Page", () => {
 			},
 		);
 
-		expect(findByTestId("artifact-filter")).toBeTruthy();
+		expect(await findByTestId("artifact-filter")).toBeTruthy();
 		expect("Artifacts").toBeTruthy();
 	});
 });

@@ -34,6 +34,7 @@ jobs:
   setup:
     name: Setup
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     outputs:
       cache-key: ${{ steps.cache-key.outputs.key }}
 
@@ -67,6 +68,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: setup
 
     steps:
@@ -101,6 +103,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: setup
 
     steps:
@@ -139,6 +142,7 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: setup
     strategy:
       fail-fast: false
