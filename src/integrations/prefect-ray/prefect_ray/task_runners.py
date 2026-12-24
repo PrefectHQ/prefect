@@ -74,23 +74,30 @@ from __future__ import annotations
 
 import asyncio  # noqa: I001
 import inspect
-import json
+import types
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from functools import cache
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     Any,
     Callable,
     Coroutine,
     Iterable,
+    NamedTuple,
     Optional,
     TypeVar,
+    Union,
+    get_args,
+    get_origin,
     overload,
 )
 from uuid import UUID, uuid4
 
 from pydantic import AliasChoices, TypeAdapter
+from pydantic_settings.sources import EnvSettingsSource
 from typing_extensions import ParamSpec, Self
 
 from prefect.client.schemas.objects import RunInput
@@ -105,7 +112,7 @@ from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
 from prefect.tasks import Task
 from prefect.utilities.asyncutils import run_coro_as_sync
-from prefect.utilities.collections import visit_collection
+from prefect.utilities.collections import set_in_dict, visit_collection
 from prefect.utilities.engine import collect_task_run_inputs_sync
 from prefect.utilities.importtools import lazy_import
 from prefect_ray.context import RemoteOptionsContext
@@ -123,26 +130,58 @@ F = TypeVar("F", bound=PrefectFuture[Any])
 R = TypeVar("R")
 
 
-def _decode_env_var_value(setting: Setting, value: Any) -> Any:
-    """Decode JSON-encoded complex values (lists/dicts) from string env vars."""
-    if not isinstance(value, str) or setting._type is str:
+class _EnvVarSetting(NamedTuple):
+    setting: Setting
+    priority: int
+    settings_cls: type[PrefectBaseSettings]
+    field_name: str
+    is_path: bool
+
+
+def _is_path_annotation(annotation: Any) -> bool:
+    """Return True if a setting field annotation accepts a `Path` value."""
+    if annotation is Path:
+        return True
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _is_path_annotation(get_args(annotation)[0])
+    if origin in (Union, types.UnionType):
+        return any(_is_path_annotation(arg) for arg in get_args(annotation))
+    return False
+
+
+@cache
+def _get_env_settings_source(
+    cls: type[PrefectBaseSettings],
+) -> EnvSettingsSource:
+    """Build an `EnvSettingsSource` matching `cls`'s environment parsing config."""
+    return EnvSettingsSource(
+        cls,
+        case_sensitive=cls.model_config.get("case_sensitive"),
+        env_prefix=cls.model_config.get("env_prefix"),
+        env_nested_delimiter=cls.model_config.get("env_nested_delimiter"),
+        env_ignore_empty=cls.model_config.get("env_ignore_empty"),
+        env_parse_none_str=cls.model_config.get("env_parse_none_str"),
+        env_parse_enums=cls.model_config.get("env_parse_enums"),
+    )
+
+
+def _decode_env_var_value(env_setting: _EnvVarSetting, value: Any) -> Any:
+    """Decode string env vars using Pydantic's environment-settings semantics."""
+    if not isinstance(value, str):
         return value
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        return value
-    if isinstance(parsed, (list, dict)):
-        return parsed
-    return value
+    field = env_setting.settings_cls.model_fields[env_setting.field_name]
+    source = _get_env_settings_source(env_setting.settings_cls)
+    return source.prepare_field_value(env_setting.field_name, field, value, False)
 
 
 @cache
 def _get_env_var_settings(
     cls: type[PrefectBaseSettings] = Settings,
     accessor_prefix: str | None = None,
-) -> dict[str, tuple[Setting, int]]:
-    """Map valid Prefect env var names to `(Setting, alias_priority)`."""
-    env_settings: dict[str, tuple[Setting, int]] = {}
+) -> dict[str, _EnvVarSetting]:
+    """Map valid Prefect env var names to field metadata and alias priority."""
+    env_settings: dict[str, _EnvVarSetting] = {}
     for field_name, field in cls.model_fields.items():
         accessor = (
             field_name if accessor_prefix is None else f"{accessor_prefix}.{field_name}"
@@ -160,14 +199,20 @@ def _get_env_var_settings(
             type_=field.annotation,
             accessor=accessor,
         )
+        is_path = _is_path_annotation(field.annotation)
         if field.validation_alias and isinstance(field.validation_alias, AliasChoices):
             priority = 0
             for choice in field.validation_alias.choices:
                 if isinstance(choice, str):
-                    env_settings.setdefault(choice.upper(), (setting, priority))
+                    env_settings.setdefault(
+                        choice.upper(),
+                        _EnvVarSetting(setting, priority, cls, field_name, is_path),
+                    )
                     priority += 1
         else:
-            env_settings[canonical_name] = (setting, 0)
+            env_settings[canonical_name] = _EnvVarSetting(
+                setting, 0, cls, field_name, is_path
+            )
     return env_settings
 
 
@@ -358,7 +403,9 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             for k, v in parameters.items()
         }
         remote_options = RemoteOptionsContext.get().current_remote_options
-        setting_updates = self._get_runtime_env_setting_updates(remote_options)
+        setting_updates, deferred_path_updates = self._get_runtime_env_setting_updates(
+            remote_options
+        )
         context_cm = (
             _temporary_runtime_env_settings(setting_updates)
             if setting_updates
@@ -373,6 +420,15 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                     "copy_to_child_ctx": True,
                 }
             )
+        if deferred_path_updates:
+            settings_context = context.get("settings_context")
+            if isinstance(settings_context, dict) and isinstance(
+                settings_context.get("settings"), dict
+            ):
+                for setting, path_value in deferred_path_updates.items():
+                    set_in_dict(
+                        settings_context["settings"], setting.accessor, path_value
+                    )
 
         parameters, upstream_ray_obj_refs = self._exchange_prefect_for_ray_futures(
             parameters
@@ -424,7 +480,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
 
     def _get_runtime_env_setting_updates(
         self, remote_options: dict[str, Any] | None = None
-    ) -> dict[Setting, Any]:
+    ) -> tuple[dict[Setting, Any], dict[Setting, str]]:
         """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
         sources: tuple[Mapping[str, Any], ...] = (
             (self.init_kwargs, remote_options or {})
@@ -432,7 +488,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             else (remote_options or {},)
         )
         env_var_settings = _get_env_var_settings()
-        updates: dict[Setting, Any] = {}
+        resolved_updates: dict[Setting, tuple[_EnvVarSetting, Any]] = {}
         for source in sources:
             runtime_env = source.get("runtime_env")
             if not isinstance(runtime_env, Mapping):
@@ -441,24 +497,32 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             if not isinstance(source_env_vars, Mapping):
                 continue
 
-            source_updates: dict[Setting, tuple[int, Any]] = {}
+            source_updates: dict[Setting, tuple[int, _EnvVarSetting, Any]] = {}
             for key, value in source_env_vars.items():
                 if not isinstance(key, str):
                     continue
-                resolved = env_var_settings.get(key)
-                if resolved is None:
+                env_setting = env_var_settings.get(key)
+                if env_setting is None:
                     continue
-                setting, priority = resolved
-                existing = source_updates.get(setting)
-                if existing is None or priority < existing[0]:
-                    source_updates[setting] = (
-                        priority,
-                        _decode_env_var_value(setting, value),
+                existing = source_updates.get(env_setting.setting)
+                if existing is None or env_setting.priority < existing[0]:
+                    source_updates[env_setting.setting] = (
+                        env_setting.priority,
+                        env_setting,
+                        _decode_env_var_value(env_setting, value),
                     )
 
-            for setting, (_, decoded_value) in source_updates.items():
-                updates[setting] = decoded_value
-        return updates
+            for setting, (_, env_setting, decoded_value) in source_updates.items():
+                resolved_updates[setting] = (env_setting, decoded_value)
+
+        immediate_updates: dict[Setting, Any] = {}
+        deferred_path_updates: dict[Setting, str] = {}
+        for setting, (env_setting, decoded_value) in resolved_updates.items():
+            if env_setting.is_path and isinstance(decoded_value, (str, Path)):
+                deferred_path_updates[setting] = str(decoded_value)
+            else:
+                immediate_updates[setting] = decoded_value
+        return immediate_updates, deferred_path_updates
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):
         """Exchanges Prefect futures for Ray futures."""

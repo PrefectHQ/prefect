@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import warnings
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -904,3 +905,57 @@ class TestRuntimeEnvSettingsPropagation:
 
             with hydrated_context(captured):
                 assert get_current_settings().flows.default_retries == 2
+
+    def test_submit_preserves_json_text_in_scalar_secret_env_vars(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_SERVER_DATABASE_PASSWORD": '{"pw":"x"}',
+                        "PREFECT_API_KEY": '{"token":"abc"}',
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            settings = get_current_settings()
+            assert settings.server.database.password is not None
+            assert settings.server.database.password.get_secret_value() == '{"pw":"x"}'
+            assert settings.api.key is not None
+            assert settings.api.key.get_secret_value() == '{"token":"abc"}'
+
+    def test_submit_defers_home_path_expansion_until_worker_hydration(
+        self, monkeypatch
+    ):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_HOME": "~/.prefect-ray",
+                    }
+                }
+            },
+        )
+
+        monkeypatch.setenv("HOME", "/home/driver")
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        assert captured["settings_context"]["settings"]["home"] == "~/.prefect-ray"
+
+        monkeypatch.setenv("HOME", "/home/ray")
+        with hydrated_context(captured):
+            settings = get_current_settings()
+            assert settings.home == Path("/home/ray/.prefect-ray")
+            assert settings.profiles_path == Path(
+                "/home/ray/.prefect-ray/profiles.toml"
+            )
+            assert settings.results.local_storage_path == Path(
+                "/home/ray/.prefect-ray/storage"
+            )
