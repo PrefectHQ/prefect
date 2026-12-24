@@ -25,7 +25,7 @@ def test_is_test_mode_false_like_values(
     monkeypatch: pytest.MonkeyPatch,
     var: str,
     value: str,
-) -> None:
+):
     monkeypatch.setenv(var, value)
     assert sources._is_test_mode() is False
 
@@ -37,19 +37,19 @@ def test_is_test_mode_true_like_values(
     monkeypatch: pytest.MonkeyPatch,
     var: str,
     value: str,
-) -> None:
+):
     monkeypatch.setenv(var, value)
     assert sources._is_test_mode() is True
 
 
-def test_is_test_mode_unset(clear_test_mode_env: None) -> None:
+def test_is_test_mode_unset(clear_test_mode_env: None):
     assert sources._is_test_mode() is False
 
 
 def test_is_test_mode_multiple_vars(
     clear_test_mode_env: None,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+):
     monkeypatch.setenv("PREFECT_TEST_MODE", "false")
     monkeypatch.setenv("PREFECT_UNIT_TEST_MODE", "0")
     assert sources._is_test_mode() is False
@@ -62,7 +62,7 @@ def test_profiles_path_and_loader_respect_false_test_mode(
     clear_test_mode_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
+):
     default_profiles = tmp_path / "default_profiles.toml"
     custom_profiles = tmp_path / "custom_profiles.toml"
     default_profiles.write_text(
@@ -85,7 +85,9 @@ def test_profiles_path_and_loader_respect_false_test_mode(
     class FakeSettingsCls:
         model_fields = {"api_url": FakeField()}
 
-    loader = sources.ProfileSettingsTomlLoader.__new__(sources.ProfileSettingsTomlLoader)
+    loader = sources.ProfileSettingsTomlLoader.__new__(
+        sources.ProfileSettingsTomlLoader
+    )
     loader.settings_cls = FakeSettingsCls
     loader.config = {"env_prefix": "PREFECT_"}
     loader.profile_settings = {"PREFECT_API_URL": "https://example.invalid/api"}
