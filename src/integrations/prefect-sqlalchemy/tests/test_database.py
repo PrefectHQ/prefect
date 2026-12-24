@@ -1,3 +1,4 @@
+import pickle
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from unittest.mock import MagicMock
 
@@ -480,6 +481,20 @@ class TestSqlAlchemyConnector:
         if managed_connector_with_data._is_async:
             async with managed_connector_with_data:
                 pass
+
+    async def test_pickle_roundtrip(self, connector_with_data):
+        unpickled = pickle.loads(pickle.dumps(connector_with_data))
+        assert unpickled._engine is None
+        assert unpickled._unique_results == {}
+        if connector_with_data._is_async:
+            results = await unpickled.fetch_one("SELECT * FROM customers")
+            await unpickled.close()
+            await connector_with_data.close()
+        else:
+            results = unpickled.fetch_one("SELECT * FROM customers")
+            unpickled.close()
+            connector_with_data.close()
+        assert results == ("Marvin", "Highway 42")
 
     def test_sync_sqlite_in_flow(self, tmp_path):
         @flow
