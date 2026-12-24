@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import stat
@@ -628,6 +629,42 @@ async def test_get_directory_respects_from_path(
     assert (tmp_path / "object_level1.txt").exists()
     assert (tmp_path / "level2" / "object_level2.txt").exists()
     assert (tmp_path / "level2" / "object2_level2.txt").exists()
+
+
+@pytest.mark.parametrize("method", ["get_directory", "download_folder_to_path"])
+@pytest.mark.parametrize("use_async", [True, False])
+@pytest.mark.parametrize(
+    "bucket_folder, from_path",
+    [("", "my-folder"), ("", "my-folder/"), ("my-folder", None)],
+)
+async def test_folder_download_ignores_sibling_prefix(
+    s3_bucket, aws_creds_block, tmp_path, method, use_async, bucket_folder, from_path
+):
+    for key in ("my-folder/a.txt", "my-folder/sub/b.txt"):
+        await s3_bucket.write_path(key, content=b"expected")
+    for key in ("my-folder-2/c.txt", "my-folder.txt"):
+        await s3_bucket.write_path(key, content=b"unrelated")
+
+    block = S3Bucket(
+        bucket_name=BUCKET_NAME,
+        credentials=aws_creds_block,
+        bucket_folder=bucket_folder,
+    )
+    target = tmp_path / "target"
+    if method == "download_folder_to_path":
+        from_path = from_path or ""
+
+    if use_async:
+        await getattr(block, f"a{method}")(from_path, str(target))
+    else:
+        await asyncio.to_thread(getattr(block, method), from_path, str(target))
+
+    # Search `tmp_path` because sibling files were written outside of `target`
+    assert {
+        path.relative_to(tmp_path).as_posix()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    } == {"target/a.txt", "target/sub/b.txt"}
 
 
 def test_put_directory_skips_special_files(s3_bucket, tmp_path, monkeypatch):
