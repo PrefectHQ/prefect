@@ -3435,6 +3435,22 @@ class TestFlowRunInput:
 
         assert response.status_code == 409, response.text
 
+    @pytest.mark.parametrize("key", ["snake_case", "with space", "a/b", "Upper"])
+    async def test_422_invalid_key(
+        self, key: str, flow_run, client: AsyncClient, session: AsyncSession
+    ):
+        response = await client.post(
+            f"/flow_runs/{flow_run.id}/input",
+            json=dict(key=key, value="really important stuff"),
+        )
+
+        assert response.status_code == 422, response.text
+
+        flow_run_input = await models.flow_run_input.read_flow_run_input(
+            session=session, flow_run_id=flow_run.id, key=key
+        )
+        assert flow_run_input is None
+
     async def test_filter_flow_run_input(self, client: AsyncClient, flow_run_input):
         response = await client.post(
             f"/flow_runs/{flow_run_input.flow_run_id}/input/filter",
