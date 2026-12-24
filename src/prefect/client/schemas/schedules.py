@@ -347,9 +347,9 @@ def _normalize_rrule_dtstart(
             and not has_explicit_clock
         ):
             kwargs["bymonthday"] = -1
-        elif plain_dtstart.day == 1 and has_explicit_clock:
+        elif has_explicit_clock:
             raise ValueError(
-                "Cannot normalize day-1 MONTHLY non-IANA rrule across a date "
+                "Cannot normalize MONTHLY non-IANA rrule across a date "
                 "boundary when explicit clock filters are present"
             )
         elif plain_dtstart.day > 28 or shifted.day > 28:
@@ -609,7 +609,7 @@ class RRuleSchedule(PrefectBaseModel):
             if (
                 (ex_dt := _rrule_dt(rr)) is not None
                 and ex_dt.tzinfo is not None
-                and _find_iana_timezone_name(ex_dt.tzinfo) is None
+                and _find_iana_timezone_name(ex_dt.tzinfo, ex_dt) is None
             )
             else rr
             for rr in _rrule(rrule, "_exrule")

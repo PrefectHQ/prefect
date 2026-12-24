@@ -648,15 +648,53 @@ class TestRRuleScheduleFromRRule:
         self,
     ) -> None:
         ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
-        r = dateutil.rrule.rrule(
-            dateutil.rrule.MONTHLY,
-            dtstart=datetime.datetime(2026, 1, 1, 0, 30, tzinfo=ist),
-            byhour=9,
-            byminute=0,
-            until=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=ist),
+        for day in (1, 2):
+            r = dateutil.rrule.rrule(
+                dateutil.rrule.MONTHLY,
+                dtstart=datetime.datetime(2026, 1, day, 0, 30, tzinfo=ist),
+                byhour=9,
+                byminute=0,
+                until=datetime.datetime(2026, 1, day, 9, 0, tzinfo=ist),
+            )
+            with pytest.raises(ValueError, match="explicit clock filters"):
+                RRuleSchedule.from_rrule(r)
+
+    def test_exrule_whole_hour_fixed_offset_preserves_inclusion_anchor(
+        self,
+    ) -> None:
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
         )
-        with pytest.raises(ValueError, match="explicit clock filters"):
-            RRuleSchedule.from_rrule(r)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(
+                    2026,
+                    1,
+                    5,
+                    9,
+                    0,
+                    tzinfo=datetime.timezone(datetime.timedelta(hours=1)),
+                ),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert [
+            dt.astimezone(datetime.timezone.utc).isoformat()
+            for dt in schedule.to_rrule()
+        ] == [
+            "2026-01-05T09:00:00+00:00",
+            "2026-01-06T09:00:00+00:00",
+        ]
 
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
