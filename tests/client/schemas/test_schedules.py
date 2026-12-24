@@ -696,6 +696,27 @@ class TestRRuleScheduleFromRRule:
             "2026-01-06T09:00:00+00:00",
         ]
 
+    @pytest.mark.parametrize(
+        ("iso_value", "expected_timezone"),
+        [
+            ("2026-01-05T09:00:00Z", "UTC"),
+            ("2026-01-05T09:00:00+02:00", "Etc/GMT-2"),
+        ],
+        ids=["pydantic-utc", "pydantic-plus-2"],
+    )
+    def test_pydantic_fixed_offset_tzinfo_accepted(
+        self, iso_value: str, expected_timezone: str
+    ) -> None:
+        from pydantic import TypeAdapter
+
+        dt = TypeAdapter(datetime.datetime).validate_python(iso_value)
+        r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=dt, count=2)
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == expected_timezone
+        assert [
+            occ.astimezone(datetime.timezone.utc) for occ in schedule.to_rrule()
+        ] == [occ.astimezone(datetime.timezone.utc) for occ in r]
+
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
     ) -> None:

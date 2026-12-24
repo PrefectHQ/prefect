@@ -80,6 +80,10 @@ def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
         type(tzinfo).__module__.startswith(("pendulum.", "pytz"))
     ):
         return True
+    if type(tzinfo).__name__ == "TzInfo" and type(tzinfo).__module__.startswith(
+        "pydantic_core"
+    ):
+        return True
     if isinstance(tzinfo, dateutil.tz.tzlocal):
         return not getattr(tzinfo, "_hasdst", True)
     return False
