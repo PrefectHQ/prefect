@@ -561,6 +561,42 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="non-IANA timezone"):
             RRuleSchedule.from_rrule(r_custom)
 
+    def test_rruleset_equivalent_fixed_offset_implementations_canonicalize_consistently(
+        self,
+    ) -> None:
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026,
+                    1,
+                    5,
+                    9,
+                    0,
+                    tzinfo=datetime.timezone(datetime.timedelta(hours=2)),
+                ),
+                count=2,
+            )
+        )
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026,
+                    1,
+                    5,
+                    9,
+                    0,
+                    tzinfo=pytz.FixedOffset(120),
+                ),
+                count=2,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Etc/GMT-2"
+
     def test_rruleset_normalizes_fixed_offset_to_utc(self) -> None:
         tzinfo = datetime.timezone(datetime.timedelta(hours=2))
         start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)

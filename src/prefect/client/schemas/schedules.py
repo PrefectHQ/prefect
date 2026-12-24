@@ -54,7 +54,7 @@ def _find_iana_timezone_name(
 
     # Map whole-hour fixed offsets to their exact IANA Etc/GMT* zone (POSIX sign
     # inverted) so calendar recurrence rules never shift across month/day bounds.
-    if isinstance(tzinfo, (datetime.timezone, dateutil.tz.tzoffset)) and dt is not None:
+    if _is_fixed_offset_timezone(tzinfo) and dt is not None:
         offset = tzinfo.utcoffset(dt)
         if offset is not None:
             total_seconds = int(offset.total_seconds())
