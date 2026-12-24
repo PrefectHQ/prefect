@@ -384,13 +384,26 @@ class PyprojectTomlConfigSettingsSource(TomlConfigSettingsSourceBase):
             self.toml_data: dict[str, Any] = self.toml_data.get(key, {})
 
 
+_FALSY_ENV_VALUES = frozenset({"", "0", "false", "no", "off"})
+
+
+def _is_truthy_env_var(name: str) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return False
+    return value.strip().lower() not in _FALSY_ENV_VALUES
+
+
 def _is_test_mode() -> bool:
     """Check if the current process is in test mode."""
-    return bool(
-        os.getenv("PREFECT_TEST_MODE")
-        or os.getenv("PREFECT_UNIT_TEST_MODE")
-        or os.getenv("PREFECT_TESTING_UNIT_TEST_MODE")
-        or os.getenv("PREFECT_TESTING_TEST_MODE")
+    return any(
+        _is_truthy_env_var(name)
+        for name in (
+            "PREFECT_TEST_MODE",
+            "PREFECT_UNIT_TEST_MODE",
+            "PREFECT_TESTING_UNIT_TEST_MODE",
+            "PREFECT_TESTING_TEST_MODE",
+        )
     )
 
 
