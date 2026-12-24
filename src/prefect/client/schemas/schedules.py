@@ -72,9 +72,7 @@ def _find_iana_timezone_name(
 
 def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
     """Return True when *tzinfo* has a constant UTC offset with no DST rules."""
-    if isinstance(
-        tzinfo, (datetime.timezone, dateutil.tz.tzoffset, dateutil.tz.tzutc)
-    ):
+    if isinstance(tzinfo, (datetime.timezone, dateutil.tz.tzoffset, dateutil.tz.tzutc)):
         return True
     if type(tzinfo).__name__ in ("FixedTimezone", "_FixedOffset") and (
         type(tzinfo).__module__.startswith(("pendulum.", "pytz"))

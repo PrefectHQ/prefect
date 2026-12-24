@@ -525,9 +525,7 @@ class TestRRuleScheduleFromRRule:
             time.tzset()
         try:
             start = datetime.datetime(2026, 10, 24, 9, 0, tzinfo=dateutil.tz.tzlocal())
-            until = datetime.datetime(
-                2026, 10, 25, 8, 30, tzinfo=datetime.timezone.utc
-            )
+            until = datetime.datetime(2026, 10, 25, 8, 30, tzinfo=datetime.timezone.utc)
             r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, until=until)
 
             if getattr(dateutil.tz.tzlocal(), "_hasdst", False):
@@ -722,9 +720,7 @@ class TestRRuleScheduleFromRRule:
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
             dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
-            until=datetime.datetime(
-                2026, 1, 5, 11, 0, tzinfo=datetime.timezone.utc
-            ),
+            until=datetime.datetime(2026, 1, 5, 11, 0, tzinfo=datetime.timezone.utc),
         )
         schedule = RRuleSchedule.from_rrule(r)
         assert schedule.timezone == "Etc/GMT+2"
