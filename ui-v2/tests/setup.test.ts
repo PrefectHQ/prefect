@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import { useColorMode } from "../src/hooks/use-color-mode";
 
 describe("shared DOM test setup cleanup", () => {
-	it("starts with a clean document.body from previous test files", () => {
+	it("starts with a clean document.body and active React act environment from previous test files", () => {
 		expect(document.body.className).toBe("");
 		expect(document.body.attributes).toHaveLength(0);
+		expect(
+			(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+		).toBe(true);
 	});
 
 	it("applies color mode class and body attributes during a test", () => {

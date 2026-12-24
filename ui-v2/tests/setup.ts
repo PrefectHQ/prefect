@@ -18,6 +18,7 @@ const RESTORABLE_ELEMENT_METHODS = [
 ] as const;
 type OriginalDomState = {
 	pointerEvent: typeof window.PointerEvent;
+	isReactActEnvironment: unknown;
 	elementMethods: Record<
 		(typeof RESTORABLE_ELEMENT_METHODS)[number],
 		PropertyDescriptor | undefined
@@ -27,6 +28,7 @@ const globalRecord = globalThis as Record<PropertyKey, unknown>;
 if (!globalRecord[ORIGINAL_DOM_STATE_KEY]) {
 	globalRecord[ORIGINAL_DOM_STATE_KEY] = {
 		pointerEvent: window.PointerEvent,
+		isReactActEnvironment: globalRecord.IS_REACT_ACT_ENVIRONMENT,
 		elementMethods: {
 			scrollIntoView: Object.getOwnPropertyDescriptor(
 				window.HTMLElement.prototype,
@@ -66,6 +68,10 @@ function resetDocumentBody() {
 }
 
 beforeAll(() => {
+	// Re-enable React's act environment per file because @testing-library/react only
+	// registers its module-level beforeAll/afterAll once per worker when isolate: false,
+	// and its afterAll resets IS_REACT_ACT_ENVIRONMENT after the first file finishes.
+	globalRecord.IS_REACT_ACT_ENVIRONMENT = true;
 	restoreDomGlobals();
 	resetDocumentBody();
 	server.listen({
@@ -83,6 +89,7 @@ afterEach(() => {
 	// Explicit cleanup is required when isolate: false because @testing-library/react
 	// only auto-registers afterEach(cleanup) on its initial module evaluation per worker.
 	cleanup();
+	globalRecord.IS_REACT_ACT_ENVIRONMENT = true;
 	toast.dismiss();
 	server.resetHandlers();
 	// Reset the UI settings singleton to ensure tests don't share cached state
@@ -95,6 +102,8 @@ afterAll(() => {
 	vi.useRealTimers();
 	resetDocumentBody();
 	restoreDomGlobals();
+	globalRecord.IS_REACT_ACT_ENVIRONMENT =
+		originalDomState.isReactActEnvironment;
 });
 
 expect.extend(matchers);
