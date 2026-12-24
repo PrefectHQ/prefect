@@ -307,7 +307,7 @@ class TestCloudRunWorkerJobV2Configuration:
         assert template["volumes"][0] == {"name": "existing-volume", "emptyDir": {}}
         assert template["volumes"][1] == {
             "name": "cloudsql",
-            "cloudSqlInstance": {"instances": ["project:region:instance1"]},
+            "cloud_sql_instance": {"instances": ["project:region:instance1"]},
         }
 
         assert len(template["containers"][0]["volumeMounts"]) == 2
@@ -340,7 +340,7 @@ class TestCloudRunWorkerJobV2Configuration:
 
         assert any(
             vol["name"] == "cloudsql"
-            and vol["cloudSqlInstance"]["instances"] == ["project:region:instance1"]
+            and vol["cloud_sql_instance"]["instances"] == ["project:region:instance1"]
             for vol in template["volumes"]
         )
         assert any(
