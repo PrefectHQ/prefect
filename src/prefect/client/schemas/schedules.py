@@ -97,24 +97,27 @@ def _shift_rrule_clock_filters(
     r: dateutil.rrule.rrule,
     dtstart: datetime.datetime,
     offset_seconds: int,
-) -> dict[str, tuple[int, ...]]:
+) -> tuple[dict[str, tuple[int, ...]], bool]:
     """Shift explicit BYHOUR/BYMINUTE/BYSECOND filters by *offset_seconds*.
 
-    Returns replacement keyword arguments when the shifted time-of-day set is
-    exactly representable without changing recurrence phase or BYSETPOS order,
-    and fails closed with ``ValueError`` otherwise.
+    Returns ``(replacement_kwargs, crosses_date_boundary)`` when the shifted
+    time-of-day set is exactly representable without changing recurrence phase
+    or BYSETPOS order, and fails closed with ``ValueError`` otherwise.
     """
     orig: dict[str, Any] = getattr(r, "_original_rule", {})
     if not any(orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")):
-        return {}
+        return {}, False
 
     raw_hours: Any = getattr(r, "_byhour", None)
     raw_minutes: Any = getattr(r, "_byminute", None)
     raw_seconds: Any = getattr(r, "_bysecond", None)
+    freq = getattr(r, "_freq", None)
     interval = int(getattr(r, "_interval", 1) or 1)
     has_bysetpos = bool(getattr(r, "_bysetpos", None))
 
-    def _validate_carries(carries: set[int], dtstart_carry: int) -> None:
+    def _validate_carries(
+        carries: set[int], dtstart_carry: int, period_seconds: int
+    ) -> None:
         if has_bysetpos and (len(carries) > 1 or any(c != 0 for c in carries)):
             raise ValueError(
                 "Cannot normalize non-IANA rrule with BYSETPOS when clock filters "
@@ -124,6 +127,28 @@ def _shift_rrule_clock_filters(
             raise ValueError(
                 "Cannot normalize interval-based rrule with explicit clock filters "
                 "whose shifted recurrence phase crosses a period boundary"
+            )
+        # Validate hour/minute-level phase for sub-daily frequencies even when
+        # coarser clock filters are explicitly set.
+        if (
+            interval > 1
+            and freq == dateutil.rrule.HOURLY
+            and period_seconds > 3600
+            and offset_seconds % 3600 != 0
+        ):
+            raise ValueError(
+                "Cannot normalize HOURLY interval rrule with explicit clock filters "
+                "when the timezone offset has a sub-hour component"
+            )
+        if (
+            interval > 1
+            and freq == dateutil.rrule.MINUTELY
+            and period_seconds > 60
+            and offset_seconds % 60 != 0
+        ):
+            raise ValueError(
+                "Cannot normalize MINUTELY interval rrule with explicit clock filters "
+                "when the timezone offset has a sub-minute component"
             )
 
     if raw_hours is not None and raw_minutes is not None and raw_seconds is not None:
@@ -141,13 +166,17 @@ def _shift_rrule_clock_filters(
         dtstart_carry = (
             dtstart.hour * 3600 + dtstart.minute * 60 + dtstart.second + offset_seconds
         ) // 86400
-        _validate_carries({t[0] for t in shifted_with_carry}, dtstart_carry)
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 86400)
         shifted_triples = {(t[1], t[2], t[3]) for t in shifted_with_carry}
         new_h = tuple(sorted({t[0] for t in shifted_triples}))
         new_m = tuple(sorted({t[1] for t in shifted_triples}))
         new_s = tuple(sorted({t[2] for t in shifted_triples}))
         if len(shifted_triples) == len(new_h) * len(new_m) * len(new_s):
-            return {"byhour": new_h, "byminute": new_m, "bysecond": new_s}
+            return (
+                {"byhour": new_h, "byminute": new_m, "bysecond": new_s},
+                any(c != 0 for c in carries),
+            )
         raise ValueError(
             "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
             "represented as RFC 5545 BYHOUR/BYMINUTE/BYSECOND filters"
@@ -164,12 +193,16 @@ def _shift_rrule_clock_filters(
             for s in raw_seconds
         }
         dtstart_carry = (dtstart.minute * 60 + dtstart.second + offset_seconds) // 3600
-        _validate_carries({t[0] for t in shifted_with_carry}, dtstart_carry)
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 3600)
         shifted_pairs = {(t[1], t[2]) for t in shifted_with_carry}
         new_m = tuple(sorted({t[0] for t in shifted_pairs}))
         new_s = tuple(sorted({t[1] for t in shifted_pairs}))
         if len(shifted_pairs) == len(new_m) * len(new_s):
-            return {"byminute": new_m, "bysecond": new_s}
+            return (
+                {"byminute": new_m, "bysecond": new_s},
+                any(c != 0 for c in carries),
+            )
         raise ValueError(
             "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
             "represented as RFC 5545 BYHOUR/BYMINUTE/BYSECOND filters"
@@ -184,9 +217,10 @@ def _shift_rrule_clock_filters(
             for s in raw_seconds
         }
         dtstart_carry = (dtstart.second + offset_seconds) // 60
-        _validate_carries({t[0] for t in shifted_with_carry}, dtstart_carry)
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 60)
         new_s = tuple(sorted({t[1] for t in shifted_with_carry}))
-        return {"bysecond": new_s}
+        return {"bysecond": new_s}, any(c != 0 for c in carries)
 
     raise ValueError(
         "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
@@ -277,15 +311,28 @@ def _normalize_rrule_dtstart(
         )
         kwargs["until"] = plain_until.astimezone(target_tz)
 
-    kwargs.update(_shift_rrule_clock_filters(r, plain_dtstart, offset_seconds))
+    shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
+        r, plain_dtstart, offset_seconds
+    )
+    if clock_crosses_boundary and has_calendar_selector:
+        raise ValueError(
+            "Cannot normalize non-IANA rrule with calendar selectors when shifted "
+            "clock filters cross a date boundary"
+        )
+    kwargs.update(shifted_filters)
 
     if (
         getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
         and not has_calendar_selector
-        and plain_dtstart.day == 1
-        and shifted.date() < plain_dtstart.date()
+        and shifted.date() != plain_dtstart.date()
     ):
-        kwargs["bymonthday"] = -1
+        if plain_dtstart.day == 1 and shifted.date() < plain_dtstart.date():
+            kwargs["bymonthday"] = -1
+        elif plain_dtstart.day > 28:
+            raise ValueError(
+                "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
+                "when implicit day-of-month > 28 changes skipped-month behavior"
+            )
 
     return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 
