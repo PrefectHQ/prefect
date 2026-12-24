@@ -314,7 +314,13 @@ def _normalize_rrule_dtstart(
     shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
         r, plain_dtstart, offset_seconds
     )
-    if clock_crosses_boundary and has_calendar_selector:
+    has_implicit_monthly_selector = (
+        getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
+        and not has_calendar_selector
+    )
+    if clock_crosses_boundary and (
+        has_calendar_selector or has_implicit_monthly_selector
+    ):
         raise ValueError(
             "Cannot normalize non-IANA rrule with calendar selectors when shifted "
             "clock filters cross a date boundary"
@@ -328,7 +334,7 @@ def _normalize_rrule_dtstart(
     ):
         if plain_dtstart.day == 1 and shifted.date() < plain_dtstart.date():
             kwargs["bymonthday"] = -1
-        elif plain_dtstart.day > 28:
+        elif plain_dtstart.day > 28 or shifted.day > 28:
             raise ValueError(
                 "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
                 "when implicit day-of-month > 28 changes skipped-month behavior"

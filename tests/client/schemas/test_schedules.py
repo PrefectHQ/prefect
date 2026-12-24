@@ -601,12 +601,34 @@ class TestRRuleScheduleFromRRule:
         self,
     ) -> None:
         ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
-        r = dateutil.rrule.rrule(
+        r_back = dateutil.rrule.rrule(
             dateutil.rrule.MONTHLY,
             dtstart=datetime.datetime(2026, 1, 29, 0, 30, tzinfo=ist),
             count=3,
         )
         with pytest.raises(ValueError, match="day-of-month > 28"):
+            RRuleSchedule.from_rrule(r_back)
+
+        minus_330 = datetime.timezone(datetime.timedelta(hours=-3, minutes=-30))
+        r_fwd = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=datetime.datetime(2026, 1, 28, 23, 30, tzinfo=minus_330),
+            count=3,
+        )
+        with pytest.raises(ValueError, match="day-of-month > 28"):
+            RRuleSchedule.from_rrule(r_fwd)
+
+    def test_monthly_implicit_selector_with_shifted_clock_filter_fails_closed(
+        self,
+    ) -> None:
+        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=ist),
+            byhour=2,
+            count=2,
+        )
+        with pytest.raises(ValueError, match="calendar selectors"):
             RRuleSchedule.from_rrule(r)
 
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
