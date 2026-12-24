@@ -416,7 +416,7 @@ async def read_flow_run_graph_v1(
 @router.get("/{id:uuid}/graph-v2", tags=["Flow Run Graph"])
 async def read_flow_run_graph_v2(
     flow_run_id: UUID = Path(..., description="The flow run id", alias="id"),
-    since: datetime.datetime = Query(
+    since: DateTime = Query(
         default=earliest_possible_datetime(),
         description="Only include runs that start or end after this time.",
     ),

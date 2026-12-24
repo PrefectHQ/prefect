@@ -4191,6 +4191,26 @@ class TestScheduleDeployment:
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
 
+    async def test_schedule_deployment_without_timezone(
+        self, client, session, deployment, deployment_schedule
+    ):
+        """Like in the other routes, a datetime without a timezone is treated as UTC."""
+        start = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
+        end = start + datetime.timedelta(days=7)
+
+        response = await client.post(
+            f"/deployments/{deployment.id}/schedule",
+            json=dict(start_time="2030-01-01T00:00:00", end_time="2030-01-08T00:00:00"),
+        )
+        assert response.status_code == 200, response.text
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        expected_dates = await deployment_schedule.schedule.get_dates(
+            n=PREFECT_API_SERVICES_SCHEDULER_MIN_RUNS.value(), start=start, end=end
+        )
+        actual_dates = {r.state.state_details.scheduled_time for r in runs}
+        assert actual_dates == set(expected_dates)
+
     async def test_schedule_deployment_end_time(
         self, client, session, deployment, deployment_schedule
     ):
