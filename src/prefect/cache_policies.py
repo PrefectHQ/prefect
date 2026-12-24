@@ -239,6 +239,10 @@ class CompoundCachePolicy(CachePolicy):
         return hash_objects(*keys, raise_on_failure=True)
 
     def __add__(self, other: "CachePolicy") -> "CachePolicy":
+        # adding _None is a no-op
+        if isinstance(other, _None):
+            return self
+
         # Call the superclass add method to handle validation
         super().__add__(other)
 
