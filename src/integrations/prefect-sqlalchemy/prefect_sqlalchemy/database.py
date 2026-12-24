@@ -648,13 +648,17 @@ class SqlAlchemyConnector(CredentialsBlock, DatabaseBlock):
 
     def __getstate__(self):
         """Allows the block to be pickleable."""
-        data = self.__dict__.copy()
-        data.update({k: None for k in {"_engine", "_exit_stack", "_unique_results"}})
-        return data
+        # private attrs live in __pydantic_private__, not __dict__
+        state = super().__getstate__()
+        state["__pydantic_private__"] = {
+            **(state["__pydantic_private__"] or {}),
+            **{k: None for k in ("_engine", "_exit_stack", "_unique_results")},
+        }
+        return state
 
     def __setstate__(self, data: dict):
         """Upon loading back, restart the engine and results."""
-        self.__dict__.update(data)
+        super().__setstate__(data)
 
         if self._unique_results is None:
             self._unique_results = {}
@@ -1316,13 +1320,17 @@ class AsyncSqlAlchemyConnector(CredentialsBlock, DatabaseBlock):
 
     def __getstate__(self):
         """Allows the block to be pickleable."""
-        data = self.__dict__.copy()
-        data.update({k: None for k in {"_engine", "_exit_stack", "_unique_results"}})
-        return data
+        # private attrs live in __pydantic_private__, not __dict__
+        state = super().__getstate__()
+        state["__pydantic_private__"] = {
+            **(state["__pydantic_private__"] or {}),
+            **{k: None for k in ("_engine", "_exit_stack", "_unique_results")},
+        }
+        return state
 
     def __setstate__(self, data: dict):
         """Upon loading back, restart the engine and results."""
-        self.__dict__.update(data)
+        super().__setstate__(data)
 
         if self._unique_results is None:
             self._unique_results = {}
