@@ -26,6 +26,8 @@ class FlowRunSort(AutoEnum):
     NAME_DESC = AutoEnum.auto()
     NEXT_SCHEDULED_START_TIME_ASC = AutoEnum.auto()
     END_TIME_DESC = AutoEnum.auto()
+    DURATION_DESC = AutoEnum.auto()
+    DURATION_ASC = AutoEnum.auto()
 
     def as_sql_sort(self) -> Iterable[sa.ColumnElement[Any]]:
         """Return an expression used to sort flow runs"""
@@ -52,6 +54,18 @@ class FlowRunSort(AutoEnum):
                 db.FlowRun.next_scheduled_start_time.asc()
             ],
             "END_TIME_DESC": [db.FlowRun.end_time.desc()],
+            # break ties (e.g. flow runs that haven't started yet) so that
+            # paginated results are stable
+            "DURATION_DESC": [
+                db.FlowRun.estimated_run_time.desc(),
+                db.FlowRun.expected_start_time.desc(),
+                db.FlowRun.id.desc(),
+            ],
+            "DURATION_ASC": [
+                db.FlowRun.estimated_run_time.asc(),
+                db.FlowRun.expected_start_time.desc(),
+                db.FlowRun.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 

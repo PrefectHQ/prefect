@@ -3972,6 +3972,50 @@ class TestPaginateFlowRuns:
         assert len(results) == 1
         assert results[0]["id"] == str(flow_run.id)
 
+    @pytest.mark.parametrize(
+        "sort,expected_order",
+        [
+            (schemas.sorting.FlowRunSort.DURATION_DESC, ["long", "medium", "short"]),
+            (schemas.sorting.FlowRunSort.DURATION_ASC, ["short", "medium", "long"]),
+        ],
+    )
+    async def test_paginate_flow_runs_sorts_by_duration_across_pages(
+        self,
+        flow: Flow,
+        session: AsyncSession,
+        client: AsyncClient,
+        sort: schemas.sorting.FlowRunSort,
+        expected_order: list[str],
+    ):
+        """The duration order holds across pages, not just within the first one."""
+        ids_by_name: dict[str, str] = {}
+        for name, total_run_time in [
+            ("medium", datetime.timedelta(minutes=1)),
+            ("short", datetime.timedelta(seconds=5)),
+            ("long", datetime.timedelta(minutes=10)),
+        ]:
+            flow_run = await models.flow_runs.create_flow_run(
+                session=session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id, name=name, total_run_time=total_run_time
+                ),
+            )
+            ids_by_name[name] = str(flow_run.id)
+        await session.commit()
+
+        page_ids: list[str] = []
+        for page in [1, 2, 3]:
+            response = await client.post(
+                "/flow_runs/paginate",
+                json=dict(limit=1, page=page, sort=sort.value),
+            )
+            assert response.status_code == status.HTTP_200_OK, response.text
+            data = response.json()
+            assert data["pages"] == 3
+            page_ids.extend(result["id"] for result in data["results"])
+
+        assert page_ids == [ids_by_name[name] for name in expected_order]
+
     @pytest.fixture
     async def parent_flow_run(self, flow, session):
         flow_run = await models.flow_runs.create_flow_run(
