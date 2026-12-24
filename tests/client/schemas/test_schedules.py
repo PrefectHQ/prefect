@@ -717,6 +717,22 @@ class TestRRuleScheduleFromRRule:
             occ.astimezone(datetime.timezone.utc) for occ in schedule.to_rrule()
         ] == [occ.astimezone(datetime.timezone.utc) for occ in r]
 
+    def test_fixed_offset_whole_hour_normalizes_utc_until(self) -> None:
+        minus_2 = datetime.timezone(datetime.timedelta(hours=-2))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
+            until=datetime.datetime(
+                2026, 1, 5, 11, 0, tzinfo=datetime.timezone.utc
+            ),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Etc/GMT+2"
+        assert [
+            occ.astimezone(datetime.timezone.utc).isoformat()
+            for occ in schedule.to_rrule()
+        ] == ["2026-01-05T11:00:00+00:00"]
+
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
     ) -> None:

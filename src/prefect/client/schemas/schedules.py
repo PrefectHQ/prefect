@@ -258,12 +258,33 @@ def _normalize_rrule_dtstart(
             "Cannot normalize transition-aware non-IANA timezone without an "
             f"IANA name: {dtstart.tzinfo!r}"
         )
-    if target_timezone is None:
-        if source_tz is not None:
-            return r
-        target_timezone = "UTC"
-    elif source_tz == target_timezone:
+    effective_tz = target_timezone or source_tz
+    if effective_tz is not None and (
+        target_timezone is None or source_tz == target_timezone
+    ):
+        if (
+            _is_fixed_offset_timezone(dtstart.tzinfo)
+            and (until := _rrule_dt(r, "_until")) is not None
+            and until.tzinfo is not None
+        ):
+            target_tz = dateutil.tz.gettz(effective_tz)
+            plain_until = datetime.datetime(
+                until.year,
+                until.month,
+                until.day,
+                until.hour,
+                until.minute,
+                until.second,
+                until.microsecond,
+                tzinfo=until.tzinfo,
+                fold=until.fold,
+            )
+            shifted_until = plain_until.astimezone(target_tz)
+            if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
+                return r.replace(until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
+    if target_timezone is None:
+        target_timezone = "UTC"
 
     target_tz = dateutil.tz.gettz(target_timezone)
     # Convert to plain stdlib datetime so Pendulum-backed DateTime subclasses
