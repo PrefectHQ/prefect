@@ -73,9 +73,11 @@ Example:
 from __future__ import annotations
 
 import asyncio  # noqa: I001
+import inspect
 import json
-from collections.abc import Mapping
-from contextlib import nullcontext
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, nullcontext
+from functools import cache
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -88,18 +90,16 @@ from typing import (
 )
 from uuid import UUID, uuid4
 
+from pydantic import AliasChoices, TypeAdapter
 from typing_extensions import ParamSpec, Self
 
 from prefect.client.schemas.objects import RunInput
-from prefect.context import serialize_context
+from prefect.context import SettingsContext, get_settings_context, serialize_context
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger
-from prefect.settings import Settings, temporary_settings
-from prefect.settings.legacy import (
-    Setting,
-    _get_settings_fields,
-    _get_valid_setting_names,
-)
+from prefect.settings import Settings
+from prefect.settings.base import PrefectBaseSettings
+from prefect.settings.legacy import Setting
 from prefect.states import State, exception_to_crashed_state
 from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
@@ -134,6 +134,85 @@ def _decode_env_var_value(setting: Setting, value: Any) -> Any:
     if isinstance(parsed, (list, dict)):
         return parsed
     return value
+
+
+@cache
+def _get_env_var_settings(
+    cls: type[PrefectBaseSettings] = Settings,
+    accessor_prefix: str | None = None,
+) -> dict[str, tuple[Setting, int]]:
+    """Map valid Prefect env var names to `(Setting, alias_priority)`."""
+    env_settings: dict[str, tuple[Setting, int]] = {}
+    for field_name, field in cls.model_fields.items():
+        accessor = (
+            field_name if accessor_prefix is None else f"{accessor_prefix}.{field_name}"
+        )
+        if inspect.isclass(field.annotation) and issubclass(
+            field.annotation, PrefectBaseSettings
+        ):
+            env_settings.update(_get_env_var_settings(field.annotation, accessor))
+            continue
+
+        canonical_name = f"{cls.model_config.get('env_prefix')}{field_name.upper()}"
+        setting = Setting(
+            name=canonical_name,
+            default=field.default,
+            type_=field.annotation,
+            accessor=accessor,
+        )
+        if field.validation_alias and isinstance(field.validation_alias, AliasChoices):
+            priority = 0
+            for choice in field.validation_alias.choices:
+                if isinstance(choice, str):
+                    env_settings.setdefault(choice.upper(), (setting, priority))
+                    priority += 1
+        else:
+            env_settings[canonical_name] = (setting, 0)
+    return env_settings
+
+
+def _replace_setting_value(
+    settings: Settings, accessor: str, raw_value: Any
+) -> Settings:
+    """Validate and replace a single setting field without merging dict values."""
+    parts = accessor.split(".")
+    chain: list[Any] = [settings]
+    for part in parts[:-1]:
+        chain.append(getattr(chain[-1], part))
+    leaf_model = chain[-1]
+    leaf_field_name = parts[-1]
+    field_info = type(leaf_model).model_fields[leaf_field_name]
+    validated = TypeAdapter(field_info.annotation).validate_python(raw_value)
+    updated = leaf_model.model_copy(update={leaf_field_name: validated})
+    for parent, attr in zip(reversed(chain[:-1]), reversed(parts[:-1])):
+        updated = parent.model_copy(update={attr: updated})
+    return updated
+
+
+@contextmanager
+def _temporary_runtime_env_settings(
+    updates: Mapping[Setting, Any],
+) -> Generator[Settings, None, None]:
+    """Apply runtime_env setting overrides, replacing dict-valued settings cleanly."""
+    settings_context = get_settings_context()
+    non_dict_updates = {
+        setting: value
+        for setting, value in updates.items()
+        if not isinstance(value, dict)
+    }
+    dict_updates = {
+        setting: value for setting, value in updates.items() if isinstance(value, dict)
+    }
+    new_settings = (
+        settings_context.settings.copy_with_update(updates=non_dict_updates)
+        if non_dict_updates
+        else settings_context.settings
+    )
+    for setting, value in dict_updates.items():
+        new_settings = _replace_setting_value(new_settings, setting.accessor, value)
+
+    with SettingsContext(profile=settings_context.profile, settings=new_settings):
+        yield new_settings
 
 
 class PrefectRayFuture(PrefectWrappedFuture[R, "ray.ObjectRef"]):
@@ -281,7 +360,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         remote_options = RemoteOptionsContext.get().current_remote_options
         setting_updates = self._get_runtime_env_setting_updates(remote_options)
         context_cm = (
-            temporary_settings(updates=setting_updates)
+            _temporary_runtime_env_settings(setting_updates)
             if setting_updates
             else nullcontext()
         )
@@ -347,32 +426,38 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         self, remote_options: dict[str, Any] | None = None
     ) -> dict[Setting, Any]:
         """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
-        env_vars: dict[str, Any] = {}
         sources: tuple[Mapping[str, Any], ...] = (
             (self.init_kwargs, remote_options or {})
             if self._owns_ray
             else (remote_options or {},)
         )
+        env_var_settings = _get_env_var_settings()
+        updates: dict[Setting, Any] = {}
         for source in sources:
             runtime_env = source.get("runtime_env")
-            if isinstance(runtime_env, Mapping):
-                source_env_vars = runtime_env.get("env_vars")
-                if isinstance(source_env_vars, Mapping):
-                    env_vars.update(source_env_vars)
+            if not isinstance(runtime_env, Mapping):
+                continue
+            source_env_vars = runtime_env.get("env_vars")
+            if not isinstance(source_env_vars, Mapping):
+                continue
 
-        if not env_vars:
-            return {}
+            source_updates: dict[Setting, tuple[int, Any]] = {}
+            for key, value in source_env_vars.items():
+                if not isinstance(key, str):
+                    continue
+                resolved = env_var_settings.get(key)
+                if resolved is None:
+                    continue
+                setting, priority = resolved
+                existing = source_updates.get(setting)
+                if existing is None or priority < existing[0]:
+                    source_updates[setting] = (
+                        priority,
+                        _decode_env_var_value(setting, value),
+                    )
 
-        valid_env_names = _get_valid_setting_names(Settings)
-        settings_fields = _get_settings_fields(Settings)
-        updates: dict[Setting, Any] = {}
-        for key, value in env_vars.items():
-            if (
-                isinstance(key, str)
-                and key in valid_env_names
-                and (setting := settings_fields.get(key)) is not None
-            ):
-                updates[setting] = _decode_env_var_value(setting, value)
+            for setting, (_, decoded_value) in source_updates.items():
+                updates[setting] = decoded_value
         return updates
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):
