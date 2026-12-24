@@ -959,3 +959,58 @@ class TestRuntimeEnvSettingsPropagation:
             assert settings.results.local_storage_path == Path(
                 "/home/ray/.prefect-ray/storage"
             )
+
+    def test_submit_matches_env_var_names_case_insensitively(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_CLIENT_MAX_RETRIES": "1",
+                    }
+                }
+            },
+        )
+
+        with (
+            temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}),
+            remote_options(
+                runtime_env={
+                    "env_vars": {"prefect_client_max_retries": "3"},
+                }
+            ),
+        ):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            assert get_current_settings().client.max_retries == 3
+
+    def test_submit_decodes_only_winning_runtime_env_override(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_CLIENT_CUSTOM_HEADERS": "not-json",
+                    }
+                }
+            },
+        )
+
+        with (
+            temporary_settings(
+                {
+                    PREFECT_API_URL: "http://localhost:4200/api",
+                    PREFECT_CLIENT_CUSTOM_HEADERS: {"Authorization": "Bearer secret"},
+                }
+            ),
+            remote_options(
+                runtime_env={
+                    "env_vars": {"PREFECT_CLIENT_CUSTOM_HEADERS": "{}"},
+                }
+            ),
+        ):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            assert get_current_settings().client.custom_headers == {}

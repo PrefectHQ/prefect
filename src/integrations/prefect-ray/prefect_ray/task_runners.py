@@ -136,6 +136,7 @@ class _EnvVarSetting(NamedTuple):
     settings_cls: type[PrefectBaseSettings]
     field_name: str
     is_path: bool
+    env_name: str
 
 
 def _is_path_annotation(annotation: Any) -> bool:
@@ -206,12 +207,14 @@ def _get_env_var_settings(
                 if isinstance(choice, str):
                     env_settings.setdefault(
                         choice.upper(),
-                        _EnvVarSetting(setting, priority, cls, field_name, is_path),
+                        _EnvVarSetting(
+                            setting, priority, cls, field_name, is_path, choice
+                        ),
                     )
                     priority += 1
         else:
             env_settings[canonical_name] = _EnvVarSetting(
-                setting, 0, cls, field_name, is_path
+                setting, 0, cls, field_name, is_path, canonical_name
             )
     return env_settings
 
@@ -501,23 +504,29 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             for key, value in source_env_vars.items():
                 if not isinstance(key, str):
                     continue
-                env_setting = env_var_settings.get(key)
+                env_setting = env_var_settings.get(key.upper())
                 if env_setting is None:
                     continue
+                if (
+                    env_setting.settings_cls.model_config.get("case_sensitive")
+                    and key != env_setting.env_name
+                ):
+                    continue
                 existing = source_updates.get(env_setting.setting)
-                if existing is None or env_setting.priority < existing[0]:
+                if existing is None or env_setting.priority <= existing[0]:
                     source_updates[env_setting.setting] = (
                         env_setting.priority,
                         env_setting,
-                        _decode_env_var_value(env_setting, value),
+                        value,
                     )
 
-            for setting, (_, env_setting, decoded_value) in source_updates.items():
-                resolved_updates[setting] = (env_setting, decoded_value)
+            for setting, (_, env_setting, raw_value) in source_updates.items():
+                resolved_updates[setting] = (env_setting, raw_value)
 
         immediate_updates: dict[Setting, Any] = {}
         deferred_path_updates: dict[Setting, str] = {}
-        for setting, (env_setting, decoded_value) in resolved_updates.items():
+        for setting, (env_setting, raw_value) in resolved_updates.items():
+            decoded_value = _decode_env_var_value(env_setting, raw_value)
             if env_setting.is_path and isinstance(decoded_value, (str, Path)):
                 deferred_path_updates[setting] = str(decoded_value)
             else:
