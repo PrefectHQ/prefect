@@ -1,5 +1,6 @@
 import aws_cdk as core
 import aws_cdk.assertions as assertions
+import pytest
 
 from ..worker.events_stack import EcsEventsStack
 from ..worker.service_stack import EcsServiceStack
@@ -286,10 +287,11 @@ def test_eventbridge_rule_patterns():
     )
 
 
-def test_sqs_configuration():
+@pytest.mark.parametrize("stack_type", [EcsServiceStack, EcsEventsStack])
+def test_sqs_configuration(stack_type):
     """Test SQS queue configuration."""
     app = core.App()
-    stack = EcsServiceStack(app, "TestServiceStack")
+    stack = stack_type(app, "TestStack")
     template = assertions.Template.from_stack(stack)
 
     # Main queue configuration
@@ -299,6 +301,7 @@ def test_sqs_configuration():
             "MessageRetentionPeriod": 604800,  # 7 days
             "VisibilityTimeout": 300,  # 5 minutes
             "RedrivePolicy": {"maxReceiveCount": 3},
+            "SqsManagedSseEnabled": True,
         },
     )
 
@@ -308,6 +311,7 @@ def test_sqs_configuration():
         {
             "MessageRetentionPeriod": 1209600,  # 14 days
             "VisibilityTimeout": 60,  # 1 minute
+            "SqsManagedSseEnabled": True,
         },
     )
 

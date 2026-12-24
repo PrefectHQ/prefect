@@ -25,6 +25,7 @@ from pydantic import (
 )
 from typing_extensions import Self, TypeVar
 
+from prefect._internal.schemas.serializers import from_json
 from prefect._internal.schemas.validators import (
     cast_type_names_to_serializers,
     validate_compressionlib,
@@ -279,6 +280,14 @@ class JSONSerializer(Serializer[D]):
         return result
 
     def loads(self, blob: bytes) -> D:
+        # Old result metadata can name Prefect's former bundled backend. Its
+        # decoder accepted no options or hooks, and the stored bytes are JSON.
+        if (
+            self.jsonlib == "orjson"
+            and not self.object_decoder
+            and not self.loads_kwargs
+        ):
+            return from_json(blob)
         json = from_qualified_name(self.jsonlib)
         kwargs = self.loads_kwargs.copy()
         if self.object_decoder:

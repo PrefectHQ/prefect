@@ -3,6 +3,7 @@ import logging
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -303,6 +304,19 @@ async def test_shell_run_command_non_ascii_stderr_windows(command):
     assert str(exc_info.value).endswith(":\ncafé")
 
 
+async def test_shell_run_command_temp_dir_with_space(tmp_path, monkeypatch):
+    # Windows PowerShell reads a bare script path as command text, split at the space
+    temp_dir = tmp_path / "it's a dir with spaces"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+
+    @flow
+    async def test_flow():
+        return await shell_run_command(command="echo Hello", shell="powershell")
+
+    assert await test_flow() == "Hello"
+
+
 class AsyncIter:
     def __init__(self, items):
         self.items = items
@@ -353,6 +367,14 @@ class TestShellOperation:
         op = ShellOperation(commands=["throw"])
         with pytest.raises(RuntimeError, match="return code"):
             await self.execute(op, method)
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_temp_dir_with_space(self, tmp_path, monkeypatch, method):
+        temp_dir = tmp_path / "it's a dir with spaces"
+        temp_dir.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+        op = ShellOperation(commands=["echo Hello"])
+        assert "Hello" in await self.execute(op, method)
 
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_output(self, prefect_task_runs_caplog, method):

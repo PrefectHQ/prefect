@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "prefect-bitbucket"
 description = "Prefect integrations for working with Bitbucket repositories."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 license = { text = "Apache License 2.0" }
 keywords = ["prefect"]
 authors = [{ name = "Prefect Technologies, Inc.", email = "help@prefect.io" }]

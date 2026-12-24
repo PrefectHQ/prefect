@@ -254,7 +254,7 @@ def _format_deployment_for_saving_to_prefect_file(
         concurrency_limit = deployment["concurrency_limit"]
         if isinstance(concurrency_limit, dict):
             if isinstance(
-                concurrency_limit["collision_strategy"], ConcurrencyLimitStrategy
+                concurrency_limit.get("collision_strategy"), ConcurrencyLimitStrategy
             ):
                 concurrency_limit["collision_strategy"] = str(
                     concurrency_limit["collision_strategy"].value

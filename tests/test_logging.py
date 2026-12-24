@@ -3,14 +3,17 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import pickle
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
+import warnings
 from collections import ChainMap
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
@@ -21,6 +24,7 @@ from unittest.mock import ANY, MagicMock, patch
 import httpx
 import pytest
 import respx
+from pydantic_core import to_json
 from rich.color import Color, ColorType
 from rich.console import Console
 from rich.highlighter import NullHighlighter, ReprHighlighter
@@ -69,6 +73,7 @@ from prefect.logging.loggers import (
     task_run_logger,
 )
 from prefect.runtime import deployment as runtime_deployment
+from prefect.serializers import JSONSerializer
 from prefect.settings import (
     PREFECT_API_KEY,
     PREFECT_API_URL,
@@ -89,6 +94,7 @@ from prefect.settings import (
 )
 from prefect.testing.cli import temporary_console_width
 from prefect.types._datetime import from_timestamp, now
+from prefect.utilities.collections import visit_collection
 from prefect.utilities.names import obfuscate
 from prefect.workers.base import BaseJobConfiguration, BaseWorker
 
@@ -346,8 +352,12 @@ def test_ensure_logging_setup_is_idempotent(dictConfigMock: MagicMock):
     dictConfigMock.assert_called_once()
 
 
-def test_setting_aliases_respected_for_logging_config(tmp_path: Path):
+def test_setting_aliases_respected_for_logging_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     logging_config_content = """
+version: 1
+disable_existing_loggers: False
 loggers:
   prefect:
     level: "${PREFECT_LOGGING_SERVER_LEVEL}"
@@ -355,14 +365,222 @@ loggers:
     config_file = tmp_path / "logging.yaml"
     config_file.write_text(logging_config_content)
 
-    with temporary_settings(
-        {
-            PREFECT_LOGGING_SETTINGS_PATH: config_file,
-            PREFECT_SERVER_LOGGING_LEVEL: "INFO",
-        }
-    ):
-        config = setup_logging()
-        assert config["loggers"]["prefect"]["level"] == "INFO"
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with temporary_settings(
+            {
+                PREFECT_LOGGING_SETTINGS_PATH: config_file,
+                PREFECT_SERVER_LOGGING_LEVEL: "INFO",
+            }
+        ):
+            config = setup_logging()
+            assert config["loggers"]["prefect"]["level"] == "INFO"
+    finally:
+        setup_logging(incremental=False)
+
+
+def test_setup_logging_warns_without_fallback_on_invalid_custom_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+filters:
+  my_filter:
+    (): nonexistent_pkg.logs.DropMessages
+loggers:
+  prefect.flow_runs:
+    level: NOTSET
+    filters: [my_filter]
+"""
+    )
+
+    flow_runs_logger = logging.getLogger("prefect.flow_runs")
+    old_flow_run_handlers = list(flow_runs_logger.handlers)
+    flow_runs_logger.handlers = []
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning) as record,
+        ):
+            setup_logging(incremental=False)
+
+        assert len(record) == 1
+        warning_msg = str(record[0].message)
+        assert str(config_file) in warning_msg
+        assert "Unable to configure filter 'my_filter'" in warning_msg
+        assert "nonexistent_pkg" not in warning_msg
+        assert bool(prefect.logging.configuration.PROCESS_LOGGING_CONFIG)
+        assert not any(
+            isinstance(handler, APILogHandler) for handler in flow_runs_logger.handlers
+        )
+
+        # Subsequent automatic setup must not retry or close user-added handlers
+        log_file = tmp_path / "user.log"
+        user_logger = logging.getLogger("prefect.test_failed_setup_idempotent")
+        user_handler = logging.FileHandler(log_file)
+        user_logger.addHandler(user_handler)
+        user_logger.setLevel(logging.INFO)
+        try:
+            with (
+                temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+                warnings.catch_warnings(record=True) as retry_warnings,
+            ):
+                warnings.simplefilter("always")
+                ensure_logging_setup()
+
+            assert retry_warnings == []
+            assert not user_handler.stream.closed
+            user_logger.info("log after ensure_logging_setup")
+            user_handler.flush()
+            assert "log after ensure_logging_setup" in log_file.read_text()
+        finally:
+            user_logger.removeHandler(user_handler)
+            user_handler.close()
+    finally:
+        flow_runs_logger.handlers = old_flow_run_handlers
+        setup_logging(incremental=False)
+
+
+def test_setup_logging_warning_omits_sensitive_cause_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dummy_secret = "pnu_dummy_secret_api_key_12345"
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        f"""
+version: 1
+disable_existing_loggers: False
+handlers:
+  file:
+    class: logging.FileHandler
+    filename: "/nonexistent/{dummy_secret}/prefect.log"
+"""
+    )
+
+    monkeypatch.setattr(prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {})
+
+    try:
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            pytest.warns(UserWarning) as record,
+        ):
+            setup_logging(incremental=False)
+
+        assert len(record) == 1
+        warning_msg = str(record[0].message)
+        assert str(config_file) in warning_msg
+        assert "Unable to configure handler 'file'" in warning_msg
+        assert dummy_secret not in warning_msg
+
+        # With warnings treated as errors, the traceback must not chain the
+        # underlying FileNotFoundError containing the configured path
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning) as exc_info:
+                setup_logging(incremental=False)
+
+        assert exc_info.value.__context__ is None
+        assert exc_info.value.__cause__ is None
+        formatted = "".join(traceback.format_exception(exc_info.value))
+        assert "Unable to configure handler 'file'" in formatted
+        assert dummy_secret not in formatted
+
+        # Same guarantee when retrying from incremental=True to incremental=False
+        monkeypatch.setattr(
+            prefect.logging.configuration, "PROCESS_LOGGING_CONFIG", {"version": 1}
+        )
+        with (
+            temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
+            warnings.catch_warnings(),
+        ):
+            warnings.simplefilter("error", UserWarning)
+            with pytest.raises(UserWarning) as retry_exc_info:
+                setup_logging()
+
+        assert retry_exc_info.value.__context__ is None
+        assert retry_exc_info.value.__cause__ is None
+        retry_formatted = "".join(traceback.format_exception(retry_exc_info.value))
+        assert dummy_secret not in retry_formatted
+    finally:
+        setup_logging(incremental=False)
+
+
+def test_setup_logging_invalid_custom_config_warns_in_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    config_file = tmp_path / "logging.yaml"
+    config_file.write_text(
+        """
+version: 1
+disable_existing_loggers: False
+filters:
+  my_filter:
+    (): nonexistent_pkg.logs.DropMessages
+loggers:
+  prefect.flow_runs:
+    level: NOTSET
+    filters: [my_filter]
+"""
+    )
+
+    monkeypatch.setenv("PREFECT_LOGGING_SETTINGS_PATH", str(config_file))
+    monkeypatch.setenv("PREFECT_LOGGING_TO_API_ENABLED", "false")
+    monkeypatch.setenv("PREFECT_LOGGING_LEVEL", "INFO")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import logging
+import prefect.main  # noqa: F401
+from prefect.logging.handlers import APILogHandler, PrefectConsoleHandler
+
+assert not any(isinstance(h, PrefectConsoleHandler) for h in logging.getLogger().handlers)
+assert not any(
+    isinstance(h, APILogHandler)
+    for h in logging.getLogger("prefect.flow_runs").handlers
+)
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert "UserWarning: Failed to configure logging from" in result.stderr
+    assert str(config_file) in result.stderr
+    assert "Unable to configure filter 'my_filter'" in result.stderr
+    assert "nonexistent_pkg" not in result.stderr
+
+
+def test_setup_logging_incremental_value_error_retries_and_returns_non_incremental(
+    dictConfigMock: MagicMock,
+):
+    calls: list[bool] = []
+
+    def side_effect(cfg: dict[str, Any]) -> None:
+        calls.append(cfg["incremental"])
+        if cfg["incremental"]:
+            raise ValueError("Cannot apply incremental config")
+
+    dictConfigMock.side_effect = side_effect
+
+    prefect.logging.configuration.PROCESS_LOGGING_CONFIG["version"] = 1
+    config = setup_logging()
+
+    assert calls == [True, False]
+    assert config["incremental"] is False
+    assert prefect.logging.configuration.PROCESS_LOGGING_CONFIG["incremental"] is False
 
 
 @pytest.mark.parametrize("name", ["default", None, ""])
@@ -1023,7 +1241,8 @@ class TestAPILogHandler:
         log_size = len(json.dumps(dict_log, separators=(",", ":")).encode())
         assert log_size == 200
         handler = APILogHandler()
-        assert handler._get_payload_size(dict_log) == log_size  # type: ignore[reportPrivateUsage]
+        serialized_log = handler._serialize_log(dict_log)  # type: ignore[reportPrivateUsage]
+        assert serialized_log["__payload_size__"] == log_size
 
     @pytest.mark.usefixtures("disable_hosted_api_server")
     def test_max_log_size_defaults_to_cloud_value(self):
@@ -1230,6 +1449,53 @@ class TestAPILogWorker:
             timestamp=now("UTC"),
             message="hello",
         ).model_dump(mode="json")
+
+    @pytest.mark.parametrize("transform", [False, True])
+    async def test_send_reuses_prepared_json_unless_payload_changes(
+        self,
+        worker: APILogWorker,
+        monkeypatch: pytest.MonkeyPatch,
+        transform: bool,
+    ):
+        handler = APILogHandler()
+        record = logging.LogRecord(
+            name="test.logger",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="test-message",
+            args=(),
+            exc_info=None,
+        )
+        record.flow_run_id = str(uuid.uuid4())
+
+        queued: list[bytes] = []
+
+        def capture_send(_worker: Any, item: bytes) -> None:
+            queued.append(item)
+
+        monkeypatch.setattr(
+            "prefect.logging.handlers.BatchedQueueService.send", capture_send
+        )
+
+        with patch("prefect.logging.handlers.to_json", wraps=to_json) as serialize:
+            log = handler.prepare(record)
+            process_pool_log = pickle.loads(pickle.dumps(log))
+            if transform:
+                process_pool_log = visit_collection(
+                    process_pool_log,
+                    visit_fn=lambda value: (
+                        "transformed-message" if value == "test-message" else value
+                    ),
+                    return_data=True,
+                )
+            worker.send(process_pool_log)
+
+        assert serialize.call_count == (2 if transform else 1)
+        assert len(queued) == 1
+        assert json.loads(queued[0])["message"] == (
+            "transformed-message" if transform else "test-message"
+        )
 
     async def test_send_logs_single_record(
         self,
@@ -2167,6 +2433,45 @@ except ValueError:
 
 
 class TestJsonFormatter:
+    @pytest.mark.parametrize(
+        "extra,expected", [("ok", "ok"), (object(), "<non-serializable: object>")]
+    )
+    def test_uses_custom_serializer(self, extra: object, expected: str):
+        formatter = JsonFormatter("default", None, "%")
+        formatter.serializer = JSONSerializer(
+            object_encoder=None, dumps_kwargs={"indent": 4}
+        )
+        record = logging.makeLogRecord({"msg": "custom formatting", "extra": extra})
+
+        formatted = formatter.format(record)
+
+        assert '\n    "msg": "custom formatting"' in formatted
+        assert json.loads(formatted)["extra"] == expected
+
+    @pytest.mark.parametrize("fmt", ["default", "pretty"])
+    def test_serializes_structured_log_fields(self, fmt):
+        record = logging.makeLogRecord(
+            {
+                "msg": "Réussi",
+                "timestamp": datetime(2025, 1, 1, tzinfo=UTC),
+                "reading": float("nan"),
+                "error": ValueError("missing"),
+            }
+        )
+        formatted = JsonFormatter(fmt, None, "%").format(record)
+
+        decoded = json.loads(formatted)
+        assert decoded["timestamp"] == "2025-01-01T00:00:00+00:00"
+        assert decoded["reading"] is None
+        assert decoded["error"] == {
+            "__exc_type__": "builtins.ValueError",
+            "message": "missing",
+        }
+        if fmt == "pretty":
+            assert '\n  "msg": "Réussi"' in formatted
+        else:
+            assert '"msg":"Réussi"' in formatted
+
     def test_json_log_formatter(self):
         formatter = JsonFormatter("default", None, "%")
         record = logging.LogRecord(
@@ -2822,6 +3127,9 @@ def test_prepare_truncates_oversized_log():
 
     # Check size does not exceed max_log_size
     assert log["__payload_size__"] <= max_log_size
+    serialized_log = log.get_serialized_log()
+    assert serialized_log is not None
+    assert len(serialized_log) <= max_log_size
 
     # flow_run_id should match
     assert log["flow_run_id"] == record.flow_run_id

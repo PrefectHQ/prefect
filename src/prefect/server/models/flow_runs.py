@@ -361,8 +361,10 @@ async def cleanup_flow_run_concurrency_slots(
     state = flow_run.state.as_state() if flow_run.state else None
     if flow_run.deployment_id and state and _is_leased_blocking_pause(state):
         lease_id = state.state_details.deployment_concurrency_lease_id
-        assert lease_id is not None
-        await _release_concurrency_lease_on_commit(session=session, lease_id=lease_id)
+        if lease_id is not None:
+            await _release_concurrency_lease_on_commit(
+                session=session, lease_id=lease_id
+            )
         return
 
     if (

@@ -305,6 +305,19 @@ def _close_sync_process_tree(process: subprocess.Popen[bytes]) -> None:
             process.wait()
 
 
+def _script_command(shell: str, script_path: str) -> list[str]:
+    """Build the command that runs a temporary script file with `shell`.
+
+    Windows PowerShell reads a bare path argument as `-Command` text, so a path
+    containing a space (such as a temp dir under `C:\\Users\\Jane Doe`) is split
+    into separate words. Invoking the quoted path keeps it whole.
+    """
+    if shell.lower() == "powershell":
+        quoted_path = script_path.replace("'", "''")
+        return [shell, "-Command", f"& '{quoted_path}'"]
+    return [shell, script_path]
+
+
 @task
 async def shell_run_command(
     command: str,
@@ -380,7 +393,7 @@ async def shell_run_command(
             tmp.write("\r\nExit $LastExitCode".encode())
         tmp.close()
 
-        shell_command = [shell, tmp.name]
+        shell_command = _script_command(shell, tmp.name)
 
         lines: list[str] = []
         stderr_tail = bytearray()
@@ -773,7 +786,7 @@ class ShellOperation(JobBlock[list[str]]):
                 temp_file.write("\r\nExit $LastExitCode".encode())
             temp_file.close()
 
-            trigger_command = [shell, temp_file.name]
+            trigger_command = _script_command(shell, temp_file.name)
             yield trigger_command
         finally:
             if temp_file is not None and os.path.exists(temp_file.name):

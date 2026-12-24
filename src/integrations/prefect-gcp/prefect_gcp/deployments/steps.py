@@ -2,6 +2,7 @@
 Prefect deployment steps for code storage in and retrieval from Google Cloud Storage.
 """
 
+import stat
 from pathlib import Path, PurePosixPath
 from typing import Dict, Optional, TypedDict
 
@@ -149,7 +150,7 @@ def push_to_gcs(
             and str(relative_local_file_path) not in included_files
         ):
             continue
-        elif not local_file_path.is_dir():
+        elif stat.S_ISREG(local_file_path.stat().st_mode):
             remote_key = (folder_path / relative_local_file_path).as_posix()
 
             blob_resource = bucket_resource.blob(remote_key)

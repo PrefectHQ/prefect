@@ -4,6 +4,25 @@ sidebarTitle: prefect-gcp
 description: Release notes for prefect-gcp 0.6.11 through 0.7.1, including opt-in stale-file cleanup for GCS deployment pushes.
 ---
 
+## 0.7.2
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Skip sockets and other non-regular files in GCS directory uploads and deployment pushes [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Treat local BigQuery and GCS inputs as filesystem paths rather than open file descriptors [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Generate full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Reduce Cloud Run worker log noise in warning assertions [#24200](https://github.com/PrefectHQ/prefect/pull/24200) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
 ## 0.7.1
 
 _Released on December 03, 2026_

@@ -18492,6 +18492,7 @@
                 "properties": {
                     "name": {
                         "type": "string",
+                        "pattern": "^[^/%&><]*$",
                         "title": "Name",
                         "description": "The name of the deployment.",
                         "examples": [
@@ -18647,7 +18648,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -18933,6 +18935,19 @@
                         ],
                         "title": "Not Any",
                         "description": "A list of deployment ids to exclude"
+                    },
+                    "lt_": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "uuid"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Lt",
+                        "description": "Only include deployment ids less than this id"
                     }
                 },
                 "additionalProperties": false,
@@ -19234,7 +19249,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -19929,6 +19945,7 @@
             "DeploymentSort": {
                 "type": "string",
                 "enum": [
+                    "ID_DESC",
                     "CREATED_DESC",
                     "UPDATED_DESC",
                     "NAME_ASC",
@@ -20064,7 +20081,8 @@
                     "work_queue_name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]*$"
                             },
                             {
                                 "type": "null"
@@ -21456,6 +21474,19 @@
                         ],
                         "title": "Not Any",
                         "description": "A list of flow ids to exclude"
+                    },
+                    "lt_": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "format": "uuid"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Lt",
+                        "description": "Only include flow ids less than this id"
                     }
                 },
                 "additionalProperties": false,
@@ -23988,6 +24019,7 @@
             "FlowSort": {
                 "type": "string",
                 "enum": [
+                    "ID_DESC",
                     "CREATED_DESC",
                     "UPDATED_DESC",
                     "NAME_ASC",
@@ -28140,7 +28172,7 @@
                         "type": "string",
                         "format": "path",
                         "title": "Memo Store Path",
-                        "description": "Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml",
+                        "description": "Deprecated and unused. Block auto-registration memoization is stored in the server database.",
                         "supported_environment_variables": [
                             "PREFECT_SERVER_MEMO_STORE_PATH",
                             "PREFECT_MEMO_STORE_PATH"
@@ -32738,7 +32770,8 @@
                     "name": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "type": "string",
+                                "pattern": "^[^/%&><]+$"
                             },
                             {
                                 "type": "null"

@@ -6,7 +6,37 @@ description: "API reference for the prefect.utilities.services module."
 
 ## Functions
 
-### `critical_service_loop` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L21" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `is_transient_http_error` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L32" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+```python
+is_transient_http_error(exc: BaseException) -> bool
+```
+
+
+Return True for transient transport failures and retryable HTTP responses (408, 429, 5xx).
+
+
+### `parse_retry_after` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L40" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+```python
+parse_retry_after(value: str) -> float | None
+```
+
+
+Parse an RFC 9110 `Retry-After` header value into seconds to wait.
+
+
+### `retry_after_seconds` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L59" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+```python
+retry_after_seconds(exc: BaseException) -> float | None
+```
+
+
+Return the parsed `Retry-After` delay in seconds from an HTTPStatusError, if present.
+
+
+### `critical_service_loop` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L68" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 critical_service_loop(workload: Callable[..., Coroutine[Any, Any, Any]], interval: float, memory: int = 10, consecutive: int = 3, backoff: int = 1, printer: Callable[..., None] = print, run_once: bool = False, jitter_range: Optional[float] = None) -> None
@@ -35,7 +65,7 @@ a clamped Poisson distribution where lambda = interval and the rv is bound
 between `interval * (1 - range) < rv < interval * (1 + range)`
 
 
-### `start_client_metrics_server` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L168" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `start_client_metrics_server` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L220" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 start_client_metrics_server() -> None
@@ -46,7 +76,7 @@ Start the process-wide Prometheus metrics server for client metrics (if enabled
 with `PREFECT_CLIENT_METRICS_ENABLED`) on the port `PREFECT_CLIENT_METRICS_PORT`.
 
 
-### `stop_client_metrics_server` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L183" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `stop_client_metrics_server` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L235" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 stop_client_metrics_server() -> None
@@ -55,4 +85,12 @@ stop_client_metrics_server() -> None
 
 Stop the process-wide Prometheus metrics server for client metrics, if it has
 previously been started
+
+
+## Classes
+
+### `ServiceErrorThresholdExceeded` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/utilities/services.py#L24" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+
+
+Raised when `critical_service_loop` exceeds its transient error threshold.
 
