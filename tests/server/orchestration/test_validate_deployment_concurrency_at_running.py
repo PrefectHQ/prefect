@@ -1223,3 +1223,109 @@ class TestValidateDeploymentConcurrencyAtRunning:
         assert limit is not None
         await session.refresh(limit)
         assert limit.active_slots == 1
+
+    async def test_running_to_running_preserves_longer_live_lease_deadline(
+        self,
+        session: AsyncSession,
+        initialize_orchestration,
+        flow: orm_models.Flow,
+    ):
+        """Non-forced RUNNING -> RUNNING must not shorten a 300s runtime lease to grace_period."""
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow, grace_period=60
+        )
+        assert deployment.concurrency_limit_id is not None
+
+        lease_storage = get_concurrency_lease_storage()
+        lease = await lease_storage.create_lease(
+            resource_ids=[deployment.concurrency_limit_id],
+            ttl=datetime.timedelta(seconds=300),
+            metadata=ConcurrencyLimitLeaseMetadata(
+                slots=1,
+                holder=ConcurrencyLeaseHolder(type="flow_run", id=str(uuid4())),
+            ),
+        )
+        original_expiration = lease.expiration
+
+        running_transition = (states.StateType.RUNNING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session,
+            "flow",
+            *running_transition,
+            deployment_id=deployment.id,
+            initial_details={"deployment_concurrency_lease_id": lease.id},
+            client_version="3.5.0",
+        )
+
+        async with contextlib.AsyncExitStack() as stack:
+            ctx = await stack.enter_async_context(
+                ValidateDeploymentConcurrencyAtRunning(ctx, *running_transition)
+            )
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.ACCEPT
+        renewed_lease = await lease_storage.read_lease(lease.id)
+        assert renewed_lease is not None
+        assert renewed_lease.expiration >= original_expiration - datetime.timedelta(
+            seconds=1
+        )
+
+    async def test_full_policy_lost_lease_on_restart_releases_orphaned_slot(
+        self,
+        session: AsyncSession,
+        initialize_orchestration,
+        flow: orm_models.Flow,
+    ):
+        """Lost in-memory leases with no replacement lease release their SQL slot on rejection."""
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        acquired = await models.concurrency_limits_v2.bulk_increment_active_slots(
+            session=session,
+            concurrency_limit_ids=[limit_id],
+            slots=1,
+        )
+        assert acquired
+        await session.commit()
+
+        lease_storage = get_concurrency_lease_storage()
+        lost_lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=datetime.timedelta(minutes=5),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        # Simulate an in-memory lease store restart where lease records vanish
+        # while the SQL active_slots count remains persisted.
+        await lease_storage.revoke_lease(lost_lease.id)
+
+        running_transition = (states.StateType.PENDING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session,
+            "flow",
+            *running_transition,
+            deployment_id=deployment.id,
+            initial_details={"deployment_concurrency_lease_id": lost_lease.id},
+            client_version="3.5.0",
+        )
+
+        async with contextlib.AsyncExitStack() as stack:
+            for rule in CoreFlowPolicy.compile_transition_rules(
+                ctx.initial_state_type, ctx.proposed_state_type
+            ):
+                ctx = await stack.enter_async_context(rule(ctx, *running_transition))
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.REJECT
+        assert ctx.validated_state is not None
+        assert ctx.validated_state.type == states.StateType.CANCELLED
+
+        limit = await models.concurrency_limits_v2.read_concurrency_limit(
+            session=session,
+            concurrency_limit_id=limit_id,
+        )
+        assert limit is not None
+        await session.refresh(limit)
+        assert limit.active_slots == 0

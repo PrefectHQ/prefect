@@ -96,6 +96,30 @@ def _is_leased_blocking_pause(state: states.State[Any] | None) -> bool:
     )
 
 
+async def _count_known_leased_slots(limit_id: UUID) -> int:
+    """Count slots across active and expired leases still present in storage."""
+    lease_storage = get_concurrency_lease_storage()
+    lease_ids: list[UUID] = []
+    offset = 0
+    page_size = 100
+    while True:
+        batch = await lease_storage.read_active_lease_ids(
+            limit=page_size, offset=offset
+        )
+        lease_ids.extend(batch)
+        if len(batch) < page_size:
+            break
+        offset += page_size
+    lease_ids.extend(await lease_storage.read_expired_lease_ids(limit=page_size))
+
+    leased_slots = 0
+    for known_lease_id in set(lease_ids):
+        lease = await lease_storage.read_lease(lease_id=known_lease_id)
+        if lease is not None and limit_id in lease.resource_ids:
+            leased_slots += lease.metadata.slots if lease.metadata else 1
+    return leased_slots
+
+
 async def _release_concurrency_lease(
     session: AsyncSession,
     lease_id: UUID,
@@ -889,11 +913,25 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
             grace_period = settings.server.concurrency.initial_deployment_lease_duration
 
         # Attempt atomic renewal to prevent race conditions where the lease
-        # exists but hasn't expired yet
+        # exists but hasn't expired yet. Preserve any longer live deadline on
+        # RUNNING -> RUNNING transitions so external state updates do not
+        # shorten the engine's 300s runtime lease to the provisioning grace
+        # period.
+        lease_ttl = datetime.timedelta(seconds=grace_period)
         lease_storage = get_concurrency_lease_storage()
+        if initial_state.type == states.StateType.RUNNING:
+            existing_lease = await lease_storage.read_lease(lease_id=lease_id)
+            if existing_lease is not None:
+                expiration = existing_lease.expiration
+                if expiration.tzinfo is None:
+                    expiration = expiration.replace(tzinfo=datetime.timezone.utc)
+                remaining = expiration - now("UTC")
+                if remaining > lease_ttl:
+                    lease_ttl = remaining
+
         renewed = await lease_storage.renew_lease(
             lease_id=lease_id,
-            ttl=datetime.timedelta(seconds=grace_period),
+            ttl=lease_ttl,
         )
 
         if renewed:
@@ -1058,16 +1096,38 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
         ):
             return
 
-        # `ValidateDeploymentConcurrencyAtRunning` only rejects to `CANCELLED`
-        # after confirming the lease is already missing and no replacement
-        # capacity is available. Falling back to `bulk_decrement_active_slots`
-        # here would release capacity held by whichever run now owns that slot.
+        # `ValidateDeploymentConcurrencyAtRunning` rejects to `CANCELLED`
+        # after finding the lease missing and no free capacity. Skip the
+        # missing-lease fallback when existing leases in storage already account
+        # for `active_slots` (reaped lease replaced by another run), while still
+        # releasing orphaned slots left behind if lease storage lost records
+        # across a restart.
         if (
             context.response_status == SetStateStatus.REJECT
             and isinstance(context.response_details, StateRejectDetails)
             and context.response_details.reason == _LEASE_EXPIRY_REJECTION_REASON
         ):
-            return
+            if not context.session or not context.run.deployment_id:
+                return
+            deployment = await deployments.read_deployment(
+                session=context.session,
+                deployment_id=context.run.deployment_id,
+            )
+            if not deployment or not deployment.concurrency_limit_id:
+                return
+            db = provide_database_interface()
+            active_slots = await context.session.scalar(
+                sa.select(db.ConcurrencyLimitV2.active_slots).where(
+                    db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id
+                )
+            )
+            if active_slots is None:
+                return
+            known_leased_slots = await _count_known_leased_slots(
+                deployment.concurrency_limit_id
+            )
+            if known_leased_slots >= active_slots:
+                return
 
         if not context.session or not context.run.deployment_id:
             return
