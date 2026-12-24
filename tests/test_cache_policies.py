@@ -13,6 +13,7 @@ from prefect import task
 from prefect.cache_policies import (
     DEFAULT,
     INPUTS,
+    NO_CACHE,
     CachePolicy,
     CompoundCachePolicy,
     Inputs,
@@ -431,6 +432,22 @@ class TestCompoundPolicy:
         assert Inputs() in policy.policies
         assert RunId() in policy.policies
         assert TaskSource() in policy.policies
+
+    def test_adding_none_to_compound_is_noop(self):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24545
+
+        Adding NO_CACHE/_None to a CompoundCachePolicy must not append a
+        `_None()` policy to `policies`; it is a no-op.
+        """
+        policy = CompoundCachePolicy(policies=[Inputs(), TaskSource()])
+        result = policy + NO_CACHE
+        assert result is policy
+        assert len(result.policies) == 2
+        assert not any(isinstance(p, _None) for p in result.policies)
+
+    def test_default_plus_none_matches_default(self):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24545"""
+        assert (DEFAULT + NO_CACHE).policies == DEFAULT.policies
 
     def test_nested_compound_policies_are_flattened(self):
         policy = CompoundCachePolicy(
