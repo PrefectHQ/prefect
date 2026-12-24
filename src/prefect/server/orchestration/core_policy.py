@@ -96,28 +96,72 @@ def _is_leased_blocking_pause(state: states.State[Any] | None) -> bool:
     )
 
 
-async def _count_known_leased_slots(limit_id: UUID) -> int:
-    """Count slots across active and expired leases still present in storage."""
+async def _count_accounted_slots(
+    session: AsyncSession,
+    limit_id: UUID,
+    excluded_run_id: UUID,
+) -> int:
+    """
+    Count slots held by leases in storage or unleased active runs.
+
+    Includes all active and expired leases for `limit_id` as well as other
+    runs in `PENDING`, `RUNNING`, or `CANCELLING` whose lease is not present in
+    storage (for example, pre-3.4.11 runs whose leases were revoked on start).
+    """
     lease_storage = get_concurrency_lease_storage()
-    lease_ids: list[UUID] = []
+    lease_ids: set[UUID] = set()
     offset = 0
     page_size = 100
     while True:
         batch = await lease_storage.read_active_lease_ids(
             limit=page_size, offset=offset
         )
-        lease_ids.extend(batch)
+        lease_ids.update(batch)
         if len(batch) < page_size:
             break
         offset += page_size
-    lease_ids.extend(await lease_storage.read_expired_lease_ids(limit=page_size))
 
-    leased_slots = 0
-    for known_lease_id in set(lease_ids):
+    expired_limit = page_size
+    while True:
+        expired_batch = await lease_storage.read_expired_lease_ids(limit=expired_limit)
+        if len(expired_batch) < expired_limit:
+            lease_ids.update(expired_batch)
+            break
+        expired_limit *= 2
+
+    accounted_slots = 0
+    known_lease_ids: set[UUID] = set()
+    for known_lease_id in lease_ids:
         lease = await lease_storage.read_lease(lease_id=known_lease_id)
         if lease is not None and limit_id in lease.resource_ids:
-            leased_slots += lease.metadata.slots if lease.metadata else 1
-    return leased_slots
+            known_lease_ids.add(known_lease_id)
+            accounted_slots += lease.metadata.slots if lease.metadata else 1
+
+    db = provide_database_interface()
+    active_run_states = await session.scalars(
+        sa.select(db.FlowRunState)
+        .join(db.FlowRun, db.FlowRun.state_id == db.FlowRunState.id)
+        .join(db.Deployment, db.Deployment.id == db.FlowRun.deployment_id)
+        .where(
+            db.Deployment.concurrency_limit_id == limit_id,
+            db.FlowRun.id != excluded_run_id,
+            db.FlowRun.state_type.in_(
+                [
+                    StateType.PENDING,
+                    StateType.RUNNING,
+                    StateType.CANCELLING,
+                ]
+            ),
+        )
+    )
+    for run_state in active_run_states:
+        if (
+            run_state.state_details.deployment_concurrency_lease_id
+            not in known_lease_ids
+        ):
+            accounted_slots += 1
+
+    return accounted_slots
 
 
 async def _release_concurrency_lease(
@@ -1098,10 +1142,10 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
 
         # `ValidateDeploymentConcurrencyAtRunning` rejects to `CANCELLED`
         # after finding the lease missing and no free capacity. Skip the
-        # missing-lease fallback when existing leases in storage already account
-        # for `active_slots` (reaped lease replaced by another run), while still
-        # releasing orphaned slots left behind if lease storage lost records
-        # across a restart.
+        # missing-lease fallback when existing leases and other unleased active
+        # runs already account for `active_slots`, while still releasing
+        # orphaned slots left behind if lease storage lost records across a
+        # restart.
         if (
             context.response_status == SetStateStatus.REJECT
             and isinstance(context.response_details, StateRejectDetails)
@@ -1123,10 +1167,12 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
             )
             if active_slots is None:
                 return
-            known_leased_slots = await _count_known_leased_slots(
-                deployment.concurrency_limit_id
+            accounted_slots = await _count_accounted_slots(
+                session=context.session,
+                limit_id=deployment.concurrency_limit_id,
+                excluded_run_id=context.run.id,
             )
-            if known_leased_slots >= active_slots:
+            if accounted_slots >= active_slots:
                 return
 
         if not context.session or not context.run.deployment_id:
