@@ -1517,7 +1517,7 @@ class TestPullFromRemoteStorage:
 
 
 class TestRunShellScript:
-    @pytest.mark.parametrize("option", ["shell", "expand_env_vars"])
+    @pytest.mark.parametrize("option", ["shell", "expand_env_vars", "stream_output"])
     async def test_invalid_command_option(self, option: str):
         with pytest.raises(ValueError, match="valid boolean"):
             await run_step(
@@ -1916,6 +1916,109 @@ class TestRunShellScriptLogging:
         out, err = capsys.readouterr()
         assert out.strip() == "level stdout"
         assert err.strip() == "level stderr"
+
+    async def test_falls_back_to_stdio_when_step_logger_lacks_method(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ):
+        class InfoWarningOnlyLogger:
+            def __init__(self) -> None:
+                self.info_messages: list[str] = []
+                self.warning_messages: list[str] = []
+
+            def info(self, msg: str, *args: Any) -> None:
+                self.info_messages.append(msg % args if args else msg)
+
+            def warning(self, msg: str, *args: Any) -> None:
+                self.warning_messages.append(msg % args if args else msg)
+
+        info_only_logger = InfoWarningOnlyLogger()
+        script = self._python_cmd(
+            "import sys; print('partial stdout'); print('partial stderr', file=sys.stderr)"
+        )
+
+        output = await run_steps(
+            [
+                {
+                    "prefect.deployments.steps.run_shell_script": {
+                        "script": script,
+                        "stream_output": True,
+                    }
+                }
+            ],
+            logger=info_only_logger,
+        )
+
+        assert output == {"stdout": "partial stdout", "stderr": "partial stderr"}
+        assert "partial stdout" in info_only_logger.info_messages
+        out, err = capsys.readouterr()
+        assert "partial stdout" not in out
+        assert err.strip() == "partial stderr"
+
+        class ErrorOnlyLogger:
+            def __init__(self) -> None:
+                self.error_messages: list[str] = []
+
+            def error(self, msg: str, *args: Any) -> None:
+                self.error_messages.append(msg % args if args else msg)
+
+        error_only_logger = ErrorOnlyLogger()
+        with _use_step_logger(error_only_logger):
+            result = await run_shell_script(script, stream_output=True)
+
+        assert result == {"stdout": "partial stdout", "stderr": "partial stderr"}
+        assert error_only_logger.error_messages == ["partial stderr"]
+        out, err = capsys.readouterr()
+        assert out.strip() == "partial stdout"
+        assert err == ""
+
+    @pytest.mark.parametrize(
+        "env_value,should_log",
+        [("false", False), ("true", True)],
+    )
+    async def test_templated_stream_output_env_var_parsed_as_boolean(
+        self,
+        env_value: str,
+        should_log: bool,
+        caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("STREAM_OUTPUT", env_value)
+        script = self._python_cmd(
+            "import sys; print('templated stdout'); print('templated stderr', file=sys.stderr)"
+        )
+        step_logger = flow_run_logger(flow_run_id=uuid.uuid4())
+
+        with caplog.at_level(logging.INFO, logger="prefect.flow_runs"):
+            output = await run_steps(
+                [
+                    {
+                        "prefect.deployments.steps.run_shell_script": {
+                            "script": script,
+                            "stream_output": "{{ $STREAM_OUTPUT }}",
+                        }
+                    }
+                ],
+                logger=step_logger,
+            )
+
+        assert output == {"stdout": "templated stdout", "stderr": "templated stderr"}
+        flow_records = [
+            (record.levelno, record.message)
+            for record in caplog.records
+            if record.name == "prefect.flow_runs"
+        ]
+        if should_log:
+            assert (logging.INFO, "templated stdout") in flow_records
+            assert (logging.ERROR, "templated stderr") in flow_records
+        else:
+            assert (logging.INFO, "templated stdout") not in flow_records
+            assert (logging.ERROR, "templated stderr") not in flow_records
+
+        out, err = capsys.readouterr()
+        assert "templated stdout" not in out
+        assert "templated stderr" not in err
 
     async def test_stream_output_false_suppresses_run_logger_and_stdio(
         self,

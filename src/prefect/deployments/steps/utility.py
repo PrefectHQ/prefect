@@ -39,7 +39,6 @@ from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
 from prefect.deployments.steps.core import _STEP_LOGGER
-from prefect.logging.loggers import LoggingAdapter
 from prefect.utilities.processutils import (
     get_sys_executable,
     open_process,
@@ -47,16 +46,20 @@ from prefect.utilities.processutils import (
 )
 
 
-def _logger_accepts_level(
-    logger: logging.Logger | LoggingAdapter | None,
+def _get_stream_log_fn(
+    logger: Any | None,
+    method_name: str,
     level: int,
-) -> bool:
+) -> Callable[[str], Any] | None:
     if logger is None:
-        return False
+        return None
+    log_fn = getattr(logger, method_name, None)
+    if not callable(log_fn):
+        return None
     is_enabled_for = getattr(logger, "isEnabledFor", None)
-    if callable(is_enabled_for):
-        return bool(is_enabled_for(level))
-    return True
+    if callable(is_enabled_for) and not is_enabled_for(level):
+        return None
+    return log_fn
 
 
 async def _stream_capture_process_output(
@@ -133,7 +136,7 @@ async def _stream_capture_shell_process_output(
     stdout_sink: io.StringIO,
     stderr_sink: io.StringIO,
     stream_output: bool = True,
-    logger: logging.Logger | LoggingAdapter | None = None,
+    logger: Any | None = None,
 ) -> None:
     """Capture output from a shell subprocess (asyncio-based)."""
     stdout_sinks: list[IO[str]] = [stdout_sink]
@@ -142,14 +145,12 @@ async def _stream_capture_shell_process_output(
     stderr_log_fn: Callable[[str], Any] | None = None
 
     if stream_output:
-        if logger is not None and _logger_accepts_level(logger, logging.INFO):
-            stdout_log_fn = logger.info
-        else:
+        stdout_log_fn = _get_stream_log_fn(logger, "info", logging.INFO)
+        if stdout_log_fn is None:
             stdout_sinks.append(sys.stdout)
 
-        if logger is not None and _logger_accepts_level(logger, logging.ERROR):
-            stderr_log_fn = logger.error
-        else:
+        stderr_log_fn = _get_stream_log_fn(logger, "error", logging.ERROR)
+        if stderr_log_fn is None:
             stderr_sinks.append(sys.stderr)
 
     tasks = []
@@ -279,6 +280,7 @@ async def run_shell_script(
     boolean = TypeAdapter(bool)
     shell = boolean.validate_python(shell)
     expand_env_vars = boolean.validate_python(expand_env_vars)
+    stream_output = boolean.validate_python(stream_output)
 
     current_env = os.environ.copy()
     current_env.update(env or {})
