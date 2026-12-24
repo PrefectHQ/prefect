@@ -631,6 +631,33 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="calendar selectors"):
             RRuleSchedule.from_rrule(r)
 
+    def test_hourly_implicit_clock_with_calendar_selector_fails_closed(
+        self,
+    ) -> None:
+        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ist),
+            byweekday=dateutil.rrule.TU,
+            until=datetime.datetime(2026, 1, 6, 2, 0, tzinfo=ist),
+        )
+        with pytest.raises(ValueError, match="calendar selectors"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_day1_monthly_with_explicit_clock_crossing_date_boundary_fails_closed(
+        self,
+    ) -> None:
+        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=datetime.datetime(2026, 1, 1, 0, 30, tzinfo=ist),
+            byhour=9,
+            byminute=0,
+            until=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=ist),
+        )
+        with pytest.raises(ValueError, match="explicit clock filters"):
+            RRuleSchedule.from_rrule(r)
+
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
     ) -> None:

@@ -105,13 +105,19 @@ def _shift_rrule_clock_filters(
     or BYSETPOS order, and fails closed with ``ValueError`` otherwise.
     """
     orig: dict[str, Any] = getattr(r, "_original_rule", {})
+    freq = getattr(r, "_freq", None)
     if not any(orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")):
-        return {}, False
+        # Sub-daily recurrences sweep every clock slot across midnight, so any
+        # non-zero offset crosses a date boundary for calendar selectors.
+        return {}, freq in (
+            dateutil.rrule.HOURLY,
+            dateutil.rrule.MINUTELY,
+            dateutil.rrule.SECONDLY,
+        )
 
     raw_hours: Any = getattr(r, "_byhour", None)
     raw_minutes: Any = getattr(r, "_byminute", None)
     raw_seconds: Any = getattr(r, "_bysecond", None)
-    freq = getattr(r, "_freq", None)
     interval = int(getattr(r, "_interval", 1) or 1)
     has_bysetpos = bool(getattr(r, "_bysetpos", None))
 
@@ -332,8 +338,20 @@ def _normalize_rrule_dtstart(
         and not has_calendar_selector
         and shifted.date() != plain_dtstart.date()
     ):
-        if plain_dtstart.day == 1 and shifted.date() < plain_dtstart.date():
+        has_explicit_clock = any(
+            orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
+        )
+        if (
+            plain_dtstart.day == 1
+            and shifted.date() < plain_dtstart.date()
+            and not has_explicit_clock
+        ):
             kwargs["bymonthday"] = -1
+        elif plain_dtstart.day == 1 and has_explicit_clock:
+            raise ValueError(
+                "Cannot normalize day-1 MONTHLY non-IANA rrule across a date "
+                "boundary when explicit clock filters are present"
+            )
         elif plain_dtstart.day > 28 or shifted.day > 28:
             raise ValueError(
                 "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
