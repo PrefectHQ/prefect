@@ -21,13 +21,16 @@ Example:
 """
 
 import asyncio
+import codecs
 import io
+import logging
 import os
 import shlex
 import string
 import subprocess
 import sys
-from typing import Any, Dict, Optional
+from collections.abc import Callable
+from typing import IO, Any, Dict, Optional
 
 import anyio
 from anyio import create_task_group
@@ -35,11 +38,28 @@ from anyio.streams.text import TextReceiveStream
 from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
+from prefect.deployments.steps.core import _STEP_LOGGER
 from prefect.utilities.processutils import (
     get_sys_executable,
     open_process,
     stream_text,
 )
+
+
+def _get_stream_log_fn(
+    logger: Any | None,
+    method_name: str,
+    level: int,
+) -> Callable[[str], Any] | None:
+    if logger is None:
+        return None
+    log_fn = getattr(logger, method_name, None)
+    if not callable(log_fn):
+        return None
+    is_enabled_for = getattr(logger, "isEnabledFor", None)
+    if callable(is_enabled_for) and not is_enabled_for(level):
+        return None
+    return log_fn
 
 
 async def _stream_capture_process_output(
@@ -63,20 +83,52 @@ async def _stream_capture_process_output(
         )
 
 
+def _emit_log_line(log_fn: Callable[[str], Any], line: str) -> None:
+    cleaned = line.rstrip("\r")
+    if cleaned.strip():
+        log_fn(cleaned)
+
+
 async def _read_stream(
     stream: asyncio.StreamReader,
-    *sinks: io.IOBase,
-):
-    """Read from an asyncio stream and write to one or more sinks."""
-    while True:
-        data = await stream.read(4096)
-        if not data:
-            break
-        text = data.decode(errors="replace")
-        for sink in sinks:
-            sink.write(text)
-            if hasattr(sink, "flush"):
-                sink.flush()
+    *sinks: IO[str],
+    log_fn: Callable[[str], Any] | None = None,
+) -> None:
+    """Read from an asyncio stream, write to sinks, and optionally emit log lines."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    pending_parts: list[str] = []
+    try:
+        while True:
+            data = await stream.read(4096)
+            if not data:
+                break
+            text = decoder.decode(data)
+            for sink in sinks:
+                sink.write(text)
+                if hasattr(sink, "flush"):
+                    sink.flush()
+            if log_fn is not None and text:
+                if "\n" in text:
+                    lines = text.split("\n")
+                    pending_parts.append(lines[0])
+                    _emit_log_line(log_fn, "".join(pending_parts))
+                    for line in lines[1:-1]:
+                        _emit_log_line(log_fn, line)
+                    pending_parts = [lines[-1]] if lines[-1] else []
+                else:
+                    pending_parts.append(text)
+    finally:
+        trailing = decoder.decode(b"", final=True)
+        if trailing:
+            for sink in sinks:
+                sink.write(trailing)
+                if hasattr(sink, "flush"):
+                    sink.flush()
+            if log_fn is not None:
+                pending_parts.append(trailing)
+
+        if log_fn is not None and pending_parts:
+            _emit_log_line(log_fn, "".join(pending_parts))
 
 
 async def _stream_capture_shell_process_output(
@@ -84,16 +136,28 @@ async def _stream_capture_shell_process_output(
     stdout_sink: io.StringIO,
     stderr_sink: io.StringIO,
     stream_output: bool = True,
-):
+    logger: Any | None = None,
+) -> None:
     """Capture output from a shell subprocess (asyncio-based)."""
-    stdout_sinks = [stdout_sink, sys.stdout] if stream_output else [stdout_sink]
-    stderr_sinks = [stderr_sink, sys.stderr] if stream_output else [stderr_sink]
+    stdout_sinks: list[IO[str]] = [stdout_sink]
+    stderr_sinks: list[IO[str]] = [stderr_sink]
+    stdout_log_fn: Callable[[str], Any] | None = None
+    stderr_log_fn: Callable[[str], Any] | None = None
+
+    if stream_output:
+        stdout_log_fn = _get_stream_log_fn(logger, "info", logging.INFO)
+        if stdout_log_fn is None:
+            stdout_sinks.append(sys.stdout)
+
+        stderr_log_fn = _get_stream_log_fn(logger, "error", logging.ERROR)
+        if stderr_log_fn is None:
+            stderr_sinks.append(sys.stderr)
 
     tasks = []
     if process.stdout:
-        tasks.append(_read_stream(process.stdout, *stdout_sinks))
+        tasks.append(_read_stream(process.stdout, *stdout_sinks, log_fn=stdout_log_fn))
     if process.stderr:
-        tasks.append(_read_stream(process.stderr, *stderr_sinks))
+        tasks.append(_read_stream(process.stderr, *stderr_sinks, log_fn=stderr_log_fn))
 
     await asyncio.gather(*tasks)
 
@@ -128,8 +192,9 @@ async def run_shell_script(
         directory: The directory to run the script in. Defaults to the current
             working directory.
         env: A dictionary of environment variables to set for the script
-        stream_output: Whether to stream the output of the script to
-            stdout/stderr
+        stream_output: Whether to stream the output of the script to the
+            active deployment step logger (when running via `run_steps` with a
+            logger enabled for the stream's level) or to `sys.stdout`/`sys.stderr`
         expand_env_vars: Whether to expand environment variables in the script
             before running it
         shell: Whether to run the command through the system shell.
@@ -215,6 +280,7 @@ async def run_shell_script(
     boolean = TypeAdapter(bool)
     shell = boolean.validate_python(shell)
     expand_env_vars = boolean.validate_python(expand_env_vars)
+    stream_output = boolean.validate_python(stream_output)
 
     current_env = os.environ.copy()
     current_env.update(env or {})
@@ -222,6 +288,7 @@ async def run_shell_script(
     commands = script.splitlines()
     stdout_sink = io.StringIO()
     stderr_sink = io.StringIO()
+    run_logger = _STEP_LOGGER.get() if stream_output else None
 
     for command in commands:
         if expand_env_vars:
@@ -261,6 +328,7 @@ async def run_shell_script(
                 stdout_sink=stdout_sink,
                 stderr_sink=stderr_sink,
                 stream_output=stream_output,
+                logger=run_logger,
             )
             await process.wait()
         except BaseException:
