@@ -102,9 +102,9 @@ def _shift_rrule_clock_filters(
 ) -> tuple[dict[str, tuple[int, ...]], bool]:
     """Shift explicit BYHOUR/BYMINUTE/BYSECOND filters by *offset_seconds*.
 
-    Returns ``(replacement_kwargs, crosses_date_boundary)`` when the shifted
+    Returns `(replacement_kwargs, crosses_date_boundary)` when the shifted
     time-of-day set is exactly representable without changing recurrence phase
-    or BYSETPOS order, and fails closed with ``ValueError`` otherwise.
+    or BYSETPOS order, and fails closed with `ValueError` otherwise.
     """
     orig: dict[str, Any] = getattr(r, "_original_rule", {})
     freq = getattr(r, "_freq", None)

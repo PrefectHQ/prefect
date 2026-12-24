@@ -598,10 +598,10 @@ class TestRRuleScheduleFromRRule:
     def test_monthly_implicit_day_over_28_crossing_date_boundary_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r_back = dateutil.rrule.rrule(
             dateutil.rrule.MONTHLY,
-            dtstart=datetime.datetime(2026, 1, 29, 0, 30, tzinfo=ist),
+            dtstart=datetime.datetime(2026, 1, 29, 0, 30, tzinfo=utc_plus_530),
             count=3,
         )
         with pytest.raises(ValueError, match="day-of-month > 28"):
@@ -619,10 +619,10 @@ class TestRRuleScheduleFromRRule:
     def test_monthly_implicit_selector_with_shifted_clock_filter_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.MONTHLY,
-            dtstart=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=ist),
+            dtstart=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=utc_plus_530),
             byhour=2,
             count=2,
         )
@@ -632,12 +632,12 @@ class TestRRuleScheduleFromRRule:
     def test_hourly_implicit_clock_with_calendar_selector_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
-            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ist),
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
             byweekday=dateutil.rrule.TU,
-            until=datetime.datetime(2026, 1, 6, 2, 0, tzinfo=ist),
+            until=datetime.datetime(2026, 1, 6, 2, 0, tzinfo=utc_plus_530),
         )
         with pytest.raises(ValueError, match="calendar selectors"):
             RRuleSchedule.from_rrule(r)
@@ -645,14 +645,14 @@ class TestRRuleScheduleFromRRule:
     def test_day1_monthly_with_explicit_clock_crossing_date_boundary_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         for day in (1, 2):
             r = dateutil.rrule.rrule(
                 dateutil.rrule.MONTHLY,
-                dtstart=datetime.datetime(2026, 1, day, 0, 30, tzinfo=ist),
+                dtstart=datetime.datetime(2026, 1, day, 0, 30, tzinfo=utc_plus_530),
                 byhour=9,
                 byminute=0,
-                until=datetime.datetime(2026, 1, day, 9, 0, tzinfo=ist),
+                until=datetime.datetime(2026, 1, day, 9, 0, tzinfo=utc_plus_530),
             )
             with pytest.raises(ValueError, match="explicit clock filters"):
                 RRuleSchedule.from_rrule(r)
@@ -732,13 +732,13 @@ class TestRRuleScheduleFromRRule:
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.DAILY,
-            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ist),
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
             byweekday=dateutil.rrule.TU,
             byhour=2,
-            until=datetime.datetime(2026, 1, 6, 2, 0, tzinfo=ist),
+            until=datetime.datetime(2026, 1, 6, 2, 0, tzinfo=utc_plus_530),
         )
         with pytest.raises(ValueError, match="calendar selectors"):
             RRuleSchedule.from_rrule(r)
@@ -746,14 +746,14 @@ class TestRRuleScheduleFromRRule:
     def test_hourly_interval_with_explicit_byhour_and_subhour_offset_fails_closed(
         self,
     ) -> None:
-        ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
             interval=5,
-            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ist),
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
             byhour=9,
             byminute=45,
-            until=datetime.datetime(2026, 1, 5, 9, 45, tzinfo=ist),
+            until=datetime.datetime(2026, 1, 5, 9, 45, tzinfo=utc_plus_530),
         )
         with pytest.raises(ValueError, match="sub-hour component"):
             RRuleSchedule.from_rrule(r)
