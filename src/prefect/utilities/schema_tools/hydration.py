@@ -140,6 +140,15 @@ class InvalidJinja(HydrationError):
         return message
 
 
+class InvalidVariableName(HydrationError):
+    @property
+    def message(self) -> str:
+        message = "Invalid variable_name"
+        if self.detail:
+            message += f": {self.detail}"
+        return message
+
+
 class InvalidPrefectKind(HydrationError):
     @property
     def message(self) -> str:
@@ -258,6 +267,11 @@ def jinja_handler(obj: dict[str, Any], ctx: HydrationContext) -> Any:
         if isinstance(dehydrated_jinja, Placeholder):
             return dehydrated_jinja
 
+        if not isinstance(dehydrated_jinja, str):
+            return InvalidJinja(
+                detail=f"expected a string, got {type(dehydrated_jinja).__name__}"
+            )
+
         try:
             validate_user_template(dehydrated_jinja)
         except (jinja2.exceptions.TemplateSyntaxError, TemplateSecurityError) as exc:
@@ -285,6 +299,11 @@ def workspace_variable_handler(obj: dict[str, Any], ctx: HydrationContext) -> An
         # If the result is a Placeholder, we should return it as is
         if isinstance(dehydrated_variable, Placeholder):
             return dehydrated_variable
+
+        if not isinstance(dehydrated_variable, str):
+            return InvalidVariableName(
+                detail=f"expected a string, got {type(dehydrated_variable).__name__}"
+            )
 
         if not ctx.render_workspace_variables:
             return WorkspaceVariable(variable_name=dehydrated_variable)

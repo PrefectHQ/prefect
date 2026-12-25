@@ -6,6 +6,7 @@ from prefect.utilities.schema_tools.hydration import (
     InvalidJinja,
     InvalidJSON,
     InvalidPrefectKind,
+    InvalidVariableName,
     TemplateNotFound,
     ValidJinja,
     ValueNotFound,
@@ -108,6 +109,55 @@ class TestHydrateWithNonStringPrefectKind:
         assert hydrate({"param": {"__prefect_kind": kind, "value": "hello"}}) == {
             "param": "hello"
         }
+
+
+class TestHydrateWithNonStringJinjaTemplate:
+    @pytest.mark.parametrize(
+        "template, detail",
+        [(123, "expected a string, got int"), (["a"], "expected a string, got list")],
+        ids=["int", "list"],
+    )
+    def test_hydrate_returns_error(self, template: object, detail: str):
+        assert hydrate(
+            {"param": {"__prefect_kind": "jinja", "template": template}}
+        ) == {"param": InvalidJinja(detail=detail)}
+
+    def test_hydrate_raises_error(self):
+        with pytest.raises(InvalidJinja) as exc:
+            hydrate(
+                {"param": {"__prefect_kind": "jinja", "template": 123}},
+                ctx=HydrationContext(raise_on_error=True),
+            )
+        assert str(exc.value) == "Invalid jinja: expected a string, got int"
+
+
+class TestHydrateWithNonStringVariableName:
+    @pytest.mark.parametrize("render", [True, False], ids=["render", "no-render"])
+    def test_hydrate_returns_error(self, render: bool):
+        assert hydrate(
+            {
+                "param": {
+                    "__prefect_kind": "workspace_variable",
+                    "variable_name": ["a"],
+                }
+            },
+            ctx=HydrationContext(render_workspace_variables=render),
+        ) == {"param": InvalidVariableName(detail="expected a string, got list")}
+
+    def test_hydrate_raises_error(self):
+        with pytest.raises(InvalidVariableName) as exc:
+            hydrate(
+                {
+                    "param": {
+                        "__prefect_kind": "workspace_variable",
+                        "variable_name": ["a"],
+                    }
+                },
+                ctx=HydrationContext(
+                    render_workspace_variables=True, raise_on_error=True
+                ),
+            )
+        assert str(exc.value) == "Invalid variable_name: expected a string, got list"
 
 
 class TestHydrateWithNonePrefectKind:
