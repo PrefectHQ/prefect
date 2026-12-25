@@ -7,6 +7,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, MutableMapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from logging import Logger
@@ -59,6 +60,13 @@ def _record_if_maintenance_backoff(
         and response.headers.get("Prefect-Maintenance") == "true"
     ):
         record_maintenance_backoff(retry_seconds)
+
+
+# Scoped by a draining worker to its Pending proposal. Only a definitive
+# maintenance rejection can stop retries, never an ambiguous transport failure.
+_stop_maintenance_retries: ContextVar[anyio.Event | None] = ContextVar(
+    "_stop_maintenance_retries", default=None
+)
 
 
 logger: Logger = get_logger("client")
@@ -304,6 +312,13 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
 
         is_change_request = request.method.lower() in {"post", "put", "patch", "delete"}
 
+        stop = (
+            _stop_maintenance_retries.get()
+            if request.method == "POST" and request.url.path.endswith("/set_state")
+            else None
+        )
+        only_maintenance_rejections = True
+
         while try_count <= PREFECT_CLIENT_MAX_RETRIES.value():
             retry_seconds = None
             exc_info = None
@@ -313,15 +328,28 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
             if self.enable_csrf_support and is_change_request:
                 await self._add_csrf_headers(request=request)
 
+            if (
+                stop is not None
+                and stop.is_set()
+                and response is not None
+                and only_maintenance_rejections
+            ):
+                return response
+
             try:
                 response = await send(request, *send_args, **send_kwargs)
             except retry_exceptions:  # type: ignore
+                only_maintenance_rejections = False
                 try_count += 1
                 if try_count > PREFECT_CLIENT_MAX_RETRIES.value():
                     raise
                 # Otherwise, we will ignore this error but capture the info for logging
                 exc_info = sys.exc_info()
             else:
+                only_maintenance_rejections &= (
+                    response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+                    and response.headers.get("Prefect-Maintenance") == "true"
+                )
                 if response.headers.get("Prefect-Maintenance") != "true":
                     try_count += 1
 
@@ -377,7 +405,14 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
                 exc_info=exc_info,
             )
             _record_if_maintenance_backoff(response, exc_info, retry_seconds)
-            await anyio.sleep(retry_seconds)
+            if stop is not None and only_maintenance_rejections:
+                with anyio.move_on_after(retry_seconds):
+                    await stop.wait()
+                if stop.is_set():
+                    assert response is not None
+                    return response
+            else:
+                await anyio.sleep(retry_seconds)
 
         assert response is not None, (
             "Retry handling ended without response or exception"

@@ -17,6 +17,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import anyio
 import anyio.abc
 import anyio.lowlevel
+import httpx
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,9 +47,12 @@ from prefect.settings import (
     PREFECT_RUNNER_AUTO_INSTALL_DEPENDENCIES,
     temporary_settings,
 )
-from prefect.states import Cancelling
+from prefect.states import Cancelling, Pending
 from prefect.types._datetime import now
-from prefect.utilities.processutils import command_to_string
+from prefect.utilities.processutils import (
+    command_to_string,
+    setup_signal_handlers_worker,
+)
 from prefect.workers.process import (
     ProcessWorker,
     ProcessWorkerResult,
@@ -1956,3 +1960,105 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
         previous_handler.assert_not_called()
     else:
         previous_handler.assert_called_once_with(signal.SIGTERM, None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
+@pytest.mark.parametrize("prior_uncertain_attempt", [False, True])
+async def test_process_worker_claim_maintenance_retry_on_sigterm(
+    monkeypatch: pytest.MonkeyPatch, prior_uncertain_attempt: bool
+):
+    worker = ProcessWorker(work_pool_name="test-pool", limit=1)
+    flow_run = FlowRun(flow_id=uuid.uuid4())
+    loop = asyncio.get_running_loop()
+    handlers = {}
+    monkeypatch.setattr(loop, "add_signal_handler", handlers.__setitem__)
+    startup = anyio.CancelScope()
+    entry = base_worker_module._register_worker_sigterm(loop, startup, worker._logger)
+    assert entry is not None
+    monkeypatch.setitem(base_worker_module._worker_sigterm_handlers, loop, entry)
+
+    proposals = []
+    maintenance = anyio.Event()
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/set_state")
+        proposals.append(request)
+        if prior_uncertain_attempt and len(proposals) == 1:
+            raise httpx.ReadTimeout("response lost", request=request)
+        if len(proposals) == (2 if prior_uncertain_attempt else 1):
+            maintenance.set()
+            return httpx.Response(
+                503,
+                headers={
+                    "Prefect-Maintenance": "true",
+                    "Retry-After": "0" if prior_uncertain_attempt else "60",
+                },
+            )
+        return httpx.Response(
+            201,
+            json={
+                "status": "ACCEPT",
+                "state": Pending().model_dump(mode="json"),
+                "details": {"type": "accept_details"},
+            },
+        )
+
+    launched = []
+
+    async def run_child(run: FlowRun, *, task_status: anyio.abc.TaskStatus):
+        launched.append(run.id)
+        task_status.started(None)
+
+    observer = MagicMock()
+    monkeypatch.setattr(worker, "_cancelling_observer", observer)
+    monkeypatch.setattr(worker, "_submit_run_and_capture_errors", run_child)
+    worker._limiter = anyio.CapacityLimiter(1)
+    worker._limiter.acquire_on_behalf_of_nowait(flow_run.id)
+    worker._submitting_flow_run_ids.add(flow_run.id)
+
+    async with PrefectClient(
+        "http://test/api", httpx_settings={"transport": httpx.MockTransport(respond)}
+    ) as client:
+        monkeypatch.setattr(worker, "_client", client)
+        # The mocked transport stands in for Cloud's claim endpoint.
+        client._client.enable_csrf_support = False
+        with anyio.fail_after(15):
+            async with anyio.create_task_group() as group:
+                monkeypatch.setattr(worker, "_runs_task_group", group)
+                group.start_soon(worker._submit_run, flow_run)
+                await maintenance.wait()
+                handlers[signal.SIGTERM]()
+
+    assert len(proposals) == (3 if prior_uncertain_attempt else 1)
+    assert launched == ([flow_run.id] if prior_uncertain_attempt else [])
+    assert worker._limiter.borrowed_tokens == 0
+    assert flow_run.id not in worker._submitting_flow_run_ids
+    observer.remove_in_flight_flow_run_id.assert_called_once_with(flow_run.id)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
+async def test_process_worker_escalates_saved_cli_forwarder_on_second_sigterm(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    loop = asyncio.get_running_loop()
+    raw_handlers = {}
+    loop_handlers = {}
+    monkeypatch.setattr(signal, "signal", raw_handlers.__setitem__)
+    monkeypatch.setattr(signal, "getsignal", raw_handlers.get)
+    monkeypatch.setattr(loop, "_signal_handlers", {})
+    monkeypatch.setattr(loop, "add_signal_handler", loop_handlers.__setitem__)
+    kill = MagicMock()
+    monkeypatch.setattr(os, "kill", kill)
+    setup_signal_handlers_worker(os.getpid(), "worker", lambda _: None)
+
+    worker = ProcessWorker(work_pool_name="test-pool")
+    startup = anyio.CancelScope()
+    entry = base_worker_module._register_worker_sigterm(loop, startup, worker._logger)
+    assert entry is not None
+
+    loop_handlers[signal.SIGTERM]()
+    assert startup.cancel_called
+    kill.assert_not_called()
+
+    loop_handlers[signal.SIGTERM]()
+    kill.assert_called_once_with(os.getpid(), signal.SIGKILL)

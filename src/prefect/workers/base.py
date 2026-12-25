@@ -41,7 +41,7 @@ from prefect._internal.launchers import resolve_bundle_step_with_launcher
 from prefect._internal.observers import FlowRunCancellingObserver
 from prefect._internal.schemas.validators import return_v_or_none
 from prefect._internal.server_maintenance import polling_window_start
-from prefect.client.base import ServerType
+from prefect.client.base import ServerType, _stop_maintenance_retries
 from prefect.client.orchestration import PrefectClient, get_client
 from prefect.client.schemas.objects import Flow as APIFlow
 from prefect.client.schemas.objects import (
@@ -681,6 +681,7 @@ def _register_worker_sigterm(
         "previous_loop_handler": previous_loop_handler,
         "previous_handler": previous_handler,
         "signal_count": 0,
+        "shutdown": anyio.Event(),
         "active_run_scopes": set(),
         "raw_handler_error": None,
     }
@@ -701,7 +702,15 @@ def _register_worker_sigterm(
                 if entry["raw_handler_error"] is not None:
                     return
                 try:
-                    previous_handler(signal.SIGTERM, None)
+                    escalate = getattr(
+                        previous_handler, "_prefect_escalate_signal", None
+                    )
+                    if is_prefect_signal_forwarder(previous_handler) and callable(
+                        escalate
+                    ):
+                        escalate()
+                    else:
+                        previous_handler(signal.SIGTERM, None)
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except BaseException as exc:
@@ -719,6 +728,7 @@ def _register_worker_sigterm(
             "SIGTERM received; stopping polling and waiting "
             "for active flow runs to complete..."
         )
+        entry["shutdown"].set()
         for scope in tuple(scopes):
             scope.cancel()
 
@@ -1830,7 +1840,13 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 self._cancelling_observer.remove_in_flight_flow_run_id(flow_run.id)
             return
 
-        ready_to_submit = await self._propose_pending_state(flow_run)
+        token = _stop_maintenance_retries.set(
+            sigterm_entry["shutdown"] if sigterm_entry is not None else None
+        )
+        try:
+            ready_to_submit = await self._propose_pending_state(flow_run)
+        finally:
+            _stop_maintenance_retries.reset(token)
         self._logger.debug(f"Ready to submit {flow_run.id}: {ready_to_submit}")
         if ready_to_submit:
             if TYPE_CHECKING:

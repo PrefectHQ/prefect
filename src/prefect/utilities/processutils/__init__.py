@@ -542,6 +542,20 @@ def forward_signal_handler(
 
     # The worker drains the first SIGTERM without replaying CLI forwarding.
     vars(handler)["_prefect_forwards_signal"] = True
+    if future_signals:
+
+        def escalate() -> None:
+            # The draining worker consumed the first signal without forwarding.
+            # Send the next stage directly rather than restarting escalation.
+            next_signal = future_signals[0]
+            print_fn(
+                f"Received {getattr(signum, 'name', signum)}. "
+                f"Sending {getattr(next_signal, 'name', next_signal)} to"
+                f" {process_name} (PID {pid})..."
+            )
+            os.kill(pid, next_signal)
+
+        vars(handler)["_prefect_escalate_signal"] = escalate
     _register_signal(signum, handler)
 
 
