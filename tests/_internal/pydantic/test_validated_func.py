@@ -145,6 +145,23 @@ class TestVariadicArguments:
 
         assert result == {"a": 1, "args": [2, 3], "kwargs": {"x": 10, "y": 20}}
 
+    def test_keywords_named_after_var_args_and_kwargs(self):
+        def func(*args, **kwargs):
+            return (args, kwargs)
+
+        vf = ValidatedFunction(func)
+        result = vf.validate_call_args((1,), {"args": 2, "kwargs": 3})
+
+        assert result == {"args": [1], "kwargs": {"args": 2, "kwargs": 3}}
+
+    def test_keyword_named_after_var_args_without_var_kwargs_is_rejected(self):
+        def func(*args):
+            return args
+
+        vf = ValidatedFunction(func)
+        with pytest.raises(ValidationError):
+            vf.validate_call_args((1,), {"args": 2})
+
 
 class TestPositionalOnly:
     """Test positional-only parameters (Python 3.8+)."""

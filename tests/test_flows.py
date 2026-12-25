@@ -2008,6 +2008,27 @@ class TestFlowParameterTypes:
         with pytest.raises(ParameterTypeError):
             my_flow.validate_parameters({"args": value})
 
+    def test_keyword_named_after_var_positional(self):
+        @flow
+        def my_flow(*args, **kwargs):
+            return args, kwargs
+
+        parameters = {"args": (1,), "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "args": [1],
+            "kwargs": {"args": 2},
+        }
+        assert my_flow(1, args=2) == ((1,), {"args": 2})
+
+    @pytest.mark.parametrize("value", [None, 0, False, "ab", {"b": 2}])
+    def test_invalid_var_positional_values_are_rejected_with_var_keyword(self, value):
+        @flow
+        def my_flow(*args: int, **kwargs):
+            return args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": value})
+
 
 class TestSubflowTaskInputs:
     async def test_subflow_with_one_upstream_task_future(self, prefect_client):

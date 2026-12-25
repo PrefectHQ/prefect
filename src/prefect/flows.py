@@ -29,6 +29,7 @@ from typing import (
     Generic,
     Iterable,
     List,
+    Mapping,
     NoReturn,
     Optional,
     Protocol,
@@ -97,7 +98,7 @@ from prefect.utilities.callables import (
     parameters_to_args_kwargs,
     raise_for_reserved_arguments,
 )
-from prefect.utilities.collections import listrepr, visit_collection
+from prefect.utilities.collections import isiterable, listrepr, visit_collection
 from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.hashing import file_hash
 from prefect.utilities.importtools import import_object, safe_load_namespace
@@ -651,6 +652,25 @@ class Flow(Generic[P, R]):
             raise ParameterTypeError(
                 "Failed to resolve block references in parameters."
             ) from exc
+
+        var_positional = next(
+            (
+                p
+                for p in inspect.signature(self.fn).parameters.values()
+                if p.kind == inspect.Parameter.VAR_POSITIONAL
+            ),
+            None,
+        )
+        if var_positional is not None and var_positional.name in parameters:
+            value = parameters[var_positional.name]
+            # Anything else would be passed as a keyword argument, which a flow
+            # that also takes **kwargs accepts under the name of *args.
+            if not isiterable(value) or isinstance(value, Mapping):
+                raise ParameterTypeError(
+                    f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                    f" expected an iterable of values for *{var_positional.name}, got"
+                    f" {type(value).__name__}"
+                )
 
         args, kwargs = parameters_to_args_kwargs(self.fn, parameters)
 
