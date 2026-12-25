@@ -102,11 +102,14 @@ async def _count_accounted_slots(
     excluded_run_id: UUID,
 ) -> int:
     """
-    Count slots held by leases in storage or unleased active runs.
+    Count slots held by leases in storage or deliberately unleased holders.
 
     Includes all active and expired leases for `limit_id` as well as other
-    runs in `PENDING`, `RUNNING`, or `CANCELLING` whose lease is not present in
-    storage (for example, pre-3.4.11 runs whose leases were revoked on start).
+    deliberately unleased runs (`deployment_concurrency_lease_id is None`) in
+    `PENDING`, `RUNNING`, `CANCELLING`, or in-process `AwaitingRetry`. Runs
+    whose lease ID is non-null but absent from storage were already reaped (or
+    lost in storage) and are excluded so an already-reaped run cannot mask
+    another run's orphaned slot.
     """
     lease_storage = get_concurrency_lease_storage()
     lease_ids: set[UUID] = set()
@@ -130,36 +133,42 @@ async def _count_accounted_slots(
         expired_limit *= 2
 
     accounted_slots = 0
-    known_lease_ids: set[UUID] = set()
     for known_lease_id in lease_ids:
         lease = await lease_storage.read_lease(lease_id=known_lease_id)
         if lease is not None and limit_id in lease.resource_ids:
-            known_lease_ids.add(known_lease_id)
             accounted_slots += lease.metadata.slots if lease.metadata else 1
 
     db = provide_database_interface()
-    active_run_states = await session.scalars(
-        sa.select(db.FlowRunState)
+    active_runs = await session.execute(
+        sa.select(db.FlowRunState, db.FlowRun.state_type, db.FlowRun.empirical_policy)
         .join(db.FlowRun, db.FlowRun.state_id == db.FlowRunState.id)
         .join(db.Deployment, db.Deployment.id == db.FlowRun.deployment_id)
         .where(
             db.Deployment.concurrency_limit_id == limit_id,
             db.FlowRun.id != excluded_run_id,
-            db.FlowRun.state_type.in_(
-                [
-                    StateType.PENDING,
-                    StateType.RUNNING,
-                    StateType.CANCELLING,
-                ]
+            sa.or_(
+                db.FlowRun.state_type.in_(
+                    [
+                        StateType.PENDING,
+                        StateType.RUNNING,
+                        StateType.CANCELLING,
+                    ]
+                ),
+                sa.and_(
+                    db.FlowRun.state_type == StateType.SCHEDULED,
+                    db.FlowRunState.name == "AwaitingRetry",
+                ),
             ),
         )
     )
-    for run_state in active_run_states:
-        if (
-            run_state.state_details.deployment_concurrency_lease_id
-            not in known_lease_ids
+    for run_state, state_type, empirical_policy in active_runs:
+        if run_state.state_details.deployment_concurrency_lease_id is not None:
+            continue
+        if state_type == StateType.SCHEDULED and (
+            empirical_policy is None or empirical_policy.retry_type != "in_process"
         ):
-            accounted_slots += 1
+            continue
+        accounted_slots += 1
 
     return accounted_slots
 
@@ -885,6 +894,7 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
 _LEASE_EXPIRY_REJECTION_REASON = (
     "Deployment concurrency limit reached after lease expiry."
 )
+_RUNTIME_DEPLOYMENT_LEASE_DURATION = 300
 
 
 class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
@@ -957,11 +967,16 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
             grace_period = settings.server.concurrency.initial_deployment_lease_duration
 
         # Attempt atomic renewal to prevent race conditions where the lease
-        # exists but hasn't expired yet. Preserve any longer live deadline on
-        # RUNNING -> RUNNING transitions so external state updates do not
-        # shorten the engine's 300s runtime lease to the provisioning grace
-        # period.
-        lease_ttl = datetime.timedelta(seconds=grace_period)
+        # exists but hasn't expired yet. Ensure RUNNING -> RUNNING transitions
+        # renew to at least the engine's 300s runtime lease duration so an
+        # external state update racing an engine renewal cannot shorten the
+        # lease deadline via a stale read_lease snapshot.
+        lease_ttl_seconds = grace_period
+        if initial_state.type == states.StateType.RUNNING:
+            lease_ttl_seconds = max(
+                lease_ttl_seconds, _RUNTIME_DEPLOYMENT_LEASE_DURATION
+            )
+        lease_ttl = datetime.timedelta(seconds=lease_ttl_seconds)
         lease_storage = get_concurrency_lease_storage()
         if initial_state.type == states.StateType.RUNNING:
             existing_lease = await lease_storage.read_lease(lease_id=lease_id)
@@ -1056,6 +1071,20 @@ class RemoveDeploymentConcurrencyLeaseForOldClientVersions(FlowRunOrchestrationR
             await lease_storage.revoke_lease(
                 lease_id=lease_id,
             )
+            if context.run.state is not None:
+                context.run.state.state_details = (
+                    context.run.state.state_details.model_copy(
+                        update={"deployment_concurrency_lease_id": None}
+                    )
+                )
+                if context.session is not None:
+                    await context.session.flush()
+            if validated_state is not None:
+                validated_state.state_details = (
+                    validated_state.state_details.model_copy(
+                        update={"deployment_concurrency_lease_id": None}
+                    )
+                )
 
 
 class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
@@ -1177,6 +1206,19 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
 
         if not context.session or not context.run.deployment_id:
             return
+
+        if (
+            context.run.empirical_policy is not None
+            and context.run.empirical_policy.retry_type == "in_process"
+        ):
+            updated_policy = context.run.empirical_policy.model_dump()
+            updated_policy["retry_type"] = (
+                "reschedule"
+                if proposed_state_type == states.StateType.SCHEDULED
+                else None
+            )
+            context.run.empirical_policy = core.FlowRunPolicy(**updated_policy)
+            await context.session.flush()
 
         if (
             context.initial_state
