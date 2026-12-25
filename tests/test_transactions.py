@@ -1382,3 +1382,292 @@ class TestHooks:
 
             assert txn is not None
             spy.assert_called_once_with(txn)
+
+    class TestHookExecutionContext:
+        async def test_sync_on_rollback_runs_sync_when_failing_task_is_async(
+            self, tmp_path: Path
+        ):
+            """Regression test for https://github.com/PrefectHQ/prefect/issues/17656"""
+            from prefect.utilities.asyncutils import sync_compatible
+            from prefect.variables import Variable
+
+            var_name = f"rollback_var_{uuid.uuid4().hex}"
+            block_name = f"rollback-block-{uuid.uuid4().hex}"
+            await Variable.aset(var_name, "expected-value")
+            await LocalFileSystem(basepath=str(tmp_path)).save(block_name)
+
+            @sync_compatible
+            async def compat_helper() -> str:
+                return "compat-value"
+
+            observed: dict[str, Any] = {}
+
+            @task
+            def write():
+                return "written"
+
+            @write.on_rollback
+            def undo(txn: Transaction):
+                observed["variable"] = Variable.get(var_name)
+                observed["variable_explicit_sync"] = Variable.get(var_name, _sync=True)
+                observed["block"] = LocalFileSystem.load(block_name).basepath
+                observed["compat"] = compat_helper()
+
+            @task
+            async def check():
+                raise ValueError("Not enough data!")
+
+            @flow
+            async def pipeline():
+                with transaction():
+                    write()
+                    await check()
+
+            with pytest.raises(ValueError, match="Not enough data!"):
+                await pipeline()
+
+            assert observed == {
+                "variable": "expected-value",
+                "variable_explicit_sync": "expected-value",
+                "block": str(tmp_path),
+                "compat": "compat-value",
+            }
+
+        @pytest.mark.parametrize("use_async_txn", [False, True])
+        async def test_sync_on_rollback_and_on_commit_hooks_in_async_flow(
+            self, use_async_txn: bool
+        ):
+            from prefect._internal.compatibility.async_dispatch import async_dispatch
+            from prefect.utilities.asyncutils import sync_compatible
+            from prefect.variables import Variable
+
+            var_name = f"hook_var_{uuid.uuid4().hex}"
+            await Variable.aset(var_name, "var-value")
+
+            async def _ad_async() -> str:
+                return "async"
+
+            @async_dispatch(_ad_async)
+            def dispatched() -> str:
+                return "sync"
+
+            @sync_compatible
+            async def compat() -> str:
+                return "compat"
+
+            rollback_results: list[tuple[Any, Any, Any]] = []
+            commit_results: list[tuple[Any, Any, Any]] = []
+
+            def on_rollback(txn: BaseTransaction):
+                rollback_results.append(
+                    (Variable.get(var_name), dispatched(), compat())
+                )
+
+            def on_commit(txn: BaseTransaction):
+                commit_results.append((Variable.get(var_name), dispatched(), compat()))
+
+            @flow
+            async def failing_flow():
+                if use_async_txn:
+                    async with atransaction() as txn:
+                        txn.stage("staged", on_rollback_hooks=[on_rollback])
+                        raise ValueError("boom")
+                else:
+                    with transaction() as txn:
+                        txn.stage("staged", on_rollback_hooks=[on_rollback])
+                        raise ValueError("boom")
+
+            @flow
+            async def succeeding_flow():
+                if use_async_txn:
+                    async with atransaction() as txn:
+                        txn.stage("staged", on_commit_hooks=[on_commit])
+                else:
+                    with transaction() as txn:
+                        txn.stage("staged", on_commit_hooks=[on_commit])
+
+            with pytest.raises(ValueError, match="boom"):
+                await failing_flow()
+
+            await succeeding_flow()
+
+            assert rollback_results == [("var-value", "sync", "compat")]
+            assert commit_results == [("var-value", "sync", "compat")]
+
+        @pytest.mark.parametrize("use_async_txn", [False, True])
+        async def test_async_on_rollback_and_on_commit_hooks_remain_async(
+            self, use_async_txn: bool
+        ):
+            from prefect._internal.compatibility.async_dispatch import async_dispatch
+            from prefect.utilities.asyncutils import sync_compatible
+            from prefect.variables import Variable
+
+            var_name = f"async_hook_var_{uuid.uuid4().hex}"
+            await Variable.aset(var_name, "async-var-value")
+
+            async def _ad_async() -> str:
+                return "async"
+
+            @async_dispatch(_ad_async)
+            def dispatched() -> str:
+                return "sync"
+
+            @sync_compatible
+            async def compat() -> str:
+                return "compat"
+
+            rollback_results: list[tuple[Any, Any, Any]] = []
+            commit_results: list[tuple[Any, Any, Any]] = []
+
+            @task
+            def write():
+                return "written"
+
+            @write.on_rollback
+            async def async_undo(txn: BaseTransaction):
+                rollback_results.append(
+                    (await Variable.get(var_name), await dispatched(), await compat())
+                )
+
+            @write.on_commit
+            async def async_commit(txn: BaseTransaction):
+                commit_results.append(
+                    (await Variable.get(var_name), await dispatched(), await compat())
+                )
+
+            @task
+            async def failing_check():
+                raise ValueError("boom")
+
+            @flow
+            async def failing_flow():
+                if use_async_txn:
+                    async with atransaction():
+                        write()
+                        await failing_check()
+                else:
+                    with transaction():
+                        write()
+                        await failing_check()
+
+            @flow
+            async def succeeding_flow():
+                if use_async_txn:
+                    async with atransaction():
+                        write()
+                else:
+                    with transaction():
+                        write()
+
+            with pytest.raises(ValueError, match="boom"):
+                await failing_flow()
+
+            await succeeding_flow()
+
+            assert rollback_results == [("async-var-value", "async", "compat")]
+            assert commit_results == [("async-var-value", "async", "compat")]
+
+        def test_sync_task_failure_triggers_sync_on_rollback(self):
+            from prefect._internal.compatibility.async_dispatch import async_dispatch
+            from prefect.utilities.asyncutils import sync_compatible
+            from prefect.variables import Variable
+
+            var_name = f"sync_rollback_var_{uuid.uuid4().hex}"
+            Variable.set(var_name, "sync-var-value")
+
+            async def _ad_async() -> str:
+                return "async"
+
+            @async_dispatch(_ad_async)
+            def dispatched() -> str:
+                return "sync"
+
+            @sync_compatible
+            async def compat() -> str:
+                return "compat"
+
+            observed: list[tuple[Any, Any, Any]] = []
+
+            @task
+            def write():
+                return "written"
+
+            @write.on_rollback
+            def undo(txn: Transaction):
+                observed.append((Variable.get(var_name), dispatched(), compat()))
+
+            @task
+            def sync_check():
+                raise ValueError("sync boom")
+
+            @flow
+            def sync_pipeline():
+                with transaction():
+                    write()
+                    sync_check()
+
+            with pytest.raises(ValueError, match="sync boom"):
+                sync_pipeline()
+
+            assert observed == [("sync-var-value", "sync", "compat")]
+
+        @pytest.mark.parametrize("use_async_txn", [False, True])
+        async def test_coroutines_started_by_sync_hook_remain_async(
+            self, use_async_txn: bool
+        ):
+            import anyio.from_thread
+
+            from prefect._internal.compatibility.async_dispatch import async_dispatch
+            from prefect.utilities.asyncutils import (
+                run_coro_as_sync,
+                sync_compatible,
+            )
+
+            async def _ad_async() -> str:
+                return "async"
+
+            @async_dispatch(_ad_async)
+            def dispatched() -> str:
+                return "sync"
+
+            @sync_compatible
+            async def compat_calling_dispatched() -> str:
+                return await dispatched()
+
+            results: dict[str, Any] = {}
+
+            async def async_helper() -> str:
+                return await dispatched()
+
+            def sync_hook(txn: BaseTransaction):
+                results["direct_dispatch"] = dispatched()
+                results["compat_nested_dispatch"] = compat_calling_dispatched()
+                results["run_coro_as_sync"] = run_coro_as_sync(async_helper())
+                if use_async_txn:
+                    results["asyncio_run"] = asyncio.run(async_helper())
+                    results["from_thread"] = anyio.from_thread.run(async_helper)
+
+            @flow
+            async def pipeline():
+                if use_async_txn:
+                    async with atransaction() as txn:
+                        txn.stage("staged", on_rollback_hooks=[sync_hook])
+                        raise ValueError("boom")
+                else:
+                    with transaction() as txn:
+                        txn.stage("staged", on_rollback_hooks=[sync_hook])
+                        raise ValueError("boom")
+
+            with pytest.raises(ValueError, match="boom"):
+                await pipeline()
+
+            expected = {
+                "direct_dispatch": "sync",
+                "compat_nested_dispatch": "async",
+                "run_coro_as_sync": "async",
+            }
+            if use_async_txn:
+                expected["asyncio_run"] = "async"
+                expected["from_thread"] = "async"
+
+            assert results == expected

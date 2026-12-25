@@ -24,6 +24,7 @@ import anyio.to_thread
 from pydantic import Field, PrivateAttr
 from typing_extensions import Self
 
+from prefect._internal.compatibility.async_dispatch import sync_call_scope
 from prefect._internal.engine import get_hook_name
 from prefect.context import ContextModel
 from prefect.exceptions import (
@@ -256,6 +257,11 @@ class BaseTransaction(ContextModel, abc.ABC):
         return dict(self) == dict(other)
 
 
+def _run_sync_hook(hook: Callable[..., Any], txn: BaseTransaction) -> None:
+    with sync_call_scope():
+        hook(txn)
+
+
 class Transaction(BaseTransaction):
     """
     A model representing the state of a transaction.
@@ -406,7 +412,7 @@ class Transaction(BaseTransaction):
             if inspect.iscoroutinefunction(hook):
                 run_coro_as_sync(hook(self))
             else:
-                hook(self)
+                _run_sync_hook(hook, self)
         except Exception as exc:
             if should_log:
                 self.logger.error(
@@ -570,7 +576,7 @@ class AsyncTransaction(BaseTransaction):
             if inspect.iscoroutinefunction(hook):
                 await hook(self)
             else:
-                await anyio.to_thread.run_sync(hook, self)
+                await anyio.to_thread.run_sync(_run_sync_hook, hook, self)
         except Exception as exc:
             if should_log:
                 self.logger.error(

@@ -6,6 +6,7 @@ import pytest
 from prefect._internal.compatibility.async_dispatch import (
     async_dispatch,
     is_in_async_context,
+    sync_call_scope,
 )
 from prefect.flows import flow
 from prefect.tasks import task
@@ -357,3 +358,65 @@ class TestAioAttribute:
         result = await counter.increment.aio(counter)
         assert result == 1
         assert counter.count == 1
+
+
+class TestSyncCallScope:
+    async def test_forces_sync_dispatch_in_async_flow_and_honors_explicit_override(
+        self,
+    ):
+        async def my_afunction() -> str:
+            return "async"
+
+        @async_dispatch(my_afunction)
+        def my_function() -> str:
+            return "sync"
+
+        @flow
+        async def my_flow() -> dict[str, str]:
+            out: dict[str, str] = {}
+            out["before"] = await my_function()
+            with sync_call_scope():
+                assert is_in_async_context() is False
+                out["inside"] = my_function()
+                out["explicit_sync"] = my_function(_sync=True)
+                explicit_async_coro = my_function(_sync=False)
+                # Nested scopes preserve outer scope on exit
+                with sync_call_scope():
+                    out["nested"] = my_function()
+                out["after_nested"] = my_function()
+            out["explicit_async"] = await explicit_async_coro
+            assert is_in_async_context() is True
+            out["after"] = await my_function()
+            return out
+
+        assert await my_flow() == {
+            "before": "async",
+            "inside": "sync",
+            "explicit_sync": "sync",
+            "explicit_async": "async",
+            "nested": "sync",
+            "after_nested": "sync",
+            "after": "async",
+        }
+
+    async def test_does_not_leak_to_spawned_tasks_or_callbacks_or_on_error(self):
+        created_task: Optional[asyncio.Task[bool]] = None
+        callback_result: list[bool] = []
+        loop = asyncio.get_running_loop()
+
+        async def check_async() -> bool:
+            return is_in_async_context()
+
+        with pytest.raises(RuntimeError, match="boom"):
+            with sync_call_scope():
+                assert is_in_async_context() is False
+                created_task = asyncio.create_task(check_async())
+                loop.call_soon(lambda: callback_result.append(is_in_async_context()))
+                assert run_coro_as_sync(check_async()) is True
+                raise RuntimeError("boom")
+
+        assert is_in_async_context() is True
+        assert created_task is not None
+        assert await created_task is True
+        await asyncio.sleep(0)
+        assert callback_result == [True]
