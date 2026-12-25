@@ -27,7 +27,9 @@ export const SortFilter = ({
 					value === "NAME_ASC" ||
 					value === "NAME_DESC" ||
 					value === "START_TIME_ASC" ||
-					value === "START_TIME_DESC"
+					value === "START_TIME_DESC" ||
+					value === "DURATION_DESC" ||
+					value === "DURATION_ASC"
 				)
 					onSelect(value);
 			}}
@@ -40,6 +42,8 @@ export const SortFilter = ({
 				<SelectItem value="START_TIME_ASC">Oldest to newest</SelectItem>
 				<SelectItem value="NAME_ASC">A to Z</SelectItem>
 				<SelectItem value="NAME_DESC">Z to A</SelectItem>
+				<SelectItem value="DURATION_DESC">Longest to shortest</SelectItem>
+				<SelectItem value="DURATION_ASC">Shortest to longest</SelectItem>
 			</SelectContent>
 		</Select>
 	);

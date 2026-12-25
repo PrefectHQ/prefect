@@ -9,9 +9,10 @@ import {
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, server } from "@tests/utils";
+import { mockPointerEvents } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
 import { createContext, type ReactNode, Suspense, useContext } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createFakeFlow, createFakeFlowRun, createFakeState } from "@/mocks";
 import { FlowRunSubflows } from "./flow-run-subflows";
 
@@ -61,6 +62,8 @@ const renderWithProviders = async (ui: ReactNode) => {
 };
 
 describe("FlowRunSubflows", () => {
+	beforeAll(mockPointerEvents);
+
 	const mockFlows = [
 		createFakeFlow({ id: "flow-1", name: "etl-pipeline" }),
 		createFakeFlow({ id: "flow-2", name: "data-processor" }),
@@ -264,6 +267,50 @@ describe("FlowRunSubflows", () => {
 			sort: "START_TIME_DESC",
 			page: 1,
 			limit: 10,
+		});
+	});
+
+	it("requests subflow runs sorted by duration when 'Longest to shortest' is selected", async () => {
+		const user = userEvent.setup();
+		const requestedSorts: Array<string | undefined> = [];
+		server.use(
+			http.post(buildApiUrl("/flow_runs/paginate"), async ({ request }) => {
+				const body = (await request.json()) as { sort?: string };
+				requestedSorts.push(body.sort);
+				return HttpResponse.json({
+					results: mockSubflowRuns,
+					count: 3,
+					pages: 1,
+					page: 1,
+					limit: 10,
+				});
+			}),
+			http.get(buildApiUrl("/observed-states"), () => HttpResponse.json([])),
+			http.post(buildApiUrl("/ui/flow_runs/count-task-runs"), () =>
+				HttpResponse.json({}),
+			),
+		);
+
+		await renderWithProviders(
+			<Suspense fallback={<div>Loading...</div>}>
+				<FlowRunSubflows parentFlowRunId="test-parent-flow-run-id" />
+			</Suspense>,
+		);
+
+		await waitFor(() => {
+			expect(screen.getByText("3 Subflow runs")).toBeInTheDocument();
+		});
+
+		await user.click(
+			screen.getByRole("combobox", { name: /flow run sort order/i }),
+		);
+		await user.click(
+			screen.getByRole("option", { name: /longest to shortest/i }),
+		);
+
+		expect(screen.getByText("Longest to shortest")).toBeInTheDocument();
+		await waitFor(() => {
+			expect(requestedSorts).toContain("DURATION_DESC");
 		});
 	});
 

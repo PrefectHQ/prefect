@@ -77,7 +77,7 @@ from prefect.client.schemas.responses import (
     SetStateStatus,
 )
 from prefect.client.schemas.schedules import CronSchedule, IntervalSchedule
-from prefect.client.schemas.sorting import DeploymentSort, FlowSort
+from prefect.client.schemas.sorting import DeploymentSort, FlowRunSort, FlowSort
 from prefect.client.utilities import inject_client
 from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
@@ -1214,6 +1214,22 @@ async def test_read_flow_runs_without_filter(prefect_client):
     flow_runs = await prefect_client.read_flow_runs()
     assert len(flow_runs) == 2
     assert all(isinstance(flow_run, client_schemas.FlowRun) for flow_run in flow_runs)
+    assert {flow_run.id for flow_run in flow_runs} == {fr_id_1, fr_id_2}
+
+
+@pytest.mark.parametrize("sort", [FlowRunSort.DURATION_DESC, FlowRunSort.DURATION_ASC])
+async def test_read_flow_runs_sorted_by_duration(
+    prefect_client: PrefectClient, sort: FlowRunSort
+):
+    @flow
+    def foo():
+        pass
+
+    fr_id_1 = (await prefect_client.create_flow_run(foo)).id
+    fr_id_2 = (await prefect_client.create_flow_run(foo)).id
+
+    flow_runs = await prefect_client.read_flow_runs(sort=sort)
+
     assert {flow_run.id for flow_run in flow_runs} == {fr_id_1, fr_id_2}
 
 

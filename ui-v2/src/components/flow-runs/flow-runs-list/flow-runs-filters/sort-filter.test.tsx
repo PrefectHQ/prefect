@@ -70,4 +70,49 @@ describe("FlowRunsDataTable -- SortFilter", () => {
 		// Assert
 		expect(mockOnSelectFn).toBeCalledWith("NAME_DESC");
 	});
+
+	it.each([
+		["Longest to shortest", "DURATION_DESC"],
+		["Shortest to longest", "DURATION_ASC"],
+	] as const)("returns correct sort filter for %s", async (label, value) => {
+		const user = userEvent.setup();
+		const mockOnSelectFn = vi.fn();
+		render(<SortFilter value={undefined} onSelect={mockOnSelectFn} />);
+
+		await user.click(
+			screen.getByRole("combobox", { name: /flow run sort order/i }),
+		);
+		await user.click(screen.getByRole("option", { name: label }));
+
+		expect(mockOnSelectFn).toBeCalledWith(value);
+	});
+
+	it.each([
+		["DURATION_DESC", "Longest to shortest"],
+		["DURATION_ASC", "Shortest to longest"],
+	] as const)("displays the label for %s when selected", (value, label) => {
+		render(<SortFilter value={value} onSelect={vi.fn()} />);
+
+		expect(screen.getByText(label)).toBeVisible();
+	});
+
+	it("shows all sort options in the dropdown", async () => {
+		const user = userEvent.setup();
+		render(<SortFilter value={undefined} onSelect={vi.fn()} />);
+
+		await user.click(
+			screen.getByRole("combobox", { name: /flow run sort order/i }),
+		);
+
+		expect(
+			screen.getAllByRole("option").map((option) => option.textContent),
+		).toEqual([
+			"Newest to oldest",
+			"Oldest to newest",
+			"A to Z",
+			"Z to A",
+			"Longest to shortest",
+			"Shortest to longest",
+		]);
+	});
 });

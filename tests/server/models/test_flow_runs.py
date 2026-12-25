@@ -1256,6 +1256,117 @@ class TestReadFlowRuns:
         )
         assert result[0].id == flow_run_2.id
 
+    @pytest.mark.parametrize(
+        "sort,expected_order",
+        [
+            (
+                schemas.sorting.FlowRunSort.DURATION_DESC,
+                ["running", "long", "short"],
+            ),
+            (
+                schemas.sorting.FlowRunSort.DURATION_ASC,
+                ["short", "long", "running"],
+            ),
+        ],
+    )
+    async def test_read_flow_runs_sorts_by_duration(
+        self,
+        flow: orm_models.Flow,
+        session: AsyncSession,
+        sort: schemas.sorting.FlowRunSort,
+        expected_order: list[str],
+    ):
+        short = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="short",
+                total_run_time=datetime.timedelta(seconds=5),
+            ),
+        )
+        long = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="long",
+                total_run_time=datetime.timedelta(minutes=10),
+            ),
+        )
+        # a running flow run has no accumulated `total_run_time` yet, but its
+        # estimated run time includes the time spent in its current RUNNING state
+        running = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="running",
+                state=schemas.states.Running(
+                    timestamp=now("UTC") - datetime.timedelta(hours=1)
+                ),
+            ),
+        )
+        assert running.state_type == schemas.states.StateType.RUNNING
+        assert running.total_run_time == datetime.timedelta(0)
+
+        result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
+
+        ids_by_name = {"short": short.id, "long": long.id, "running": running.id}
+        assert [flow_run.id for flow_run in result] == [
+            ids_by_name[name] for name in expected_order
+        ]
+
+    @pytest.mark.parametrize(
+        "sort,long_index",
+        [
+            # the long run comes first when sorting longest to shortest, and
+            # last when sorting shortest to longest
+            (schemas.sorting.FlowRunSort.DURATION_DESC, 0),
+            (schemas.sorting.FlowRunSort.DURATION_ASC, -1),
+        ],
+    )
+    async def test_read_flow_runs_breaks_duration_ties(
+        self,
+        flow: orm_models.Flow,
+        session: AsyncSession,
+        sort: schemas.sorting.FlowRunSort,
+        long_index: int,
+    ):
+        # flow runs that haven't started yet all have the same (zero) run time,
+        # so ties need a deterministic order for pagination to be stable
+        now_dt = now("UTC")
+        not_started: list[orm_models.FlowRun] = []
+        for expected_start_time in [
+            now_dt - datetime.timedelta(minutes=5),
+            now_dt,
+            now_dt,
+        ]:
+            not_started.append(
+                await models.flow_runs.create_flow_run(
+                    session=session,
+                    flow_run=schemas.core.FlowRun(
+                        flow_id=flow.id, expected_start_time=expected_start_time
+                    ),
+                )
+            )
+        long = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id, total_run_time=datetime.timedelta(minutes=10)
+            ),
+        )
+        older, *same_start_time = not_started
+        # newest expected start time first, then by id when that ties too
+        ties = [
+            *sorted((flow_run.id for flow_run in same_start_time), reverse=True),
+            older.id,
+        ]
+
+        result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
+
+        result_ids = [flow_run.id for flow_run in result]
+        assert result_ids.pop(long_index) == long.id
+        # the tied runs are in the same order for both directions
+        assert result_ids == ties
+
     @pytest.mark.filterwarnings(
         # SQLAlchemy will create an unawaited coroutine on attribute access failure
         "ignore:coroutine '.*' was never awaited"
