@@ -143,6 +143,8 @@ code to git-based cloud storage (GitHub, BitBucket, GitLab) and use `flow.from_s
 as in the example below.
 
 ```python my_remote_flow_code_file.py
+from prefect import flow
+
 if __name__ == "__main__":
     flow.from_source(
         source="https://github.com/org/repo.git",
