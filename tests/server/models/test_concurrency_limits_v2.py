@@ -616,6 +616,102 @@ async def test_bulk_decrement_active_slots_avg_occupancy_seconds_has_minimum(
         )
 
 
+async def test_bulk_decrement_active_slots_when_limit_lowered_to_zero(
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"zero_limit_{uuid4()}",
+            limit=1,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    await session.commit()
+
+    assert await bulk_increment_active_slots(
+        session=session, concurrency_limit_ids=[limit.id], slots=1
+    )
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit_id=limit.id,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=0),
+    )
+    await session.commit()
+
+    assert await bulk_decrement_active_slots(
+        session=session,
+        concurrency_limit_ids=[limit.id],
+        slots=1,
+        occupancy_seconds=5.0,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=limit.id
+    )
+    assert refreshed
+    assert refreshed.limit == 0
+    assert refreshed.active_slots == 0
+    assert refreshed.avg_slot_occupancy_seconds == 2.0
+
+
+async def test_bulk_decrement_active_slots_mixed_zero_and_positive_limits(
+    session: AsyncSession,
+):
+    zero_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"zero_limit_{uuid4()}",
+            limit=1,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    positive_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"positive_limit_{uuid4()}",
+            limit=5,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    await session.commit()
+
+    assert await bulk_increment_active_slots(
+        session=session,
+        concurrency_limit_ids=[zero_limit.id, positive_limit.id],
+        slots=1,
+    )
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit_id=zero_limit.id,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=0),
+    )
+    await session.commit()
+
+    assert await bulk_decrement_active_slots(
+        session=session,
+        concurrency_limit_ids=[zero_limit.id, positive_limit.id],
+        slots=1,
+        occupancy_seconds=5.0,
+    )
+    await session.commit()
+
+    refreshed_zero = await read_concurrency_limit(
+        session=session, concurrency_limit_id=zero_limit.id
+    )
+    refreshed_positive = await read_concurrency_limit(
+        session=session, concurrency_limit_id=positive_limit.id
+    )
+    assert refreshed_zero
+    assert refreshed_zero.active_slots == 0
+    assert refreshed_zero.avg_slot_occupancy_seconds == 2.0
+
+    assert refreshed_positive
+    assert refreshed_positive.active_slots == 0
+    assert 2.0 < refreshed_positive.avg_slot_occupancy_seconds < 5.0
+
+
 async def test_bulk_update_denied_slots(
     session: AsyncSession,
     locked_concurrency_limit: ConcurrencyLimitV2,
