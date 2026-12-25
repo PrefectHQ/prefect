@@ -423,7 +423,7 @@ creating the following `RunInput` class and `receive_input` call:
 
 ```python
 from prefect import flow
-from prefect.input.run_input import RunInput
+from prefect.input.run_input import RunInput, receive_input
 
 class GreeterInput(RunInput):
     value: str
@@ -632,8 +632,11 @@ Next, create a `sender` flow that starts a `greeter` flow run and then enters a 
 getting input from the terminal and sending it to the greeter flow:
 
 ```python
-from prefect import flow
+from prefect import flow, get_client
 from prefect.deployments import run_deployment
+from prefect.input.run_input import receive_input, send_input
+
+EXIT_SIGNAL = "__EXIT__"
 
 @flow
 async def sender():
