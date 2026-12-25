@@ -164,15 +164,17 @@ async def ls(
         )
     }
 
+    state_names: list[str] = []
+    for s in state or []:
+        if s.upper() in multi_word_state_names:
+            state_names.append(multi_word_state_names[s.upper()])
+        else:
+            # Also match the name as typed so custom state names can be found
+            state_names.extend([s, s.capitalize()])
+
     if state or parsed_state_types:
         state_filter = TaskRunFilterState(
-            name=TaskRunFilterStateName(
-                any_=[
-                    multi_word_state_names.get(s.upper(), s.capitalize()) for s in state
-                ]
-            )
-            if state
-            else None,
+            name=TaskRunFilterStateName(any_=state_names) if state else None,
             type=TaskRunFilterStateType(any_=parsed_state_types)
             if parsed_state_types
             else None,

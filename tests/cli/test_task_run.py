@@ -316,6 +316,32 @@ async def test_ls_multi_word_state_name_filter(
     )
 
 
+async def test_ls_custom_state_name_filter(
+    prefect_client: PrefectClient,
+    late_task_run: TaskRun,
+):
+    flow_run = await prefect_client.create_flow_run(flow=test_flow)
+    custom_task_run = await prefect_client.create_task_run(
+        task=hello_task,
+        name="custom_state_task_run",
+        flow_run_id=flow_run.id,
+        state=Completed(name="AllGood"),
+        dynamic_key="0",
+    )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=["task-run", "ls", "--state", "AllGood"],
+        expected_code=0,
+    )
+
+    assert_task_runs_in_result(
+        result,
+        expected=[custom_task_run],
+        unexpected=[late_task_run],
+    )
+
+
 def test_ls_limit(
     scheduled_task_run: TaskRun,
     completed_task_run: TaskRun,
