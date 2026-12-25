@@ -1245,3 +1245,41 @@ class TestRRuleScheduleFromRRule:
 
         with pytest.raises(ValueError, match="UTC offset changes"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_whole_hour_until_uses_schedule_timezone(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                until=datetime.datetime(2026, 1, 5, 8, 0, tzinfo=datetime.timezone.utc),
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_monthly_feb_rollover_to_march_fails_closed(self):
+        minus_330 = datetime.timezone(datetime.timedelta(hours=-3, minutes=-30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.MONTHLY,
+            dtstart=datetime.datetime(2026, 2, 28, 23, 30, tzinfo=minus_330),
+            count=3,
+        )
+
+        with pytest.raises(ValueError, match="MONTHLY"):
+            RRuleSchedule.from_rrule(r)

@@ -454,7 +454,11 @@ def _normalize_rrule_dtstart(
                 "Cannot normalize MONTHLY non-IANA rrule across a date "
                 "boundary when explicit clock filters are present"
             )
-        elif plain_dtstart.day > 28 or shifted.day > 28:
+        elif (
+            plain_dtstart.day > 28
+            or shifted.day > 28
+            or shifted.month != plain_dtstart.month
+        ):
             raise ValueError(
                 "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
                 "when implicit day-of-month > 28 changes skipped-month behavior"
@@ -734,12 +738,25 @@ class RRuleSchedule(PrefectBaseModel):
                 and _find_iana_timezone_name(ex_dt.tzinfo, ex_dt) is None
             )
             else (
-                _normalize_rrule_dtstart(rr)
+                rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+                    until=datetime.datetime(
+                        ex_until.year,
+                        ex_until.month,
+                        ex_until.day,
+                        ex_until.hour,
+                        ex_until.minute,
+                        ex_until.second,
+                        ex_until.microsecond,
+                        tzinfo=ex_until.tzinfo,
+                        fold=ex_until.fold,
+                    ).astimezone(dateutil.tz.gettz(timezone))
+                )
                 if (
                     (ex_dt := _rrule_dt(rr)) is not None
                     and ex_dt.tzinfo is not None
                     and _is_fixed_offset_timezone(ex_dt.tzinfo)
-                    and _rrule_dt(rr, "_until") is not None
+                    and (ex_until := _rrule_dt(rr, "_until")) is not None
+                    and ex_until.tzinfo is not None
                 )
                 else rr
             )
