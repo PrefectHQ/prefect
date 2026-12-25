@@ -1296,11 +1296,16 @@ class TestReadFlowRuns:
         # estimated run time includes the time spent in its current RUNNING state
         running = await models.flow_runs.create_flow_run(
             session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id, name="running"),
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                name="running",
+                state=schemas.states.Running(
+                    timestamp=now("UTC") - datetime.timedelta(hours=1)
+                ),
+            ),
         )
-        running.state_type = schemas.states.StateType.RUNNING
-        running.state_timestamp = now("UTC") - datetime.timedelta(hours=1)
-        await session.flush()
+        assert running.state_type == schemas.states.StateType.RUNNING
+        assert running.total_run_time == datetime.timedelta(0)
 
         result = await models.flow_runs.read_flow_runs(session=session, sort=sort)
 
