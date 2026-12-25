@@ -304,7 +304,7 @@ async def bulk_decrement_active_slots(
         )
     )
 
-    if occupancy_seconds:
+    if occupancy_seconds and slots > 0:
         occupancy_seconds_per_slot = max(
             occupancy_seconds / slots, MINIMUM_OCCUPANCY_SECONDS_PER_SLOT
         )
@@ -312,14 +312,21 @@ async def bulk_decrement_active_slots(
         query = query.values(
             # Update the average occupancy seconds per slot as a weighted
             # average over the last `limit * OCCUPANCY_SAMPLE_MULTIPLIER` samples.
-            avg_slot_occupancy_seconds=db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
-            + (
-                occupancy_seconds_per_slot
-                / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
-            )
-            - (
-                db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
-                / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+            # Skip the update when limit <= 0 to avoid dividing by zero.
+            avg_slot_occupancy_seconds=sa.case(
+                (
+                    db.ConcurrencyLimitV2.limit > 0,
+                    db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
+                    + (
+                        occupancy_seconds_per_slot
+                        / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+                    )
+                    - (
+                        db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
+                        / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+                    ),
+                ),
+                else_=db.ConcurrencyLimitV2.avg_slot_occupancy_seconds,
             ),
         )
 
