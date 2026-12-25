@@ -1754,3 +1754,174 @@ class TestValidateDeploymentConcurrencyAtRunning:
         assert renewed_lease.expiration - datetime.datetime.now(
             datetime.UTC
         ) >= datetime.timedelta(seconds=290)
+
+    async def test_running_to_running_lost_lease_reuses_retained_slot(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+    ):
+        """Lost lease on RUNNING -> RUNNING reuses the retained SQL slot without double-incrementing."""
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 2, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment.id,
+                state=states.Scheduled(),
+            ),
+        )
+        await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Pending(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        running_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Running(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert running_result.state is not None
+        lost_lease_id = (
+            running_result.state.state_details.deployment_concurrency_lease_id
+        )
+        assert lost_lease_id is not None
+        await session.commit()
+
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.revoke_lease(lost_lease_id)
+
+        restarted_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Running(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert restarted_result.status == SetStateStatus.ACCEPT
+        assert restarted_result.state is not None
+        new_lease_id = (
+            restarted_result.state.state_details.deployment_concurrency_lease_id
+        )
+        assert new_lease_id is not None
+        assert new_lease_id != lost_lease_id
+        await session.commit()
+
+        limit = await models.concurrency_limits_v2.read_concurrency_limit(
+            session=session,
+            concurrency_limit_id=limit_id,
+        )
+        assert limit is not None
+        await session.refresh(limit)
+        assert limit.active_slots == 1
+
+        completed_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Completed(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert completed_result.status == SetStateStatus.ACCEPT
+        await session.commit()
+        await session.refresh(limit)
+        assert limit.active_slots == 0
+
+    async def test_running_to_running_missing_lease_preserves_slot_when_active_page_shifts(
+        self,
+        session: AsyncSession,
+        initialize_orchestration,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Per-limit holder and SQL run lease lookups survive shifted active-lease pagination."""
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        lease_storage = get_concurrency_lease_storage()
+        unrelated_limit_id = uuid4()
+        unrelated_leases = [
+            await lease_storage.create_lease(
+                resource_ids=[unrelated_limit_id],
+                ttl=datetime.timedelta(minutes=5),
+                metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+            )
+            for _ in range(100)
+        ]
+
+        replacement_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment.id,
+                state=states.Scheduled(),
+            ),
+        )
+        replacement_pending = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=replacement_run.id,
+            state=states.Pending(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert replacement_pending.state is not None
+        replacement_lease_id = (
+            replacement_pending.state.state_details.deployment_concurrency_lease_id
+        )
+        assert replacement_lease_id is not None
+        await session.commit()
+
+        # Simulate a Redis ZSET score renewal shifting `replacement_lease_id`
+        # before offset=100 while page 0 only returns the 100 unrelated leases.
+        async def shifted_read_active_lease_ids(
+            limit: int = 100, offset: int = 0
+        ) -> list[UUID]:
+            if offset == 0:
+                return [lease.id for lease in unrelated_leases[:limit]]
+            return []
+
+        monkeypatch.setattr(
+            lease_storage, "read_active_lease_ids", shifted_read_active_lease_ids
+        )
+
+        reaped_lease_id = uuid4()
+        running_transition = (states.StateType.RUNNING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session,
+            "flow",
+            *running_transition,
+            deployment_id=deployment.id,
+            initial_details={"deployment_concurrency_lease_id": reaped_lease_id},
+            client_version="3.5.0",
+        )
+
+        async with contextlib.AsyncExitStack() as stack:
+            for rule in CoreFlowPolicy.compile_transition_rules(
+                ctx.initial_state_type, ctx.proposed_state_type
+            ):
+                ctx = await stack.enter_async_context(rule(ctx, *running_transition))
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.REJECT
+        assert ctx.validated_state is not None
+        assert ctx.validated_state.type == states.StateType.CANCELLED
+        assert await lease_storage.read_lease(replacement_lease_id) is not None
+
+        limit = await models.concurrency_limits_v2.read_concurrency_limit(
+            session=session,
+            concurrency_limit_id=limit_id,
+        )
+        assert limit is not None
+        await session.refresh(limit)
+        assert limit.active_slots == 1

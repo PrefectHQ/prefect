@@ -113,8 +113,13 @@ async def _count_accounted_slots(
     """
     lease_storage = get_concurrency_lease_storage()
     lease_ids: set[UUID] = set()
-    offset = 0
+    for holder_lease_id, _ in await lease_storage.list_holders_for_limit(
+        limit_id=limit_id
+    ):
+        lease_ids.add(holder_lease_id)
+
     page_size = 100
+    offset = 0
     while True:
         batch = await lease_storage.read_active_lease_ids(
             limit=page_size, offset=offset
@@ -132,12 +137,6 @@ async def _count_accounted_slots(
             break
         expired_limit *= 2
 
-    accounted_slots = 0
-    for known_lease_id in lease_ids:
-        lease = await lease_storage.read_lease(lease_id=known_lease_id)
-        if lease is not None and limit_id in lease.resource_ids:
-            accounted_slots += lease.metadata.slots if lease.metadata else 1
-
     db = provide_database_interface()
     active_runs = await session.execute(
         sa.select(db.FlowRunState, db.FlowRun.state_type, db.FlowRun.empirical_policy)
@@ -152,6 +151,7 @@ async def _count_accounted_slots(
                         StateType.PENDING,
                         StateType.RUNNING,
                         StateType.CANCELLING,
+                        StateType.PAUSED,
                     ]
                 ),
                 sa.and_(
@@ -161,14 +161,23 @@ async def _count_accounted_slots(
             ),
         )
     )
+    accounted_slots = 0
     for run_state, state_type, empirical_policy in active_runs:
-        if run_state.state_details.deployment_concurrency_lease_id is not None:
+        if run_lease_id := run_state.state_details.deployment_concurrency_lease_id:
+            lease_ids.add(run_lease_id)
+            continue
+        if state_type == StateType.PAUSED:
             continue
         if state_type == StateType.SCHEDULED and (
             empirical_policy is None or empirical_policy.retry_type != "in_process"
         ):
             continue
         accounted_slots += 1
+
+    for known_lease_id in lease_ids:
+        lease = await lease_storage.read_lease(lease_id=known_lease_id)
+        if lease is not None and limit_id in lease.resource_ids:
+            accounted_slots += lease.metadata.slots if lease.metadata else 1
 
     return accounted_slots
 
@@ -996,13 +1005,46 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
         if renewed:
             return
 
-        # Lease was reaped - attempt re-acquisition for resilience. If no other
-        # flows need the slot, allow this flow to continue rather than failing it
-        slots_acquired = await concurrency_limits_v2.bulk_increment_active_slots(
-            session=context.session,
-            concurrency_limit_ids=[deployment.concurrency_limit_id],
-            slots=1,
-        )
+        # Lease was reaped or lost - attempt re-acquisition for resilience.
+        # On RUNNING -> RUNNING, reuse an orphaned SQL slot retained by this
+        # run before incrementing active_slots so lost-lease restarts do not
+        # leak capacity.
+        reused_retained_slot = False
+        slots_acquired = False
+        if initial_state.type == states.StateType.RUNNING:
+            db = provide_database_interface()
+            limit_row = (
+                await context.session.execute(
+                    sa.select(
+                        db.ConcurrencyLimitV2.active,
+                        db.ConcurrencyLimitV2.limit,
+                        concurrency_limits_v2.active_slots_after_decay(db).label(
+                            "effective_active_slots"
+                        ),
+                    )
+                    .where(db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id)
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if limit_row is not None and limit_row.active:
+                accounted_slots = await _count_accounted_slots(
+                    session=context.session,
+                    limit_id=deployment.concurrency_limit_id,
+                    excluded_run_id=context.run.id,
+                )
+                if (
+                    limit_row.effective_active_slots > accounted_slots
+                    and accounted_slots < limit_row.limit
+                ):
+                    reused_retained_slot = True
+                    slots_acquired = True
+
+        if not slots_acquired:
+            slots_acquired = await concurrency_limits_v2.bulk_increment_active_slots(
+                session=context.session,
+                concurrency_limit_ids=[deployment.concurrency_limit_id],
+                slots=1,
+            )
 
         if slots_acquired:
             # Slot available - create new lease and continue. This provides
@@ -1026,12 +1068,13 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                 )
                 return
             except Exception:
-                # Lease creation failed - release the slot we acquired
-                await concurrency_limits_v2.bulk_decrement_active_slots(
-                    session=context.session,
-                    concurrency_limit_ids=[deployment.concurrency_limit_id],
-                    slots=1,
-                )
+                # Lease creation failed - release the slot only if we incremented it
+                if not reused_retained_slot:
+                    await concurrency_limits_v2.bulk_decrement_active_slots(
+                        session=context.session,
+                        concurrency_limit_ids=[deployment.concurrency_limit_id],
+                        slots=1,
+                    )
                 raise
 
         # No slots available. Must cancel because infrastructure is already
