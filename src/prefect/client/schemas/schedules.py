@@ -70,6 +70,24 @@ def _find_iana_timezone_name(
     return None
 
 
+def _is_constant_offset_zone_name(name: Optional[str]) -> bool:
+    """Return True for canonical IANA zone names guaranteed to have no DST."""
+    return name is not None and (
+        name in ("UTC", "Etc/UTC", "GMT", "Etc/GMT", "Etc/GMT0")
+        or name.startswith(("Etc/GMT+", "Etc/GMT-"))
+    )
+
+
+def _is_constant_offset_timezone(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> bool:
+    """Return True when *tzinfo* is fixed-offset or a canonical constant-offset zone."""
+    return _is_fixed_offset_timezone(tzinfo) or _is_constant_offset_zone_name(
+        _find_iana_timezone_name(tzinfo, dt)
+    )
+
+
 def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
     """Return True when *tzinfo* has a constant UTC offset with no DST rules."""
     if isinstance(tzinfo, (datetime.timezone, dateutil.tz.tzoffset, dateutil.tz.tzutc)):
@@ -299,7 +317,11 @@ def _normalize_rrule_dtstart(
         fold=dtstart.fold,
     )
     shifted = plain_dtstart.astimezone(target_tz)
-    if _is_fixed_offset_timezone(dtstart.tzinfo) and source_tz != target_timezone:
+    if (
+        _is_fixed_offset_timezone(dtstart.tzinfo)
+        and source_tz != target_timezone
+        and not _is_constant_offset_zone_name(target_timezone)
+    ):
         base_offset = shifted.utcoffset()
         count = getattr(r, "_count", None)
         until_dt = _rrule_dt(r, "_until")
@@ -309,6 +331,7 @@ def _normalize_rrule_dtstart(
                 occ.astimezone(target_tz).utcoffset() != base_offset for occ in r
             )
         elif until_dt is not None:
+            start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
             end_utc = (
                 until_dt.astimezone(datetime.timezone.utc)
                 if until_dt.tzinfo is not None
@@ -316,28 +339,27 @@ def _normalize_rrule_dtstart(
                     datetime.timezone.utc
                 )
             )
-            probe = plain_dtstart.astimezone(datetime.timezone.utc)
-            while probe <= end_utc:
-                if probe.astimezone(target_tz).utcoffset() != base_offset:
-                    offset_changes = True
-                    break
-                probe += datetime.timedelta(days=15)
-            if (
-                not offset_changes
-                and end_utc.astimezone(target_tz).utcoffset() != base_offset
-            ):
+            trans = getattr(target_tz, "_trans_list_utc", None)
+            if trans is None:
                 offset_changes = True
+            else:
+                start_ts = start_utc.timestamp()
+                end_ts = end_utc.timestamp()
+                for ts in trans:
+                    if start_ts <= ts <= end_ts:
+                        probe = datetime.datetime.fromtimestamp(
+                            ts, tz=datetime.timezone.utc
+                        )
+                        if probe.astimezone(target_tz).utcoffset() != base_offset:
+                            offset_changes = True
+                            break
+                if (
+                    not offset_changes
+                    and end_utc.astimezone(target_tz).utcoffset() != base_offset
+                ):
+                    offset_changes = True
         else:
-            for year in (shifted.year, shifted.year + 1):
-                for month in (1, 7):
-                    probe = datetime.datetime(
-                        year, month, 1, tzinfo=datetime.timezone.utc
-                    )
-                    if probe.astimezone(target_tz).utcoffset() != base_offset:
-                        offset_changes = True
-                        break
-                if offset_changes:
-                    break
+            offset_changes = True
         if offset_changes:
             raise ValueError(
                 "Cannot normalize fixed-offset rrule into timezone "
@@ -660,7 +682,7 @@ class RRuleSchedule(PrefectBaseModel):
             and len(unique_dstarts) == 1
             and dtstarts
             and all(
-                d.tzinfo is not None and _is_fixed_offset_timezone(d.tzinfo)
+                d.tzinfo is not None and _is_constant_offset_timezone(d.tzinfo, d)
                 for d in dtstarts
             )
         ):

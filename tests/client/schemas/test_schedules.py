@@ -1114,3 +1114,52 @@ class TestRRuleScheduleFromRRule:
 
         with pytest.raises(ValueError, match="UTC offset changes"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_rruleset_fixed_offset_and_zoneinfo_utc_normalize_to_utc(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=2,
+            )
+        )
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 7, 0, tzinfo=ZoneInfo("UTC")),
+                count=2,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_rruleset_unbounded_fractional_exrule_into_casablanca_fails_closed(self):
+        casablanca_tz = ZoneInfo("Africa/Casablanca")
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=casablanca_tz),
+                bymonth=3,
+                byhour=4,
+                byminute=30,
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
+            )
+        )
+
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
