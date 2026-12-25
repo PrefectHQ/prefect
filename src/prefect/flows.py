@@ -653,18 +653,15 @@ class Flow(Generic[P, R]):
                 "Failed to resolve block references in parameters."
             ) from exc
 
+        signature_parameters = inspect.signature(self.fn).parameters.values()
         var_positional = next(
-            (
-                p
-                for p in inspect.signature(self.fn).parameters.values()
-                if p.kind == inspect.Parameter.VAR_POSITIONAL
-            ),
-            None,
+            (p for p in signature_parameters if p.kind == p.VAR_POSITIONAL), None
+        )
+        var_keyword = next(
+            (p for p in signature_parameters if p.kind == p.VAR_KEYWORD), None
         )
         if var_positional is not None and var_positional.name in parameters:
             value = parameters[var_positional.name]
-            # Anything else would be passed as a keyword argument, which a flow
-            # that also takes **kwargs accepts under the name of *args.
             if not isiterable(value) or isinstance(value, Mapping):
                 raise ParameterTypeError(
                     f"Flow run received invalid parameters:\n - {var_positional.name}:"
@@ -673,6 +670,27 @@ class Flow(Generic[P, R]):
                 )
 
         args, kwargs = parameters_to_args_kwargs(self.fn, parameters)
+
+        given_var_keyword = (
+            parameters.get(var_keyword.name) if var_keyword is not None else None
+        )
+        if (
+            var_positional is not None
+            and var_positional.name in kwargs
+            and not (
+                isinstance(given_var_keyword, dict)
+                and var_positional.name in given_var_keyword
+            )
+        ):
+            # The values of *args are passed as a keyword when a parameter
+            # before *args is missing, so they cannot be passed by position. A
+            # flow that takes **kwargs would accept that keyword, and the values
+            # would silently change meaning.
+            raise ParameterTypeError(
+                f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                f" every parameter before *{var_positional.name} must be given to"
+                f" pass values for *{var_positional.name}"
+            )
 
         if sys.version_info >= (3, 14):  # Pydantic v1 is not supported in Python 3.14+
             has_v1_models = False

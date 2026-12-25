@@ -2029,6 +2029,26 @@ class TestFlowParameterTypes:
         with pytest.raises(ParameterTypeError):
             my_flow.validate_parameters({"args": value})
 
+    def test_var_positional_values_that_cannot_bind_by_position_are_rejected(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3}})
+
+    def test_empty_var_positional_next_to_a_keyword_named_after_it(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"a": 1, "args": [], "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 1,
+            "args": [],
+            "kwargs": {"args": 2},
+        }
+
 
 class TestSubflowTaskInputs:
     async def test_subflow_with_one_upstream_task_future(self, prefect_client):
