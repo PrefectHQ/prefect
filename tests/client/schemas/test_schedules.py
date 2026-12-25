@@ -509,15 +509,20 @@ class TestRRuleScheduleFromRRule:
         monkeypatch.setenv("TZ", "Europe/Berlin")
         if hasattr(time, "tzset"):
             time.tzset()
-        start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
-        r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2)
+        try:
+            start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
+            r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2)
 
-        schedule = RRuleSchedule.from_rrule(r)
+            schedule = RRuleSchedule.from_rrule(r)
 
-        assert schedule.timezone == expected_timezone
-        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
-            dt.astimezone(datetime.timezone.utc) for dt in r
-        ]
+            assert schedule.timezone == expected_timezone
+            assert [
+                dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()
+            ] == [dt.astimezone(datetime.timezone.utc) for dt in r]
+        finally:
+            monkeypatch.undo()
+            if hasattr(time, "tzset"):
+                time.tzset()
 
     def test_transition_aware_non_iana_timezone_fails_closed(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1158,6 +1163,83 @@ class TestRRuleScheduleFromRRule:
             dateutil.rrule.rrule(
                 dateutil.rrule.DAILY,
                 dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
+            )
+        )
+
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_whole_hour_fixed_offset_normalizes_utc_until(self):
+        minus_2 = datetime.timezone(datetime.timedelta(hours=-2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
+                count=5,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
+                until=datetime.datetime(
+                    2026, 1, 5, 11, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "Etc/GMT+2"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_monthly_exrule_multi_day_carry_sets_negative_bymonthday(self):
+        plus_1345 = datetime.timezone(datetime.timedelta(hours=13, minutes=45))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2025, 12, 30, 22, 45, tzinfo=ZoneInfo("Etc/GMT+12")
+                ),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MONTHLY,
+                dtstart=datetime.datetime(2026, 1, 1, 0, 30, tzinfo=plus_1345),
+                count=2,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert "BYMONTHDAY=-2" in schedule.rrule
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_fractional_exrule_with_bysetpos_count_one_does_not_scan(self):
+        ny_tz = ZoneInfo("America/New_York")
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.SECONDLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
+                bysetpos=2,
+                count=1,
             )
         )
 

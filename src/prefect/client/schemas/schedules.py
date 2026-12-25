@@ -317,6 +317,21 @@ def _normalize_rrule_dtstart(
         fold=dtstart.fold,
     )
     shifted = plain_dtstart.astimezone(target_tz)
+    orig: dict[str, Any] = getattr(r, "_original_rule", {})
+    has_calendar_selector = orig.get("bymonthday") is not None or any(
+        getattr(r, attr, None)
+        for attr in (
+            "_byweekday",
+            "_bynweekday",
+            "_byyearday",
+            "_byweekno",
+            "_bymonth",
+            "_byeaster",
+        )
+    )
+    has_explicit_clock = any(
+        orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
+    )
     if (
         _is_fixed_offset_timezone(dtstart.tzinfo)
         and source_tz != target_timezone
@@ -326,10 +341,15 @@ def _normalize_rrule_dtstart(
         count = getattr(r, "_count", None)
         until_dt = _rrule_dt(r, "_until")
         offset_changes = False
-        if count is not None and count <= 50:
-            offset_changes = any(
-                occ.astimezone(target_tz).utcoffset() != base_offset for occ in r
-            )
+        # Avoid iterating r directly (count limits yielded matches, not scanned
+        # candidates). Only a bare count==1 rule is guaranteed to stop at dtstart.
+        if (
+            count == 1
+            and not has_calendar_selector
+            and not has_explicit_clock
+            and not getattr(r, "_bysetpos", None)
+        ):
+            offset_changes = False
         elif until_dt is not None:
             start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
             end_utc = (
@@ -372,19 +392,6 @@ def _normalize_rrule_dtstart(
     )
     if offset_seconds == 0:
         return r
-
-    orig: dict[str, Any] = getattr(r, "_original_rule", {})
-    has_calendar_selector = orig.get("bymonthday") is not None or any(
-        getattr(r, attr, None)
-        for attr in (
-            "_byweekday",
-            "_bynweekday",
-            "_byyearday",
-            "_byweekno",
-            "_bymonth",
-            "_byeaster",
-        )
-    )
     if shifted.date() != plain_dtstart.date() and has_calendar_selector:
         raise ValueError(
             "Cannot normalize non-IANA rrule with calendar selectors across a "
@@ -435,7 +442,13 @@ def _normalize_rrule_dtstart(
             and shifted.date() < plain_dtstart.date()
             and not has_explicit_clock
         ):
-            kwargs["bymonthday"] = -1
+            day_carry = (shifted.date() - plain_dtstart.date()).days
+            if day_carry < -27:
+                raise ValueError(
+                    "Cannot normalize MONTHLY non-IANA rrule across a multi-day "
+                    "boundary exceeding one month"
+                )
+            kwargs["bymonthday"] = day_carry
         elif has_explicit_clock:
             raise ValueError(
                 "Cannot normalize MONTHLY non-IANA rrule across a date "
@@ -720,7 +733,16 @@ class RRuleSchedule(PrefectBaseModel):
                 and ex_dt.tzinfo is not None
                 and _find_iana_timezone_name(ex_dt.tzinfo, ex_dt) is None
             )
-            else rr
+            else (
+                _normalize_rrule_dtstart(rr)
+                if (
+                    (ex_dt := _rrule_dt(rr)) is not None
+                    and ex_dt.tzinfo is not None
+                    and _is_fixed_offset_timezone(ex_dt.tzinfo)
+                    and _rrule_dt(rr, "_until") is not None
+                )
+                else rr
+            )
             for rr in _rrule(rrule, "_exrule")
         ]:
             rruleset_string += "\n" if rruleset_string else ""
