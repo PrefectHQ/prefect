@@ -337,6 +337,11 @@ def _normalize_rrule_dtstart(
         and source_tz != target_timezone
         and not _is_constant_offset_zone_name(target_timezone)
     ):
+        if shifted.fold and dateutil.tz.datetime_ambiguous(shifted):
+            raise ValueError(
+                "Cannot normalize fixed-offset rrule onto an ambiguous "
+                f"repeated-hour fold in timezone {target_timezone!r}"
+            )
         base_offset = shifted.utcoffset()
         count = getattr(r, "_count", None)
         until_dt = _rrule_dt(r, "_until")
@@ -730,40 +735,37 @@ class RRuleSchedule(PrefectBaseModel):
         rruleset_string = ""
         if rrules:
             rruleset_string += "\n".join(str(r) for r in rrules)
-        if exrule := [
-            _normalize_rrule_dtstart(rr, target_timezone=timezone)
-            if (
-                (ex_dt := _rrule_dt(rr)) is not None
-                and ex_dt.tzinfo is not None
-                and _find_iana_timezone_name(ex_dt.tzinfo, ex_dt) is None
-            )
-            else (
-                rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
-                    until=datetime.datetime(
-                        ex_until.year,
-                        ex_until.month,
-                        ex_until.day,
-                        ex_until.hour,
-                        ex_until.minute,
-                        ex_until.second,
-                        ex_until.microsecond,
-                        tzinfo=ex_until.tzinfo,
-                        fold=ex_until.fold,
-                    ).astimezone(dateutil.tz.gettz(timezone))
-                )
-                if (
-                    (ex_dt := _rrule_dt(rr)) is not None
-                    and ex_dt.tzinfo is not None
-                    and _is_fixed_offset_timezone(ex_dt.tzinfo)
-                    and (ex_until := _rrule_dt(rr, "_until")) is not None
+        shared_dtstart = dtstarts[0] if dtstarts else None
+        normalized_exrules: list[dateutil.rrule.rrule] = []
+        for rr in _rrule(rrule, "_exrule"):
+            ex_dt = _rrule_dt(rr)
+            ex_until = _rrule_dt(rr, "_until")
+            if ex_dt is not None and ex_dt.tzinfo is not None:
+                ex_source_tz = _find_iana_timezone_name(ex_dt.tzinfo, ex_dt)
+                if ex_source_tz is None:
+                    rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
+                elif (
+                    _is_fixed_offset_timezone(ex_dt.tzinfo)
+                    and ex_until is not None
                     and ex_until.tzinfo is not None
-                )
-                else rr
-            )
-            for rr in _rrule(rrule, "_exrule")
-        ]:
+                ):
+                    norm_rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
+                    norm_dt = _rrule_dt(norm_rr)
+                    if (
+                        shared_dtstart is not None
+                        and norm_dt is not None
+                        and norm_dt.replace(tzinfo=None)
+                        != shared_dtstart.replace(tzinfo=None)
+                    ):
+                        raise ValueError(
+                            "Cannot normalize fixed-offset EXRULE with UNTIL when its "
+                            "DTSTART differs from the rruleset DTSTART"
+                        )
+                    rr = norm_rr
+            normalized_exrules.append(rr)
+        if normalized_exrules:
             rruleset_string += "\n" if rruleset_string else ""
-            rruleset_string += "\n".join(str(r) for r in exrule).replace(
+            rruleset_string += "\n".join(str(r) for r in normalized_exrules).replace(
                 "RRULE", "EXRULE"
             )
         if rdates := _rdates(rrule):

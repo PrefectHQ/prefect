@@ -1266,12 +1266,8 @@ class TestRRuleScheduleFromRRule:
             )
         )
 
-        schedule = RRuleSchedule.from_rrule(rset)
-
-        assert schedule.timezone == "UTC"
-        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
-            dt.astimezone(datetime.timezone.utc) for dt in rset
-        ]
+        with pytest.raises(ValueError, match="EXRULE"):
+            RRuleSchedule.from_rrule(rset)
 
     def test_monthly_feb_rollover_to_march_fails_closed(self):
         minus_330 = datetime.timezone(datetime.timedelta(hours=-3, minutes=-30))
@@ -1283,3 +1279,50 @@ class TestRRuleScheduleFromRRule:
 
         with pytest.raises(ValueError, match="MONTHLY"):
             RRuleSchedule.from_rrule(r)
+
+    def test_exrule_whole_hour_preserves_lower_bound_when_converting_until(self):
+        minus_2 = datetime.timezone(datetime.timedelta(hours=-2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                byhour=10,
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
+                until=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_2),
+            )
+        )
+
+        with pytest.raises(ValueError, match="EXRULE"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_fractional_offset_onto_ambiguous_dst_fold_fails_closed(self):
+        ny_tz = ZoneInfo("America/New_York")
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc))
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 11, 1, 9, 0, tzinfo=ny_tz),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 11, 1, 12, 0, tzinfo=utc_plus_530),
+                count=1,
+            )
+        )
+
+        with pytest.raises(ValueError, match="repeated-hour fold"):
+            RRuleSchedule.from_rrule(rset)
