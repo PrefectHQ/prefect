@@ -1144,6 +1144,21 @@ class TestParametersToArgsKwargs:
         assert args == (1, 2)
         assert kwargs == {"c": "test"}
 
+    def test_omitted_positional_only_defaults_before_a_given_one(self):
+        def fn(a=1, b=Field(default_factory=list), c=3, /, d=4, *, e=5):
+            return a, b, c, d, e
+
+        args, kwargs = callables.parameters_to_args_kwargs(fn, {"c": 9, "e": 6})
+        assert fn(*args, **kwargs) == (1, [], 9, 4, 6)
+        other_args, _ = callables.parameters_to_args_kwargs(fn, {"c": 9})
+        assert other_args == (1, [], 9)
+        assert other_args[1] is not args[1]
+
+        assert callables.parameters_to_args_kwargs(fn, {"b": [2]}) == ((1, [2]), {})
+        assert callables.parameters_to_args_kwargs(fn, {"a": 7}) == ((7,), {})
+        assert callables.parameters_to_args_kwargs(fn, {}) == ((), {})
+        assert callables.parameters_to_args_kwargs(fn, {"d": 8}) == ((), {"d": 8})
+
     def test_required_positional_or_keyword_stays_positional(self):
         """POSITIONAL_OR_KEYWORD parameters *without* defaults should still be
         passed as positional arguments."""

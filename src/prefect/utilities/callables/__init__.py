@@ -272,6 +272,12 @@ def _rewrite_wrapped_signature(
     return sig.replace(parameters=modified_params)
 
 
+def _parameter_default(parameter: inspect.Parameter) -> Any:
+    if isinstance(parameter.default, pydantic.fields.FieldInfo):
+        return parameter.default.get_default(call_default_factory=True)
+    return parameter.default
+
+
 def parameters_to_args_kwargs(
     fn: Callable[..., Any],
     parameters: dict[str, Any],
@@ -290,6 +296,24 @@ def parameters_to_args_kwargs(
         raise SignatureMismatchError.from_bad_params(
             list(function_params), list(parameters)
         )
+
+    # Positional-only parameters can only be passed by position, so a value for
+    # one needs every positional-only parameter before it bound as well. Fill
+    # the omitted ones with their defaults, otherwise the value is passed as a
+    # keyword and the call fails.
+    positional_only = [
+        p
+        for p in sig.parameters.values()
+        if p.kind == inspect.Parameter.POSITIONAL_ONLY
+    ]
+    given = [i for i, p in enumerate(positional_only) if p.name in parameters]
+    omitted_defaults = {
+        p.name: _parameter_default(p)
+        for p in positional_only[: max(given, default=0)]
+        if p.name not in parameters and p.default is not p.empty
+    }
+    if omitted_defaults:
+        parameters = omitted_defaults | parameters
 
     # Prevent bind_partial from greedily assigning keyword arguments as
     # positional args by converting selected POSITIONAL_OR_KEYWORD parameters
@@ -326,11 +350,7 @@ def parameters_to_args_kwargs(
             else:
                 parameters = (
                     {
-                        p.name: (
-                            p.default.get_default(call_default_factory=True)
-                            if isinstance(p.default, pydantic.fields.FieldInfo)
-                            else p.default
-                        )
+                        p.name: _parameter_default(p)
                         for p in sig.parameters.values()
                         if p.kind
                         in (
