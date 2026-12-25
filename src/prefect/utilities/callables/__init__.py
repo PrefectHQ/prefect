@@ -5,6 +5,7 @@ Utilities for working with Python callables.
 import ast
 import importlib.util
 import inspect
+import itertools
 import warnings
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
@@ -368,19 +369,30 @@ def parameters_to_args_kwargs(
     # conflicting payloads surface as errors rather than data corruption.
     #
     # Positional-only parameters are excluded because Python allows
-    # fn(1, **{'a': 2}) when `a` is positional-only — no conflict there.
+    # fn(1, **{'a': 2}) when `a` is positional-only — no conflict there. The
+    # same goes for the name of *args, as in fn(1, **{'args': 2}), when every
+    # parameter before *args is given so that its values are passed by position.
     for p in modified_sig.parameters.values():
         if p.kind == inspect.Parameter.VAR_KEYWORD and p.name in parameters:
             variadic = parameters[p.name]
             if isinstance(variadic, dict):
-                positional_only_names = {
+                positional_names = {
                     param.name
                     for param in modified_sig.parameters.values()
                     if param.kind == inspect.Parameter.POSITIONAL_ONLY
                 }
+                before_var_positional = list(
+                    itertools.takewhile(
+                        lambda param: param.kind != inspect.Parameter.VAR_POSITIONAL,
+                        modified_sig.parameters.values(),
+                    )
+                )
+                if var_positional is not None and all(
+                    param.name in parameters for param in before_var_positional
+                ):
+                    positional_names.add(var_positional.name)
                 overlap = (
-                    variadic.keys()
-                    & (parameters.keys() - {p.name}) - positional_only_names
+                    variadic.keys() & (parameters.keys() - {p.name}) - positional_names
                 )
                 if overlap:
                     fn_name = getattr(fn, "__name__", type(fn).__name__)

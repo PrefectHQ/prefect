@@ -1362,6 +1362,43 @@ class TestParametersToArgsKwargs:
         with pytest.raises(TypeError, match="got multiple values for argument"):
             callables.parameters_to_args_kwargs(fn, {"b": 2, "kwargs": {"b": 3}})
 
+    def test_var_positional_name_does_not_conflict_with_variadic_kwargs(self):
+        def fn(*args, **kwargs):
+            return (args, kwargs)
+
+        args, kwargs = callables.parameters_to_args_kwargs(
+            fn, {"args": (1,), "kwargs": {"args": 2}}
+        )
+        assert fn(*args, **kwargs) == ((1,), {"args": 2})
+
+        def with_default(a=0, *args, **kwargs):
+            return (a, args, kwargs)
+
+        args, kwargs = callables.parameters_to_args_kwargs(
+            with_default, {"args": (1,), "kwargs": {"args": 2}}
+        )
+        assert with_default(*args, **kwargs) == (0, (1,), {"args": 2})
+
+    def test_var_positional_does_not_hide_a_real_conflict(self):
+        def fn(*args, b=1, **kwargs):
+            pass
+
+        with pytest.raises(TypeError, match=r"multiple values for argument\(s\): b$"):
+            callables.parameters_to_args_kwargs(
+                fn, {"args": (1,), "b": 2, "kwargs": {"b": 3}}
+            )
+
+    def test_var_positional_name_conflicts_when_it_cannot_bind_by_position(self):
+        def fn(a, *args, **kwargs):
+            return a, args, kwargs
+
+        # Without `a`, the values of *args cannot be passed by position, so
+        # they would be lost.
+        with pytest.raises(TypeError, match="got multiple values for argument"):
+            callables.parameters_to_args_kwargs(
+                fn, {"args": (1,), "kwargs": {"a": 3, "args": 2}}
+            )
+
     def test_positional_only_param_does_not_conflict_with_variadic_kwargs(self):
         """fn(a, /, **kwargs) called as fn(1, **{'a': 2}) is legal Python.
         The duplicate-key guard must not reject this pattern."""
