@@ -299,6 +299,50 @@ def _normalize_rrule_dtstart(
         fold=dtstart.fold,
     )
     shifted = plain_dtstart.astimezone(target_tz)
+    if _is_fixed_offset_timezone(dtstart.tzinfo) and source_tz != target_timezone:
+        base_offset = shifted.utcoffset()
+        count = getattr(r, "_count", None)
+        until_dt = _rrule_dt(r, "_until")
+        offset_changes = False
+        if count is not None and count <= 50:
+            offset_changes = any(
+                occ.astimezone(target_tz).utcoffset() != base_offset for occ in r
+            )
+        elif until_dt is not None:
+            end_utc = (
+                until_dt.astimezone(datetime.timezone.utc)
+                if until_dt.tzinfo is not None
+                else until_dt.replace(tzinfo=dtstart.tzinfo).astimezone(
+                    datetime.timezone.utc
+                )
+            )
+            probe = plain_dtstart.astimezone(datetime.timezone.utc)
+            while probe <= end_utc:
+                if probe.astimezone(target_tz).utcoffset() != base_offset:
+                    offset_changes = True
+                    break
+                probe += datetime.timedelta(days=15)
+            if (
+                not offset_changes
+                and end_utc.astimezone(target_tz).utcoffset() != base_offset
+            ):
+                offset_changes = True
+        else:
+            for year in (shifted.year, shifted.year + 1):
+                for month in (1, 7):
+                    probe = datetime.datetime(
+                        year, month, 1, tzinfo=datetime.timezone.utc
+                    )
+                    if probe.astimezone(target_tz).utcoffset() != base_offset:
+                        offset_changes = True
+                        break
+                if offset_changes:
+                    break
+        if offset_changes:
+            raise ValueError(
+                "Cannot normalize fixed-offset rrule into timezone "
+                f"{target_timezone!r} whose UTC offset changes across occurrences"
+            )
     offset_seconds = int(
         (
             shifted.replace(tzinfo=None) - plain_dtstart.replace(tzinfo=None)
@@ -610,6 +654,26 @@ class RRuleSchedule(PrefectBaseModel):
         unique_tz_names = set(
             _iana_timezone_name(d.tzinfo, d) for d in dtstarts if d.tzinfo is not None
         )
+
+        if (
+            len(unique_tz_names) > 1
+            and len(unique_dstarts) == 1
+            and dtstarts
+            and all(
+                d.tzinfo is not None and _is_fixed_offset_timezone(d.tzinfo)
+                for d in dtstarts
+            )
+        ):
+            rrules = [
+                _normalize_rrule_dtstart(rr, target_timezone="UTC") for rr in rrules
+            ]
+            dtstarts = [dts for rr in rrules if (dts := _rrule_dt(rr)) is not None]
+            unique_dstarts = set(d.astimezone(ZoneInfo("UTC")) for d in dtstarts)
+            unique_tz_names = set(
+                _iana_timezone_name(d.tzinfo, d)
+                for d in dtstarts
+                if d.tzinfo is not None
+            )
 
         if len(unique_tz_names) > 1:
             raise ValueError(

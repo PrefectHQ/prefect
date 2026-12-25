@@ -1,5 +1,6 @@
 import datetime
 import time
+import warnings
 from itertools import combinations
 from zoneinfo import ZoneInfo
 
@@ -7,6 +8,7 @@ import dateutil.rrule
 import dateutil.tz
 import pytest
 import pytz
+from pydantic import TypeAdapter
 
 from prefect.client.schemas.actions import (
     DeploymentFlowRunCreate,
@@ -503,7 +505,7 @@ class TestRRuleScheduleFromRRule:
         monkeypatch: pytest.MonkeyPatch,
         tzinfo: datetime.tzinfo,
         expected_timezone: str,
-    ) -> None:
+    ):
         monkeypatch.setenv("TZ", "Europe/Berlin")
         if hasattr(time, "tzset"):
             time.tzset()
@@ -519,7 +521,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_transition_aware_non_iana_timezone_fails_closed(
         self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    ):
         monkeypatch.setenv("TZ", "Europe/London")
         if hasattr(time, "tzset"):
             time.tzset()
@@ -561,7 +563,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_rruleset_equivalent_fixed_offset_implementations_canonicalize_consistently(
         self,
-    ) -> None:
+    ):
         rset = dateutil.rrule.rruleset()
         rset.rrule(
             dateutil.rrule.rrule(
@@ -597,7 +599,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_monthly_implicit_day_over_28_crossing_date_boundary_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r_back = dateutil.rrule.rrule(
             dateutil.rrule.MONTHLY,
@@ -618,7 +620,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_monthly_implicit_selector_with_shifted_clock_filter_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.MONTHLY,
@@ -631,7 +633,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_hourly_implicit_clock_with_calendar_selector_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
@@ -644,7 +646,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_day1_monthly_with_explicit_clock_crossing_date_boundary_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         for day in (1, 2):
             r = dateutil.rrule.rrule(
@@ -659,7 +661,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_exrule_whole_hour_fixed_offset_preserves_inclusion_anchor(
         self,
-    ) -> None:
+    ):
         rset = dateutil.rrule.rruleset()
         rset.rrule(
             dateutil.rrule.rrule(
@@ -704,9 +706,7 @@ class TestRRuleScheduleFromRRule:
     )
     def test_pydantic_fixed_offset_tzinfo_accepted(
         self, iso_value: str, expected_timezone: str
-    ) -> None:
-        from pydantic import TypeAdapter
-
+    ):
         dt = TypeAdapter(datetime.datetime).validate_python(iso_value)
         r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=dt, count=2)
         schedule = RRuleSchedule.from_rrule(r)
@@ -715,7 +715,7 @@ class TestRRuleScheduleFromRRule:
             occ.astimezone(datetime.timezone.utc) for occ in schedule.to_rrule()
         ] == [occ.astimezone(datetime.timezone.utc) for occ in r]
 
-    def test_fixed_offset_whole_hour_normalizes_utc_until(self) -> None:
+    def test_fixed_offset_whole_hour_normalizes_utc_until(self):
         minus_2 = datetime.timezone(datetime.timedelta(hours=-2))
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
@@ -731,7 +731,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_calendar_selector_with_shifted_clock_filter_crossing_midnight_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.DAILY,
@@ -745,7 +745,7 @@ class TestRRuleScheduleFromRRule:
 
     def test_hourly_interval_with_explicit_byhour_and_subhour_offset_fails_closed(
         self,
-    ) -> None:
+    ):
         utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         r = dateutil.rrule.rrule(
             dateutil.rrule.HOURLY,
@@ -758,7 +758,7 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="sub-hour component"):
             RRuleSchedule.from_rrule(r)
 
-    def test_rruleset_normalizes_fixed_offset_to_utc(self) -> None:
+    def test_rruleset_normalizes_fixed_offset_to_utc(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=2))
         start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
         rset = dateutil.rrule.rruleset()
@@ -781,7 +781,7 @@ class TestRRuleScheduleFromRRule:
     )
     def test_monthly_rrule_crossing_month_boundary_preserves_occurrences(
         self, offset: datetime.timedelta
-    ) -> None:
+    ):
         tzinfo = datetime.timezone(offset)
         start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
         r = dateutil.rrule.rrule(dateutil.rrule.MONTHLY, dtstart=start, count=4)
@@ -792,7 +792,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
 
-    def test_rruleset_exrule_fixed_offset_uses_schedule_timezone(self) -> None:
+    def test_rruleset_exrule_fixed_offset_uses_schedule_timezone(self):
         ny_tz = ZoneInfo("America/New_York")
         fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
         rset = dateutil.rrule.rruleset()
@@ -818,7 +818,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
 
-    def test_monthly_ordinal_byweekday_not_rewritten_to_month_end(self) -> None:
+    def test_monthly_ordinal_byweekday_not_rewritten_to_month_end(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
         r = dateutil.rrule.rrule(
@@ -845,7 +845,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in schedule_whole.to_rrule()
         ] == [dt.astimezone(datetime.timezone.utc) for dt in r_whole]
 
-    def test_rruleset_iana_exrule_preserves_inclusion_anchor(self) -> None:
+    def test_rruleset_iana_exrule_preserves_inclusion_anchor(self):
         utc_tz = ZoneInfo("UTC")
         berlin_tz = ZoneInfo("Europe/Berlin")
         rset = dateutil.rrule.rruleset()
@@ -873,7 +873,7 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc),
         ]
 
-    def test_explicit_clock_filters_shifted_with_bounds(self) -> None:
+    def test_explicit_clock_filters_shifted_with_bounds(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
 
@@ -914,7 +914,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in r_hourly
         ]
 
-    def test_monthly_byeaster_not_rewritten_to_month_end(self) -> None:
+    def test_monthly_byeaster_not_rewritten_to_month_end(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         start = datetime.datetime(2026, 1, 1, 0, 30, tzinfo=tzinfo)
         r = dateutil.rrule.rrule(
@@ -941,7 +941,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in schedule_whole.to_rrule()
         ] == [dt.astimezone(datetime.timezone.utc) for dt in r_whole]
 
-    def test_interval_rrule_split_carry_fails_closed(self) -> None:
+    def test_interval_rrule_split_carry_fails_closed(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         hourly_start = datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
         r_hourly = dateutil.rrule.rrule(
@@ -995,11 +995,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in r_whole
         ]
 
-    def test_pendulum_datetime_normalization_emits_no_schedules_warning(self) -> None:
-        import warnings
-
-        from prefect.types._datetime import DateTime
-
+    def test_pendulum_datetime_normalization_emits_no_schedules_warning(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
         start = DateTime(2026, 1, 5, 9, 0, tzinfo=tzinfo)
         r = dateutil.rrule.rrule(dateutil.rrule.DAILY, dtstart=start, count=2)
@@ -1018,7 +1014,7 @@ class TestRRuleScheduleFromRRule:
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
 
-    def test_non_iana_unsupported_selector_and_phase_cases_fail_closed(self) -> None:
+    def test_non_iana_unsupported_selector_and_phase_cases_fail_closed(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
         # WEEKLY BYDAY crossing backward over midnight
@@ -1067,3 +1063,54 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="BYSETPOS"):
             RRuleSchedule.from_rrule(r_bysetpos)
+
+    def test_rruleset_different_fixed_offsets_same_instant_normalizes_to_utc(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=2,
+            )
+        )
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 7, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
+        )
+
+        schedule = RRuleSchedule.from_rrule(rset)
+
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_rruleset_fractional_exrule_into_dst_zone_fails_closed(self):
+        ny_tz = ZoneInfo("America/New_York")
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                bymonth=5,
+                byhour=22,
+                byminute=30,
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
+            )
+        )
+
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
