@@ -1,5 +1,6 @@
 import inspect
 import re
+import statistics
 from datetime import timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -29,7 +30,8 @@ from prefect.utilities.slugify import slugify
 from tests.telemetry.instrumentation_tester import InstrumentationTester
 
 if TYPE_CHECKING:
-    from prefect.client.orchestration import PrefectClient
+    from prefect.client.orchestration import PrefectClient, SyncPrefectClient
+    from prefect.client.schemas.objects import Deployment
 
 
 class TestRunDeployment:
@@ -312,6 +314,58 @@ class TestRunDeployment:
                 f"{flow_name}/{deployment.name}", timeout=None, poll_interval=0
             )
             assert len(flow_polls.calls) == 100
+
+    async def test_jittered_sleeps_between_polls(
+        self,
+        test_deployment: "tuple[Deployment, str]",
+        use_hosted_api_server: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment, flow_name = test_deployment
+
+        mock_flowrun_response = {
+            "id": str(uuid4()),
+            "flow_id": str(uuid4()),
+        }
+
+        side_effects = [
+            Response(
+                200, json={**mock_flowrun_response, "state": {"type": "SCHEDULED"}}
+            )
+        ] * 9
+        side_effects.append(
+            Response(
+                200, json={**mock_flowrun_response, "state": {"type": "COMPLETED"}}
+            )
+        )
+
+        sleeper = mock.AsyncMock()
+        monkeypatch.setattr("prefect.deployments.flow_runs.anyio.sleep", sleeper)
+
+        with respx.mock(
+            base_url=PREFECT_API_URL.value(),
+            assert_all_mocked=True,
+            assert_all_called=False,
+            using="httpx",
+        ) as router:
+            router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
+            router.get(
+                f"/deployments/name/{flow_name}/{deployment.name}"
+            ).pass_through()
+            router.post(f"/deployments/{deployment.id}/create_flow_run").pass_through()
+            router.request(
+                "GET", re.compile(PREFECT_API_URL.value() + "/flow_runs/.*")
+            ).mock(side_effect=side_effects)
+
+            await run_deployment(
+                f"{flow_name}/{deployment.name}", timeout=None, poll_interval=5
+            )
+
+        sleep_times = [call.args[0] for call in sleeper.await_args_list]
+        assert len(sleep_times) == 9
+        assert min(sleep_times) > 5 * 0.7
+        assert max(sleep_times) < 5 * 1.3
+        assert statistics.variance(sleep_times) > 0
 
     async def test_schedules_immediately_by_default(
         self, test_deployment, use_hosted_api_server
@@ -777,6 +831,21 @@ class TestArunDeployment:
                 client=prefect_client,
             )
 
+    async def test_arun_deployment_negative_poll_interval_raises(
+        self,
+        test_deployment: "tuple[Deployment, str]",
+        prefect_client: PrefectClient,
+    ):
+        """Test that arun_deployment raises on negative poll_interval."""
+        deployment, flow_name = test_deployment
+
+        with pytest.raises(ValueError, match="`poll_interval` cannot be negative"):
+            await arun_deployment(
+                f"{flow_name}/{deployment.name}",
+                poll_interval=-1,
+                client=prefect_client,
+            )
+
     async def test_arun_deployment_idempotency_key(
         self,
         test_deployment,
@@ -911,6 +980,21 @@ class TestRunDeploymentSyncContext:
                 _sync=True,
             )
 
+    def test_run_deployment_sync_negative_poll_interval_raises(
+        self,
+        sync_prefect_client: "SyncPrefectClient",
+        test_deployment_sync: "tuple[Deployment, str]",
+    ):
+        """Test that run_deployment in sync context raises on negative poll_interval."""
+        deployment, flow_name = test_deployment_sync
+
+        with pytest.raises(ValueError, match="`poll_interval` cannot be negative"):
+            run_deployment(
+                f"{flow_name}/{deployment.name}",
+                poll_interval=-1,
+                _sync=True,
+            )
+
     def test_run_deployment_sync_with_deployment_id(
         self,
         sync_prefect_client,
@@ -927,6 +1011,62 @@ class TestRunDeploymentSyncContext:
         )
         assert flow_run.deployment_id == deployment.id
         assert flow_run.state
+
+    def test_run_deployment_sync_jittered_sleeps_between_polls(
+        self,
+        sync_prefect_client: "SyncPrefectClient",
+        test_deployment_sync: "tuple[Deployment, str]",
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Test that the sync polling loop jitters its sleeps."""
+        deployment, flow_name = test_deployment_sync
+
+        mock_flowrun_response = {
+            "id": str(uuid4()),
+            "flow_id": str(uuid4()),
+        }
+
+        side_effects = [
+            Response(
+                200, json={**mock_flowrun_response, "state": {"type": "SCHEDULED"}}
+            )
+        ] * 9
+        side_effects.append(
+            Response(
+                200, json={**mock_flowrun_response, "state": {"type": "COMPLETED"}}
+            )
+        )
+
+        sleeper = mock.Mock()
+        monkeypatch.setattr("time.sleep", sleeper)
+
+        with respx.mock(
+            base_url=PREFECT_API_URL.value(),
+            assert_all_mocked=True,
+            assert_all_called=False,
+            using="httpx",
+        ) as router:
+            router.get("/csrf-token", params={"client": mock.ANY}).pass_through()
+            router.get(
+                f"/deployments/name/{flow_name}/{deployment.name}"
+            ).pass_through()
+            router.post(f"/deployments/{deployment.id}/create_flow_run").pass_through()
+            router.request(
+                "GET", re.compile(PREFECT_API_URL.value() + "/flow_runs/.*")
+            ).mock(side_effect=side_effects)
+
+            run_deployment(
+                f"{flow_name}/{deployment.name}",
+                timeout=None,
+                poll_interval=5,
+                _sync=True,
+            )
+
+        sleep_times = [call.args[0] for call in sleeper.call_args_list]
+        assert len(sleep_times) == 9
+        assert min(sleep_times) > 5 * 0.7
+        assert max(sleep_times) < 5 * 1.3
+        assert statistics.variance(sleep_times) > 0
 
 
 class TestAsyncDispatchBehavior:
