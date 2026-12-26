@@ -11,8 +11,10 @@ from httpx import Response
 from opentelemetry import trace
 
 from prefect import flow
-from prefect.client.orchestration import PrefectClient
+from prefect.client.orchestration import PrefectClient, SyncPrefectClient
 from prefect.client.schemas import TaskRunResult
+from prefect.client.schemas.objects import FlowRunPolicy
+from prefect.client.schemas.responses import DeploymentResponse
 from prefect.context import FlowRunContext
 from prefect.deployments import arun_deployment, run_deployment
 from prefect.exceptions import PrefectHTTPStatusError
@@ -762,6 +764,29 @@ class TestArunDeployment:
         )
         assert flow_run.job_variables == job_vars
 
+    async def test_arun_deployment_with_empirical_policy(
+        self,
+        test_deployment: tuple[DeploymentResponse, str],
+        prefect_client: PrefectClient,
+    ):
+        """Test that arun_deployment sets the empirical policy on creation."""
+        deployment, _ = test_deployment
+
+        policy = FlowRunPolicy(retries=2, retry_delay=5)
+        flow_run = await arun_deployment(
+            deployment.id,
+            empirical_policy=policy,
+            timeout=0,
+            poll_interval=0,
+            client=prefect_client,
+        )
+        assert flow_run.empirical_policy.retries == 2
+        assert flow_run.empirical_policy.retry_delay == 5
+
+        read_back = await prefect_client.read_flow_run(flow_run.id)
+        assert read_back.empirical_policy.retries == 2
+        assert read_back.empirical_policy.retry_delay == 5
+
     async def test_arun_deployment_negative_timeout_raises(
         self,
         test_deployment,
@@ -895,6 +920,28 @@ class TestRunDeploymentSyncContext:
             _sync=True,
         )
         assert sorted(flow_run.tags) == ["sync", "test"]
+
+    def test_run_deployment_sync_with_empirical_policy(
+        self,
+        sync_prefect_client: SyncPrefectClient,
+        test_deployment_sync: tuple[DeploymentResponse, str],
+    ):
+        """Test that run_deployment in sync context sets the empirical policy."""
+        deployment, _ = test_deployment_sync
+
+        flow_run = run_deployment(
+            deployment.id,
+            empirical_policy=FlowRunPolicy(retries=1, retry_delay=0),
+            timeout=0,
+            poll_interval=0,
+            _sync=True,
+        )
+        assert flow_run.empirical_policy.retries == 1
+        assert flow_run.empirical_policy.retry_delay == 0
+
+        read_back = sync_prefect_client.read_flow_run(flow_run.id)
+        assert read_back.empirical_policy.retries == 1
+        assert read_back.empirical_policy.retry_delay == 0
 
     def test_run_deployment_sync_negative_timeout_raises(
         self,

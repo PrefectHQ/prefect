@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         ConcurrencyOptions,
         DeploymentBranchingOptions,
         DeploymentSchedule,
+        FlowRunPolicy,
         VersionInfo,
     )
     from prefect.client.schemas.responses import (
@@ -671,6 +672,7 @@ class DeploymentClient(BaseClient):
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
         labels: "KeyValueLabelsField | None" = None,
+        empirical_policy: FlowRunPolicy | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a deployment.
@@ -695,6 +697,9 @@ class DeploymentClient(BaseClient):
                 will default to the deployment's set work queue.  If one is provided that does not
                 exist, a new work queue will be created within the deployment's work pool.
             job_variables: Optional variables that will be supplied to the flow run job.
+            empirical_policy: Optional flow run policy defining retry behavior. If
+                not provided, retries are left unset on creation and populated by
+                the flow engine when the run starts.
 
         Raises:
             RequestError: if the Prefect API does not successfully create a run for any reason
@@ -727,6 +732,9 @@ class DeploymentClient(BaseClient):
         # done separately to avoid including this field in payloads sent to older API versions
         if work_queue_name:
             flow_run_create.work_queue_name = work_queue_name
+
+        if empirical_policy is not None:
+            flow_run_create.empirical_policy = empirical_policy
 
         response = self.request(
             "POST",
@@ -1392,6 +1400,7 @@ class DeploymentAsyncClient(BaseAsyncClient):
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
         labels: "KeyValueLabelsField | None" = None,
+        empirical_policy: FlowRunPolicy | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a deployment.
@@ -1416,6 +1425,9 @@ class DeploymentAsyncClient(BaseAsyncClient):
                 will default to the deployment's set work queue.  If one is provided that does not
                 exist, a new work queue will be created within the deployment's work pool.
             job_variables: Optional variables that will be supplied to the flow run job.
+            empirical_policy: Optional flow run policy defining retry behavior. If
+                not provided, retries are left unset on creation and populated by
+                the flow engine when the run starts.
 
         Raises:
             RequestError: if the Prefect API does not successfully create a run for any reason
@@ -1448,6 +1460,9 @@ class DeploymentAsyncClient(BaseAsyncClient):
         # done separately to avoid including this field in payloads sent to older API versions
         if work_queue_name:
             flow_run_create.work_queue_name = work_queue_name
+
+        if empirical_policy is not None:
+            flow_run_create.empirical_policy = empirical_policy
 
         response = await self.request(
             "POST",

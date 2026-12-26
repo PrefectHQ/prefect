@@ -83,6 +83,7 @@ from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import Flow as FlowObject
 from prefect.server.api.server import create_app
+from prefect.server.database.orm_models import Flow as ORMFlow
 from prefect.server.database.orm_models import WorkPool
 from prefect.settings import (
     PREFECT_API_AUTH_STRING,
@@ -1463,6 +1464,35 @@ async def test_create_flow_run_from_deployment_with_options(
     assert flow_run.state.message == "test"
     assert flow_run.parameters == {"foo": "bar"}
     assert flow_run.job_variables == job_variables
+
+
+async def test_create_flow_run_from_deployment_with_empirical_policy(
+    prefect_client: PrefectClient, deployment: DeploymentResponse
+):
+    default_flow_run = await prefect_client.create_flow_run_from_deployment(
+        deployment.id
+    )
+    assert default_flow_run.empirical_policy.retries is None
+    assert default_flow_run.empirical_policy.retry_delay is None
+
+    policy = FlowRunPolicy(retries=3, retry_delay=10)
+    flow_run = await prefect_client.create_flow_run_from_deployment(
+        deployment.id,
+        empirical_policy=policy,
+    )
+    assert flow_run.empirical_policy.retries == 3
+    assert flow_run.empirical_policy.retry_delay == 10
+
+    read_back = await prefect_client.read_flow_run(flow_run.id)
+    assert read_back.empirical_policy.retries == 3
+    assert read_back.empirical_policy.retry_delay == 10
+
+    zero_retries_run = await prefect_client.create_flow_run_from_deployment(
+        deployment.id,
+        empirical_policy=FlowRunPolicy(retries=0),
+    )
+    assert zero_retries_run.empirical_policy.retries == 0
+    assert zero_retries_run.empirical_policy.retry_delay is None
 
 
 async def test_update_flow_run(prefect_client: PrefectClient):
@@ -3723,6 +3753,31 @@ class TestSyncClient:
         fake_id = "00000000-0000-0000-0000-000000000000"
         with pytest.raises(prefect.exceptions.ObjectNotFound):
             sync_prefect_client.pause_deployment(fake_id)
+
+    def test_create_flow_run_from_deployment_with_empirical_policy(
+        self, sync_prefect_client: SyncPrefectClient, flow: ORMFlow
+    ):
+        deployment_id = sync_prefect_client.create_deployment(
+            flow_id=flow.id,
+            name="test-empirical-policy-deployment",
+        )
+
+        default_flow_run = sync_prefect_client.create_flow_run_from_deployment(
+            deployment_id
+        )
+        assert default_flow_run.empirical_policy.retries is None
+        assert default_flow_run.empirical_policy.retry_delay is None
+
+        flow_run = sync_prefect_client.create_flow_run_from_deployment(
+            deployment_id,
+            empirical_policy=FlowRunPolicy(retries=2, retry_delay=5),
+        )
+        assert flow_run.empirical_policy.retries == 2
+        assert flow_run.empirical_policy.retry_delay == 5
+
+        read_back = sync_prefect_client.read_flow_run(flow_run.id)
+        assert read_back.empirical_policy.retries == 2
+        assert read_back.empirical_policy.retry_delay == 5
 
 
 class TestSyncClientRaiseForAPIVersionMismatch:
