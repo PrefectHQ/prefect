@@ -755,10 +755,25 @@ class RRuleSchedule(PrefectBaseModel):
             ex_until = _rrule_dt(rr, "_until")
             if ex_dt is not None and ex_dt.tzinfo is not None:
                 ex_source_tz = _find_iana_timezone_name(ex_dt.tzinfo, ex_dt)
+                ex_wall_key = (
+                    ex_dt.year,
+                    ex_dt.month,
+                    ex_dt.day,
+                    ex_dt.hour,
+                    ex_dt.minute,
+                    ex_dt.second,
+                    ex_dt.microsecond,
+                )
                 needs_normalization = ex_source_tz is None or (
                     _is_fixed_offset_timezone(ex_dt.tzinfo)
-                    and ex_until is not None
-                    and ex_until.tzinfo is not None
+                    and (
+                        (ex_until is not None and ex_until.tzinfo is not None)
+                        or (
+                            ex_source_tz != timezone
+                            and shared_wall_key is not None
+                            and ex_wall_key != shared_wall_key
+                        )
+                    )
                 )
                 if needs_normalization:
                     norm_rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
