@@ -4354,6 +4354,48 @@ class TestCreateFlowRunFromDeployment:
         assert response.status_code == 200
         assert response.json()["job_variables"] == job_vars
 
+    async def test_create_flow_run_from_deployment_with_empirical_policy(
+        self, deployment, client, session
+    ):
+        # Without empirical_policy, retries and retry_delay remain None so
+        # FlowEngine can populate flow defaults at runtime.
+        default_response = await client.post(
+            f"deployments/{deployment.id}/create_flow_run", json={}
+        )
+        assert default_response.status_code == 201
+        assert default_response.json()["empirical_policy"]["retries"] is None
+        assert default_response.json()["empirical_policy"]["retry_delay"] is None
+
+        # Explicit empirical_policy is persisted on creation.
+        policy = schemas.core.FlowRunPolicy(retries=3, retry_delay=10)
+        response = await client.post(
+            f"deployments/{deployment.id}/create_flow_run",
+            json=schemas.actions.DeploymentFlowRunCreate(
+                empirical_policy=policy
+            ).model_dump(mode="json"),
+        )
+        assert response.status_code == 201
+        flow_run_id = response.json()["id"]
+        assert response.json()["empirical_policy"]["retries"] == 3
+        assert response.json()["empirical_policy"]["retry_delay"] == 10
+
+        flow_run = await models.flow_runs.read_flow_run(
+            session=session, flow_run_id=flow_run_id
+        )
+        assert flow_run.empirical_policy.retries == 3
+        assert flow_run.empirical_policy.retry_delay == 10
+
+        # Explicit zero retries is preserved rather than treated as unset.
+        zero_response = await client.post(
+            f"deployments/{deployment.id}/create_flow_run",
+            json=schemas.actions.DeploymentFlowRunCreate(
+                empirical_policy=schemas.core.FlowRunPolicy(retries=0)
+            ).model_dump(mode="json"),
+        )
+        assert zero_response.status_code == 201
+        assert zero_response.json()["empirical_policy"]["retries"] == 0
+        assert zero_response.json()["empirical_policy"]["retry_delay"] is None
+
     async def test_create_flow_run_from_deployment_disambiguates_queue_name_from_other_pools(
         self, deployment, client, session
     ):
