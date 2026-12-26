@@ -907,6 +907,25 @@ class TestRemoveKeys:
             "block_schema_references": {},
         }
 
+    def test_remove_keys_from_dicts_inside_list(self):
+        obj = {
+            "type": "object",
+            "anyOf": [
+                {"type": "object", "required": ["a"]},
+                {"type": "object", "required": ["b"]},
+            ],
+        }
+        assert remove_nested_keys(["required"], obj) == {
+            "type": "object",
+            "anyOf": [{"type": "object"}, {"type": "object"}],
+        }
+
+    def test_remove_keys_from_dicts_inside_nested_list(self):
+        obj = {"a": 1, "b": [{"a": 2, "c": 3}, [{"a": 4, "d": 5}], "keep", 1]}
+        assert remove_nested_keys(["a"], obj) == {
+            "b": [{"c": 3}, [{"d": 5}], "keep", 1]
+        }
+
     def test_passes_through_non_dict(self):
         assert remove_nested_keys(["foo"], 1) == 1
         assert remove_nested_keys(["foo"], "foo") == "foo"
