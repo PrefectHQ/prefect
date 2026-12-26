@@ -26,8 +26,11 @@ MAX_ITERATIONS = 1000
 MAX_RRULE_LENGTH = 6500
 
 
-def _iana_timezone_name(tzinfo: datetime.tzinfo) -> str:
-    """Return a valid IANA timezone name for *tzinfo*, or `"UTC"`."""
+def _find_iana_timezone_name(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> Optional[str]:
+    """Return a valid IANA timezone name for *tzinfo*, or `None`."""
     # zoneinfo exposes `key`, pendulum `name`, pytz `zone`
     for attr in ("key", "name", "zone"):
         value: Optional[str] = getattr(tzinfo, attr, None)
@@ -49,7 +52,424 @@ def _iana_timezone_name(tzinfo: datetime.tzinfo) -> str:
             # path into a zoneinfo directory.
             return normalized
 
-    return "UTC"
+    # Map whole-hour fixed offsets to their exact IANA Etc/GMT* zone (POSIX sign
+    # inverted) so calendar recurrence rules never shift across month/day bounds.
+    if _is_fixed_offset_timezone(tzinfo) and dt is not None:
+        offset = tzinfo.utcoffset(dt)
+        if offset is not None:
+            total_seconds = int(offset.total_seconds())
+            if total_seconds == 0:
+                return "UTC"
+            if total_seconds % 3600 == 0:
+                hours = total_seconds // 3600
+                if -12 <= hours <= 14:
+                    candidate = f"Etc/GMT{-hours:+d}"
+                    if is_valid_timezone(candidate):
+                        return candidate
+
+    return None
+
+
+def _is_constant_offset_zone_name(name: Optional[str]) -> bool:
+    """Return True for canonical IANA zone names guaranteed to have no DST."""
+    return name is not None and (
+        name in ("UTC", "Etc/UTC", "GMT", "Etc/GMT", "Etc/GMT0")
+        or name.startswith(("Etc/GMT+", "Etc/GMT-"))
+    )
+
+
+def _is_constant_offset_timezone(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> bool:
+    """Return True when *tzinfo* is fixed-offset or a canonical constant-offset zone."""
+    return _is_fixed_offset_timezone(tzinfo) or _is_constant_offset_zone_name(
+        _find_iana_timezone_name(tzinfo, dt)
+    )
+
+
+def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
+    """Return True when *tzinfo* has a constant UTC offset with no DST rules."""
+    if isinstance(tzinfo, (datetime.timezone, dateutil.tz.tzoffset, dateutil.tz.tzutc)):
+        return True
+    if type(tzinfo).__name__ in ("FixedTimezone", "_FixedOffset") and (
+        type(tzinfo).__module__.startswith(("pendulum.", "pytz"))
+    ):
+        return True
+    if type(tzinfo).__name__ == "TzInfo" and type(tzinfo).__module__.startswith(
+        "pydantic_core"
+    ):
+        return True
+    if isinstance(tzinfo, dateutil.tz.tzlocal):
+        return not getattr(tzinfo, "_hasdst", True)
+    return False
+
+
+def _iana_timezone_name(
+    tzinfo: datetime.tzinfo,
+    dt: Optional[datetime.datetime] = None,
+) -> str:
+    """Return a valid IANA timezone name for *tzinfo*, or `"UTC"`."""
+    return _find_iana_timezone_name(tzinfo, dt) or "UTC"
+
+
+def _shift_rrule_clock_filters(
+    r: dateutil.rrule.rrule,
+    dtstart: datetime.datetime,
+    offset_seconds: int,
+) -> tuple[dict[str, tuple[int, ...]], bool]:
+    """Shift explicit BYHOUR/BYMINUTE/BYSECOND filters by *offset_seconds*.
+
+    Returns `(replacement_kwargs, crosses_date_boundary)` when the shifted
+    time-of-day set is exactly representable without changing recurrence phase
+    or BYSETPOS order, and fails closed with `ValueError` otherwise.
+    """
+    orig: dict[str, Any] = getattr(r, "_original_rule", {})
+    freq = getattr(r, "_freq", None)
+    if not any(orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")):
+        # Sub-daily recurrences sweep every clock slot across midnight, so any
+        # non-zero offset crosses a date boundary for calendar selectors.
+        return {}, freq in (
+            dateutil.rrule.HOURLY,
+            dateutil.rrule.MINUTELY,
+            dateutil.rrule.SECONDLY,
+        )
+
+    raw_hours: Any = getattr(r, "_byhour", None)
+    raw_minutes: Any = getattr(r, "_byminute", None)
+    raw_seconds: Any = getattr(r, "_bysecond", None)
+    interval = int(getattr(r, "_interval", 1) or 1)
+    has_bysetpos = bool(getattr(r, "_bysetpos", None))
+
+    def _validate_carries(
+        carries: set[int], dtstart_carry: int, period_seconds: int
+    ) -> None:
+        if has_bysetpos and (len(carries) > 1 or any(c != 0 for c in carries)):
+            raise ValueError(
+                "Cannot normalize non-IANA rrule with BYSETPOS when clock filters "
+                "cross a recurrence-period boundary"
+            )
+        if interval > 1 and (len(carries) > 1 or dtstart_carry not in carries):
+            raise ValueError(
+                "Cannot normalize interval-based rrule with explicit clock filters "
+                "whose shifted recurrence phase crosses a period boundary"
+            )
+        # Validate hour/minute-level phase for sub-daily frequencies even when
+        # coarser clock filters are explicitly set.
+        if (
+            interval > 1
+            and freq == dateutil.rrule.HOURLY
+            and period_seconds > 3600
+            and offset_seconds % 3600 != 0
+        ):
+            raise ValueError(
+                "Cannot normalize HOURLY interval rrule with explicit clock filters "
+                "when the timezone offset has a sub-hour component"
+            )
+        if (
+            interval > 1
+            and freq == dateutil.rrule.MINUTELY
+            and period_seconds > 60
+            and offset_seconds % 60 != 0
+        ):
+            raise ValueError(
+                "Cannot normalize MINUTELY interval rrule with explicit clock filters "
+                "when the timezone offset has a sub-minute component"
+            )
+
+    if raw_hours is not None and raw_minutes is not None and raw_seconds is not None:
+        shifted_with_carry = {
+            (
+                (total := h * 3600 + m * 60 + s + offset_seconds) // 86400,
+                (total % 86400) // 3600,
+                ((total % 86400) % 3600) // 60,
+                total % 60,
+            )
+            for h in raw_hours
+            for m in raw_minutes
+            for s in raw_seconds
+        }
+        dtstart_carry = (
+            dtstart.hour * 3600 + dtstart.minute * 60 + dtstart.second + offset_seconds
+        ) // 86400
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 86400)
+        shifted_triples = {(t[1], t[2], t[3]) for t in shifted_with_carry}
+        new_h = tuple(sorted({t[0] for t in shifted_triples}))
+        new_m = tuple(sorted({t[1] for t in shifted_triples}))
+        new_s = tuple(sorted({t[2] for t in shifted_triples}))
+        if len(shifted_triples) == len(new_h) * len(new_m) * len(new_s):
+            return (
+                {"byhour": new_h, "byminute": new_m, "bysecond": new_s},
+                any(c != 0 for c in carries),
+            )
+        raise ValueError(
+            "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
+            "represented as RFC 5545 BYHOUR/BYMINUTE/BYSECOND filters"
+        )
+
+    if raw_hours is None and raw_minutes is not None and raw_seconds is not None:
+        shifted_with_carry = {
+            (
+                (total := m * 60 + s + offset_seconds) // 3600,
+                (total % 3600) // 60,
+                total % 60,
+            )
+            for m in raw_minutes
+            for s in raw_seconds
+        }
+        dtstart_carry = (dtstart.minute * 60 + dtstart.second + offset_seconds) // 3600
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 3600)
+        shifted_pairs = {(t[1], t[2]) for t in shifted_with_carry}
+        new_m = tuple(sorted({t[0] for t in shifted_pairs}))
+        new_s = tuple(sorted({t[1] for t in shifted_pairs}))
+        if len(shifted_pairs) == len(new_m) * len(new_s):
+            return (
+                {"byminute": new_m, "bysecond": new_s},
+                any(c != 0 for c in carries),
+            )
+        raise ValueError(
+            "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
+            "represented as RFC 5545 BYHOUR/BYMINUTE/BYSECOND filters"
+        )
+
+    if raw_hours is None and raw_minutes is None and raw_seconds is not None:
+        shifted_with_carry = {
+            (
+                (total := s + offset_seconds) // 60,
+                total % 60,
+            )
+            for s in raw_seconds
+        }
+        dtstart_carry = (dtstart.second + offset_seconds) // 60
+        carries = {t[0] for t in shifted_with_carry}
+        _validate_carries(carries, dtstart_carry, 60)
+        new_s = tuple(sorted({t[1] for t in shifted_with_carry}))
+        return {"bysecond": new_s}, any(c != 0 for c in carries)
+
+    raise ValueError(
+        "Cannot normalize non-IANA rrule whose shifted clock filters cannot be "
+        "represented as RFC 5545 BYHOUR/BYMINUTE/BYSECOND filters"
+    )
+
+
+def _normalize_rrule_dtstart(
+    r: dateutil.rrule.rrule,
+    target_timezone: Optional[str] = None,
+) -> dateutil.rrule.rrule:
+    """Normalize *r* into *target_timezone* (or UTC for non-IANA dtstarts).
+
+    Preserves exact wall-clock recurrence when the target zone matches the
+    source offset, shifts explicit clock filters alongside the bounds, converts
+    day-1 MONTHLY rules crossing backward over a month boundary to
+    `bymonthday=-1`, and fails closed when selectors cross a date boundary.
+    """
+    dtstart = _rrule_dt(r)
+    if dtstart is None or dtstart.tzinfo is None:
+        return r
+    source_tz = _find_iana_timezone_name(dtstart.tzinfo, dtstart)
+    if source_tz is None and not _is_fixed_offset_timezone(dtstart.tzinfo):
+        raise ValueError(
+            "Cannot normalize transition-aware non-IANA timezone without an "
+            f"IANA name: {dtstart.tzinfo!r}"
+        )
+    effective_tz = target_timezone or source_tz
+    if effective_tz is not None and (
+        target_timezone is None or source_tz == target_timezone
+    ):
+        if (
+            _is_fixed_offset_timezone(dtstart.tzinfo)
+            and (until := _rrule_dt(r, "_until")) is not None
+            and until.tzinfo is not None
+        ):
+            target_tz = dateutil.tz.gettz(effective_tz)
+            plain_until = datetime.datetime(
+                until.year,
+                until.month,
+                until.day,
+                until.hour,
+                until.minute,
+                until.second,
+                until.microsecond,
+                tzinfo=until.tzinfo,
+                fold=until.fold,
+            )
+            shifted_until = plain_until.astimezone(target_tz)
+            if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
+                return r.replace(until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+        return r
+    if target_timezone is None:
+        target_timezone = "UTC"
+
+    target_tz = dateutil.tz.gettz(target_timezone)
+    # Convert to plain stdlib datetime so Pendulum-backed DateTime subclasses
+    # never drop tzinfo on astimezone() or emit deprecated .replace() warnings.
+    plain_dtstart = datetime.datetime(
+        dtstart.year,
+        dtstart.month,
+        dtstart.day,
+        dtstart.hour,
+        dtstart.minute,
+        dtstart.second,
+        dtstart.microsecond,
+        tzinfo=dtstart.tzinfo,
+        fold=dtstart.fold,
+    )
+    shifted = plain_dtstart.astimezone(target_tz)
+    orig: dict[str, Any] = getattr(r, "_original_rule", {})
+    has_calendar_selector = orig.get("bymonthday") is not None or any(
+        getattr(r, attr, None)
+        for attr in (
+            "_byweekday",
+            "_bynweekday",
+            "_byyearday",
+            "_byweekno",
+            "_bymonth",
+            "_byeaster",
+        )
+    )
+    has_explicit_clock = any(
+        orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
+    )
+    if (
+        _is_fixed_offset_timezone(dtstart.tzinfo)
+        and source_tz != target_timezone
+        and not _is_constant_offset_zone_name(target_timezone)
+    ):
+        if shifted.fold and dateutil.tz.datetime_ambiguous(shifted):
+            raise ValueError(
+                "Cannot normalize fixed-offset rrule onto an ambiguous "
+                f"repeated-hour fold in timezone {target_timezone!r}"
+            )
+        base_offset = shifted.utcoffset()
+        count = getattr(r, "_count", None)
+        until_dt = _rrule_dt(r, "_until")
+        offset_changes = False
+        # Avoid iterating r directly (count limits yielded matches, not scanned
+        # candidates). Only a bare count==1 rule is guaranteed to stop at dtstart.
+        if (
+            count == 1
+            and not has_calendar_selector
+            and not has_explicit_clock
+            and not getattr(r, "_bysetpos", None)
+        ):
+            offset_changes = False
+        elif until_dt is not None:
+            start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
+            end_utc = (
+                until_dt.astimezone(datetime.timezone.utc)
+                if until_dt.tzinfo is not None
+                else until_dt.replace(tzinfo=dtstart.tzinfo).astimezone(
+                    datetime.timezone.utc
+                )
+            )
+            trans = getattr(target_tz, "_trans_list_utc", None)
+            if trans is None:
+                offset_changes = True
+            else:
+                start_ts = start_utc.timestamp()
+                end_ts = end_utc.timestamp()
+                for ts in trans:
+                    if start_ts <= ts <= end_ts:
+                        probe = datetime.datetime.fromtimestamp(
+                            ts, tz=datetime.timezone.utc
+                        )
+                        if probe.astimezone(target_tz).utcoffset() != base_offset:
+                            offset_changes = True
+                            break
+                if (
+                    not offset_changes
+                    and end_utc.astimezone(target_tz).utcoffset() != base_offset
+                ):
+                    offset_changes = True
+        else:
+            offset_changes = True
+        if offset_changes:
+            raise ValueError(
+                "Cannot normalize fixed-offset rrule into timezone "
+                f"{target_timezone!r} whose UTC offset changes across occurrences"
+            )
+    offset_seconds = int(
+        (
+            shifted.replace(tzinfo=None) - plain_dtstart.replace(tzinfo=None)
+        ).total_seconds()
+    )
+    if offset_seconds == 0:
+        return r
+    if shifted.date() != plain_dtstart.date() and has_calendar_selector:
+        raise ValueError(
+            "Cannot normalize non-IANA rrule with calendar selectors across a "
+            "date boundary"
+        )
+
+    kwargs: dict[str, Any] = {"dtstart": shifted}
+    if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
+        plain_until = datetime.datetime(
+            until.year,
+            until.month,
+            until.day,
+            until.hour,
+            until.minute,
+            until.second,
+            until.microsecond,
+            tzinfo=until.tzinfo,
+            fold=until.fold,
+        )
+        kwargs["until"] = plain_until.astimezone(target_tz)
+
+    shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
+        r, plain_dtstart, offset_seconds
+    )
+    has_implicit_monthly_selector = (
+        getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
+        and not has_calendar_selector
+    )
+    if clock_crosses_boundary and (
+        has_calendar_selector or has_implicit_monthly_selector
+    ):
+        raise ValueError(
+            "Cannot normalize non-IANA rrule with calendar selectors when shifted "
+            "clock filters cross a date boundary"
+        )
+    kwargs.update(shifted_filters)
+
+    if (
+        getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
+        and not has_calendar_selector
+        and shifted.date() != plain_dtstart.date()
+    ):
+        has_explicit_clock = any(
+            orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
+        )
+        if (
+            plain_dtstart.day == 1
+            and shifted.date() < plain_dtstart.date()
+            and not has_explicit_clock
+        ):
+            day_carry = (shifted.date() - plain_dtstart.date()).days
+            if day_carry < -27:
+                raise ValueError(
+                    "Cannot normalize MONTHLY non-IANA rrule across a multi-day "
+                    "boundary exceeding one month"
+                )
+            kwargs["bymonthday"] = day_carry
+        elif has_explicit_clock:
+            raise ValueError(
+                "Cannot normalize MONTHLY non-IANA rrule across a date "
+                "boundary when explicit clock filters are present"
+            )
+        elif (
+            plain_dtstart.day > 28
+            or shifted.day > 28
+            or shifted.month != plain_dtstart.month
+        ):
+            raise ValueError(
+                "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
+                "when implicit day-of-month > 28 changes skipped-month behavior"
+            )
+
+    return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 
 
 def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
@@ -265,18 +685,39 @@ class RRuleSchedule(PrefectBaseModel):
         cls, rrule: Union[dateutil.rrule.rrule, dateutil.rrule.rruleset]
     ) -> "RRuleSchedule":
         if isinstance(rrule, dateutil.rrule.rrule):
+            rrule = _normalize_rrule_dtstart(rrule)
             dtstart = _rrule_dt(rrule)
             if dtstart and dtstart.tzinfo is not None:
-                timezone = _iana_timezone_name(dtstart.tzinfo)
+                timezone = _iana_timezone_name(dtstart.tzinfo, dtstart)
             else:
                 timezone = "UTC"
             return RRuleSchedule(rrule=str(rrule), timezone=timezone)
-        rrules = _rrule(rrule)
+        rrules = [_normalize_rrule_dtstart(rr) for rr in _rrule(rrule)]
         dtstarts = [dts for rr in rrules if (dts := _rrule_dt(rr)) is not None]
         unique_dstarts = set(d.astimezone(ZoneInfo("UTC")) for d in dtstarts)
         unique_tz_names = set(
-            _iana_timezone_name(d.tzinfo) for d in dtstarts if d.tzinfo is not None
+            _iana_timezone_name(d.tzinfo, d) for d in dtstarts if d.tzinfo is not None
         )
+
+        if (
+            len(unique_tz_names) > 1
+            and len(unique_dstarts) == 1
+            and dtstarts
+            and all(
+                d.tzinfo is not None and _is_constant_offset_timezone(d.tzinfo, d)
+                for d in dtstarts
+            )
+        ):
+            rrules = [
+                _normalize_rrule_dtstart(rr, target_timezone="UTC") for rr in rrules
+            ]
+            dtstarts = [dts for rr in rrules if (dts := _rrule_dt(rr)) is not None]
+            unique_dstarts = set(d.astimezone(ZoneInfo("UTC")) for d in dtstarts)
+            unique_tz_names = set(
+                _iana_timezone_name(d.tzinfo, d)
+                for d in dtstarts
+                if d.tzinfo is not None
+            )
 
         if len(unique_tz_names) > 1:
             raise ValueError(
@@ -294,9 +735,69 @@ class RRuleSchedule(PrefectBaseModel):
         rruleset_string = ""
         if rrules:
             rruleset_string += "\n".join(str(r) for r in rrules)
-        if exrule := _rrule(rrule, "_exrule"):
+        shared_dtstart = dtstarts[0] if dtstarts else None
+        shared_wall_key = (
+            (
+                shared_dtstart.year,
+                shared_dtstart.month,
+                shared_dtstart.day,
+                shared_dtstart.hour,
+                shared_dtstart.minute,
+                shared_dtstart.second,
+                shared_dtstart.microsecond,
+            )
+            if shared_dtstart is not None
+            else None
+        )
+        normalized_exrules: list[dateutil.rrule.rrule] = []
+        for rr in _rrule(rrule, "_exrule"):
+            ex_dt = _rrule_dt(rr)
+            ex_until = _rrule_dt(rr, "_until")
+            if ex_dt is not None and ex_dt.tzinfo is not None:
+                ex_source_tz = _find_iana_timezone_name(ex_dt.tzinfo, ex_dt)
+                ex_wall_key = (
+                    ex_dt.year,
+                    ex_dt.month,
+                    ex_dt.day,
+                    ex_dt.hour,
+                    ex_dt.minute,
+                    ex_dt.second,
+                    ex_dt.microsecond,
+                )
+                needs_normalization = ex_source_tz is None or (
+                    _is_fixed_offset_timezone(ex_dt.tzinfo)
+                    and (
+                        (ex_until is not None and ex_until.tzinfo is not None)
+                        or (
+                            ex_source_tz != timezone
+                            and shared_wall_key is not None
+                            and ex_wall_key != shared_wall_key
+                        )
+                    )
+                )
+                if needs_normalization:
+                    norm_rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
+                    norm_dt = _rrule_dt(norm_rr)
+                    if shared_wall_key is not None and norm_dt is not None:
+                        norm_wall_key = (
+                            norm_dt.year,
+                            norm_dt.month,
+                            norm_dt.day,
+                            norm_dt.hour,
+                            norm_dt.minute,
+                            norm_dt.second,
+                            norm_dt.microsecond,
+                        )
+                        if norm_wall_key != shared_wall_key:
+                            raise ValueError(
+                                "Cannot normalize fixed-offset EXRULE when its "
+                                "DTSTART differs from the rruleset DTSTART"
+                            )
+                    rr = norm_rr
+            normalized_exrules.append(rr)
+        if normalized_exrules:
             rruleset_string += "\n" if rruleset_string else ""
-            rruleset_string += "\n".join(str(r) for r in exrule).replace(
+            rruleset_string += "\n".join(str(r) for r in normalized_exrules).replace(
                 "RRULE", "EXRULE"
             )
         if rdates := _rdates(rrule):
