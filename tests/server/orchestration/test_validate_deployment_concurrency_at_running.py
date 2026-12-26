@@ -1925,3 +1925,93 @@ class TestValidateDeploymentConcurrencyAtRunning:
         assert limit is not None
         await session.refresh(limit)
         assert limit.active_slots == 1
+
+    async def test_running_to_running_shared_global_limit_does_not_reuse_unleased_slot(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+    ):
+        """
+        Shared global concurrency limits can hold unleased public API slots, so
+        RUNNING -> RUNNING must neither reuse nor release another consumer's slot.
+        """
+        shared_limit = await models.concurrency_limits_v2.create_concurrency_limit(
+            session=session,
+            concurrency_limit=schemas.core.ConcurrencyLimitV2(
+                name=f"shared-gcl-{uuid4()}",
+                limit=1,
+                active=True,
+            ),
+        )
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=f"test-deployment-{uuid4()}",
+                flow_id=flow.id,
+                concurrency_limit_id=shared_limit.id,
+            ),
+        )
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment.id,
+                state=states.Scheduled(),
+            ),
+        )
+        await session.commit()
+
+        pending_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Pending(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert pending_result.status == SetStateStatus.ACCEPT
+        assert pending_result.state is not None
+        lease_id = pending_result.state.state_details.deployment_concurrency_lease_id
+        assert lease_id is not None
+
+        running_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Running(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert running_result.status == SetStateStatus.ACCEPT
+        await session.commit()
+
+        # Reap the run's lease and let an unleased caller (e.g. /v2/concurrency_limits/increment)
+        # occupy the single slot on the shared global concurrency limit.
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.revoke_lease(lease_id)
+        released = await models.concurrency_limits_v2.bulk_decrement_active_slots(
+            session=session,
+            concurrency_limit_ids=[shared_limit.id],
+            slots=1,
+        )
+        assert released
+        acquired = await models.concurrency_limits_v2.bulk_increment_active_slots(
+            session=session,
+            concurrency_limit_ids=[shared_limit.id],
+            slots=1,
+        )
+        assert acquired
+        await session.commit()
+
+        restarted_result = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Running(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert restarted_result.status == SetStateStatus.REJECT
+        assert restarted_result.state is not None
+        assert restarted_result.state.type == states.StateType.CANCELLED
+        await session.commit()
+
+        await session.refresh(shared_limit)
+        assert shared_limit.active_slots == 1

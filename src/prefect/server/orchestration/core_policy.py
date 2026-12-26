@@ -96,6 +96,36 @@ def _is_leased_blocking_pause(state: states.State[Any] | None) -> bool:
     )
 
 
+async def _is_dedicated_deployment_limit(
+    session: AsyncSession,
+    deployment: orm_models.Deployment,
+    limit_name: str,
+) -> bool:
+    """
+    Return whether `deployment` exclusively owns its `ConcurrencyLimitV2` row.
+
+    Shared limits attached via `global_concurrency_limit_id` can have unleased
+    slots held by public `/v2/concurrency_limits/increment` callers or other
+    deployments, which cannot be safely distinguished from an orphaned slot.
+    """
+    if (
+        deployment.concurrency_limit_id is None
+        or limit_name != f"deployment:{deployment.id}"
+    ):
+        return False
+
+    db = provide_database_interface()
+    other_deployment = await session.scalar(
+        sa.select(db.Deployment.id)
+        .where(
+            db.Deployment.concurrency_limit_id == deployment.concurrency_limit_id,
+            db.Deployment.id != deployment.id,
+        )
+        .limit(1)
+    )
+    return other_deployment is None
+
+
 async def _count_accounted_slots(
     session: AsyncSession,
     limit_id: UUID,
@@ -1006,9 +1036,11 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
             return
 
         # Lease was reaped or lost - attempt re-acquisition for resilience.
-        # On RUNNING -> RUNNING, reuse an orphaned SQL slot retained by this
-        # run before incrementing active_slots so lost-lease restarts do not
-        # leak capacity.
+        # On RUNNING -> RUNNING for a dedicated deployment limit, reuse an
+        # orphaned SQL slot retained by this run before incrementing
+        # active_slots so lost-lease restarts do not leak capacity. Shared
+        # global limits can hold unleased public API slots, so they must go
+        # through normal atomic increment.
         reused_retained_slot = False
         slots_acquired = False
         if initial_state.type == states.StateType.RUNNING:
@@ -1018,6 +1050,7 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                     sa.select(
                         db.ConcurrencyLimitV2.active,
                         db.ConcurrencyLimitV2.limit,
+                        db.ConcurrencyLimitV2.name,
                         concurrency_limits_v2.active_slots_after_decay(db).label(
                             "effective_active_slots"
                         ),
@@ -1026,7 +1059,15 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                     .with_for_update()
                 )
             ).one_or_none()
-            if limit_row is not None and limit_row.active:
+            if (
+                limit_row is not None
+                and limit_row.active
+                and await _is_dedicated_deployment_limit(
+                    session=context.session,
+                    deployment=deployment,
+                    limit_name=limit_row.name,
+                )
+            ):
                 accounted_slots = await _count_accounted_slots(
                     session=context.session,
                     limit_id=deployment.concurrency_limit_id,
@@ -1232,19 +1273,28 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
             if not deployment or not deployment.concurrency_limit_id:
                 return
             db = provide_database_interface()
-            active_slots = await context.session.scalar(
-                sa.select(db.ConcurrencyLimitV2.active_slots).where(
-                    db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id
+            limit_row = (
+                await context.session.execute(
+                    sa.select(
+                        db.ConcurrencyLimitV2.name,
+                        db.ConcurrencyLimitV2.active_slots,
+                    ).where(db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id)
                 )
-            )
-            if active_slots is None:
+            ).one_or_none()
+            if limit_row is None:
+                return
+            if not await _is_dedicated_deployment_limit(
+                session=context.session,
+                deployment=deployment,
+                limit_name=limit_row.name,
+            ):
                 return
             accounted_slots = await _count_accounted_slots(
                 session=context.session,
                 limit_id=deployment.concurrency_limit_id,
                 excluded_run_id=context.run.id,
             )
-            if accounted_slots >= active_slots:
+            if accounted_slots >= limit_row.active_slots:
                 return
 
         if not context.session or not context.run.deployment_id:
