@@ -397,3 +397,24 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
                 holders_with_leases.append((lease.id, lease.metadata.holder))
 
         return holders_with_leases
+
+    async def read_leases_for_limit(
+        self, limit_id: UUID
+    ) -> list[ResourceLease[ConcurrencyLimitLeaseMetadata]]:
+        """List all unrevoked leases (active or expired) for a given limit."""
+        if not self.storage_path.exists():
+            return []
+
+        leases: list[ResourceLease[ConcurrencyLimitLeaseMetadata]] = []
+        for lease_file in self.storage_path.glob("*.json"):
+            if lease_file.name == "expirations.json":
+                continue
+            try:
+                lease_id = UUID(lease_file.stem)
+            except ValueError:
+                continue
+            lease = await self.read_lease(lease_id)
+            if lease is not None and limit_id in lease.resource_ids:
+                leases.append(lease)
+
+        return leases

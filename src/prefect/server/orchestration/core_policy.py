@@ -56,6 +56,7 @@ from prefect.server.schemas import core, filters, states
 from prefect.server.schemas.responses import SetStateStatus, StateRejectDetails
 from prefect.server.schemas.states import StateType
 from prefect.server.task_queue import TaskQueue
+from prefect.server.utilities.leasing import ResourceLease
 from prefect.settings import (
     get_current_settings,
 )
@@ -142,30 +143,19 @@ async def _count_accounted_slots(
     another run's orphaned slot.
     """
     lease_storage = get_concurrency_lease_storage()
-    lease_ids: set[UUID] = set()
-    for holder_lease_id, _ in await lease_storage.list_holders_for_limit(
-        limit_id=limit_id
-    ):
-        lease_ids.add(holder_lease_id)
+    leases_by_id: dict[UUID, ResourceLease[ConcurrencyLimitLeaseMetadata]] = {}
+    missing_lease_ids: set[UUID] = set()
 
-    page_size = 100
-    offset = 0
-    while True:
-        batch = await lease_storage.read_active_lease_ids(
-            limit=page_size, offset=offset
-        )
-        lease_ids.update(batch)
-        if len(batch) < page_size:
-            break
-        offset += page_size
-
-    expired_limit = page_size
-    while True:
-        expired_batch = await lease_storage.read_expired_lease_ids(limit=expired_limit)
-        if len(expired_batch) < expired_limit:
-            lease_ids.update(expired_batch)
-            break
-        expired_limit *= 2
+    read_leases_for_limit = getattr(lease_storage, "read_leases_for_limit", None)
+    if callable(read_leases_for_limit):
+        for lease in await read_leases_for_limit(limit_id=limit_id):
+            if limit_id in lease.resource_ids:
+                leases_by_id[lease.id] = lease
+    else:
+        for holder_lease_id, _ in await lease_storage.list_holders_for_limit(
+            limit_id=limit_id
+        ):
+            missing_lease_ids.add(holder_lease_id)
 
     db = provide_database_interface()
     active_runs = await session.execute(
@@ -194,7 +184,8 @@ async def _count_accounted_slots(
     accounted_slots = 0
     for run_state, state_type, empirical_policy in active_runs:
         if run_lease_id := run_state.state_details.deployment_concurrency_lease_id:
-            lease_ids.add(run_lease_id)
+            if run_lease_id not in leases_by_id:
+                missing_lease_ids.add(run_lease_id)
             continue
         if state_type == StateType.PAUSED:
             continue
@@ -204,10 +195,20 @@ async def _count_accounted_slots(
             continue
         accounted_slots += 1
 
-    for known_lease_id in lease_ids:
-        lease = await lease_storage.read_lease(lease_id=known_lease_id)
-        if lease is not None and limit_id in lease.resource_ids:
-            accounted_slots += lease.metadata.slots if lease.metadata else 1
+    if missing_lease_ids:
+        read_leases = getattr(lease_storage, "read_leases", None)
+        if callable(read_leases):
+            for lease in await read_leases(lease_ids=list(missing_lease_ids)):
+                if limit_id in lease.resource_ids:
+                    leases_by_id[lease.id] = lease
+        else:
+            for known_lease_id in missing_lease_ids:
+                lease = await lease_storage.read_lease(lease_id=known_lease_id)
+                if lease is not None and limit_id in lease.resource_ids:
+                    leases_by_id[lease.id] = lease
+
+    for lease in leases_by_id.values():
+        accounted_slots += lease.metadata.slots if lease.metadata else 1
 
     return accounted_slots
 
@@ -1151,6 +1152,23 @@ class RemoveDeploymentConcurrencyLeaseForOldClientVersions(FlowRunOrchestrationR
             return
 
         if lease_id := initial_state.state_details.deployment_concurrency_lease_id:
+            if context.session is not None and context.run.deployment_id is not None:
+                deployment = await deployments.read_deployment(
+                    session=context.session,
+                    deployment_id=context.run.deployment_id,
+                )
+                if (
+                    deployment is not None
+                    and deployment.concurrency_limit_id is not None
+                ):
+                    db = provide_database_interface()
+                    await context.session.execute(
+                        sa.select(db.ConcurrencyLimitV2.id)
+                        .where(
+                            db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id
+                        )
+                        .with_for_update()
+                    )
             lease_storage = get_concurrency_lease_storage()
             await lease_storage.revoke_lease(
                 lease_id=lease_id,
@@ -1278,7 +1296,9 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
                     sa.select(
                         db.ConcurrencyLimitV2.name,
                         db.ConcurrencyLimitV2.active_slots,
-                    ).where(db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id)
+                    )
+                    .where(db.ConcurrencyLimitV2.id == deployment.concurrency_limit_id)
+                    .with_for_update()
                 )
             ).one_or_none()
             if limit_row is None:

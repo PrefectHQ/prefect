@@ -120,3 +120,13 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
                 holders_with_leases.append((lease.id, lease.metadata.holder))
 
         return holders_with_leases
+
+    async def read_leases_for_limit(
+        self, limit_id: UUID
+    ) -> list[ResourceLease[ConcurrencyLimitLeaseMetadata]]:
+        """List all unrevoked leases (active or expired) for a given limit."""
+        return [
+            lease
+            for lease in list(self.leases.values())
+            if limit_id in lease.resource_ids
+        ]

@@ -350,3 +350,17 @@ class TestMemoryConcurrencyLeaseStorage:
 
         # Ensure no overlap with first page
         assert set(default_page).isdisjoint(set(offset_page))
+
+    async def test_read_leases_for_limit_includes_active_and_expired_only_for_target(
+        self, storage: ConcurrencyLeaseStorage
+    ):
+        target_limit = uuid4()
+        other_limit = uuid4()
+        active_lease = await storage.create_lease([target_limit], timedelta(minutes=5))
+        expired_lease = await storage.create_lease(
+            [target_limit], timedelta(seconds=-1)
+        )
+        await storage.create_lease([other_limit], timedelta(minutes=5))
+
+        leases = await storage.read_leases_for_limit(target_limit)
+        assert {lease.id for lease in leases} == {active_lease.id, expired_lease.id}

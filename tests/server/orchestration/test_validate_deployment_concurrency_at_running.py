@@ -2015,3 +2015,224 @@ class TestValidateDeploymentConcurrencyAtRunning:
 
         await session.refresh(shared_limit)
         assert shared_limit.active_slots == 1
+
+    async def test_running_to_running_missing_lease_skips_unrelated_global_lease_reads(
+        self,
+        session: AsyncSession,
+        initialize_orchestration,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """
+        Recovery accounting must not scan or read unrelated global/task leases.
+        """
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        lease_storage = get_concurrency_lease_storage()
+        unrelated_limit_id = uuid4()
+        for _ in range(500):
+            await lease_storage.create_lease(
+                resource_ids=[unrelated_limit_id],
+                ttl=datetime.timedelta(minutes=5),
+                metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+            )
+
+        replacement_acquired = (
+            await models.concurrency_limits_v2.bulk_increment_active_slots(
+                session=session,
+                concurrency_limit_ids=[limit_id],
+                slots=1,
+            )
+        )
+        assert replacement_acquired
+        await session.commit()
+        replacement_lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=datetime.timedelta(minutes=5),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+
+        async def forbid_global_scan(*args, **kwargs):
+            raise AssertionError("Global lease scan should not be called")
+
+        original_read_lease = lease_storage.read_lease
+
+        async def forbid_unrelated_read_lease(lease_id: UUID):
+            if lease_id != replacement_lease.id:
+                lease = await original_read_lease(lease_id)
+                if lease is not None and limit_id not in lease.resource_ids:
+                    raise AssertionError(f"Read unrelated lease {lease_id}")
+            return await original_read_lease(lease_id)
+
+        monkeypatch.setattr(lease_storage, "read_active_lease_ids", forbid_global_scan)
+        monkeypatch.setattr(lease_storage, "read_expired_lease_ids", forbid_global_scan)
+        monkeypatch.setattr(lease_storage, "read_lease", forbid_unrelated_read_lease)
+
+        reaped_lease_id = uuid4()
+        running_transition = (states.StateType.RUNNING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session,
+            "flow",
+            *running_transition,
+            deployment_id=deployment.id,
+            initial_details={"deployment_concurrency_lease_id": reaped_lease_id},
+            client_version="3.5.0",
+        )
+
+        async with contextlib.AsyncExitStack() as stack:
+            for rule in CoreFlowPolicy.compile_transition_rules(
+                ctx.initial_state_type, ctx.proposed_state_type
+            ):
+                ctx = await stack.enter_async_context(rule(ctx, *running_transition))
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.REJECT
+        assert ctx.validated_state is not None
+        assert ctx.validated_state.type == states.StateType.CANCELLED
+        assert await original_read_lease(replacement_lease.id) is not None
+
+        limit = await models.concurrency_limits_v2.read_concurrency_limit(
+            session=session,
+            concurrency_limit_id=limit_id,
+        )
+        assert limit is not None
+        await session.refresh(limit)
+        assert limit.active_slots == 1
+
+    async def test_count_accounted_slots_batches_sql_leases_when_read_leases_supported(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """
+        Backends without `read_leases_for_limit` batch SQL lease lookups via `read_leases`.
+        """
+        from prefect.server.orchestration.core_policy import _count_accounted_slots
+
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 2, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                deployment_id=deployment.id,
+                state=states.Scheduled(),
+            ),
+        )
+        pending = await models.flow_runs.set_flow_run_state(
+            session=session,
+            flow_run_id=flow_run.id,
+            state=states.Pending(),
+            flow_policy=CoreFlowPolicy,
+            client_version="3.5.0",
+        )
+        assert pending.state is not None
+        sql_lease_id = pending.state.state_details.deployment_concurrency_lease_id
+        assert sql_lease_id is not None
+        await session.commit()
+
+        real_storage = get_concurrency_lease_storage()
+        batch_calls: list[list[UUID]] = []
+
+        class BatchOnlyStorage:
+            async def list_holders_for_limit(self, limit_id: UUID):
+                return await real_storage.list_holders_for_limit(limit_id=limit_id)
+
+            async def read_leases(self, lease_ids):
+                ids = list(lease_ids)
+                batch_calls.append(ids)
+                leases = []
+                for lid in ids:
+                    lease = await real_storage.read_lease(lid)
+                    if lease is not None:
+                        leases.append(lease)
+                return leases
+
+            async def read_lease(self, lease_id: UUID):
+                raise AssertionError("Serial read_lease should not be called")
+
+        monkeypatch.setattr(
+            "prefect.server.orchestration.core_policy.get_concurrency_lease_storage",
+            lambda: BatchOnlyStorage(),
+        )
+
+        accounted = await _count_accounted_slots(
+            session=session,
+            limit_id=limit_id,
+            excluded_run_id=uuid4(),
+        )
+        assert accounted == 1
+        assert batch_calls == [[sql_lease_id]]
+
+    async def test_old_client_lease_removal_locks_concurrency_limit_before_revoking(
+        self,
+        session: AsyncSession,
+        initialize_orchestration,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """
+        Legacy lease removal must lock the ConcurrencyLimitV2 row before revoking
+        the external lease so concurrent retained-slot accounting observes the
+        committed NULL marker on PostgreSQL.
+        """
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 1, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        lease_storage = get_concurrency_lease_storage()
+        legacy_lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=datetime.timedelta(seconds=60),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+
+        running_transition = (states.StateType.PENDING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session,
+            "flow",
+            *running_transition,
+            deployment_id=deployment.id,
+            initial_details={"deployment_concurrency_lease_id": legacy_lease.id},
+            client_version="3.4.10",
+        )
+
+        events: list[str] = []
+        original_execute = session.execute
+        original_revoke = lease_storage.revoke_lease
+
+        async def traced_execute(statement, *args, **kwargs):
+            sql_text = str(statement)
+            if "concurrency_limit_v2" in sql_text and "FOR UPDATE" in sql_text:
+                events.append("lock_limit")
+            return await original_execute(statement, *args, **kwargs)
+
+        async def traced_revoke(lease_id: UUID):
+            if lease_id == legacy_lease.id:
+                events.append("revoke_lease")
+            return await original_revoke(lease_id=lease_id)
+
+        monkeypatch.setattr(session, "execute", traced_execute)
+        monkeypatch.setattr(lease_storage, "revoke_lease", traced_revoke)
+
+        async with contextlib.AsyncExitStack() as stack:
+            for rule in CoreFlowPolicy.compile_transition_rules(
+                ctx.initial_state_type, ctx.proposed_state_type
+            ):
+                ctx = await stack.enter_async_context(rule(ctx, *running_transition))
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.ACCEPT
+        assert events == ["lock_limit", "revoke_lease"]
+        assert await lease_storage.read_lease(legacy_lease.id) is None
