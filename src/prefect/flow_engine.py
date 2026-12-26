@@ -174,7 +174,10 @@ _CONTROL_CHANNEL_ENV_KEYS = frozenset(
 )
 
 
-def _start_parent_exit_watchdog() -> None:
+_PARENT_EXIT_GRACE_SECONDS = 30.0
+
+
+def _start_parent_exit_watchdog() -> threading.Thread | None:
     """Terminate this subprocess if its spawning parent process exits.
 
     `run_flow_in_subprocess` keeps `daemon=False` so nested subflows can spawn
@@ -185,7 +188,7 @@ def _start_parent_exit_watchdog() -> None:
     """
     parent = multiprocessing.parent_process()
     if parent is None:
-        return
+        return None
 
     def _watch_parent() -> None:
         try:
@@ -196,13 +199,22 @@ def _start_parent_exit_watchdog() -> None:
         try:
             os.kill(os.getpid(), signal.SIGTERM)
         except OSError:
-            pass
+            return
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if sys.platform != "win32" and hard_kill_signal is not None:
+            time.sleep(_PARENT_EXIT_GRACE_SECONDS)
+            try:
+                os.kill(os.getpid(), hard_kill_signal)
+            except OSError:
+                pass
 
-    threading.Thread(
+    thread = threading.Thread(
         target=_watch_parent,
         name="prefect-parent-exit-watchdog",
         daemon=True,
-    ).start()
+    )
+    thread.start()
+    return thread
 
 
 def _run_serialized_call_with_control_bootstrap(

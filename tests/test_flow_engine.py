@@ -1,7 +1,8 @@
 import asyncio
+import gc
 import logging
+import multiprocessing
 import os
-from pathlib import Path
 import runpy
 import signal
 import threading
@@ -11,6 +12,7 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
@@ -83,10 +85,15 @@ from prefect.input.actions import read_flow_run_input
 from prefect.input.run_input import RunInput
 from prefect.logging import get_run_logger
 from prefect.results import ResultStore, get_result_store
+from prefect.runner._process_manager import _pid_is_alive
 from prefect.runtime import flow_run as runtime_flow_run
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.server.schemas.core import FlowRun as ServerFlowRun
-from prefect.settings import PREFECT_LOGGING_LOG_PRINTS, temporary_settings
+from prefect.settings import (
+    PREFECT_LOGGING_LOG_PRINTS,
+    get_current_settings,
+    temporary_settings,
+)
 from prefect.states import Running
 from prefect.utilities.callables import get_call_parameters
 from prefect.utilities.engine import capture_sigterm, propose_state, propose_state_sync
@@ -7118,8 +7125,6 @@ def _is_subprocess_alive(pid: int) -> bool:
                 return False
         except OSError:
             return False
-    from prefect.runner._process_manager import _pid_is_alive
-
     return _pid_is_alive(pid)
 
 
@@ -7180,8 +7185,6 @@ def _watchdog_short_flow(done_file: str) -> int:
 
 
 def _parent_spawn_child(pid_file: str, env: dict[str, str]) -> None:
-    import gc
-
     os.environ.update(env)
     run_flow_in_subprocess(
         _watchdog_sleep_flow,
@@ -7195,8 +7198,6 @@ def _parent_spawn_child(pid_file: str, env: dict[str, str]) -> None:
 def _parent_spawn_grandchild(
     mid_pid_file: str, grand_pid_file: str, env: dict[str, str]
 ) -> None:
-    import gc
-
     os.environ.update(env)
     run_flow_in_subprocess(
         _watchdog_mid_flow,
@@ -7221,15 +7222,15 @@ class TestRunFlowInSubprocessParentExit:
             lambda *args, **kwargs: started.append((args, kwargs)),
         )
 
-        flow_engine_module._start_parent_exit_watchdog()
+        result = flow_engine_module._start_parent_exit_watchdog()
 
+        assert result is None
         assert started == []
 
     def test_watchdog_terminates_process_after_parent_exit(
         self, monkeypatch: pytest.MonkeyPatch
     ):
         killed: list[tuple[int, int]] = []
-        done = threading.Event()
         alive_states = iter([True, True, False])
         join_calls = 0
 
@@ -7241,33 +7242,38 @@ class TestRunFlowInSubprocessParentExit:
                 nonlocal join_calls
                 join_calls += 1
 
-        def fake_kill(pid: int, sig: int) -> None:
-            killed.append((pid, sig))
-            done.set()
-
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
         monkeypatch.setattr(
             flow_engine_module.multiprocessing,
             "parent_process",
             lambda: _FakeParent(),
         )
-        monkeypatch.setattr(flow_engine_module.os, "kill", fake_kill)
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
 
-        flow_engine_module._start_parent_exit_watchdog()
+        thread = flow_engine_module._start_parent_exit_watchdog()
 
-        assert done.wait(timeout=5.0)
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
         assert join_calls == 2
-        assert killed == [(os.getpid(), signal.SIGTERM)]
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if os.name != "nt" and hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
 
     def test_watchdog_exits_quietly_on_oserror(self, monkeypatch: pytest.MonkeyPatch):
         killed: list[tuple[int, int]] = []
-        finished = threading.Event()
 
         class _BrokenParent:
             def is_alive(self) -> bool:
                 return True
 
             def join(self) -> None:
-                finished.set()
                 raise OSError("sentinel closed")
 
         monkeypatch.setattr(
@@ -7281,18 +7287,14 @@ class TestRunFlowInSubprocessParentExit:
             lambda pid, sig: killed.append((pid, sig)),
         )
 
-        flow_engine_module._start_parent_exit_watchdog()
+        thread = flow_engine_module._start_parent_exit_watchdog()
 
-        assert finished.wait(timeout=5.0)
-        # Allow the thread to unwind past the OSError handler.
-        time.sleep(0.05)
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
         assert killed == []
 
     def test_child_terminates_when_parent_exits(self, tmp_path: Path):
-        import multiprocessing
-
-        from prefect.settings import get_current_settings
-
         pid_file = tmp_path / "child.pid"
         env = get_current_settings().to_environment_variables(exclude_unset=True)
         env["PREFECT_LOGGING_LEVEL"] = "ERROR"
@@ -7315,10 +7317,6 @@ class TestRunFlowInSubprocessParentExit:
                 _kill_pid_if_alive(child_pid)
 
     def test_grandchild_terminates_when_parent_exits(self, tmp_path: Path):
-        import multiprocessing
-
-        from prefect.settings import get_current_settings
-
         mid_pid_file = tmp_path / "mid.pid"
         grand_pid_file = tmp_path / "grand.pid"
         env = get_current_settings().to_environment_variables(exclude_unset=True)
@@ -7351,8 +7349,6 @@ class TestRunFlowInSubprocessParentExit:
                 _kill_pid_if_alive(grand_pid)
 
     def test_child_survives_spawning_thread_exit(self, tmp_path: Path):
-        from prefect.settings import get_current_settings
-
         done_file = tmp_path / "done.txt"
         env = get_current_settings().to_environment_variables(exclude_unset=True)
         processes: list[Any] = []
