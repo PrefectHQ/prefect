@@ -11,8 +11,12 @@ import prefect.types._datetime
 from prefect import flow, task
 from prefect.client.base import ServerType
 from prefect.client.schemas.objects import ServerDefaultResultStorage
-from prefect.context import FlowRunContext, get_run_context
-from prefect.filesystems import LocalFileSystem, WritableFileSystem
+from prefect.context import FlowRunContext, TaskRunContext, get_run_context
+from prefect.filesystems import (
+    LocalFileSystem,
+    RemoteFileSystem,
+    WritableFileSystem,
+)
 from prefect.locking.memory import MemoryLockManager
 from prefect.results import (
     ResultRecord,
@@ -1308,3 +1312,139 @@ class TestRemoteResultStorageConfiguration:
         is_configured = _result_storage_is_configured_for_remote_retrieval(None, None)
 
         assert is_configured is False
+
+
+class TestInMemoryCacheAcrossStorages:
+    """Records with the same key in different storages must not be mixed up."""
+
+    @pytest.fixture
+    async def storages(self, tmp_path: Path) -> tuple[LocalFileSystem, LocalFileSystem]:
+        # Records in a saved block are keyed by the bare key, without the basepath
+        storages = (
+            LocalFileSystem(basepath=str(tmp_path / "a")),
+            LocalFileSystem(basepath=str(tmp_path / "b")),
+        )
+        for name, storage in zip(("storage-a", "storage-b"), storages):
+            await storage.save(name, overwrite=True)
+        return storages
+
+    async def test_sync_tasks_with_same_storage_key(
+        self, storages: tuple[LocalFileSystem, LocalFileSystem]
+    ):
+        runs: list[str] = []
+
+        def run(name: str, day: str) -> str:
+            runs.append(name)
+            return name
+
+        first, second = (
+            task(
+                run,
+                persist_result=True,
+                result_storage=storage,
+                result_storage_key="{parameters[day]}",
+            )
+            for storage in storages
+        )
+
+        @flow
+        def my_flow():
+            return first("a", day="monday"), second("b", day="monday")
+
+        assert my_flow() == ("a", "b")
+        # The second run loads both results from storage
+        assert my_flow() == ("a", "b")
+        assert runs == ["a", "b"]
+
+    async def test_async_tasks_with_same_storage_key(
+        self, storages: tuple[LocalFileSystem, LocalFileSystem]
+    ):
+        runs: list[str] = []
+
+        async def run(name: str, day: str) -> str:
+            runs.append(name)
+            return name
+
+        first, second = (
+            task(
+                run,
+                persist_result=True,
+                result_storage=storage,
+                result_storage_key="{parameters[day]}",
+            )
+            for storage in storages
+        )
+
+        @flow
+        async def my_flow():
+            return await first("a", day="monday"), await second("b", day="monday")
+
+        assert await my_flow() == ("a", "b")
+        assert await my_flow() == ("a", "b")
+        assert runs == ["a", "b"]
+
+    async def test_refresh_is_visible_to_other_tasks_with_the_same_storage(self):
+        storage = RemoteFileSystem(basepath=f"memory://{uuid.uuid4()}")
+        await storage.save("remote", overwrite=True)
+        runs = 0
+
+        def run():
+            nonlocal runs
+            runs += 1
+            return runs
+
+        # Loads its own copy of the block, which has not opened its file system yet
+        refresh = task(
+            run,
+            persist_result=True,
+            result_storage="remote-file-system/remote",
+            result_storage_key="shared",
+            refresh_cache=True,
+        )
+        inherit = task(run, persist_result=True, result_storage_key="shared")
+
+        @flow(result_storage="remote-file-system/remote")
+        def my_flow():
+            return inherit(), refresh(), inherit()
+
+        assert my_flow() == (1, 2, 2)
+
+    async def test_repeated_read_does_not_go_back_to_storage(
+        self,
+        storages: tuple[LocalFileSystem, LocalFileSystem],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        @task(result_storage=storages[1])
+        def my_task():
+            pass
+
+        store = ResultStore(result_storage=storages[0])
+        (await store.aupdate_for_task(my_task)).write(key="key", obj="value")
+
+        monkeypatch.setattr(
+            LocalFileSystem,
+            "read_path",
+            MagicMock(side_effect=AssertionError("should not be called")),
+        )
+        other_store = await store.aupdate_for_task(my_task)
+        assert other_store.read("key").result == "value"
+
+    async def test_cached_results_are_not_serialized_with_the_context(
+        self, storages: tuple[LocalFileSystem, LocalFileSystem]
+    ):
+        @task(persist_result=True, result_storage=storages[1])
+        def my_task():
+            context = TaskRunContext.get()
+            assert context is not None
+            return context.serialize()["result_store"]
+
+        @flow(persist_result=True, result_storage=storages[0])
+        def my_flow():
+            in_task = my_task()
+            context = FlowRunContext.get()
+            assert context is not None
+            assert len(context.result_store.cache) == 1
+            return in_task, context.serialize()["result_store"]
+
+        for serialized in my_flow():
+            assert "cache" not in serialized
