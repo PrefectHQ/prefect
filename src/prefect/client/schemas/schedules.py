@@ -333,7 +333,7 @@ def _normalize_rrule_dtstart(
         orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
     )
     if (
-        _is_fixed_offset_timezone(dtstart.tzinfo)
+        _is_constant_offset_timezone(dtstart.tzinfo, dtstart)
         and source_tz != target_timezone
         and not _is_constant_offset_zone_name(target_timezone)
     ):
@@ -469,6 +469,20 @@ def _normalize_rrule_dtstart(
                 "Cannot normalize MONTHLY non-IANA rrule across a date boundary "
                 "when implicit day-of-month > 28 changes skipped-month behavior"
             )
+
+    if (
+        getattr(r, "_freq", None) == dateutil.rrule.YEARLY
+        and not has_calendar_selector
+        and shifted.date() != plain_dtstart.date()
+        and (
+            (plain_dtstart.month, plain_dtstart.day) == (2, 29)
+            or (shifted.month, shifted.day) == (2, 29)
+        )
+    ):
+        raise ValueError(
+            "Cannot normalize YEARLY non-IANA rrule across a date boundary "
+            "when leap day changes recurrence cadence"
+        )
 
     return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 

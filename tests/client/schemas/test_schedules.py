@@ -1511,3 +1511,34 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
+
+    def test_exrule_zoneinfo_utc_into_dst_zone_fails_closed(self):
+        ny_tz = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                bymonth=5,
+                byhour=9,
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 14, 0, tzinfo=ZoneInfo("UTC")),
+            )
+        )
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_yearly_leap_day_crossing_date_boundary_fails_closed(self):
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.YEARLY,
+            dtstart=datetime.datetime(2028, 2, 29, 0, 30, tzinfo=utc_plus_530),
+            count=2,
+        )
+        with pytest.raises(ValueError, match="leap day"):
+            RRuleSchedule.from_rrule(r)
