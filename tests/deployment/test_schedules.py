@@ -2,7 +2,9 @@ import datetime
 from typing import Optional, Union
 
 import pytest
+from pydantic import ValidationError
 
+from prefect import flow
 from prefect.client.schemas.actions import DeploymentScheduleCreate
 from prefect.client.schemas.schedules import (
     SCHEDULE_TYPES,
@@ -148,3 +150,110 @@ def test_normalize_server_schema():
 def test_normalize_incompatible():
     with pytest.raises(ValueError, match="Invalid schedule provided"):
         normalize_to_deployment_schedule(schedules=[1, 2, 3])
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        Cron("0 0 * * *"),
+        Interval(3600),
+        RRule("RRULE:FREQ=DAILY"),
+        Schedule(),
+    ],
+)
+@pytest.mark.parametrize(
+    "active, expected",
+    [(False, False), (True, True), (None, True)],
+)
+def test_create_deployment_schedule_create_with_schedule_object(
+    schedule: Schedule, active: bool | None, expected: bool
+):
+    result = create_deployment_schedule_create(schedule=schedule, active=active)
+    payload = result.model_dump(exclude_unset=True)
+    assert result.active is expected
+    assert ("active" in result.model_fields_set) is (active is not None)
+    assert ("active" in payload) is (active is not None)
+    if active is not None:
+        assert payload["active"] is expected
+
+
+def test_normalize_dicts_wrapping_schedule_objects():
+    normalized = normalize_to_deployment_schedule(
+        schedules=[
+            {"schedule": Cron("0 0 * * *"), "active": False},
+            {"schedule": Cron("0 0 * * *"), "active": True},
+            {"schedule": Cron("0 0 * * *")},
+            {"schedule": Cron("0 0 * * *"), "active": None},
+            {"schedule": Cron("0 0 * * *", active=False)},
+            {
+                "schedule": Cron(
+                    "0 0 * * *", active=True, parameters={"x": 1}, slug="s1"
+                ),
+                "active": False,
+            },
+            {"schedule": Interval(3600), "active": False},
+            {"schedule": RRule("RRULE:FREQ=DAILY"), "active": False},
+            {"schedule": Schedule(), "active": False},
+        ]
+    )
+
+    assert normalized[0].active is False
+    assert normalized[0].model_dump(exclude_unset=True)["active"] is False
+
+    assert normalized[1].active is True
+    assert normalized[1].model_dump(exclude_unset=True)["active"] is True
+
+    assert normalized[2].active is True
+    assert "active" not in normalized[2].model_dump(exclude_unset=True)
+
+    assert normalized[3].active is True
+    assert "active" not in normalized[3].model_dump(exclude_unset=True)
+
+    assert normalized[4].active is False
+    assert normalized[4].model_dump(exclude_unset=True)["active"] is False
+
+    assert normalized[5].active is False
+    assert normalized[5].model_dump(exclude_unset=True)["active"] is False
+    assert normalized[5].parameters == {"x": 1}
+    assert normalized[5].slug == "s1"
+
+    interval_payload = normalized[6].model_dump(exclude_unset=True)
+    assert normalized[6].active is False
+    assert interval_payload["active"] is False
+    assert "anchor_date" not in interval_payload["schedule"]
+
+    assert normalized[7].active is False
+    assert normalized[7].model_dump(exclude_unset=True)["active"] is False
+
+    assert normalized[8].active is False
+    assert normalized[8].model_dump(exclude_unset=True)["active"] is False
+
+
+def test_create_deployment_schedule_create_validates_active_for_schedule():
+    with pytest.raises(ValidationError, match="active must be able to be parsed"):
+        create_deployment_schedule_create(
+            schedule=Cron("0 0 * * *"),
+            active="not-a-bool",  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [CronSchedule(cron="0 0 * * *"), Cron("0 0 * * *")],
+)
+def test_to_deployment_schedule_dict_preserves_explicit_active(
+    schedule: SCHEDULE_TYPES | Schedule,
+):
+    @flow
+    def daily():
+        pass
+
+    deployment = daily.to_deployment(
+        name="daily", schedules=[{"schedule": schedule, "active": False}]
+    )
+    assert deployment.schedules[0].active is False
+    assert deployment.schedules[0].model_dump(exclude_unset=True)["active"] is False
+
+    omitted = daily.to_deployment(name="daily", schedules=[{"schedule": schedule}])
+    assert omitted.schedules[0].active is True
+    assert "active" not in omitted.schedules[0].model_dump(exclude_unset=True)
