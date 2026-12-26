@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import threading
 import uuid
 from contextlib import asynccontextmanager, contextmanager
@@ -8,6 +9,7 @@ from functools import partial, wraps
 import anyio
 import pytest
 
+from prefect._internal.compatibility.async_dispatch import sync_call_scope
 from prefect._internal.concurrency.threads import get_run_sync_loop
 from prefect.context import ContextModel
 from prefect.utilities.asyncutils import (
@@ -617,10 +619,6 @@ class TestRunCoroAsSync:
 
 
 async def test_sync_compatible_in_sync_call_scope():
-    import inspect
-
-    from prefect._internal.compatibility.async_dispatch import sync_call_scope
-
     @sync_compatible
     async def inner_fn() -> int:
         return 42

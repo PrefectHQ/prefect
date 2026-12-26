@@ -9,8 +9,10 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import anyio.from_thread
 import pytest
 
+from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect.exceptions import ConfigurationError
 from prefect.filesystems import LocalFileSystem, NullFileSystem
 from prefect.flows import flow
@@ -40,6 +42,8 @@ from prefect.transactions import (
     get_transaction,
     transaction,
 )
+from prefect.utilities.asyncutils import run_coro_as_sync, sync_compatible
+from prefect.variables import Variable
 
 
 @pytest.fixture(autouse=True)
@@ -1388,9 +1392,6 @@ class TestHooks:
             self, tmp_path: Path
         ):
             """Regression test for https://github.com/PrefectHQ/prefect/issues/17656"""
-            from prefect.utilities.asyncutils import sync_compatible
-            from prefect.variables import Variable
-
             var_name = f"rollback_var_{uuid.uuid4().hex}"
             block_name = f"rollback-block-{uuid.uuid4().hex}"
             await Variable.aset(var_name, "expected-value")
@@ -1437,10 +1438,6 @@ class TestHooks:
         async def test_sync_on_rollback_and_on_commit_hooks_in_async_flow(
             self, use_async_txn: bool
         ):
-            from prefect._internal.compatibility.async_dispatch import async_dispatch
-            from prefect.utilities.asyncutils import sync_compatible
-            from prefect.variables import Variable
-
             var_name = f"hook_var_{uuid.uuid4().hex}"
             await Variable.aset(var_name, "var-value")
 
@@ -1498,10 +1495,6 @@ class TestHooks:
         async def test_async_on_rollback_and_on_commit_hooks_remain_async(
             self, use_async_txn: bool
         ):
-            from prefect._internal.compatibility.async_dispatch import async_dispatch
-            from prefect.utilities.asyncutils import sync_compatible
-            from prefect.variables import Variable
-
             var_name = f"async_hook_var_{uuid.uuid4().hex}"
             await Variable.aset(var_name, "async-var-value")
 
@@ -1568,10 +1561,6 @@ class TestHooks:
             assert commit_results == [("async-var-value", "async", "compat")]
 
         def test_sync_task_failure_triggers_sync_on_rollback(self):
-            from prefect._internal.compatibility.async_dispatch import async_dispatch
-            from prefect.utilities.asyncutils import sync_compatible
-            from prefect.variables import Variable
-
             var_name = f"sync_rollback_var_{uuid.uuid4().hex}"
             Variable.set(var_name, "sync-var-value")
 
@@ -1615,14 +1604,6 @@ class TestHooks:
         async def test_coroutines_started_by_sync_hook_remain_async(
             self, use_async_txn: bool
         ):
-            import anyio.from_thread
-
-            from prefect._internal.compatibility.async_dispatch import async_dispatch
-            from prefect.utilities.asyncutils import (
-                run_coro_as_sync,
-                sync_compatible,
-            )
-
             async def _ad_async() -> str:
                 return "async"
 
