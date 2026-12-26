@@ -73,30 +73,39 @@ Example:
 from __future__ import annotations
 
 import asyncio  # noqa: I001
+import inspect
+import json
+from collections.abc import Iterator, Mapping
+from functools import cache
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Coroutine,
     Iterable,
+    NamedTuple,
     Optional,
     TypeVar,
     overload,
 )
 from uuid import UUID, uuid4
 
+from pydantic import AliasChoices, AliasPath
+from pydantic_settings.sources import EnvSettingsSource
 from typing_extensions import ParamSpec, Self
 
 from prefect.client.schemas.objects import RunInput
 from prefect.context import serialize_context
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger
+from prefect.settings import Settings
+from prefect.settings.base import PrefectBaseSettings
 from prefect.states import State, exception_to_crashed_state
 from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
 from prefect.tasks import Task
 from prefect.utilities.asyncutils import run_coro_as_sync
-from prefect.utilities.collections import visit_collection
+from prefect.utilities.collections import set_in_dict, visit_collection
 from prefect.utilities.engine import collect_task_run_inputs_sync
 from prefect.utilities.importtools import lazy_import
 from prefect_ray.context import RemoteOptionsContext
@@ -112,6 +121,154 @@ P = ParamSpec("P")
 T = TypeVar("T")
 F = TypeVar("F", bound=PrefectFuture[Any])
 R = TypeVar("R")
+
+
+class _EnvVarSetting(NamedTuple):
+    accessor: str
+    depth: int
+    priority: int
+    settings_cls: type[PrefectBaseSettings]
+    field_name: str
+    env_name: str
+
+
+class _EnvVarGroup(NamedTuple):
+    accessor: str
+    depth: int
+    priority: int
+    parent_cls: type[PrefectBaseSettings]
+    settings_cls: type[PrefectBaseSettings]
+    env_name: str
+
+
+@cache
+def _get_env_settings_source(
+    cls: type[PrefectBaseSettings],
+) -> EnvSettingsSource:
+    """Build an `EnvSettingsSource` matching `cls`'s environment parsing config."""
+    return EnvSettingsSource(
+        cls,
+        case_sensitive=cls.model_config.get("case_sensitive"),
+        env_prefix=cls.model_config.get("env_prefix"),
+        env_nested_delimiter=cls.model_config.get("env_nested_delimiter"),
+        env_ignore_empty=cls.model_config.get("env_ignore_empty"),
+        env_parse_none_str=cls.model_config.get("env_parse_none_str"),
+        env_parse_enums=cls.model_config.get("env_parse_enums"),
+    )
+
+
+def _decode_env_var_value(env_setting: _EnvVarSetting, value: Any) -> Any:
+    """Decode string env vars using Pydantic's environment-settings semantics."""
+    if not isinstance(value, str):
+        return value
+    field = env_setting.settings_cls.model_fields[env_setting.field_name]
+    source = _get_env_settings_source(env_setting.settings_cls)
+    return source.prepare_field_value(env_setting.field_name, field, value, False)
+
+
+@cache
+def _get_env_var_registry(
+    cls: type[PrefectBaseSettings] = Settings,
+    accessor_prefix: str | None = None,
+    depth: int = 0,
+) -> tuple[dict[str, _EnvVarSetting], dict[str, _EnvVarGroup]]:
+    """Map valid Prefect leaf and group env var names to field metadata."""
+    leaf_settings: dict[str, _EnvVarSetting] = {}
+    group_settings: dict[str, _EnvVarGroup] = {}
+    env_prefix = cls.model_config.get("env_prefix") or ""
+    for field_name, field in cls.model_fields.items():
+        accessor = (
+            field_name if accessor_prefix is None else f"{accessor_prefix}.{field_name}"
+        )
+        canonical_name = f"{env_prefix}{field_name.upper()}"
+        if inspect.isclass(field.annotation) and issubclass(
+            field.annotation, PrefectBaseSettings
+        ):
+            if field.validation_alias and isinstance(
+                field.validation_alias, AliasChoices
+            ):
+                priority = 0
+                for choice in field.validation_alias.choices:
+                    if isinstance(choice, str):
+                        group_settings.setdefault(
+                            choice.upper(),
+                            _EnvVarGroup(
+                                accessor,
+                                depth,
+                                priority,
+                                cls,
+                                field.annotation,
+                                choice,
+                            ),
+                        )
+                        priority += 1
+            else:
+                group_settings[canonical_name] = _EnvVarGroup(
+                    accessor, depth, 0, cls, field.annotation, canonical_name
+                )
+            child_leaves, child_groups = _get_env_var_registry(
+                field.annotation, accessor, depth + 1
+            )
+            leaf_settings.update(child_leaves)
+            group_settings.update(child_groups)
+            continue
+
+        if field.validation_alias and isinstance(field.validation_alias, AliasChoices):
+            priority = 0
+            for choice in field.validation_alias.choices:
+                if isinstance(choice, str):
+                    leaf_settings.setdefault(
+                        choice.upper(),
+                        _EnvVarSetting(
+                            accessor, depth, priority, cls, field_name, choice
+                        ),
+                    )
+                    priority += 1
+        else:
+            leaf_settings[canonical_name] = _EnvVarSetting(
+                accessor, depth, 0, cls, field_name, canonical_name
+            )
+    return leaf_settings, group_settings
+
+
+def _expand_group_mapping(
+    settings_cls: type[PrefectBaseSettings],
+    accessor_prefix: str,
+    depth: int,
+    data: Mapping[str, Any],
+) -> Iterator[tuple[str, tuple[int, int], Any]]:
+    """Recursively expand a parsed settings-group dict into leaf overrides."""
+    field_lookup: dict[str, tuple[str, int]] = {}
+    for field_name, field in settings_cls.model_fields.items():
+        field_lookup.setdefault(field_name, (field_name, 0))
+        if field.validation_alias and isinstance(field.validation_alias, AliasChoices):
+            priority = 0
+            for choice in field.validation_alias.choices:
+                if isinstance(choice, AliasPath) and len(choice.path) == 1:
+                    key = choice.path[0]
+                    if isinstance(key, str):
+                        field_lookup.setdefault(key, (field_name, priority))
+                elif isinstance(choice, str):
+                    field_lookup.setdefault(choice, (field_name, priority))
+                priority += 1
+
+    for raw_key, value in data.items():
+        if not isinstance(raw_key, str):
+            continue
+        matched = field_lookup.get(raw_key)
+        if matched is None:
+            continue
+        field_name, sub_priority = matched
+        field = settings_cls.model_fields[field_name]
+        accessor = f"{accessor_prefix}.{field_name}"
+        if (
+            inspect.isclass(field.annotation)
+            and issubclass(field.annotation, PrefectBaseSettings)
+            and isinstance(value, Mapping)
+        ):
+            yield from _expand_group_mapping(field.annotation, accessor, depth, value)
+        else:
+            yield accessor, (depth, sub_priority), value
 
 
 class PrefectRayFuture(PrefectWrappedFuture[R, "ray.ObjectRef"]):
@@ -256,6 +413,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             k: collect_task_run_inputs_sync(v, future_cls=PrefectRayFuture)
             for k, v in parameters.items()
         }
+        remote_options = RemoteOptionsContext.get().current_remote_options
         context = serialize_context(
             asset_ctx_kwargs={
                 "task": task,
@@ -264,12 +422,19 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                 "copy_to_child_ctx": True,
             }
         )
+        setting_updates = self._get_runtime_env_setting_updates(remote_options)
+        if setting_updates:
+            settings_context = context.get("settings_context")
+            if isinstance(settings_context, dict) and isinstance(
+                settings_context.get("settings"), dict
+            ):
+                for accessor, value in setting_updates.items():
+                    set_in_dict(settings_context["settings"], accessor, value)
 
         parameters, upstream_ray_obj_refs = self._exchange_prefect_for_ray_futures(
             parameters
         )
 
-        remote_options = RemoteOptionsContext.get().current_remote_options
         if remote_options:
             ray_decorator = ray.remote(**remote_options)
         else:
@@ -313,6 +478,82 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         wait_for: Iterable[PrefectFuture[Any]] | None = None,
     ) -> PrefectFutureList[PrefectRayFuture[R]]:
         return super().map(task, parameters, wait_for)
+
+    def _get_runtime_env_setting_updates(
+        self, remote_options: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
+        sources: tuple[Mapping[str, Any], ...] = (
+            (self.init_kwargs, remote_options or {})
+            if self._owns_ray
+            else (remote_options or {},)
+        )
+        leaf_env_vars, group_env_vars = _get_env_var_registry()
+        resolved_updates: dict[str, tuple[_EnvVarSetting | None, Any]] = {}
+        for source in sources:
+            runtime_env = source.get("runtime_env")
+            if not isinstance(runtime_env, Mapping):
+                continue
+            source_env_vars = runtime_env.get("env_vars")
+            if not isinstance(source_env_vars, Mapping):
+                continue
+
+            source_updates: dict[
+                str, tuple[tuple[int, int], _EnvVarSetting | None, Any]
+            ] = {}
+            for key, value in source_env_vars.items():
+                if not isinstance(key, str):
+                    continue
+                upper_key = key.upper()
+                if (env_setting := leaf_env_vars.get(upper_key)) is not None:
+                    if (
+                        env_setting.settings_cls.model_config.get("case_sensitive")
+                        and key != env_setting.env_name
+                    ):
+                        continue
+                    rank = (env_setting.depth, env_setting.priority)
+                    existing = source_updates.get(env_setting.accessor)
+                    if existing is None or rank <= existing[0]:
+                        source_updates[env_setting.accessor] = (
+                            rank,
+                            env_setting,
+                            value,
+                        )
+                elif (env_group := group_env_vars.get(upper_key)) is not None:
+                    if (
+                        env_group.parent_cls.model_config.get("case_sensitive")
+                        and key != env_group.env_name
+                    ):
+                        continue
+                    parsed: Any = value
+                    if isinstance(value, str):
+                        try:
+                            parsed = json.loads(value)
+                        except ValueError:
+                            continue
+                    if not isinstance(parsed, Mapping):
+                        continue
+                    for accessor, rank, sub_value in _expand_group_mapping(
+                        env_group.settings_cls,
+                        env_group.accessor,
+                        env_group.depth,
+                        parsed,
+                    ):
+                        existing = source_updates.get(accessor)
+                        if existing is None or rank <= existing[0]:
+                            source_updates[accessor] = (rank, None, sub_value)
+
+            for accessor, (_, env_setting, raw_value) in source_updates.items():
+                resolved_updates[accessor] = (env_setting, raw_value)
+
+        return {
+            accessor: (
+                _decode_env_var_value(env_setting, raw_value)
+                if env_setting is not None
+                else raw_value
+            )
+            for accessor, (env_setting, raw_value) in resolved_updates.items()
+        }
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):
         """Exchanges Prefect futures for Ray futures."""
