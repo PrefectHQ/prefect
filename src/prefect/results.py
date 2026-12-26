@@ -806,6 +806,17 @@ class ResultStore(BaseModel):
                 return key
         return key
 
+    def _cache_key(self, resolved_key: str) -> str:
+        """
+        The key for a result record in the in-memory cache.
+
+        Stores with different result storage can share a cache. Without a block, the
+        resolved key is usually a full path, but keys in a block are relative to its location,
+        so they need the block's ID to be unique.
+        """
+        block_id = self.result_storage_block_id
+        return resolved_key if block_id is None else f"{block_id}:{resolved_key}"
+
     async def _aread(self, key: str, holder: str) -> "ResultRecord[Any]":
         """
         Read a result record from storage.
@@ -824,19 +835,19 @@ class ResultStore(BaseModel):
         if self.lock_manager is not None and not self.is_lock_holder(key, holder):
             await self.await_for_lock(key)
 
-        resolved_key_path = self._resolved_key_path(key)
+        if self.result_storage is None:
+            self.result_storage = await aget_default_result_storage()
 
-        if resolved_key_path in self.cache:
-            cached_record = self.cache[resolved_key_path]
+        cache_key = self._cache_key(self._resolved_key_path(key))
+
+        if cache_key in self.cache:
+            cached_record = self.cache[cache_key]
             if cached_record.metadata.expiration is None or (
                 cached_record.metadata.expiration > prefect.types._datetime.now("UTC")
             ):
                 return cached_record
             else:
-                del self.cache[resolved_key_path]
-
-        if self.result_storage is None:
-            self.result_storage = await aget_default_result_storage()
+                del self.cache[cache_key]
 
         if self.metadata_storage is not None:
             metadata_content = await call_explicitly_async_block_method(
@@ -872,7 +883,7 @@ class ResultStore(BaseModel):
             )
 
         if self.cache_result_in_memory:
-            self.cache[resolved_key_path] = result_record
+            self.cache[cache_key] = result_record
         result_record.mark_persisted()
         return result_record
 
@@ -894,19 +905,19 @@ class ResultStore(BaseModel):
         if self.lock_manager is not None and not self.is_lock_holder(key, holder):
             self.wait_for_lock(key)
 
-        resolved_key_path = self._resolved_key_path(key)
+        if self.result_storage is None:
+            self.result_storage = get_default_result_storage(_sync=True)
 
-        if resolved_key_path in self.cache:
-            cached_record = self.cache[resolved_key_path]
+        cache_key = self._cache_key(self._resolved_key_path(key))
+
+        if cache_key in self.cache:
+            cached_record = self.cache[cache_key]
             if cached_record.metadata.expiration is None or (
                 cached_record.metadata.expiration > prefect.types._datetime.now("UTC")
             ):
                 return cached_record
             else:
-                del self.cache[resolved_key_path]
-
-        if self.result_storage is None:
-            self.result_storage = get_default_result_storage(_sync=True)
+                del self.cache[cache_key]
 
         if self.metadata_storage is not None:
             metadata_content = call_explicitly_sync_block_method(
@@ -942,7 +953,7 @@ class ResultStore(BaseModel):
             )
 
         if self.cache_result_in_memory:
-            self.cache[resolved_key_path] = result_record
+            self.cache[cache_key] = result_record
         result_record.mark_persisted()
         return result_record
 
@@ -1132,7 +1143,7 @@ class ResultStore(BaseModel):
             )
         result_record.mark_persisted()
         if self.cache_result_in_memory:
-            self.cache[key] = result_record
+            self.cache[self._cache_key(key)] = result_record
 
     def _persist_result_record(
         self, result_record: "ResultRecord[Any]", holder: str
@@ -1196,7 +1207,7 @@ class ResultStore(BaseModel):
             )
         result_record.mark_persisted()
         if self.cache_result_in_memory:
-            self.cache[key] = result_record
+            self.cache[self._cache_key(key)] = result_record
 
     def persist_result_record(
         self, result_record: "ResultRecord[Any]", holder: str | None = None
