@@ -11,9 +11,10 @@ from httpx import Response
 from opentelemetry import trace
 
 from prefect import flow
-from prefect.client.orchestration import PrefectClient
+from prefect.client.orchestration import PrefectClient, SyncPrefectClient
 from prefect.client.schemas import TaskRunResult
 from prefect.client.schemas.objects import FlowRunPolicy
+from prefect.client.schemas.responses import DeploymentResponse
 from prefect.context import FlowRunContext
 from prefect.deployments import arun_deployment, run_deployment
 from prefect.exceptions import PrefectHTTPStatusError
@@ -765,7 +766,7 @@ class TestArunDeployment:
 
     async def test_arun_deployment_with_empirical_policy(
         self,
-        test_deployment,
+        test_deployment: tuple[DeploymentResponse, str],
         prefect_client: PrefectClient,
     ):
         """Test that arun_deployment sets the empirical policy on creation."""
@@ -922,8 +923,8 @@ class TestRunDeploymentSyncContext:
 
     def test_run_deployment_sync_with_empirical_policy(
         self,
-        sync_prefect_client,
-        test_deployment_sync,
+        sync_prefect_client: SyncPrefectClient,
+        test_deployment_sync: tuple[DeploymentResponse, str],
     ):
         """Test that run_deployment in sync context sets the empirical policy."""
         deployment, _ = test_deployment_sync

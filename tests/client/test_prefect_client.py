@@ -83,6 +83,7 @@ from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import Flow as FlowObject
 from prefect.server.api.server import create_app
+from prefect.server.database.orm_models import Flow as ORMFlow
 from prefect.server.database.orm_models import WorkPool
 from prefect.settings import (
     PREFECT_API_AUTH_STRING,
@@ -3754,7 +3755,7 @@ class TestSyncClient:
             sync_prefect_client.pause_deployment(fake_id)
 
     def test_create_flow_run_from_deployment_with_empirical_policy(
-        self, sync_prefect_client: SyncPrefectClient, flow
+        self, sync_prefect_client: SyncPrefectClient, flow: ORMFlow
     ):
         deployment_id = sync_prefect_client.create_deployment(
             flow_id=flow.id,

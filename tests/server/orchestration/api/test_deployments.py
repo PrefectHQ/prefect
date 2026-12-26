@@ -6,12 +6,13 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 from httpx._client import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect._internal.testing import retry_asserts
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.server import models, schemas
-from prefect.server.database.orm_models import Flow
+from prefect.server.database.orm_models import Deployment, Flow
 from prefect.server.events.clients import AssertingEventsClient
 from prefect.server.schemas.actions import DeploymentCreate, DeploymentUpdate
 from prefect.server.utilities.database import get_dialect
@@ -4355,7 +4356,10 @@ class TestCreateFlowRunFromDeployment:
         assert response.json()["job_variables"] == job_vars
 
     async def test_create_flow_run_from_deployment_with_empirical_policy(
-        self, deployment, client, session
+        self,
+        deployment: Deployment,
+        client: AsyncClient,
+        session: AsyncSession,
     ):
         # Without empirical_policy, retries and retry_delay remain None so
         # FlowEngine can populate flow defaults at runtime.
