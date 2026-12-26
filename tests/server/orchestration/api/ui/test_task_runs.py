@@ -135,6 +135,36 @@ class TestReadDashboardTaskRunCounts:
             TaskRunCount(completed=2, failed=2),
         ]
 
+    @pytest.mark.usefixtures("create_task_runs")
+    async def test_returns_counts_for_utc_offset_timestamps(
+        self,
+        url: str,
+        time_window: tuple[datetime, datetime],
+        task_run_filter: filters.TaskRunFilter,
+        client: AsyncClient,
+    ):
+        now, eight_hours_ago = time_window
+        offset_tz = timezone(timedelta(hours=5, minutes=30))
+
+        utc_response = await client.post(
+            url, json={"task_runs": task_run_filter.model_dump(mode="json")}
+        )
+        assert utc_response.status_code == 200
+
+        offset_response = await client.post(
+            url,
+            json={
+                "task_runs": {
+                    "start_time": {
+                        "after_": eight_hours_ago.astimezone(offset_tz).isoformat(),
+                        "before_": now.astimezone(offset_tz).isoformat(),
+                    }
+                }
+            },
+        )
+        assert offset_response.status_code == 200
+        assert offset_response.json() == utc_response.json()
+
 
 class TestReadTaskRunCountsByState:
     @pytest.fixture
