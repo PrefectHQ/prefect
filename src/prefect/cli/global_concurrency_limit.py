@@ -44,13 +44,18 @@ async def ls(
     from rich.table import Table
 
     from prefect.client.orchestration import get_client
+    from prefect.client.schemas.responses import GlobalConcurrencyLimitResponse
     from prefect.types._datetime import human_friendly_diff
 
     if output and output.lower() != "json":
         exit_with_error("Only 'json' output format is supported.")
 
     async with get_client() as client:
-        gcl_limits = await client.read_global_concurrency_limits(limit=100, offset=0)
+        gcl_limits: list[GlobalConcurrencyLimitResponse] = []
+        while page := await client.read_global_concurrency_limits(
+            limit=100, offset=len(gcl_limits)
+        ):
+            gcl_limits.extend(page)
         if not gcl_limits and not output:
             exit_with_success("No global concurrency limits found.")
 
