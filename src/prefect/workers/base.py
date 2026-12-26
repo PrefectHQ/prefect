@@ -635,6 +635,7 @@ FR = TypeVar("FR")  # used to capture the return type of a flow
 # Workers sharing an event loop must all drain on one SIGTERM registration.
 _worker_sigterm_handlers: dict[asyncio.AbstractEventLoop, dict[str, Any]] = {}
 _worker_sigterm_users: dict[asyncio.AbstractEventLoop, int] = {}
+_worker_loop_scopes: dict[asyncio.AbstractEventLoop, set[anyio.CancelScope]] = {}
 
 
 def _restore_sigterm_handler(
@@ -668,10 +669,10 @@ def _restore_sigterm_handler(
 
 def _register_worker_sigterm(
     loop: asyncio.AbstractEventLoop,
-    startup_scope: anyio.CancelScope,
+    startup_scope: anyio.CancelScope | set[anyio.CancelScope],
     logger: logging.Logger | logging.LoggerAdapter,
 ) -> dict[str, Any] | None:
-    scopes = {startup_scope}
+    scopes = startup_scope if isinstance(startup_scope, set) else {startup_scope}
     # Preserve the original loop callback and POSIX handler
     # until the last worker on this loop has stopped.
     previous_loop_handler = getattr(loop, "_signal_handlers", {}).get(signal.SIGTERM)
@@ -980,27 +981,29 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
         startup_scope = None
         polling_scope = None
         active_run_scope = None
-        loop = (
-            asyncio.get_running_loop()
-            if self._drain_on_sigterm and sys.platform != "win32"
-            else None
-        )
+        loop_scopes = None
+        loop = asyncio.get_running_loop() if sys.platform != "win32" else None
         if loop is not None:
             startup_scope = anyio.CancelScope()
-            sigterm_entry = _worker_sigterm_handlers.get(loop)
-            if sigterm_entry is None:
-                sigterm_entry = _register_worker_sigterm(
-                    loop, startup_scope, self._logger
-                )
+            loop_scopes = _worker_loop_scopes.setdefault(loop, set())
+            loop_scopes.add(startup_scope)
+            self._startup_sigterm_scope = startup_scope
+            if self._drain_on_sigterm:
+                sigterm_entry = _worker_sigterm_handlers.get(loop)
+                if sigterm_entry is None:
+                    sigterm_entry = _register_worker_sigterm(
+                        loop, loop_scopes, self._logger
+                    )
+                    if sigterm_entry is not None:
+                        _worker_sigterm_handlers[loop] = sigterm_entry
                 if sigterm_entry is not None:
-                    _worker_sigterm_handlers[loop] = sigterm_entry
-            else:
-                sigterm_entry["scopes"].add(startup_scope)
-                if sigterm_entry["signal_count"]:
-                    startup_scope.cancel()
-            if sigterm_entry is not None:
-                _worker_sigterm_users[loop] = _worker_sigterm_users.get(loop, 0) + 1
-                self._startup_sigterm_scope = startup_scope
+                    _worker_sigterm_users[loop] = _worker_sigterm_users.get(loop, 0) + 1
+            active_sigterm_entry = _worker_sigterm_handlers.get(loop)
+            if (
+                active_sigterm_entry is not None
+                and active_sigterm_entry["signal_count"]
+            ):
+                startup_scope.cancel()
         try:
             if with_healthcheck:
                 from prefect.workers.server import (
@@ -1021,13 +1024,13 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
 
             async with self as worker:
                 self._startup_sigterm_scope = None
-                if sigterm_entry is not None:
-                    sigterm_entry["scopes"].discard(startup_scope)
-                    if self._runs_task_group is not None:
-                        active_run_scope = self._runs_task_group.cancel_scope
-                        sigterm_entry["active_run_scopes"].add(active_run_scope)
-                        if sigterm_entry["raw_handler_error"] is not None:
-                            active_run_scope.cancel()
+                if loop_scopes is not None and startup_scope is not None:
+                    loop_scopes.discard(startup_scope)
+                if sigterm_entry is not None and self._runs_task_group is not None:
+                    active_run_scope = self._runs_task_group.cancel_scope
+                    sigterm_entry["active_run_scopes"].add(active_run_scope)
+                    if sigterm_entry["raw_handler_error"] is not None:
+                        active_run_scope.cancel()
                 polling_service = partial(
                     critical_service_loop,
                     workload=self.get_and_submit_flow_runs,
@@ -1046,12 +1049,18 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                 )
 
                 async with anyio.create_task_group() as loops_task_group:
-                    start_worker_loops = (
-                        sigterm_entry is None or not sigterm_entry["signal_count"]
+                    active_sigterm_entry = (
+                        _worker_sigterm_handlers.get(loop) if loop is not None else None
                     )
-                    if sigterm_entry is not None:
+                    start_worker_loops = (
+                        active_sigterm_entry is None
+                        or not active_sigterm_entry["signal_count"]
+                    )
+                    if loop_scopes is not None:
                         polling_scope = loops_task_group.cancel_scope
-                        sigterm_entry["scopes"].add(polling_scope)
+                        loop_scopes.add(polling_scope)
+                        if not start_worker_loops:
+                            polling_scope.cancel()
 
                     if start_worker_loops:
                         if run_once:
@@ -1086,31 +1095,35 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
             host_handler = None
             host_posix_handler = None
             host_posix_error = None
-            if loop is not None and sigterm_entry is not None:
-                sigterm_entry["scopes"].discard(startup_scope)
+            if loop is not None and loop_scopes is not None:
+                if startup_scope is not None:
+                    loop_scopes.discard(startup_scope)
                 if polling_scope is not None:
-                    sigterm_entry["scopes"].discard(polling_scope)
-                if active_run_scope is not None:
-                    sigterm_entry["active_run_scopes"].discard(active_run_scope)
-                _worker_sigterm_users[loop] -= 1
-                if not _worker_sigterm_users[loop]:
-                    del _worker_sigterm_users[loop]
-                    del _worker_sigterm_handlers[loop]
-                    _restore_sigterm_handler(
-                        loop,
-                        sigterm_entry["previous_loop_handler"],
-                        sigterm_entry["previous_handler"],
-                    )
-                    host_posix_error = sigterm_entry["raw_handler_error"]
-                    if sigterm_entry["signal_count"] == 1:
-                        host_handler = sigterm_entry["previous_loop_handler"]
-                        previous_handler = sigterm_entry["previous_handler"]
-                        if (
-                            host_handler is None
-                            and callable(previous_handler)
-                            and not is_prefect_signal_forwarder(previous_handler)
-                        ):
-                            host_posix_handler = previous_handler
+                    loop_scopes.discard(polling_scope)
+                if sigterm_entry is not None:
+                    if active_run_scope is not None:
+                        sigterm_entry["active_run_scopes"].discard(active_run_scope)
+                    _worker_sigterm_users[loop] -= 1
+                    if not _worker_sigterm_users[loop]:
+                        del _worker_sigterm_users[loop]
+                        del _worker_sigterm_handlers[loop]
+                        _restore_sigterm_handler(
+                            loop,
+                            sigterm_entry["previous_loop_handler"],
+                            sigterm_entry["previous_handler"],
+                        )
+                        host_posix_error = sigterm_entry["raw_handler_error"]
+                        if sigterm_entry["signal_count"] == 1:
+                            host_handler = sigterm_entry["previous_loop_handler"]
+                            previous_handler = sigterm_entry["previous_handler"]
+                            if (
+                                host_handler is None
+                                and callable(previous_handler)
+                                and not is_prefect_signal_forwarder(previous_handler)
+                            ):
+                                host_posix_handler = previous_handler
+                if not loop_scopes and loop not in _worker_sigterm_handlers:
+                    _worker_loop_scopes.pop(loop, None)
             stop_client_metrics_server()
             healthcheck_stack.close()
 
@@ -1807,7 +1820,7 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
 
         sigterm_entry = (
             _worker_sigterm_handlers.get(asyncio.get_running_loop())
-            if self._drain_on_sigterm and sys.platform != "win32"
+            if sys.platform != "win32"
             else None
         )
         if sigterm_entry is None:

@@ -2062,3 +2062,65 @@ async def test_process_worker_escalates_saved_cli_forwarder_on_second_sigterm(
 
     loop_handlers[signal.SIGTERM]()
     kill.assert_called_once_with(os.getpid(), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("start_order", ["process-first", "other-first"])
+async def test_mixed_workers_sharing_loop_stop_on_sigterm(
+    process_work_pool: WorkPool,
+    monkeypatch: pytest.MonkeyPatch,
+    start_order: str,
+) -> None:
+    loop = asyncio.get_running_loop()
+    handlers: dict[int, Any] = {}
+    monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")
+    monkeypatch.setattr(loop, "_signal_handlers", {}, raising=False)
+    monkeypatch.setattr(
+        loop, "add_signal_handler", lambda sig, cb, *args: handlers.__setitem__(sig, cb)
+    )
+    monkeypatch.setattr(loop, "remove_signal_handler", lambda sig: True)
+    monkeypatch.setattr(
+        "prefect.workers.base.signal.getsignal", lambda sig: signal.SIG_DFL
+    )
+    monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
+
+    class NonDrainingWorker(base_worker_module.BaseWorker):
+        type = f"test-non-draining-{start_order}"
+        _drain_on_sigterm = False
+
+        async def run(
+            self, flow_run: FlowRun, configuration: Any, task_status: Any = None
+        ):
+            raise NotImplementedError
+
+    process_worker = ProcessWorker(work_pool_name=process_work_pool.name)
+    other_worker = NonDrainingWorker(work_pool_name=process_work_pool.name)
+    for w in (process_worker, other_worker):
+        monkeypatch.setattr(w, "_sync_and_initialize", AsyncMock())
+
+    process_polling = anyio.Event()
+    other_polling = anyio.Event()
+
+    async def process_poll() -> None:
+        process_polling.set()
+        await anyio.sleep_forever()
+
+    async def other_poll() -> None:
+        other_polling.set()
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(process_worker, "get_and_submit_flow_runs", process_poll)
+    monkeypatch.setattr(other_worker, "get_and_submit_flow_runs", other_poll)
+
+    with anyio.fail_after(5):
+        async with anyio.create_task_group() as group:
+            if start_order == "process-first":
+                group.start_soon(partial(process_worker.start, printer=lambda _: None))
+                await process_polling.wait()
+                group.start_soon(partial(other_worker.start, printer=lambda _: None))
+                await other_polling.wait()
+            else:
+                group.start_soon(partial(other_worker.start, printer=lambda _: None))
+                await other_polling.wait()
+                group.start_soon(partial(process_worker.start, printer=lambda _: None))
+                await process_polling.wait()
+            handlers[signal.SIGTERM]()
