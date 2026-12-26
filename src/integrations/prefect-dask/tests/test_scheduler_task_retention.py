@@ -41,9 +41,7 @@ def _scheduler_retention_snapshot(task_names, dask_scheduler=None):
 
     prefixes = tuple(names) + ("prefect-task-", "prefect-context-")
     active_keys = sorted(
-        str(key)
-        for key in dask_scheduler.tasks
-        if str(key).startswith(prefixes)
+        str(key) for key in dask_scheduler.tasks if str(key).startswith(prefixes)
     )
 
     return {
@@ -169,6 +167,7 @@ def test_payload_futures_are_released_when_run_submission_fails():
 
     task_future.release.assert_called_once_with()
     context_future.release.assert_called_once_with()
+
 
 def test_payload_transport_contract():
     import threading
