@@ -318,20 +318,17 @@ def _normalize_rrule_dtstart(
     )
     shifted = plain_dtstart.astimezone(target_tz)
     orig: dict[str, Any] = getattr(r, "_original_rule", {})
-    has_calendar_selector = (
-        orig.get("bymonthday") is not None
-        or orig.get("byweekday") is not None
-        or any(
-            getattr(r, attr, None)
-            for attr in (
-                "_bynweekday",
-                "_byyearday",
-                "_byweekno",
-                "_bymonth",
-                "_byeaster",
-            )
+    has_calendar_selector = any(
+        orig.get(k) is not None
+        for k in (
+            "bymonthday",
+            "byweekday",
+            "byyearday",
+            "byweekno",
+            "bymonth",
+            "byeaster",
         )
-    )
+    ) or bool(getattr(r, "_bynweekday", None))
     has_explicit_clock = any(
         orig.get(k) is not None for k in ("byhour", "byminute", "bysecond")
     )
@@ -424,12 +421,13 @@ def _normalize_rrule_dtstart(
     shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
         r, plain_dtstart, offset_seconds
     )
-    has_implicit_monthly_selector = (
-        getattr(r, "_freq", None) == dateutil.rrule.MONTHLY
+    has_implicit_calendar_selector = (
+        getattr(r, "_freq", None)
+        in (dateutil.rrule.MONTHLY, dateutil.rrule.WEEKLY, dateutil.rrule.YEARLY)
         and not has_calendar_selector
     )
     if clock_crosses_boundary and (
-        has_calendar_selector or has_implicit_monthly_selector
+        has_calendar_selector or has_implicit_calendar_selector
     ):
         raise ValueError(
             "Cannot normalize non-IANA rrule with calendar selectors when shifted "
@@ -768,7 +766,7 @@ class RRuleSchedule(PrefectBaseModel):
                     ex_dt.microsecond,
                 )
                 needs_normalization = ex_source_tz is None or (
-                    _is_fixed_offset_timezone(ex_dt.tzinfo)
+                    _is_constant_offset_timezone(ex_dt.tzinfo, ex_dt)
                     and (
                         (ex_until is not None and ex_until.tzinfo is not None)
                         or (
