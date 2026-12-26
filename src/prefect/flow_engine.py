@@ -174,6 +174,37 @@ _CONTROL_CHANNEL_ENV_KEYS = frozenset(
 )
 
 
+def _start_parent_exit_watchdog() -> None:
+    """Terminate this subprocess if its spawning parent process exits.
+
+    `run_flow_in_subprocess` keeps `daemon=False` so nested subflows can spawn
+    children, and avoids `PR_SET_PDEATHSIG` because it tracks thread exit rather
+    than process exit on Linux. Waiting on `multiprocessing.parent_process()`
+    watches the parent process sentinel across POSIX and Windows without polling
+    or PID reuse hazards.
+    """
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def _watch_parent() -> None:
+        try:
+            while parent.is_alive():
+                parent.join()
+        except OSError:
+            return
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except OSError:
+            pass
+
+    threading.Thread(
+        target=_watch_parent,
+        name="prefect-parent-exit-watchdog",
+        daemon=True,
+    ).start()
+
+
 def _run_serialized_call_with_control_bootstrap(
     payload: bytes,
     startup_env: dict[str, str] | None = None,
@@ -182,6 +213,7 @@ def _run_serialized_call_with_control_bootstrap(
     if startup_env:
         os.environ.update(startup_env)
 
+    _start_parent_exit_watchdog()
     configure_from_env()
     return _run_serialized_call(payload)
 
