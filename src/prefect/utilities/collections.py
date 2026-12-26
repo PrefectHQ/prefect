@@ -596,7 +596,8 @@ def remove_nested_keys(
 ) -> Union[NestedDict[HashableT, VT], Any]:
     """
     Recurses a dictionary returns a copy without all keys that match an entry in
-    `key_to_remove`. Return `obj` unchanged if not a dictionary.
+    `key_to_remove`. Dictionaries nested inside lists are also processed. Return
+    `obj` unchanged if it is neither a dictionary nor a list.
 
     Args:
         keys_to_remove: A list of keys to remove from obj obj: The object to remove keys
@@ -604,8 +605,10 @@ def remove_nested_keys(
 
     Returns:
         `obj` without keys matching an entry in `keys_to_remove` if `obj` is a
-            dictionary. `obj` if `obj` is not a dictionary.
+            dictionary or a list. `obj` if `obj` is neither a dictionary nor a list.
     """
+    if isinstance(obj, list):
+        return [remove_nested_keys(keys_to_remove, item) for item in obj]
     if not isinstance(obj, dict):
         return obj
     return {
