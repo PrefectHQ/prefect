@@ -174,6 +174,61 @@ _CONTROL_CHANNEL_ENV_KEYS = frozenset(
 )
 
 
+_PARENT_EXIT_GRACE_SECONDS = 30.0
+_PARENT_EXIT_POLL_SECONDS = 1.0
+
+
+def _start_parent_exit_watchdog() -> threading.Thread | None:
+    """Terminate this subprocess if its spawning parent process exits.
+
+    `run_flow_in_subprocess` keeps `daemon=False` so nested subflows can spawn
+    children, and avoids `PR_SET_PDEATHSIG` because it tracks thread exit rather
+    than process exit on Linux. Waiting on `multiprocessing.parent_process()`
+    watches the parent process sentinel across POSIX and Windows; on POSIX a
+    bounded wait paired with `os.getppid()` also catches reparenting when a
+    forked sibling inherits the sentinel pipe write end.
+    """
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return None
+    parent_pid = parent.pid
+
+    def _watch_parent() -> None:
+        try:
+            while parent.is_alive():
+                if (
+                    os.name != "nt"
+                    and parent_pid is not None
+                    and os.getppid() != parent_pid
+                ):
+                    break
+                if os.name != "nt":
+                    parent.join(timeout=_PARENT_EXIT_POLL_SECONDS)
+                else:
+                    parent.join()
+        except OSError:
+            return
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except OSError:
+            return
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if sys.platform != "win32" and hard_kill_signal is not None:
+            time.sleep(_PARENT_EXIT_GRACE_SECONDS)
+            try:
+                os.kill(os.getpid(), hard_kill_signal)
+            except OSError:
+                pass
+
+    thread = threading.Thread(
+        target=_watch_parent,
+        name="prefect-parent-exit-watchdog",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 def _run_serialized_call_with_control_bootstrap(
     payload: bytes,
     startup_env: dict[str, str] | None = None,
@@ -182,6 +237,7 @@ def _run_serialized_call_with_control_bootstrap(
     if startup_env:
         os.environ.update(startup_env)
 
+    _start_parent_exit_watchdog()
     configure_from_env()
     return _run_serialized_call(payload)
 

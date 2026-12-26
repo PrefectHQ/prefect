@@ -1,5 +1,7 @@
 import asyncio
+import gc
 import logging
+import multiprocessing
 import os
 import runpy
 import signal
@@ -10,6 +12,7 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
@@ -82,10 +85,15 @@ from prefect.input.actions import read_flow_run_input
 from prefect.input.run_input import RunInput
 from prefect.logging import get_run_logger
 from prefect.results import ResultStore, get_result_store
+from prefect.runner._process_manager import _pid_is_alive
 from prefect.runtime import flow_run as runtime_flow_run
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.server.schemas.core import FlowRun as ServerFlowRun
-from prefect.settings import PREFECT_LOGGING_LOG_PRINTS, temporary_settings
+from prefect.settings import (
+    PREFECT_LOGGING_LOG_PRINTS,
+    get_current_settings,
+    temporary_settings,
+)
 from prefect.states import Running
 from prefect.utilities.callables import get_call_parameters
 from prefect.utilities.engine import capture_sigterm, propose_state, propose_state_sync
@@ -7105,6 +7113,308 @@ class TestRunFlowInSubprocess:
         flow_run = await self.get_flow_run_for_flow(foo.name)
         # Stays in running state because the process died
         assert flow_run.state.is_running()
+
+
+def _is_subprocess_alive(pid: int) -> bool:
+    if os.name == "posix" and Path(f"/proc/{pid}/stat").exists():
+        try:
+            state = (
+                Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].split(" ", 1)[0]
+            )
+            if state == "Z":
+                return False
+        except OSError:
+            return False
+    return _pid_is_alive(pid)
+
+
+def _kill_pid_if_alive(pid: int) -> None:
+    if not _is_subprocess_alive(pid):
+        return
+    sig = signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _wait_for_pid_file(path: Path, timeout: float = 30.0) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            content = path.read_text().strip()
+            if content:
+                return int(content)
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for PID file {path}")
+
+
+def _wait_for_pid_exit(pid: int, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_subprocess_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _is_subprocess_alive(pid)
+
+
+@flow
+def _watchdog_sleep_flow(pid_file: str, max_seconds: float = 30.0) -> None:
+    Path(pid_file).write_text(str(os.getpid()))
+    deadline = time.monotonic() + max_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow
+def _watchdog_mid_flow(mid_pid_file: str, grand_pid_file: str) -> None:
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": grand_pid_file},
+    )
+    Path(mid_pid_file).write_text(str(os.getpid()))
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow
+def _watchdog_short_flow(done_file: str) -> int:
+    Path(done_file).write_text("done")
+    return 7
+
+
+def _parent_spawn_child(pid_file: str, env: dict[str, str]) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": pid_file},
+        env=env,
+    )
+    gc.collect()
+    time.sleep(30.0)
+
+
+def _parent_spawn_grandchild(
+    mid_pid_file: str, grand_pid_file: str, env: dict[str, str]
+) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_mid_flow,
+        parameters={"mid_pid_file": mid_pid_file, "grand_pid_file": grand_pid_file},
+        env=env,
+    )
+    gc.collect()
+    time.sleep(30.0)
+
+
+class TestRunFlowInSubprocessParentExit:
+    def test_watchdog_noop_without_parent_process(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        started: list[Any] = []
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing, "parent_process", lambda: None
+        )
+        monkeypatch.setattr(
+            flow_engine_module.threading,
+            "Thread",
+            lambda *args, **kwargs: started.append((args, kwargs)),
+        )
+
+        result = flow_engine_module._start_parent_exit_watchdog()
+
+        assert result is None
+        assert started == []
+
+    def test_watchdog_terminates_process_after_parent_exit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        killed: list[tuple[int, int]] = []
+        alive_states = iter([True, True, False])
+        join_calls = 0
+
+        class _FakeParent:
+            pid = os.getppid()
+
+            def is_alive(self) -> bool:
+                return next(alive_states)
+
+            def join(self, timeout: float | None = None) -> None:
+                nonlocal join_calls
+                join_calls += 1
+
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _FakeParent(),
+        )
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert join_calls == 2
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if os.name != "nt" and hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
+
+    def test_watchdog_exits_quietly_on_oserror(self, monkeypatch: pytest.MonkeyPatch):
+        killed: list[tuple[int, int]] = []
+
+        class _BrokenParent:
+            pid = os.getppid()
+
+            def is_alive(self) -> bool:
+                return True
+
+            def join(self, timeout: float | None = None) -> None:
+                raise OSError("sentinel closed")
+
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _BrokenParent(),
+        )
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert killed == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX reparenting check")
+    def test_watchdog_detects_reparenting_with_open_sentinel(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        killed: list[tuple[int, int]] = []
+        join_calls = 0
+
+        class _AlwaysAliveParent:
+            pid = 999999
+
+            def is_alive(self) -> bool:
+                return True
+
+            def join(self, timeout: float | None = None) -> None:
+                nonlocal join_calls
+                join_calls += 1
+
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _AlwaysAliveParent(),
+        )
+        monkeypatch.setattr(flow_engine_module.os, "getppid", lambda: 1)
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert join_calls == 0
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
+
+    def test_child_terminates_when_parent_exits(self, tmp_path: Path):
+        pid_file = tmp_path / "child.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(target=_parent_spawn_child, args=(str(pid_file), env))
+        parent.start()
+        child_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(pid_file)
+            assert _is_subprocess_alive(child_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    def test_grandchild_terminates_when_parent_exits(self, tmp_path: Path):
+        mid_pid_file = tmp_path / "mid.pid"
+        grand_pid_file = tmp_path / "grand.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_grandchild,
+            args=(str(mid_pid_file), str(grand_pid_file), env),
+        )
+        parent.start()
+        mid_pid: int | None = None
+        grand_pid: int | None = None
+        try:
+            mid_pid = _wait_for_pid_file(mid_pid_file)
+            grand_pid = _wait_for_pid_file(grand_pid_file)
+            assert _is_subprocess_alive(mid_pid)
+            assert _is_subprocess_alive(grand_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(mid_pid, timeout=10.0)
+            assert _wait_for_pid_exit(grand_pid, timeout=10.0)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if mid_pid is not None:
+                _kill_pid_if_alive(mid_pid)
+            if grand_pid is not None:
+                _kill_pid_if_alive(grand_pid)
+
+    def test_child_survives_spawning_thread_exit(self, tmp_path: Path):
+        done_file = tmp_path / "done.txt"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        processes: list[Any] = []
+
+        def spawn_from_worker() -> None:
+            proc = run_flow_in_subprocess(
+                _watchdog_short_flow,
+                parameters={"done_file": str(done_file)},
+                env=env,
+            )
+            processes.append(proc)
+
+        worker = threading.Thread(target=spawn_from_worker)
+        worker.start()
+        worker.join(timeout=10.0)
+        assert not worker.is_alive()
+        assert len(processes) == 1
+        processes[0].join(timeout=30.0)
+        assert processes[0].exitcode == 0
+        assert done_file.read_text() == "done"
 
 
 class TestLeaseRenewal:
