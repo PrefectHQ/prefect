@@ -211,7 +211,7 @@ The ECS task execution role will be used to start the ECS worker task. We will a
                     "Statement": [
                         {
                             "Action": [
-                                "secretsmanager:GetSecretValue",
+                                "secretsmanager:GetSecretValue"
                             ],
                             "Effect": "Allow",
                             "Resource": "arn:aws:secretsmanager:<region>:<account-id>:secret:PrefectECSWorkerAPIKey"
