@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import threading
 import uuid
 from contextlib import asynccontextmanager, contextmanager
@@ -8,6 +9,7 @@ from functools import partial, wraps
 import anyio
 import pytest
 
+from prefect._internal.compatibility.async_dispatch import sync_call_scope
 from prefect._internal.concurrency.threads import get_run_sync_loop
 from prefect.context import ContextModel
 from prefect.utilities.asyncutils import (
@@ -614,3 +616,27 @@ class TestRunCoroAsSync:
         assert result["bar"][1] != run_sync_loop._loop
         assert result["foo"][0] == run_sync_loop.thread
         assert result["foo"][1] == run_sync_loop._loop
+
+
+async def test_sync_compatible_in_sync_call_scope():
+    @sync_compatible
+    async def inner_fn() -> int:
+        return 42
+
+    @sync_compatible
+    async def outer_fn() -> int:
+        return await inner_fn()
+
+    async def runner() -> tuple[int, int, int, int]:
+        with sync_call_scope():
+            direct = outer_fn()
+            forced_sync = outer_fn(_sync=True)
+            forced_async_via_run_sync = run_coro_as_sync(outer_fn(_sync=False))
+            coro = outer_fn(_sync=False)
+            assert inspect.iscoroutine(coro)
+        forced_async = await coro
+        return direct, forced_sync, forced_async_via_run_sync, forced_async
+
+    # Also verify when RUNNING_ASYNC_FLAG is True (inside run_coro_as_sync)
+    assert await runner() == (42, 42, 42, 42)
+    assert run_coro_as_sync(runner()) == (42, 42, 42, 42)
