@@ -1014,3 +1014,53 @@ class TestRuntimeEnvSettingsPropagation:
 
         with hydrated_context(captured):
             assert get_current_settings().client.custom_headers == {}
+
+    def test_submit_preserves_unset_sibling_settings_for_worker_env(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_CLIENT_RETRY_JITTER_FACTOR": "0.5",
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        assert captured["settings_context"]["settings"]["client"] == {
+            "retry_jitter_factor": "0.5"
+        }
+
+        monkeypatch.setenv("PREFECT_CLIENT_MAX_RETRIES", "0")
+        with hydrated_context(captured):
+            settings = get_current_settings()
+            assert settings.client.retry_jitter_factor == 0.5
+            assert settings.client.max_retries == 0
+
+    def test_submit_resolves_json_valued_settings_groups(self, monkeypatch):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_CLIENT_MAX_RETRIES": "1",
+                    }
+                }
+            },
+        )
+
+        with (
+            temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}),
+            remote_options(
+                runtime_env={
+                    "env_vars": {"PREFECT_CLIENT": '{"max_retries": 3}'},
+                }
+            ),
+        ):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            assert get_current_settings().client.max_retries == 3
