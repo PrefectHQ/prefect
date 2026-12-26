@@ -1326,3 +1326,51 @@ class TestRRuleScheduleFromRRule:
 
         with pytest.raises(ValueError, match="repeated-hour fold"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_fractional_offset_different_dtstart_fails_closed(self):
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_plus_530),
+                count=1,
+            )
+        )
+
+        with pytest.raises(ValueError, match="DTSTART differs"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_pendulum_anchor_comparison_emits_no_warning(self):
+        tz_minus_2 = datetime.timezone(datetime.timedelta(hours=-2))
+        start = DateTime(2026, 1, 5, 9, 0, tzinfo=tz_minus_2)
+        until = DateTime(2026, 1, 5, 10, 0, tzinfo=tz_minus_2)
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(dateutil.rrule.rrule(dateutil.rrule.HOURLY, dtstart=start, count=3))
+        rset.exrule(
+            dateutil.rrule.rrule(dateutil.rrule.HOURLY, dtstart=start, until=until)
+        )
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            schedule = RRuleSchedule.from_rrule(rset)
+
+        assert not [
+            w
+            for w in caught
+            if issubclass(w.category, DeprecationWarning)
+            and w.filename.endswith("schedules.py")
+        ]
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]

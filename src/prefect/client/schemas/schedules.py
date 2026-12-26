@@ -736,31 +736,48 @@ class RRuleSchedule(PrefectBaseModel):
         if rrules:
             rruleset_string += "\n".join(str(r) for r in rrules)
         shared_dtstart = dtstarts[0] if dtstarts else None
+        shared_wall_key = (
+            (
+                shared_dtstart.year,
+                shared_dtstart.month,
+                shared_dtstart.day,
+                shared_dtstart.hour,
+                shared_dtstart.minute,
+                shared_dtstart.second,
+                shared_dtstart.microsecond,
+            )
+            if shared_dtstart is not None
+            else None
+        )
         normalized_exrules: list[dateutil.rrule.rrule] = []
         for rr in _rrule(rrule, "_exrule"):
             ex_dt = _rrule_dt(rr)
             ex_until = _rrule_dt(rr, "_until")
             if ex_dt is not None and ex_dt.tzinfo is not None:
                 ex_source_tz = _find_iana_timezone_name(ex_dt.tzinfo, ex_dt)
-                if ex_source_tz is None:
-                    rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
-                elif (
+                needs_normalization = ex_source_tz is None or (
                     _is_fixed_offset_timezone(ex_dt.tzinfo)
                     and ex_until is not None
                     and ex_until.tzinfo is not None
-                ):
+                )
+                if needs_normalization:
                     norm_rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
                     norm_dt = _rrule_dt(norm_rr)
-                    if (
-                        shared_dtstart is not None
-                        and norm_dt is not None
-                        and norm_dt.replace(tzinfo=None)
-                        != shared_dtstart.replace(tzinfo=None)
-                    ):
-                        raise ValueError(
-                            "Cannot normalize fixed-offset EXRULE with UNTIL when its "
-                            "DTSTART differs from the rruleset DTSTART"
+                    if shared_wall_key is not None and norm_dt is not None:
+                        norm_wall_key = (
+                            norm_dt.year,
+                            norm_dt.month,
+                            norm_dt.day,
+                            norm_dt.hour,
+                            norm_dt.minute,
+                            norm_dt.second,
+                            norm_dt.microsecond,
                         )
+                        if norm_wall_key != shared_wall_key:
+                            raise ValueError(
+                                "Cannot normalize fixed-offset EXRULE when its "
+                                "DTSTART differs from the rruleset DTSTART"
+                            )
                     rr = norm_rr
             normalized_exrules.append(rr)
         if normalized_exrules:
