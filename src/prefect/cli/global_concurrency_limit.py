@@ -5,7 +5,7 @@ Manage global concurrency limits.
 """
 
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
 import cyclopts
 
@@ -17,6 +17,9 @@ from prefect.cli._utilities import (
     print_verbatim,
     with_cli_exception_handling,
 )
+
+if TYPE_CHECKING:
+    from prefect.client.schemas.responses import GlobalConcurrencyLimitResponse
 
 global_concurrency_limit_app: cyclopts.App = cyclopts.App(
     name="global-concurrency-limit",
@@ -50,7 +53,11 @@ async def ls(
         exit_with_error("Only 'json' output format is supported.")
 
     async with get_client() as client:
-        gcl_limits = await client.read_global_concurrency_limits(limit=100, offset=0)
+        gcl_limits: list[GlobalConcurrencyLimitResponse] = []
+        while page := await client.read_global_concurrency_limits(
+            limit=100, offset=len(gcl_limits)
+        ):
+            gcl_limits.extend(page)
         if not gcl_limits and not output:
             exit_with_success("No global concurrency limits found.")
 

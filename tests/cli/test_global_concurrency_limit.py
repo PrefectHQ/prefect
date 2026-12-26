@@ -6,7 +6,11 @@ from uuid import UUID
 
 import pytest
 
-from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
+from prefect.client.orchestration import PrefectClient
+from prefect.client.schemas.actions import (
+    GlobalConcurrencyLimitCreate,
+    GlobalConcurrencyLimitUpdate,
+)
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
 from prefect.server import models
 from prefect.server.schemas.core import ConcurrencyLimitV2
@@ -109,7 +113,7 @@ def various_global_concurrency_limits(
             slot_decay_per_second=0.1,
         ),
     ]
-    read_global_concurrency_limits.return_value = global_concurrency_limits
+    read_global_concurrency_limits.side_effect = [global_concurrency_limits, []]
     return global_concurrency_limits
 
 
@@ -139,6 +143,22 @@ def test_listing_gcl_json_output(
         ),
         expected_code=0,
     )
+
+
+async def test_listing_gcl_reads_every_page(prefect_client: PrefectClient):
+    names = [f"limit-{i:03}" for i in range(101)]
+    for name in names:
+        await prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name=name, limit=1)
+        )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        ["global-concurrency-limit", "ls", "-o", "json"],
+        expected_code=0,
+    )
+
+    assert [limit["name"] for limit in json.loads(result.stdout)] == names
 
 
 @pytest.fixture
