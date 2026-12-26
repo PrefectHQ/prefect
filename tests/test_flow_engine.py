@@ -7235,10 +7235,12 @@ class TestRunFlowInSubprocessParentExit:
         join_calls = 0
 
         class _FakeParent:
+            pid = os.getppid()
+
             def is_alive(self) -> bool:
                 return next(alive_states)
 
-            def join(self) -> None:
+            def join(self, timeout: float | None = None) -> None:
                 nonlocal join_calls
                 join_calls += 1
 
@@ -7270,10 +7272,12 @@ class TestRunFlowInSubprocessParentExit:
         killed: list[tuple[int, int]] = []
 
         class _BrokenParent:
+            pid = os.getppid()
+
             def is_alive(self) -> bool:
                 return True
 
-            def join(self) -> None:
+            def join(self, timeout: float | None = None) -> None:
                 raise OSError("sentinel closed")
 
         monkeypatch.setattr(
@@ -7293,6 +7297,48 @@ class TestRunFlowInSubprocessParentExit:
         thread.join(timeout=5.0)
         assert not thread.is_alive()
         assert killed == []
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX reparenting check")
+    def test_watchdog_detects_reparenting_with_open_sentinel(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        killed: list[tuple[int, int]] = []
+        join_calls = 0
+
+        class _AlwaysAliveParent:
+            pid = 999999
+
+            def is_alive(self) -> bool:
+                return True
+
+            def join(self, timeout: float | None = None) -> None:
+                nonlocal join_calls
+                join_calls += 1
+
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _AlwaysAliveParent(),
+        )
+        monkeypatch.setattr(flow_engine_module.os, "getppid", lambda: 1)
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert join_calls == 0
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
 
     def test_child_terminates_when_parent_exits(self, tmp_path: Path):
         pid_file = tmp_path / "child.pid"

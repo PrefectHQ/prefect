@@ -175,6 +175,7 @@ _CONTROL_CHANNEL_ENV_KEYS = frozenset(
 
 
 _PARENT_EXIT_GRACE_SECONDS = 30.0
+_PARENT_EXIT_POLL_SECONDS = 1.0
 
 
 def _start_parent_exit_watchdog() -> threading.Thread | None:
@@ -183,17 +184,28 @@ def _start_parent_exit_watchdog() -> threading.Thread | None:
     `run_flow_in_subprocess` keeps `daemon=False` so nested subflows can spawn
     children, and avoids `PR_SET_PDEATHSIG` because it tracks thread exit rather
     than process exit on Linux. Waiting on `multiprocessing.parent_process()`
-    watches the parent process sentinel across POSIX and Windows without polling
-    or PID reuse hazards.
+    watches the parent process sentinel across POSIX and Windows; on POSIX a
+    bounded wait paired with `os.getppid()` also catches reparenting when a
+    forked sibling inherits the sentinel pipe write end.
     """
     parent = multiprocessing.parent_process()
     if parent is None:
         return None
+    parent_pid = parent.pid
 
     def _watch_parent() -> None:
         try:
             while parent.is_alive():
-                parent.join()
+                if (
+                    os.name != "nt"
+                    and parent_pid is not None
+                    and os.getppid() != parent_pid
+                ):
+                    break
+                if os.name != "nt":
+                    parent.join(timeout=_PARENT_EXIT_POLL_SECONDS)
+                else:
+                    parent.join()
         except OSError:
             return
         try:
