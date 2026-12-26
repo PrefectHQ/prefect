@@ -300,7 +300,7 @@ async def logs(
     if head and tail:
         exit_with_error("Please provide either a `head` or `tail` option but not both.")
 
-    if tail:
+    if tail and not reverse:
         offset = max(0, num_logs - LOGS_DEFAULT_PAGE_SIZE)
 
     log_filter = LogFilter(task_run_id=LogFilterTaskRunId(any_=[id]))
@@ -361,7 +361,7 @@ async def logs(
 
             num_logs_returned += num_logs_to_return_from_page
 
-            if tail:
+            if tail and not reverse:
                 if offset != 0:
                     offset = (
                         0
@@ -371,7 +371,10 @@ async def logs(
                 else:
                     more_logs = False
             else:
-                if len(page_logs) == LOGS_DEFAULT_PAGE_SIZE:
+                if (
+                    len(page_logs) == LOGS_DEFAULT_PAGE_SIZE
+                    and num_logs_returned < num_logs
+                ):
                     offset += LOGS_DEFAULT_PAGE_SIZE
                 else:
                     more_logs = False

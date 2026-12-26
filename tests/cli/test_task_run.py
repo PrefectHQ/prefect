@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any, Awaitable, Callable
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -816,3 +817,215 @@ class TestTaskRunLogs:
             ],
             expected_line_count=251,
         )
+
+    async def test_reverse_tail_across_multiple_pages_outputs_descending_order(
+        self, prefect_client: PrefectClient
+    ):
+        total_logs = LOGS_DEFAULT_PAGE_SIZE + 1
+        flow_run = await prefect_client.create_flow_run(flow=test_flow)
+        task_run = await prefect_client.create_task_run(
+            task=hello_task,
+            name="test_task_run",
+            flow_run_id=flow_run.id,
+            dynamic_key="0",
+        )
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        await prefect_client.create_logs(
+            [
+                LogCreate(
+                    name="prefect.task_runs",
+                    level=20,
+                    message=f"Log {i} from task_run {task_run.id}.",
+                    timestamp=start + timedelta(seconds=i),
+                    task_run_id=task_run.id,
+                )
+                for i in range(total_logs)
+            ]
+        )
+
+        expected_messages = [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(total_logs - 1, -1, -1)
+        ]
+
+        json_result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "--tail",
+                "--num-logs",
+                str(total_logs),
+                "--reverse",
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        assert [
+            log["message"] for log in json.loads(json_result.stdout.strip())
+        ] == expected_messages
+
+        text_result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "--tail",
+                "--num-logs",
+                str(total_logs),
+                "--reverse",
+            ],
+            expected_code=0,
+            expected_line_count=total_logs,
+        )
+        assert [
+            line.rsplit(" - ", 1)[1] for line in text_result.stdout.strip().splitlines()
+        ] == expected_messages
+
+    async def test_tail_across_multiple_pages_outputs_ascending_order(
+        self, prefect_client: PrefectClient
+    ):
+        total_logs = LOGS_DEFAULT_PAGE_SIZE + 1
+        flow_run = await prefect_client.create_flow_run(flow=test_flow)
+        task_run = await prefect_client.create_task_run(
+            task=hello_task,
+            name="test_task_run",
+            flow_run_id=flow_run.id,
+            dynamic_key="0",
+        )
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        await prefect_client.create_logs(
+            [
+                LogCreate(
+                    name="prefect.task_runs",
+                    level=20,
+                    message=f"Log {i} from task_run {task_run.id}.",
+                    timestamp=start + timedelta(seconds=i),
+                    task_run_id=task_run.id,
+                )
+                for i in range(total_logs)
+            ]
+        )
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "--tail",
+                "--num-logs",
+                str(total_logs),
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}." for i in range(total_logs)
+        ]
+
+    async def test_reverse_tail_when_num_logs_exceeds_total_logs(
+        self, prefect_client: PrefectClient
+    ):
+        total_logs = 100
+        flow_run = await prefect_client.create_flow_run(flow=test_flow)
+        task_run = await prefect_client.create_task_run(
+            task=hello_task,
+            name="test_task_run",
+            flow_run_id=flow_run.id,
+            dynamic_key="0",
+        )
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        await prefect_client.create_logs(
+            [
+                LogCreate(
+                    name="prefect.task_runs",
+                    level=20,
+                    message=f"Log {i} from task_run {task_run.id}.",
+                    timestamp=start + timedelta(seconds=i),
+                    task_run_id=task_run.id,
+                )
+                for i in range(total_logs)
+            ]
+        )
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "--tail",
+                "--num-logs",
+                str(LOGS_DEFAULT_PAGE_SIZE + 50),
+                "--reverse",
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(total_logs - 1, -1, -1)
+        ]
+
+    async def test_reverse_tail_exact_page_size_multiple_does_not_request_zero_limit(
+        self,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        total_logs = LOGS_DEFAULT_PAGE_SIZE + 10
+        flow_run = await prefect_client.create_flow_run(flow=test_flow)
+        task_run = await prefect_client.create_task_run(
+            task=hello_task,
+            name="test_task_run",
+            flow_run_id=flow_run.id,
+            dynamic_key="0",
+        )
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        await prefect_client.create_logs(
+            [
+                LogCreate(
+                    name="prefect.task_runs",
+                    level=20,
+                    message=f"Log {i} from task_run {task_run.id}.",
+                    timestamp=start + timedelta(seconds=i),
+                    task_run_id=task_run.id,
+                )
+                for i in range(total_logs)
+            ]
+        )
+
+        read_log_limits: list[int | None] = []
+        original_read_logs = PrefectClient.read_logs
+
+        async def read_logs_spy(self: PrefectClient, *args: Any, **kwargs: Any):
+            read_log_limits.append(kwargs.get("limit"))
+            return await original_read_logs(self, *args, **kwargs)
+
+        monkeypatch.setattr(PrefectClient, "read_logs", read_logs_spy)
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "task-run",
+                "logs",
+                str(task_run.id),
+                "--tail",
+                "--num-logs",
+                str(LOGS_DEFAULT_PAGE_SIZE),
+                "--reverse",
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        assert [log["message"] for log in json.loads(result.stdout.strip())] == [
+            f"Log {i} from task_run {task_run.id}."
+            for i in range(total_logs - 1, total_logs - LOGS_DEFAULT_PAGE_SIZE - 1, -1)
+        ]
+        assert read_log_limits == [LOGS_DEFAULT_PAGE_SIZE]
