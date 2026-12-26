@@ -30,6 +30,7 @@ from typing import (
 from uuid import UUID, uuid4
 
 from typing_extensions import (
+    Concatenate,
     Literal,
     ParamSpec,
     Self,
@@ -92,6 +93,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 R = TypeVar("R")  # The return type of the user's function
 P = ParamSpec("P")  # The parameters of the task
+P2 = ParamSpec("P2")  # The parameters remaining after an instance method is bound
 
 NUM_CHARS_DYNAMIC_KEY = 8
 
@@ -656,7 +658,15 @@ class Task(Generic[P, R]):
     def isstaticmethod(self) -> bool:
         return getattr(self, "_isstaticmethod", False)
 
-    def __get__(self, instance: Any, owner: Any) -> "Task[P, R]":
+    @overload
+    def __get__(self, instance: None, owner: type[Any]) -> "Task[P, R]": ...
+
+    @overload
+    def __get__(
+        self: "Task[Concatenate[T, P2], R]", instance: T, owner: type[Any]
+    ) -> "Task[P2, R]": ...
+
+    def __get__(self, instance: Any, owner: Any) -> "Task[Any, Any]":
         """
         Implement the descriptor protocol so that the task can be used as an instance method.
         When an instance method is loaded, this method is called with the "self" instance as
@@ -670,7 +680,7 @@ class Task(Generic[P, R]):
 
         # if the task is being accessed on an instance, bind the instance to the __prefect_self__ attribute
         # of the task's function. This will allow it to be automatically added to the task's parameters
-        if instance:
+        if instance is not None:
             bound_task = copy(self)
             bound_task.fn.__prefect_self__ = instance  # type: ignore[attr-defined]
             return bound_task

@@ -515,6 +515,24 @@ class TestTaskCall:
         # call as instance method to ensure there was no class binding in above call
         assert f.instance_method() == 1
 
+    def test_task_supports_falsey_instance_methods(self):
+        class FalseyFoo:
+            def __init__(self, x: int) -> None:
+                self.x = x
+
+            def __bool__(self) -> bool:
+                return False
+
+            @task
+            def instance_method(self, y: int) -> int:
+                return self.x + y
+
+        f = FalseyFoo(x=2)
+        assert not bool(f)
+        assert FalseyFoo.instance_method(f, 3) == 5
+        assert f.instance_method(3) == 5
+        assert isinstance(f.instance_method, Task)
+
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     def test_task_supports_class_methods(self, T):
         class Foo(T):

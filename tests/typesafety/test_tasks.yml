@@ -147,3 +147,65 @@
         # See https://github.com/PrefectHQ/prefect/issues/19469
         await async_task_no_return()
         await async_task_with_return()
+
+- case: prefect_task_instance_method_call
+  # ty 1.5.0 does not yet support Concatenate[T, P2] in descriptor `self:` annotations.
+  checkers: [mypy, pyright]
+  should_pass: true
+  main: |
+    from prefect import task
+    from prefect.cache_policies import NONE
+
+    class Integrator:
+        @task(
+            name="import-python-check-definitions",
+            task_run_name="Import Python Check Definitions",
+            cache_policy=NONE,
+        )
+        async def import_python_check_definitions(
+            self, branch_name: str, commit: str
+        ) -> None:
+            pass
+
+        async def import_all_python_files(self, branch_name: str, commit: str) -> None:
+            await self.import_python_check_definitions(
+                branch_name=branch_name, commit=commit
+            )
+            await Integrator.import_python_check_definitions(
+                self, branch_name=branch_name, commit=commit
+            )
+
+        @task
+        def sync_task(self, value: int) -> str:
+            return str(value)
+
+        def call_sync_task(self) -> str:
+            return self.sync_task(1)
+
+- case: prefect_task_instance_method_wrong_args
+  # ty 1.5.0 does not yet support Concatenate[T, P2] in descriptor `self:` annotations.
+  checkers: [mypy, pyright]
+  main: |
+    from prefect import task
+    from prefect.cache_policies import NONE
+
+    class Integrator:
+        @task(cache_policy=NONE)
+        async def import_python_check_definitions(
+            self, branch_name: str, commit: str
+        ) -> None:
+            pass
+
+        @task
+        def sync_task(self, value: int) -> str:
+            return str(value)
+
+        async def bad_async_calls(self) -> None:
+            await self.import_python_check_definitions(branch_name=123, commit="abc")  # E:
+            await self.import_python_check_definitions(branch_name="a")  # E:
+            self.import_python_check_definitions.submit(branch_name=123, commit="abc")  # E:
+
+        def bad_sync_calls(self) -> None:
+            self.sync_task("wrong")  # E:
+            self.sync_task()  # E:
+            self.sync_task.submit("wrong")  # E:
