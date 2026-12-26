@@ -238,24 +238,27 @@ def _expand_group_mapping(
     data: Mapping[str, Any],
 ) -> Iterator[tuple[str, tuple[int, int], Any]]:
     """Recursively expand a parsed settings-group dict into leaf overrides."""
+    case_sensitive = bool(settings_cls.model_config.get("case_sensitive"))
     field_lookup: dict[str, tuple[str, int]] = {}
     for field_name, field in settings_cls.model_fields.items():
-        field_lookup.setdefault(field_name, (field_name, 0))
+        lookup_name = field_name if case_sensitive else field_name.lower()
+        field_lookup.setdefault(lookup_name, (field_name, 0))
         if field.validation_alias and isinstance(field.validation_alias, AliasChoices):
-            priority = 0
-            for choice in field.validation_alias.choices:
+            for priority, choice in enumerate(field.validation_alias.choices):
                 if isinstance(choice, AliasPath) and len(choice.path) == 1:
                     key = choice.path[0]
                     if isinstance(key, str):
-                        field_lookup.setdefault(key, (field_name, priority))
+                        lookup_key = key if case_sensitive else key.lower()
+                        field_lookup.setdefault(lookup_key, (field_name, priority))
                 elif isinstance(choice, str):
-                    field_lookup.setdefault(choice, (field_name, priority))
-                priority += 1
+                    lookup_key = choice if case_sensitive else choice.lower()
+                    field_lookup.setdefault(lookup_key, (field_name, priority))
 
     for raw_key, value in data.items():
         if not isinstance(raw_key, str):
             continue
-        matched = field_lookup.get(raw_key)
+        lookup_key = raw_key if case_sensitive else raw_key.lower()
+        matched = field_lookup.get(lookup_key)
         if matched is None:
             continue
         field_name, sub_priority = matched
@@ -489,15 +492,35 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             else (remote_options or {},)
         )
         leaf_env_vars, group_env_vars = _get_env_var_registry()
-        resolved_updates: dict[str, tuple[_EnvVarSetting | None, Any]] = {}
+        source_env_maps: list[Mapping[str, Any]] = []
         for source in sources:
             runtime_env = source.get("runtime_env")
             if not isinstance(runtime_env, Mapping):
                 continue
             source_env_vars = runtime_env.get("env_vars")
-            if not isinstance(source_env_vars, Mapping):
-                continue
+            if isinstance(source_env_vars, Mapping):
+                source_env_maps.append(source_env_vars)
 
+        # Ray replaces identical env-var keys as whole values, so a later source
+        # defining the same group env var supersedes any earlier source's value
+        # before the JSON payload is expanded into leaf fields.
+        latest_group_source: dict[str, int] = {}
+        for source_idx, source_env_vars in enumerate(source_env_maps):
+            for key in source_env_vars:
+                if not isinstance(key, str):
+                    continue
+                upper_key = key.upper()
+                if (env_group := group_env_vars.get(upper_key)) is None:
+                    continue
+                if (
+                    env_group.parent_cls.model_config.get("case_sensitive")
+                    and key != env_group.env_name
+                ):
+                    continue
+                latest_group_source[upper_key] = source_idx
+
+        resolved_updates: dict[str, tuple[_EnvVarSetting | None, Any]] = {}
+        for source_idx, source_env_vars in enumerate(source_env_maps):
             source_updates: dict[
                 str, tuple[tuple[int, int], _EnvVarSetting | None, Any]
             ] = {}
@@ -524,6 +547,8 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                         env_group.parent_cls.model_config.get("case_sensitive")
                         and key != env_group.env_name
                     ):
+                        continue
+                    if latest_group_source.get(upper_key) != source_idx:
                         continue
                     parsed: Any = value
                     if isinstance(value, str):
