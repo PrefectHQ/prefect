@@ -630,6 +630,31 @@ async def test_get_directory_respects_from_path(
     assert (tmp_path / "level2" / "object2_level2.txt").exists()
 
 
+async def test_get_directory_ignores_sibling_prefix(
+    s3_bucket: S3Bucket, tmp_path: Path, monkeypatch
+):
+    downloaded = []
+
+    class FakeObj:
+        def __init__(self, key):
+            self.key = key
+
+    class FakeObjects:
+        def filter(self, Prefix=""):
+            assert Prefix == "my-folder/"
+            return [FakeObj("my-folder/a.txt")]
+
+    class FakeBucket:
+        objects = FakeObjects()
+
+        def download_file(self, key, target):
+            downloaded.append((key, target))
+
+    monkeypatch.setattr(s3_bucket, "_get_bucket_resource", lambda: FakeBucket())
+    await s3_bucket.get_directory(from_path="my-folder", local_path=str(tmp_path))
+    assert downloaded == [("my-folder/a.txt", str(tmp_path / "a.txt"))]
+
+
 def test_put_directory_skips_special_files(s3_bucket, tmp_path, monkeypatch):
     (tmp_path / "data.txt").write_bytes(b"data")
     special = tmp_path / "local.sock"
@@ -1063,6 +1088,31 @@ class TestS3Bucket:
             to_path = ""
         to_path = Path(to_path)
         assert (to_path / "object").read_text() == "TEST OBJECT IN FOLDER"
+
+    def test_download_folder_to_path_ignores_sibling_prefix(
+        self, s3_bucket_empty: S3Bucket, tmp_path, monkeypatch
+    ):
+        downloaded = []
+
+        class FakeClient:
+            def download_file(self, Bucket, Key, Filename, **kwargs):
+                downloaded.append((Key, Filename))
+
+        monkeypatch.setattr(
+            s3_bucket_empty.credentials, "get_s3_client", lambda: FakeClient()
+        )
+        monkeypatch.setattr(
+            s3_bucket_empty,
+            "list_objects",
+            lambda folder="": [
+                {"Key": "my-folder/a.txt"},
+                {"Key": "my-folder-2/c.txt"},
+                {"Key": "my-folder.txt"},
+            ],
+        )
+        target_dir = tmp_path / "target"
+        s3_bucket_empty.download_folder_to_path("my-folder", target_dir)
+        assert downloaded == [("my-folder/a.txt", str(target_dir / "a.txt"))]
 
     @pytest.mark.parametrize("client_parameters", aws_clients[-1:], indirect=True)
     def test_download_object_with_bucket_folder(

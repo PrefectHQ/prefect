@@ -959,13 +959,19 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         if from_path is None:
             from_path = str(bucket_folder) if bucket_folder else ""
 
+        prefix = (
+            from_path
+            if not from_path or from_path.endswith("/")
+            else f"{from_path}/"
+        )
+
         if local_path is None:
             local_path = str(Path(".").absolute())
         else:
             local_path = str(Path(local_path).expanduser())
 
         bucket = self._get_bucket_resource()
-        for obj in bucket.objects.filter(Prefix=from_path):
+        for obj in bucket.objects.filter(Prefix=prefix):
             if obj.key[-1] == "/":
                 # object is a folder and will be created if it contains any objects
                 continue
@@ -996,13 +1002,19 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         if from_path is None:
             from_path = str(bucket_folder) if bucket_folder else ""
 
+        prefix = (
+            from_path
+            if not from_path or from_path.endswith("/")
+            else f"{from_path}/"
+        )
+
         if local_path is None:
             local_path = str(Path(".").absolute())
         else:
             local_path = str(Path(local_path).expanduser())
 
         bucket = self._get_bucket_resource()
-        for obj in bucket.objects.filter(Prefix=from_path):
+        for obj in bucket.objects.filter(Prefix=prefix):
             if obj.key[-1] == "/":
                 # object is a folder and will be created if it contains any objects
                 continue
@@ -1697,15 +1709,27 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         to_folder = Path(to_folder).absolute()
 
         client = self.credentials.get_s3_client()
-        objects = await self.list_objects(folder=from_folder)
+        folder_arg = (
+            from_folder
+            if not from_folder or from_folder.endswith("/")
+            else f"{from_folder}/"
+        )
+        objects = await self.list_objects(folder=folder_arg)
 
         # do not call self._join_bucket_folder for filter
         # because it's built-in to that method already!
         # however, we still need to do it because we're using relative_to
         bucket_folder = self._join_bucket_folder(from_folder)
+        folder_prefix = (
+            bucket_folder
+            if not bucket_folder or bucket_folder.endswith("/")
+            else f"{bucket_folder}/"
+        )
 
         async_coros = []
         for object in objects:
+            if folder_prefix and not object["Key"].startswith(folder_prefix):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
@@ -1767,15 +1791,27 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         to_folder = Path(to_folder).absolute()
 
         client = self.credentials.get_s3_client()
-        objects = self.list_objects(folder=from_folder)
+        folder_arg = (
+            from_folder
+            if not from_folder or from_folder.endswith("/")
+            else f"{from_folder}/"
+        )
+        objects = self.list_objects(folder=folder_arg)
 
         # do not call self._join_bucket_folder for filter
         # because it's built-in to that method already!
         # however, we still need to do it because we're using relative_to
         bucket_folder = self._join_bucket_folder(from_folder)
+        folder_prefix = (
+            bucket_folder
+            if not bucket_folder or bucket_folder.endswith("/")
+            else f"{bucket_folder}/"
+        )
 
         assert isinstance(objects, list), "list of objects expected"
         for object in objects:
+            if folder_prefix and not object["Key"].startswith(folder_prefix):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
