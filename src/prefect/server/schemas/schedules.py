@@ -22,7 +22,7 @@ from typing import (
     TypeVar,
     Union,
 )
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import dateutil
 import dateutil.rrule
@@ -770,6 +770,16 @@ class CronSchedule(PrefectBaseModel):
 DEFAULT_ANCHOR_DATE = datetime.date(2020, 1, 1)
 
 
+def _get_tzinfo(timezone: Optional[str]) -> Optional[datetime.tzinfo]:
+    tz = dateutil.tz.gettz(timezone)
+    if tz is not None or not timezone:
+        return tz
+    try:
+        return ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
 def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
     """
     Format an RDATE or EXDATE as wall-clock time in the schedule's timezone,
@@ -780,7 +790,7 @@ def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
     """
     if dt.tzinfo is None:
         return dt.strftime("%Y%m%dT%H%M%SZ")
-    local = dt.astimezone(dateutil.tz.gettz(timezone))
+    local = dt.astimezone(_get_tzinfo(timezone))
     if not (local.fold and dateutil.tz.datetime_ambiguous(local)):
         return local.strftime("%Y%m%dT%H%M%SZ")
     if not local.utcoffset():
@@ -911,7 +921,7 @@ class RRuleSchedule(PrefectBaseModel):
             dtstart=DEFAULT_ANCHOR_DATE,
             cache=True,
         )
-        timezone = dateutil.tz.gettz(self.timezone)
+        timezone = _get_tzinfo(self.timezone)
         if isinstance(rrule, dateutil.rrule.rrule):
             kwargs = dict(dtstart=rrule._dtstart.replace(tzinfo=timezone))
             if rrule._until:

@@ -561,3 +561,41 @@ class TestIsValidTimezone:
         assert is_valid_timezone("America/New_York") is True
         assert is_valid_timezone("Not/A_Zone") is False
         assert is_valid_timezone("localtime") is False
+
+    def test_accepts_pytz_timezone_when_local_zoneinfo_lacks_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(client_schedules, "get_timezones", lambda: ("UTC",))
+        monkeypatch.setattr(internal_pytz, "HAS_PYTZ", True)
+
+        assert is_valid_timezone("America/New_York") is True
+        assert (
+            RRuleSchedule(rrule="FREQ=DAILY", timezone="America/New_York").timezone
+            == "America/New_York"
+        )
+
+    def test_rrule_falls_back_to_zoneinfo_when_dateutil_gettz_returns_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda _: None)
+
+        utc = ZoneInfo("UTC")
+        tz = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                freq=dateutil.rrule.DAILY,
+                count=2,
+                dtstart=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=tz),
+            )
+        )
+        rset.rdate(datetime.datetime(2026, 1, 5, 14, 0, tzinfo=utc))
+
+        schedule = RRuleSchedule.from_rrule(rset)
+        materialized = schedule.to_rrule()
+        occurrences = list(materialized)
+
+        assert all(dt.tzinfo == tz for dt in occurrences)
+        assert [dt.astimezone(utc) for dt in occurrences] == [
+            dt.astimezone(utc) for dt in rset
+        ]
