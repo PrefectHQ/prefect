@@ -2,6 +2,7 @@ import asyncio
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 
 import anyio.from_thread
 import pytest
@@ -21,10 +22,12 @@ from prefect.client.schemas.worker_channel import (
 from prefect.server.utilities import (
     worker_channel_cleanup as worker_channel_cleanup_utils,
 )
+from prefect.server.worker_communication.cleanup_queue import memory as memory_module
 from prefect.settings import (
     PREFECT_SERVER_WORKER_CHANNEL_CLEANUP_LEASE_SECONDS,
     temporary_settings,
 )
+from prefect.types._datetime import now
 from tests.server.orchestration.api.worker_channel_cleanup_test_utils import (
     InstrumentedMemoryCleanupQueue,
     _authenticate_worker_channel,
@@ -483,33 +486,29 @@ class TestWorkerChannelCleanupDispatcher:
         test_client: TestClient,
         work_pool,
         cleanup_queue: InstrumentedMemoryCleanupQueue,
+        monkeypatch: pytest.MonkeyPatch,
     ):
-        # Use a short lease so the test can observe expiry without waiting
-        # for the fixture's default 30s lease to elapse.
-        with temporary_settings(
-            {PREFECT_SERVER_WORKER_CHANNEL_CLEANUP_LEASE_SECONDS: 0.05}
-        ):
-            message = await enqueue_cleanup_message(
-                cleanup_queue, work_pool_id=work_pool.id
-            )
+        message = await enqueue_cleanup_message(
+            cleanup_queue, work_pool_id=work_pool.id
+        )
 
-            with _connect_worker_channel(test_client, work_pool.name) as websocket:
-                _authenticate_worker_channel(websocket)
-                websocket.send_json(_cleanup_worker_hello_frame())
-                WorkerReadyFrame.model_validate(websocket.receive_json())
-                first_cleanup = CleanupMessageFrame.model_validate(
-                    websocket.receive_json()
-                )
+        with _connect_worker_channel(test_client, work_pool.name) as websocket:
+            _authenticate_worker_channel(websocket)
+            websocket.send_json(_cleanup_worker_hello_frame())
+            WorkerReadyFrame.model_validate(websocket.receive_json())
+            first_cleanup = CleanupMessageFrame.model_validate(websocket.receive_json())
 
-            await asyncio.sleep(0.08)
+        # Expire the fixture's 30s lease only once the first worker is gone, so it
+        # can never receive the redelivery itself.
+        monkeypatch.setattr(
+            memory_module, "now", lambda tz: now(tz) + timedelta(seconds=31)
+        )
 
-            with _connect_worker_channel(test_client, work_pool.name) as websocket:
-                _authenticate_worker_channel(websocket)
-                websocket.send_json(_cleanup_worker_hello_frame())
-                WorkerReadyFrame.model_validate(websocket.receive_json())
-                redelivery = CleanupMessageFrame.model_validate(
-                    websocket.receive_json()
-                )
+        with _connect_worker_channel(test_client, work_pool.name) as websocket:
+            _authenticate_worker_channel(websocket)
+            websocket.send_json(_cleanup_worker_hello_frame())
+            WorkerReadyFrame.model_validate(websocket.receive_json())
+            redelivery = CleanupMessageFrame.model_validate(websocket.receive_json())
 
         assert first_cleanup.payload.message_id == message.message_id
         assert redelivery.payload.message_id == message.message_id
