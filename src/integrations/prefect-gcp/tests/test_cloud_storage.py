@@ -671,6 +671,7 @@ class TestGcsBucketFolderPrefixBoundary:
             "flows-old/flow.py": b"sibling-folder",
             "flows.py": b"sibling-file",
             "root.py": b"root",
+            "/leading/file.py": b"leading",
         }
         seen_prefixes = []
 
@@ -855,6 +856,7 @@ class TestGcsBucketFolderPrefixBoundary:
             "flows.py",
             "flows/flow.py",
             "flows/sub/flow.py",
+            "leading/file.py",
             "root.py",
         ]
 
@@ -880,6 +882,7 @@ class TestGcsBucketFolderPrefixBoundary:
             "flows.py",
             "flows/flow.py",
             "flows/sub/flow.py",
+            "leading/file.py",
             "root.py",
         ]
 

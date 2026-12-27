@@ -1204,7 +1204,11 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             if blob_path[-1] == "/":
                 # object is a folder and will be created if it contains any objects
                 continue
-            relative_blob_path = os.path.relpath(blob_path, folder_prefix or "")
+            relative_blob_path = (
+                os.path.relpath(blob_path, folder_prefix)
+                if folder_prefix
+                else blob_path.lstrip("/")
+            )
             local_file_path = os.path.join(local_path, relative_blob_path)
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
@@ -1255,7 +1259,11 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             blob_path = blob.name
             if blob_path[-1] == "/":
                 continue
-            relative_blob_path = os.path.relpath(blob_path, folder_prefix or "")
+            relative_blob_path = (
+                os.path.relpath(blob_path, folder_prefix)
+                if folder_prefix
+                else blob_path.lstrip("/")
+            )
             local_file_path = os.path.join(local_path, relative_blob_path)
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
@@ -2002,7 +2010,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             bucket_path = (
                 PurePosixPath(blob.name).relative_to(folder_prefix)
                 if folder_prefix
-                else PurePosixPath(blob.name)
+                else PurePosixPath(blob.name.lstrip("/"))
             )
             if str(bucket_path).endswith("/"):
                 continue
@@ -2073,7 +2081,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             bucket_path = (
                 PurePosixPath(blob.name).relative_to(folder_prefix)
                 if folder_prefix
-                else PurePosixPath(blob.name)
+                else PurePosixPath(blob.name.lstrip("/"))
             )
             if str(bucket_path).endswith("/"):
                 continue

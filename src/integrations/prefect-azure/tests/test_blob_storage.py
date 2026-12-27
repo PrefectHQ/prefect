@@ -379,6 +379,7 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             "flows-old/flow.py": b"sibling-folder",
             "flows.py": b"sibling-file",
             "root.py": b"root",
+            "/leading/file.py": b"leading",
         }
         seen_prefixes = []
 
@@ -526,6 +527,7 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             "flows.py",
             "flows/flow.py",
             "flows/sub/flow.py",
+            "leading/file.py",
             "root.py",
         ]
 

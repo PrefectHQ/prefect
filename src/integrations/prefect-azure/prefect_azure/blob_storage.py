@@ -297,7 +297,7 @@ class AzureBlobStorageContainer(
                         relative_path = (
                             Path(blob_path).relative_to(folder_prefix)
                             if folder_prefix
-                            else Path(blob_path)
+                            else Path(blob_path.lstrip("/"))
                         )
                         local_path = Path(to_folder) / relative_path
                         local_path.parent.mkdir(parents=True, exist_ok=True)
