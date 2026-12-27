@@ -7183,7 +7183,13 @@ def _watchdog_mid_flow(mid_pid_file: str, grand_pid_file: str) -> None:
 
 
 @flow
-def _watchdog_short_flow(done_file: str) -> int:
+def _watchdog_short_flow(ready_file: str, release_file: str, done_file: str) -> int:
+    Path(ready_file).write_text(str(os.getpid()))
+    release_path = Path(release_file)
+    deadline = time.monotonic() + 30.0
+    while not release_path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert release_path.exists(), f"Timed out waiting for release file {release_path}"
     Path(done_file).write_text("done")
     return 7
 
@@ -7452,6 +7458,8 @@ class TestRunFlowInSubprocessParentExit:
                 _kill_pid_if_alive(grand_pid)
 
     def test_child_survives_spawning_thread_exit(self, tmp_path: Path):
+        ready_file = tmp_path / "ready.pid"
+        release_file = tmp_path / "release.flag"
         done_file = tmp_path / "done.txt"
         env = get_current_settings().to_environment_variables(exclude_unset=True)
         processes: list[Any] = []
@@ -7459,7 +7467,11 @@ class TestRunFlowInSubprocessParentExit:
         def spawn_from_worker() -> None:
             proc = run_flow_in_subprocess(
                 _watchdog_short_flow,
-                parameters={"done_file": str(done_file)},
+                parameters={
+                    "ready_file": str(ready_file),
+                    "release_file": str(release_file),
+                    "done_file": str(done_file),
+                },
                 env=env,
             )
             processes.append(proc)
@@ -7469,9 +7481,24 @@ class TestRunFlowInSubprocessParentExit:
         worker.join(timeout=10.0)
         assert not worker.is_alive()
         assert len(processes) == 1
-        processes[0].join(timeout=30.0)
-        assert processes[0].exitcode == 0
-        assert done_file.read_text() == "done"
+        proc = processes[0]
+        try:
+            child_pid = _wait_for_pid_file(ready_file)
+            assert proc.is_alive()
+            assert _is_subprocess_alive(child_pid)
+            assert not done_file.exists()
+            release_file.write_text("go")
+            proc.join(timeout=30.0)
+            assert proc.exitcode == 0
+            assert done_file.read_text() == "done"
+        finally:
+            release_file.write_text("go")
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5.0)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=5.0)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGKILL fallback")
     def test_child_force_killed_when_sigterm_ignored(self, tmp_path: Path):

@@ -187,6 +187,10 @@ def _start_parent_exit_watchdog() -> threading.Thread | None:
     watches the parent process sentinel across POSIX and Windows; on POSIX a
     bounded wait paired with `os.getppid()` also catches reparenting when a
     forked sibling inherits the sentinel pipe write end.
+
+    Because this watchdog runs as a Python thread inside the child process, a
+    native call that holds the GIL indefinitely on GIL-enabled CPython will
+    prevent it from firing.
     """
     parent = multiprocessing.parent_process()
     if parent is None:
