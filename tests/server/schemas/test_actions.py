@@ -590,6 +590,42 @@ class TestRRuleIntervalValidationOnWrite:
         assert RRuleSchedule(rrule=rrule).rrule == rrule
 
 
+class TestCronRandomExpressionValidationOnWrite:
+    @pytest.mark.parametrize(
+        "schema_type",
+        [DeploymentScheduleCreate, DeploymentScheduleUpdate],
+    )
+    @pytest.mark.parametrize(
+        "cron",
+        [
+            "R/5 * * * *",
+            "R(0-29) * * * *",
+            "R(0-29)/10 * * * *",
+            "0 r(0-5) * * *",
+        ],
+    )
+    def test_random_expression_is_rejected(self, schema_type, cron: str):
+        with pytest.raises(
+            ValidationError, match="Random and Hashed expressions are unsupported"
+        ):
+            schema_type(schedule=CronSchedule(cron=cron))
+
+    @pytest.mark.parametrize(
+        "schema_type",
+        [DeploymentScheduleCreate, DeploymentScheduleUpdate],
+    )
+    @pytest.mark.parametrize(
+        "cron", ["*/5 * * * *", "0 0 * * mon-fri", "0 12 * * ?", "@hourly"]
+    )
+    def test_other_expressions_are_accepted(self, schema_type, cron: str):
+        assert schema_type(schedule=CronSchedule(cron=cron)).schedule.cron == cron
+
+    def test_cron_schedule_constructed_directly_keeps_random_expression(self):
+        # Schedules stored with a random expression are read back through
+        # `CronSchedule` directly and must stay loadable.
+        assert CronSchedule(cron="R(0-29) * * * *").cron == "R(0-29) * * * *"
+
+
 class TestRRuleNormalizationOnWrite:
     """Regression tests for #21362.
 

@@ -25,6 +25,7 @@ from prefect._internal.schemas.validators import (
     normalize_schedule_rrule,
     remove_old_deployment_fields,
     validate_cache_key_length,
+    validate_cron_schedule_not_random,
     validate_max_metadata_length,
     validate_name_present_on_nonanonymous_blocks,
     validate_parameter_openapi_schema,
@@ -110,10 +111,14 @@ class FlowUpdate(ActionBaseModel):
 # RRule timezones and intervals are validated here too, rather than on
 # RRuleSchedule, so that schedules already stored with an invalid timezone or a
 # zero interval stay readable.
+#
+# Random cron expressions (`validate_cron_schedule_not_random`) are rejected
+# here for the same reason.
 NormalizedSchedule = Annotated[
     schemas.schedules.SCHEDULE_TYPES,
     AfterValidator(validate_rrule_schedule_timezone),
     AfterValidator(validate_rrule_schedule_interval),
+    AfterValidator(validate_cron_schedule_not_random),
     AfterValidator(normalize_schedule_rrule),
 ]
 
