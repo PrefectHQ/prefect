@@ -8,7 +8,9 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
+from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect.blocks.abstract import JobBlock, JobRun
+from prefect.utilities.asyncutils import run_sync_in_worker_thread
 from prefect_aws import AwsCredentials
 
 _GlueJobClient = Any
@@ -112,6 +114,7 @@ class GlueJobBlock(JobBlock):
             glue_job_run = GlueJobBlock(
                 job_name="your_glue_job_name",
                 arguments={"--YOUR_EXTRA_ARGUMENT": "YOUR_EXTRA_ARGUMENT_VALUE"},
+                aws_credentials=aws_credentials,
             ).trigger()
 
             return glue_job_run.wait_for_completion()
@@ -146,15 +149,27 @@ class GlueJobBlock(JobBlock):
         description="The AWS credentials to use to connect to Glue.",
     )
 
-    async def trigger(self) -> GlueJobRun:
-        """trigger for GlueJobRun"""
-        client = self._get_client()
-        job_run_id = self._start_job(client)
+    def _build_job_run(self, client: _GlueJobClient, job_run_id: str) -> GlueJobRun:
         return GlueJobRun(
             job_name=self.job_name,
             job_id=job_run_id,
             job_watch_poll_interval=self.job_watch_poll_interval,
+            aws_credentials=self.aws_credentials,
+            client=client,
         )
+
+    async def atrigger(self) -> GlueJobRun:
+        """Async trigger for GlueJobRun."""
+        client = await run_sync_in_worker_thread(self._get_client)
+        job_run_id = await run_sync_in_worker_thread(self._start_job, client)
+        return self._build_job_run(client, job_run_id)
+
+    @async_dispatch(atrigger)
+    def trigger(self) -> GlueJobRun:
+        """Trigger a Glue job and return a GlueJobRun for tracking."""
+        client = self._get_client()
+        job_run_id = self._start_job(client)
+        return self._build_job_run(client, job_run_id)
 
     def _start_job(self, client: _GlueJobClient) -> str:
         """
