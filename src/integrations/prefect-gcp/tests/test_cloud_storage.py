@@ -657,3 +657,245 @@ class TestGcsBucket:
             from_file_object=BytesIO(b"test_data"), to_path=already_prefixed_path
         )
         assert upload_path == "alpha/some_file.txt"
+
+
+class TestGcsBucketFolderPrefixBoundary:
+    """Regression tests for sibling-prefix isolation in GcsBucket folder downloads."""
+
+    @staticmethod
+    def _make_fake_client():
+        objects = {
+            "flows/": b"",
+            "flows/flow.py": b"flows",
+            "flows/sub/flow.py": b"nested",
+            "flows-old/flow.py": b"sibling-folder",
+            "flows.py": b"sibling-file",
+            "root.py": b"root",
+        }
+        seen_prefixes = []
+
+        class FakeBlob:
+            def __init__(self, name: str):
+                self.name = name
+
+            def download_to_filename(self, filename, **kwargs):
+                Path(filename).write_bytes(objects[self.name])
+
+            def download_to_file(self, file_obj, **kwargs):
+                file_obj.write(objects[self.name])
+
+        class FakeBucket:
+            def blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+            def get_blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+        class FakeClient:
+            def list_blobs(self, bucket, prefix=None):
+                seen_prefixes.append(prefix)
+                return [
+                    FakeBlob(name)
+                    for name in objects
+                    if not prefix or name.startswith(prefix)
+                ]
+
+            def bucket(self, bucket):
+                return FakeBucket()
+
+            def get_bucket(self, bucket):
+                return FakeBucket()
+
+        return FakeClient(), seen_prefixes
+
+    @pytest.mark.parametrize(
+        ("bucket_folder", "from_path"),
+        [
+            ("", "flows"),
+            ("", "flows/"),
+            ("flows", None),
+        ],
+    )
+    def test_get_directory_excludes_siblings(
+        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, from_path
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder=bucket_folder,
+        )
+        gcs_bucket.get_directory(from_path=from_path, local_path=str(target))
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize(
+        ("bucket_folder", "from_path"),
+        [
+            ("", "flows"),
+            ("", "flows/"),
+            ("flows", None),
+        ],
+    )
+    async def test_aget_directory_excludes_siblings(
+        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, from_path
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder=bucket_folder,
+        )
+        await gcs_bucket.aget_directory(from_path=from_path, local_path=str(target))
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize(
+        ("bucket_folder", "from_folder"),
+        [
+            ("", "flows"),
+            ("", "flows/"),
+            ("flows", ""),
+        ],
+    )
+    def test_download_folder_to_path_excludes_siblings(
+        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, from_folder
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder=bucket_folder,
+        )
+        gcs_bucket.download_folder_to_path(from_folder, target)
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize(
+        ("bucket_folder", "from_folder"),
+        [
+            ("", "flows"),
+            ("", "flows/"),
+            ("flows", ""),
+        ],
+    )
+    async def test_adownload_folder_to_path_excludes_siblings(
+        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, from_folder
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder=bucket_folder,
+        )
+        await gcs_bucket.adownload_folder_to_path(from_folder, target)
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize("from_path", [None, "", ".", "/"])
+    def test_get_directory_bucket_root(
+        self, gcp_credentials, tmp_path, monkeypatch, from_path
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(bucket="test-bucket", gcp_credentials=gcp_credentials)
+        gcs_bucket.get_directory(from_path=from_path, local_path=str(target))
+
+        written = sorted(
+            str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == [None]
+        assert written == [
+            "flows-old/flow.py",
+            "flows.py",
+            "flows/flow.py",
+            "flows/sub/flow.py",
+            "root.py",
+        ]
+
+    def test_download_folder_to_path_bucket_root(
+        self, gcp_credentials, tmp_path, monkeypatch
+    ):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+        target = tmp_path / "target"
+        target.mkdir()
+
+        gcs_bucket = GcsBucket(bucket="test-bucket", gcp_credentials=gcp_credentials)
+        gcs_bucket.download_folder_to_path("", target)
+
+        written = sorted(
+            str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == [None]
+        assert written == [
+            "flows-old/flow.py",
+            "flows.py",
+            "flows/flow.py",
+            "flows/sub/flow.py",
+            "root.py",
+        ]
+
+    def test_list_blobs_preserves_raw_prefix(self, gcp_credentials, monkeypatch):
+        client, seen_prefixes = self._make_fake_client()
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: client
+        )
+
+        gcs_bucket = GcsBucket(bucket="test-bucket", gcp_credentials=gcp_credentials)
+        blobs = gcs_bucket.list_blobs("flows")
+
+        assert seen_prefixes == ["flows"]
+        assert sorted(blob.name for blob in blobs) == [
+            "flows-old/flow.py",
+            "flows.py",
+            "flows/flow.py",
+            "flows/sub/flow.py",
+        ]

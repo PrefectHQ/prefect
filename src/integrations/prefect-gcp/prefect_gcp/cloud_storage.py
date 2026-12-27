@@ -1155,6 +1155,15 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             path = None
         return path
 
+    @staticmethod
+    def _normalize_folder_prefix(path: Optional[str]) -> Optional[str]:
+        if path is None:
+            return None
+        normalized = path.strip("/")
+        if normalized in ("", "."):
+            return None
+        return f"{normalized}/"
+
     async def aget_directory(
         self, from_path: Optional[str] = None, local_path: Optional[str] = None
     ) -> List[Union[str, Path]]:
@@ -1175,6 +1184,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         from_path = (
             self.bucket_folder if from_path is None else self._resolve_path(from_path)
         )
+        folder_prefix = self._normalize_folder_prefix(from_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1185,7 +1195,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         client = self.gcp_credentials.get_cloud_storage_client(project=project)
 
         blobs = await run_sync_in_worker_thread(
-            client.list_blobs, self.bucket, prefix=from_path
+            client.list_blobs, self.bucket, prefix=folder_prefix
         )
 
         file_paths = []
@@ -1194,7 +1204,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             if blob_path[-1] == "/":
                 # object is a folder and will be created if it contains any objects
                 continue
-            relative_blob_path = os.path.relpath(blob_path, from_path)
+            relative_blob_path = os.path.relpath(blob_path, folder_prefix or "")
             local_file_path = os.path.join(local_path, relative_blob_path)
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
@@ -1228,6 +1238,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         from_path = (
             self.bucket_folder if from_path is None else self._resolve_path(from_path)
         )
+        folder_prefix = self._normalize_folder_prefix(from_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1237,14 +1248,14 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         project = self.gcp_credentials.project
         client = self.gcp_credentials.get_cloud_storage_client(project=project)
 
-        blobs = client.list_blobs(self.bucket, prefix=from_path)
+        blobs = client.list_blobs(self.bucket, prefix=folder_prefix)
 
         file_paths = []
         for blob in blobs:
             blob_path = blob.name
             if blob_path[-1] == "/":
                 continue
-            relative_blob_path = os.path.relpath(blob_path, from_path)
+            relative_blob_path = os.path.relpath(blob_path, folder_prefix or "")
             local_file_path = os.path.join(local_path, relative_blob_path)
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
@@ -1971,7 +1982,14 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             to_folder = ""
         to_folder = Path(to_folder).absolute()
 
-        blobs = await self.alist_blobs(folder=from_folder)
+        client = self.gcp_credentials.get_cloud_storage_client()
+        folder_prefix = self._normalize_folder_prefix(
+            self._join_bucket_folder(from_folder)
+        )
+        listed_blobs = await run_sync_in_worker_thread(
+            client.list_blobs, self.bucket, prefix=folder_prefix
+        )
+        blobs = [blob for blob in listed_blobs if not blob.name.endswith("/")]
         if len(blobs) == 0:
             self.logger.warning(
                 f"No blobs were downloaded from "
@@ -1979,14 +1997,13 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             )
             return to_folder
 
-        # do not call self._join_bucket_folder for list_blobs
-        # because it's built-in to that method already!
-        # however, we still need to do it because we're using relative_to
-        bucket_folder = self._join_bucket_folder(from_folder)
-
         async_coros = []
         for blob in blobs:
-            bucket_path = PurePosixPath(blob.name).relative_to(bucket_folder)
+            bucket_path = (
+                PurePosixPath(blob.name).relative_to(folder_prefix)
+                if folder_prefix
+                else PurePosixPath(blob.name)
+            )
             if str(bucket_path).endswith("/"):
                 continue
             to_path = to_folder / bucket_path
@@ -2039,7 +2056,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             to_folder = ""
         to_folder = Path(to_folder).absolute()
 
-        blobs = self.list_blobs(folder=from_folder)
+        client = self.gcp_credentials.get_cloud_storage_client()
+        folder_prefix = self._normalize_folder_prefix(
+            self._join_bucket_folder(from_folder)
+        )
+        listed_blobs = client.list_blobs(self.bucket, prefix=folder_prefix)
+        blobs = [blob for blob in listed_blobs if not blob.name.endswith("/")]
         if len(blobs) == 0:
             self.logger.warning(
                 f"No blobs were downloaded from "
@@ -2047,10 +2069,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             )
             return to_folder
 
-        bucket_folder = self._join_bucket_folder(from_folder)
-
         for blob in blobs:
-            bucket_path = PurePosixPath(blob.name).relative_to(bucket_folder)
+            bucket_path = (
+                PurePosixPath(blob.name).relative_to(folder_prefix)
+                if folder_prefix
+                else PurePosixPath(blob.name)
+            )
             if str(bucket_path).endswith("/"):
                 continue
             to_path = to_folder / bucket_path

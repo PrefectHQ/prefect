@@ -2,6 +2,7 @@ import stat
 import uuid
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from prefect_azure.blob_storage import (
     blob_storage_list,
     blob_storage_upload,
 )
+from prefect_azure.credentials import AzureBlobStorageCredentials
 
 from prefect import flow
 
@@ -363,3 +365,166 @@ class TestAzureBlobStorageContainer:
         blob_result = await blob_container.list_blobs()
 
         assert sorted(blob_result) == ["folder/prefect.txt"]
+
+
+class TestAzureBlobStorageContainerFolderPrefixBoundary:
+    """Regression tests for sibling-prefix isolation in Azure folder downloads."""
+
+    @staticmethod
+    def _make_credentials():
+        objects = {
+            "flows/": b"",
+            "flows/flow.py": b"flows",
+            "flows/sub/flow.py": b"nested",
+            "flows-old/flow.py": b"sibling-folder",
+            "flows.py": b"sibling-file",
+            "root.py": b"root",
+        }
+        seen_prefixes = []
+
+        class _AsyncIter:
+            def __init__(self, items):
+                self._items = items
+
+            async def __aiter__(self):
+                for item in self._items:
+                    yield item
+
+        class FakeBlobClient:
+            def __init__(self, name: str):
+                self.name = name
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def download_blob(self, **kwargs):
+                data = objects[self.name]
+                return SimpleNamespace(
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                )
+
+        class FakeContainerClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def list_blobs(self, name_starts_with=None, **kwargs):
+                seen_prefixes.append(name_starts_with)
+                items = [
+                    SimpleNamespace(name=name)
+                    for name in objects
+                    if not name_starts_with or name.startswith(name_starts_with)
+                ]
+                return _AsyncIter(items)
+
+            def get_blob_client(self, blob_name: str):
+                return FakeBlobClient(blob_name)
+
+        creds = AzureBlobStorageCredentials(connection_string="mock")
+        creds.get_container_client = Mock(return_value=FakeContainerClient())
+        return creds, seen_prefixes
+
+    @pytest.mark.parametrize(
+        ("base_folder", "from_folder"),
+        [
+            (None, "flows"),
+            (None, "flows/"),
+            ("flows", ""),
+            ("flows/", ""),
+            ("flows", None),
+        ],
+    )
+    async def test_download_folder_to_path_excludes_siblings(
+        self, tmp_path, base_folder, from_folder
+    ):
+        creds, seen_prefixes = self._make_credentials()
+        target = tmp_path / "target"
+        target.mkdir()
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+            base_folder=base_folder,
+        )
+        await container.download_folder_to_path(from_folder, target)
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize(
+        ("base_folder", "from_path"),
+        [
+            (None, "flows"),
+            (None, "flows/"),
+            ("flows", None),
+            ("flows", ""),
+        ],
+    )
+    async def test_get_directory_excludes_siblings(
+        self, tmp_path, base_folder, from_path
+    ):
+        creds, seen_prefixes = self._make_credentials()
+        target = tmp_path / "target"
+        target.mkdir()
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+            base_folder=base_folder,
+        )
+        await container.get_directory(from_path, str(target))
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    def test_get_directory_sync_excludes_siblings(self, tmp_path):
+        creds, seen_prefixes = self._make_credentials()
+        target = tmp_path / "target"
+        target.mkdir()
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+        )
+        container.get_directory("flows", str(target))
+
+        written = sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == ["flows/"]
+        assert written == ["target/flow.py", "target/sub/flow.py"]
+
+    @pytest.mark.parametrize("from_folder", ["", None, ".", "/"])
+    async def test_download_folder_to_path_container_root(self, tmp_path, from_folder):
+        creds, seen_prefixes = self._make_credentials()
+        target = tmp_path / "target"
+        target.mkdir()
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+        )
+        await container.download_folder_to_path(from_folder, target)
+
+        written = sorted(
+            str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()
+        )
+        assert seen_prefixes == [""]
+        assert written == [
+            "flows-old/flow.py",
+            "flows.py",
+            "flows/flow.py",
+            "flows/sub/flow.py",
+            "root.py",
+        ]

@@ -281,18 +281,25 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(from_folder)
+        normalized_path = full_container_path.strip("/")
+        folder_prefix = "" if normalized_path in ("", ".") else f"{normalized_path}/"
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
             ) as container_client:
                 try:
                     async for blob in container_client.list_blobs(
-                        name_starts_with=full_container_path
+                        name_starts_with=folder_prefix
                     ):
                         blob_path = blob.name
-                        local_path = Path(to_folder) / Path(blob_path).relative_to(
-                            full_container_path
+                        if blob_path.endswith("/"):
+                            continue
+                        relative_path = (
+                            Path(blob_path).relative_to(folder_prefix)
+                            if folder_prefix
+                            else Path(blob_path)
                         )
+                        local_path = Path(to_folder) / relative_path
                         local_path.parent.mkdir(parents=True, exist_ok=True)
                         async with container_client.get_blob_client(
                             blob_path
