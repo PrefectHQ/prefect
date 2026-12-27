@@ -389,6 +389,9 @@ def _construct_full_block_schema(
     ],
     root_block_schema: Optional[BlockSchema] = None,
     checksum_index: Optional[Dict[str, BlockSchema]] = None,
+    references_by_parent: Optional[
+        Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]]
+    ] = None,
 ) -> Optional[BlockSchema]:
     """
     Reconstruct root_block_schema.fields with nested block schema references.
@@ -401,6 +404,10 @@ def _construct_full_block_schema(
             traversal begins (first-wins semantics, None checksums excluded).
             Pass an externally built index when reconstructing many schemas in a
             loop to share a single dict across all calls.
+        references_by_parent: Pre-grouped parent_block_schema_id -> list of
+            (BlockSchema, parent_name) tuples preserving row order. When None,
+            a local mapping is built from block_schemas_with_references before
+            traversal begins.
 
     Returns:
         BlockSchema: A block schema with a fully reconstructed fields attribute
@@ -416,19 +423,26 @@ def _construct_full_block_schema(
         raise ValueError(
             "Unable to determine root block schema during schema reconstruction."
         )
-    root_block_schema.fields = _construct_block_schema_fields_with_block_references(
-        root_block_schema, block_schemas_with_references
-    )
     if checksum_index is None:
         # Build a local index for single-schema callers that don't pre-build one.
         checksum_index = {}
         for bs, _, _ in block_schemas_with_references:
             if bs.checksum is not None and bs.checksum not in checksum_index:
                 checksum_index[bs.checksum] = bs
+    if references_by_parent is None:
+        references_by_parent = _group_block_schema_references_by_parent(
+            block_schemas_with_references
+        )
+    root_block_schema.fields = _construct_block_schema_fields_with_block_references(
+        root_block_schema,
+        block_schemas_with_references,
+        references_by_parent=references_by_parent,
+    )
     definitions = _construct_block_schema_spec_definitions(
         root_block_schema,
         block_schemas_with_references,
         checksum_index=checksum_index,
+        references_by_parent=references_by_parent,
     )
     # Definitions for non block object may already exist in the block schema OpenAPI
     # spec, so we need to combine block and non-block definitions.
@@ -470,6 +484,9 @@ def _construct_block_schema_spec_definitions(
         Tuple[BlockSchema, Optional[str], Optional[UUID]]
     ],
     checksum_index: Optional[Dict[str, BlockSchema]] = None,
+    references_by_parent: Optional[
+        Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]]
+    ] = None,
 ) -> dict[str, Any]:
     """
     Args:
@@ -480,6 +497,9 @@ def _construct_block_schema_spec_definitions(
         checksum_index: Pre-built checksum -> BlockSchema mapping. Forwarded
             unchanged to every recursive call to avoid rebuilding it at each
             level of nesting.
+        references_by_parent: Pre-grouped parent_block_schema_id -> list of
+            (BlockSchema, parent_name) tuples. Forwarded unchanged to every
+            recursive call to avoid scanning all rows at each level of nesting.
 
     Returns:
         dict[str, Any]: A flat definitions dict mapping block schema titles to
@@ -507,6 +527,7 @@ def _construct_block_schema_spec_definitions(
                     block_schemas_with_references=block_schemas_with_references,
                     root_block_schema=child_block_schema,
                     checksum_index=checksum_index,
+                    references_by_parent=references_by_parent,
                 )
                 assert child_block_schema
                 definitions = _add_block_schemas_fields_to_definitions(
@@ -563,11 +584,33 @@ def _add_block_schemas_fields_to_definitions(
         return definitions
 
 
+def _group_block_schema_references_by_parent(
+    block_schemas_with_references: List[
+        Tuple[BlockSchema, Optional[str], Optional[UUID]]
+    ],
+) -> Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]]:
+    """Group child block schema reference rows by parent ID in row order."""
+    references_by_parent: Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]] = {}
+    for (
+        nested_block_schema,
+        name,
+        parent_block_schema_id,
+    ) in block_schemas_with_references:
+        if parent_block_schema_id is not None:
+            references_by_parent.setdefault(parent_block_schema_id, []).append(
+                (nested_block_schema, name)
+            )
+    return references_by_parent
+
+
 def _construct_block_schema_fields_with_block_references(
     parent_block_schema: BlockSchema,
     block_schemas_with_references: List[
         Tuple[BlockSchema, Optional[str], Optional[UUID]]
     ],
+    references_by_parent: Optional[
+        Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]]
+    ] = None,
 ) -> dict[str, Any]:
     """
     Constructs the block_schema_references in a block schema's fields attributes. Returns
@@ -579,6 +622,9 @@ def _construct_block_schema_fields_with_block_references(
             - A block schema object
             - The name the block schema lives under in the parent block schema
             - The ID of the block schema's parent block schema
+        references_by_parent: Optional pre-grouped parent_block_schema_id -> list of
+            (BlockSchema, parent_name) tuples. When provided, lookup is O(1) and a
+            miss does NOT fall back to scanning block_schemas_with_references.
 
     Returns:
         Dict: Block schema fields with block schema references added.
@@ -588,49 +634,57 @@ def _construct_block_schema_fields_with_block_references(
         **parent_block_schema.fields,
         "block_schema_references": {},
     }
-    for (
-        nested_block_schema,
-        name,
-        parent_block_schema_id,
-    ) in block_schemas_with_references:
-        if parent_block_schema_id == parent_block_schema.id:
-            assert nested_block_schema.block_type, (
-                f"{nested_block_schema} has no block type"
-            )
+    child_references = (
+        references_by_parent.get(parent_block_schema.id, ())
+        if references_by_parent is not None
+        else (
+            (nested_block_schema, name)
+            for (
+                nested_block_schema,
+                name,
+                parent_block_schema_id,
+            ) in block_schemas_with_references
+            if parent_block_schema_id == parent_block_schema.id
+        )
+    )
+    for nested_block_schema, name in child_references:
+        assert nested_block_schema.block_type, (
+            f"{nested_block_schema} has no block type"
+        )
 
-            new_block_schema_reference = {
-                "block_schema_checksum": nested_block_schema.checksum,
-                "block_type_slug": nested_block_schema.block_type.slug,
-            }
-            # A block reference for this key does not yet exist
-            if name not in block_schema_fields_copy["block_schema_references"]:
-                block_schema_fields_copy["block_schema_references"][name] = (
+        new_block_schema_reference = {
+            "block_schema_checksum": nested_block_schema.checksum,
+            "block_type_slug": nested_block_schema.block_type.slug,
+        }
+        # A block reference for this key does not yet exist
+        if name not in block_schema_fields_copy["block_schema_references"]:
+            block_schema_fields_copy["block_schema_references"][name] = (
+                new_block_schema_reference
+            )
+        else:
+            # List of block references for this key already exist and the block
+            # reference that we are attempting add isn't present
+            if (
+                isinstance(
+                    block_schema_fields_copy["block_schema_references"][name],
+                    list,
+                )
+                and new_block_schema_reference
+                not in block_schema_fields_copy["block_schema_references"][name]
+            ):
+                block_schema_fields_copy["block_schema_references"][name].append(
                     new_block_schema_reference
                 )
-            else:
-                # List of block references for this key already exist and the block
-                # reference that we are attempting add isn't present
-                if (
-                    isinstance(
-                        block_schema_fields_copy["block_schema_references"][name],
-                        list,
-                    )
-                    and new_block_schema_reference
-                    not in block_schema_fields_copy["block_schema_references"][name]
-                ):
-                    block_schema_fields_copy["block_schema_references"][name].append(
-                        new_block_schema_reference
-                    )
-                # A single block reference for this key already exists and it does not
-                # match the block reference that we are attempting to add
-                elif (
-                    block_schema_fields_copy["block_schema_references"][name]
-                    != new_block_schema_reference
-                ):
-                    block_schema_fields_copy["block_schema_references"][name] = [
-                        block_schema_fields_copy["block_schema_references"][name],
-                        new_block_schema_reference,
-                    ]
+            # A single block reference for this key already exists and it does not
+            # match the block reference that we are attempting to add
+            elif (
+                block_schema_fields_copy["block_schema_references"][name]
+                != new_block_schema_reference
+            ):
+                block_schema_fields_copy["block_schema_references"][name] = [
+                    block_schema_fields_copy["block_schema_references"][name],
+                    new_block_schema_reference,
+                ]
     return block_schema_fields_copy
 
 
@@ -728,9 +782,14 @@ async def read_block_schemas(
         (await session.execute(nested_block_schemas_query)).unique().all()
     )
     checksum_index: Dict[str, BlockSchema] = {}
-    for bs, _, _ in block_schemas_with_references:
+    references_by_parent: Dict[UUID, List[Tuple[BlockSchema, Optional[str]]]] = {}
+    for bs, name, parent_block_schema_id in block_schemas_with_references:
         if bs.checksum is not None and bs.checksum not in checksum_index:
             checksum_index[bs.checksum] = bs
+        if parent_block_schema_id is not None:
+            references_by_parent.setdefault(parent_block_schema_id, []).append(
+                (bs, name)
+            )
     fully_constructed_block_schemas = []
     visited_block_schema_ids = []
     for root_block_schema, _, _ in block_schemas_with_references:
@@ -742,6 +801,7 @@ async def read_block_schemas(
                 block_schemas_with_references=block_schemas_with_references,  # type: ignore[arg-type]
                 root_block_schema=root_block_schema,
                 checksum_index=checksum_index,
+                references_by_parent=references_by_parent,
             )
             assert constructed
             fully_constructed_block_schemas.append(constructed)
