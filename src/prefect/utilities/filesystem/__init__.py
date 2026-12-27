@@ -215,8 +215,11 @@ def to_display_path(
         pathlib.Path(path).resolve(),
         pathlib.Path(relative_to or ".").resolve(),
     )
-    relative_path = str(path.relative_to(relative_to))
     absolute_path = str(path)
+    try:
+        relative_path = str(path.relative_to(relative_to))
+    except ValueError:
+        return absolute_path
     return relative_path if len(relative_path) < len(absolute_path) else absolute_path
 
 
