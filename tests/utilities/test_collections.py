@@ -1042,6 +1042,22 @@ class TestDeepMerge:
 
         assert merge == {"a": {"b": 2}}
 
+    def test_deep_merge_copies_dictionaries_below_the_first_level_of_dct(self):
+        dct = {"a": {"b": {"c": 1}}}
+        result = deep_merge(dct, {})
+
+        result["a"]["b"]["c"] = 2
+
+        assert dct == {"a": {"b": {"c": 1}}}
+
+    def test_deep_merge_copies_dictionaries_below_the_first_level_of_merge(self):
+        merge = {"a": {"b": {"c": 1}}}
+        result = deep_merge({}, merge)
+
+        result["a"]["b"]["c"] = 2
+
+        assert merge == {"a": {"b": {"c": 1}}}
+
     def test_deep_merge_does_not_share_a_nested_dict_when_both_sides_have_it(self):
         dct = {"a": {"b": 1}}
         merge = {"a": {"c": 2}}
