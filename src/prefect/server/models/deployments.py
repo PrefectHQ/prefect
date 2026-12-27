@@ -703,7 +703,7 @@ async def read_deployments(
         list[orm_models.Deployment]: deployments
     """
 
-    query = select(db.Deployment).order_by(*sort.as_sql_sort())
+    query = select(db.Deployment).order_by(*sort.as_sql_sort(), db.Deployment.id.asc())
 
     query = await _apply_deployment_filters(
         db,
