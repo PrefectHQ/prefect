@@ -242,7 +242,10 @@ class IntervalSchedule(PrefectBaseModel):
         Returns:
             List[DateTime]: A list of dates
         """
-        return sorted(self._get_dates_generator(n=n, start=start, end=end))
+        return sorted(
+            self._get_dates_generator(n=n, start=start, end=end),
+            key=lambda date: date.timestamp(),
+        )
 
     def _get_dates_generator(
         self,

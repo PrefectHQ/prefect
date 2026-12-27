@@ -528,6 +528,26 @@ class TestIntervalScheduleDaylightSavingsTime:
             7,
         ]
 
+    @pytest.mark.parametrize("minutes", [15, 30])
+    async def test_interval_schedule_repeated_hour_is_ordered_by_instant(
+        self, minutes: int
+    ):
+        """Both passes through the repeated hour come back in UTC order."""
+        zone = ZoneInfo("America/New_York")
+        step = timedelta(minutes=minutes)
+        anchor = datetime(2018, 11, 4, 4, 0, tzinfo=ZoneInfo("UTC"))
+        s = IntervalSchedule(
+            interval=step, timezone=zone.key, anchor_date=anchor.astimezone(zone)
+        )
+        end = anchor + timedelta(hours=3)
+
+        dates = await s.get_dates(n=50, start=anchor, end=end)
+
+        expected = [
+            anchor + i * step for i in range(int(timedelta(hours=3) / step) + 1)
+        ]
+        assert [d.astimezone(ZoneInfo("UTC")) for d in dates] == expected
+
     async def test_interval_schedule_daily_start_daylight_savings_time_forward(self):
         """
         On 3/11/2018, at 2am, America/New_York switched clocks forward an hour.
