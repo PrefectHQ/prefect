@@ -127,6 +127,24 @@ async def _is_dedicated_deployment_limit(
     return other_deployment is None
 
 
+async def _drain_pending_lease_revocations() -> None:
+    current_loop = asyncio.get_running_loop()
+    for task in list(_PENDING_REVOCATION_TASKS):
+        if task.done() or task.get_loop().is_closed():
+            _PENDING_REVOCATION_TASKS.discard(task)
+    while pending_tasks := [
+        task
+        for task in _PENDING_REVOCATION_TASKS
+        if not task.done() and task.get_loop() is current_loop
+    ]:
+        await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+
+def _released_lease_ids(session: AsyncSession) -> set[UUID]:
+    pending: list[UUID] = session.sync_session.info.get(_PENDING_LEASE_REVOCATIONS, ())
+    return set(_COMMITTED_UNREVOKED_LEASES) | set(pending)
+
+
 async def _count_accounted_slots(
     session: AsyncSession,
     limit_id: UUID,
@@ -140,8 +158,13 @@ async def _count_accounted_slots(
     `PENDING`, `RUNNING`, `CANCELLING`, or in-process `AwaitingRetry`. Runs
     whose lease ID is non-null but absent from storage were already reaped (or
     lost in storage) and are excluded so an already-reaped run cannot mask
-    another run's orphaned slot.
+    another run's orphaned slot. Leases whose SQL decrement has already been
+    issued via `_release_concurrency_lease_on_commit` are drained and excluded
+    even if their asynchronous storage revocation has not completed yet.
     """
+    await _drain_pending_lease_revocations()
+    released_lease_ids = _released_lease_ids(session)
+
     lease_storage = get_concurrency_lease_storage()
     leases_by_id: dict[UUID, ResourceLease[ConcurrencyLimitLeaseMetadata]] = {}
     missing_lease_ids: set[UUID] = set()
@@ -149,13 +172,14 @@ async def _count_accounted_slots(
     read_leases_for_limit = getattr(lease_storage, "read_leases_for_limit", None)
     if callable(read_leases_for_limit):
         for lease in await read_leases_for_limit(limit_id=limit_id):
-            if limit_id in lease.resource_ids:
+            if lease.id not in released_lease_ids and limit_id in lease.resource_ids:
                 leases_by_id[lease.id] = lease
     else:
         for holder_lease_id, _ in await lease_storage.list_holders_for_limit(
             limit_id=limit_id
         ):
-            missing_lease_ids.add(holder_lease_id)
+            if holder_lease_id not in released_lease_ids:
+                missing_lease_ids.add(holder_lease_id)
 
     db = provide_database_interface()
     active_runs = await session.execute(
@@ -184,7 +208,10 @@ async def _count_accounted_slots(
     accounted_slots = 0
     for run_state, state_type, empirical_policy in active_runs:
         if run_lease_id := run_state.state_details.deployment_concurrency_lease_id:
-            if run_lease_id not in leases_by_id:
+            if (
+                run_lease_id not in leases_by_id
+                and run_lease_id not in released_lease_ids
+            ):
                 missing_lease_ids.add(run_lease_id)
             continue
         if state_type == StateType.PAUSED:
@@ -199,16 +226,25 @@ async def _count_accounted_slots(
         read_leases = getattr(lease_storage, "read_leases", None)
         if callable(read_leases):
             for lease in await read_leases(lease_ids=list(missing_lease_ids)):
-                if limit_id in lease.resource_ids:
+                if (
+                    lease.id not in released_lease_ids
+                    and limit_id in lease.resource_ids
+                ):
                     leases_by_id[lease.id] = lease
         else:
             for known_lease_id in missing_lease_ids:
                 lease = await lease_storage.read_lease(lease_id=known_lease_id)
-                if lease is not None and limit_id in lease.resource_ids:
+                if (
+                    lease is not None
+                    and lease.id not in released_lease_ids
+                    and limit_id in lease.resource_ids
+                ):
                     leases_by_id[lease.id] = lease
 
+    released_lease_ids = _released_lease_ids(session)
     for lease in leases_by_id.values():
-        accounted_slots += lease.metadata.slots if lease.metadata else 1
+        if lease.id not in released_lease_ids:
+            accounted_slots += lease.metadata.slots if lease.metadata else 1
 
     return accounted_slots
 
@@ -247,6 +283,8 @@ async def _release_concurrency_lease(
 
 
 _PENDING_LEASE_REVOCATIONS = "prefect_pending_concurrency_lease_revocations"
+_COMMITTED_UNREVOKED_LEASES: dict[UUID, int] = {}
+_PENDING_REVOCATION_TASKS: set[asyncio.Task[None]] = set()
 
 
 async def _release_concurrency_lease_on_commit(
@@ -285,31 +323,65 @@ async def _release_concurrency_lease_on_commit(
     pending.append(lease.id)
 
 
+def _release_committed_lease_tracking(lease_ids: list[UUID]) -> None:
+    for lease_id in lease_ids:
+        remaining = _COMMITTED_UNREVOKED_LEASES.get(lease_id, 0) - 1
+        if remaining > 0:
+            _COMMITTED_UNREVOKED_LEASES[lease_id] = remaining
+        else:
+            _COMMITTED_UNREVOKED_LEASES.pop(lease_id, None)
+
+
 def _revoke_pending_leases(sync_session: Session) -> None:
     pending: list[UUID] = sync_session.info.get(_PENDING_LEASE_REVOCATIONS, [])
     if not pending:
         return
     lease_ids = list(pending)
     pending.clear()
+    for lease_id in lease_ids:
+        _COMMITTED_UNREVOKED_LEASES[lease_id] = (
+            _COMMITTED_UNREVOKED_LEASES.get(lease_id, 0) + 1
+        )
+
+    cleaned_up = False
+
+    def _cleanup_tracking() -> None:
+        nonlocal cleaned_up
+        if not cleaned_up:
+            cleaned_up = True
+            _release_committed_lease_tracking(lease_ids)
 
     async def revoke() -> None:
         lease_storage = get_concurrency_lease_storage()
-        for lease_id in lease_ids:
-            try:
-                await lease_storage.revoke_lease(lease_id=lease_id)
-            except Exception:
-                logger.warning(
-                    f"Failed to revoke lease {lease_id} after commit", exc_info=True
-                )
+        try:
+            for lease_id in lease_ids:
+                try:
+                    await lease_storage.revoke_lease(lease_id=lease_id)
+                except Exception:
+                    logger.warning(
+                        f"Failed to revoke lease {lease_id} after commit", exc_info=True
+                    )
+        finally:
+            _cleanup_tracking()
 
     # This listener runs inside `session.commit()`, so the revocation is
     # scheduled on the running loop rather than awaited here.
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        run_coro_as_sync(revoke())
+        try:
+            run_coro_as_sync(revoke())
+        finally:
+            _cleanup_tracking()
     else:
-        create_task(revoke())
+        task = create_task(revoke())
+        _PENDING_REVOCATION_TASKS.add(task)
+
+        def _on_done(done_task: asyncio.Task[None]) -> None:
+            _PENDING_REVOCATION_TASKS.discard(done_task)
+            _cleanup_tracking()
+
+        task.add_done_callback(_on_done)
 
 
 def _discard_pending_leases(

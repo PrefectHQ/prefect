@@ -16,7 +16,11 @@ from prefect.server.concurrency.lease_storage import (
     ConcurrencyLimitLeaseMetadata,
     get_concurrency_lease_storage,
 )
-from prefect.server.database import orm_models, provide_database_interface
+from prefect.server.database import (
+    PrefectDBInterface,
+    orm_models,
+    provide_database_interface,
+)
 from prefect.server.orchestration.core_policy import (
     CoreFlowPolicy,
     ValidateDeploymentConcurrencyAtRunning,
@@ -2236,3 +2240,214 @@ class TestValidateDeploymentConcurrencyAtRunning:
         assert ctx.response_status == SetStateStatus.ACCEPT
         assert events == ["lock_limit", "revoke_lease"]
         assert await lease_storage.read_lease(legacy_lease.id) is None
+
+    async def test_running_to_running_reuses_retained_slot_while_paused_lease_revocation_pending(
+        self,
+        db: PrefectDBInterface,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """
+        If a paused run releases its SQL slot via `_release_concurrency_lease_on_commit`
+        and commits before its deferred `revoke_lease` task finishes, concurrent
+        `RUNNING -> RUNNING` recovery for another run whose lease was lost must
+        exclude the released lease and reuse its own retained SQL slot instead of
+        incrementing `active_slots` again.
+        """
+        async with db.session_context(begin_transaction=True) as setup_session:
+            deployment = await self.create_deployment_with_concurrency_limit(
+                setup_session, 2, flow
+            )
+            assert deployment.concurrency_limit_id is not None
+            limit_id = deployment.concurrency_limit_id
+
+            run_a = await models.flow_runs.create_flow_run(
+                session=setup_session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=states.Scheduled(),
+                ),
+            )
+            run_b = await models.flow_runs.create_flow_run(
+                session=setup_session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=states.Scheduled(),
+                ),
+            )
+
+            for run in (run_a, run_b):
+                pending = await models.flow_runs.set_flow_run_state(
+                    session=setup_session,
+                    flow_run_id=run.id,
+                    state=states.Pending(),
+                    flow_policy=CoreFlowPolicy,
+                    client_version="3.5.0",
+                )
+                assert pending.status == SetStateStatus.ACCEPT
+                running = await models.flow_runs.set_flow_run_state(
+                    session=setup_session,
+                    flow_run_id=run.id,
+                    state=states.Running(),
+                    flow_policy=CoreFlowPolicy,
+                    client_version="3.5.0",
+                )
+                assert running.status == SetStateStatus.ACCEPT
+
+            paused_a = await models.flow_runs.set_flow_run_state(
+                session=setup_session,
+                flow_run_id=run_a.id,
+                state=states.Paused(reschedule=False),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert paused_a.status == SetStateStatus.ACCEPT
+            assert paused_a.state is not None
+            lease_a_id = paused_a.state.state_details.deployment_concurrency_lease_id
+            assert lease_a_id is not None
+
+            refreshed_b = await models.flow_runs.read_flow_run(
+                session=setup_session, flow_run_id=run_b.id
+            )
+            assert refreshed_b is not None and refreshed_b.state is not None
+            lease_b_id = refreshed_b.state.state_details.deployment_concurrency_lease_id
+            assert lease_b_id is not None
+
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.revoke_lease(lease_b_id)
+
+        original_revoke = lease_storage.revoke_lease
+
+        async def slow_revoke(lease_id: UUID):
+            if lease_id == lease_a_id:
+                await asyncio.sleep(0.05)
+            return await original_revoke(lease_id=lease_id)
+
+        monkeypatch.setattr(lease_storage, "revoke_lease", slow_revoke)
+
+        # Run A leaves its blocking pause (e.g. pause timeout), committing the SQL
+        # decrement while `lease_a_id` revocation is still pending asynchronously.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as exit_session:
+            failed_a = await models.flow_runs.set_flow_run_state(
+                session=exit_session,
+                flow_run_id=run_a.id,
+                state=states.Failed(message="The flow was paused and never resumed."),
+                force=True,
+            )
+            assert failed_a.status == SetStateStatus.ACCEPT
+
+        assert await lease_storage.read_lease(lease_a_id) is not None
+
+        # Run B restarts / recovers via RUNNING -> RUNNING while A's deferred
+        # lease revocation has not yet finished.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as recovery_session:
+            recovered_b = await models.flow_runs.set_flow_run_state(
+                session=recovery_session,
+                flow_run_id=run_b.id,
+                state=states.Running(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert recovered_b.status == SetStateStatus.ACCEPT
+            limit = await models.concurrency_limits_v2.read_concurrency_limit(
+                session=recovery_session, concurrency_limit_id=limit_id
+            )
+            assert limit is not None
+            assert limit.active_slots == 1
+
+        # Completing Run B releases its slot cleanly back to 0.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as finish_session:
+            completed_b = await models.flow_runs.set_flow_run_state(
+                session=finish_session,
+                flow_run_id=run_b.id,
+                state=states.Completed(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert completed_b.status == SetStateStatus.ACCEPT
+            limit = await models.concurrency_limits_v2.read_concurrency_limit(
+                session=finish_session, concurrency_limit_id=limit_id
+            )
+            assert limit is not None
+            assert limit.active_slots == 0
+
+    async def test_count_accounted_slots_excludes_committed_unrevoked_leases(
+        self,
+        session: AsyncSession,
+        flow: orm_models.Flow,
+    ):
+        """
+        Leases queued in `_release_concurrency_lease_on_commit` (either uncommitted
+        in the current session or committed and awaiting asynchronous revocation)
+        must be excluded from `_count_accounted_slots` even if still present in
+        lease storage.
+        """
+        from prefect.server.orchestration.core_policy import (
+            _COMMITTED_UNREVOKED_LEASES,
+            _count_accounted_slots,
+            _release_concurrency_lease_on_commit,
+        )
+
+        deployment = await self.create_deployment_with_concurrency_limit(
+            session, 2, flow
+        )
+        assert deployment.concurrency_limit_id is not None
+        limit_id = deployment.concurrency_limit_id
+
+        await models.concurrency_limits_v2.bulk_increment_active_slots(
+            session=session, concurrency_limit_ids=[limit_id], slots=2
+        )
+        lease_storage = get_concurrency_lease_storage()
+        released_lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=datetime.timedelta(minutes=5),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+        active_lease = await lease_storage.create_lease(
+            resource_ids=[limit_id],
+            ttl=datetime.timedelta(minutes=5),
+            metadata=ConcurrencyLimitLeaseMetadata(slots=1),
+        )
+
+        assert (
+            await _count_accounted_slots(
+                session=session, limit_id=limit_id, excluded_run_id=uuid4()
+            )
+            == 2
+        )
+
+        await _release_concurrency_lease_on_commit(
+            session=session, lease_id=released_lease.id
+        )
+        assert (
+            await _count_accounted_slots(
+                session=session, limit_id=limit_id, excluded_run_id=uuid4()
+            )
+            == 1
+        )
+
+        # Simulate a committed lease whose background revocation has not completed.
+        _COMMITTED_UNREVOKED_LEASES[active_lease.id] = (
+            _COMMITTED_UNREVOKED_LEASES.get(active_lease.id, 0) + 1
+        )
+        try:
+            assert (
+                await _count_accounted_slots(
+                    session=session, limit_id=limit_id, excluded_run_id=uuid4()
+                )
+                == 0
+            )
+        finally:
+            remaining = _COMMITTED_UNREVOKED_LEASES.get(active_lease.id, 0) - 1
+            if remaining > 0:
+                _COMMITTED_UNREVOKED_LEASES[active_lease.id] = remaining
+            else:
+                _COMMITTED_UNREVOKED_LEASES.pop(active_lease.id, None)
