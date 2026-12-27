@@ -86,3 +86,12 @@ def test_bounded_poisson_interval_stays_within_bounds():
     assert all(lower - 1e-9 <= i <= upper + 1e-9 for i in intervals)
     average = sum(intervals) / len(intervals)
     assert lower < average < upper
+
+@pytest.mark.parametrize(
+    ("lower_bound", "upper_bound"),
+    [(0, 0), (0.0, 0.0)],
+)
+def test_bounded_poisson_interval_returns_zero_for_zero_bounds(
+    lower_bound: float, upper_bound: float
+):
+    assert bounded_poisson_interval(lower_bound, upper_bound) == 0.0
