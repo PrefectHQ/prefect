@@ -1090,7 +1090,7 @@ class TestS3Bucket:
         assert (to_path / "object").read_text() == "TEST OBJECT IN FOLDER"
 
     def test_download_folder_to_path_ignores_sibling_prefix(
-        self, s3_bucket_empty: S3Bucket, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch
     ):
         downloaded = []
 
@@ -1098,11 +1098,12 @@ class TestS3Bucket:
             def download_file(self, Bucket, Key, Filename, **kwargs):
                 downloaded.append((Key, Filename))
 
+        s3_bucket = S3Bucket(bucket_name="test-bucket", credentials=AwsCredentials())
         monkeypatch.setattr(
-            s3_bucket_empty.credentials, "get_s3_client", lambda: FakeClient()
+            s3_bucket.credentials, "get_s3_client", lambda: FakeClient()
         )
         monkeypatch.setattr(
-            s3_bucket_empty,
+            s3_bucket,
             "list_objects",
             lambda folder="": [
                 {"Key": "my-folder/a.txt"},
@@ -1111,7 +1112,7 @@ class TestS3Bucket:
             ],
         )
         target_dir = tmp_path / "target"
-        s3_bucket_empty.download_folder_to_path("my-folder", target_dir)
+        s3_bucket.download_folder_to_path("my-folder", target_dir)
         assert downloaded == [("my-folder/a.txt", str(target_dir / "a.txt"))]
 
     @pytest.mark.parametrize("client_parameters", aws_clients[-1:], indirect=True)

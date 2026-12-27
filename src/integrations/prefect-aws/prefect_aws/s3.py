@@ -960,9 +960,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             from_path = str(bucket_folder) if bucket_folder else ""
 
         prefix = (
-            from_path
-            if not from_path or from_path.endswith("/")
-            else f"{from_path}/"
+            from_path if not from_path or from_path.endswith("/") else f"{from_path}/"
         )
 
         if local_path is None:
@@ -1003,9 +1001,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             from_path = str(bucket_folder) if bucket_folder else ""
 
         prefix = (
-            from_path
-            if not from_path or from_path.endswith("/")
-            else f"{from_path}/"
+            from_path if not from_path or from_path.endswith("/") else f"{from_path}/"
         )
 
         if local_path is None:
