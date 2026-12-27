@@ -386,7 +386,19 @@ def _normalize_rrule_dtstart(
                 ):
                     offset_changes = True
         else:
-            offset_changes = True
+            trans = getattr(target_tz, "_trans_list_utc", None)
+            if trans is None:
+                offset_changes = True
+            else:
+                start_ts = plain_dtstart.astimezone(datetime.timezone.utc).timestamp()
+                for ts in trans:
+                    if ts >= start_ts:
+                        probe = datetime.datetime.fromtimestamp(
+                            ts, tz=datetime.timezone.utc
+                        )
+                        if probe.astimezone(target_tz).utcoffset() != base_offset:
+                            offset_changes = True
+                            break
         if offset_changes:
             raise ValueError(
                 "Cannot normalize fixed-offset rrule into timezone "
@@ -804,11 +816,7 @@ class RRuleSchedule(PrefectBaseModel):
                     _is_constant_offset_timezone(ex_dt.tzinfo, ex_dt)
                     and (
                         (ex_until is not None and ex_until.tzinfo is not None)
-                        or (
-                            ex_source_tz != timezone
-                            and shared_wall_key is not None
-                            and ex_wall_key != shared_wall_key
-                        )
+                        or (ex_source_tz != timezone and shared_wall_key is not None)
                     )
                 )
                 if needs_normalization:

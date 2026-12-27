@@ -692,14 +692,8 @@ class TestRRuleScheduleFromRRule:
                 count=1,
             )
         )
-        schedule = RRuleSchedule.from_rrule(rset)
-        assert [
-            dt.astimezone(datetime.timezone.utc).isoformat()
-            for dt in schedule.to_rrule()
-        ] == [
-            "2026-01-05T09:00:00+00:00",
-            "2026-01-06T09:00:00+00:00",
-        ]
+        with pytest.raises(ValueError, match="DTSTART differs"):
+            RRuleSchedule.from_rrule(rset)
 
     @pytest.mark.parametrize(
         ("iso_value", "expected_timezone"),
@@ -1600,7 +1594,7 @@ class TestRRuleScheduleFromRRule:
         ],
         ids=["tzstr_utc0", "tzrange_utc"],
     )
-    def test_transition_free_dateutil_tzrange_round_trips(self, tz):
+    def test_transition_free_dateutil_tzrange_round_trips(self, tz: datetime.tzinfo):
         r = dateutil.rrule.rrule(
             dateutil.rrule.DAILY,
             dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tz),
@@ -1633,6 +1627,54 @@ class TestRRuleScheduleFromRRule:
         )
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_exrule_matching_wall_clock_different_timezone_fails_closed(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=1,
+            )
+        )
+        rset.rdate(datetime.datetime(2026, 1, 5, 7, 0, tzinfo=datetime.timezone.utc))
+        with pytest.raises(ValueError, match="DTSTART differs"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_fixed_offset_into_stable_iana_zone_without_until_round_trips(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_530),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
