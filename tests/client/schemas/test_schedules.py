@@ -1678,3 +1678,73 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
+
+    def test_exrule_finite_count_into_dst_zone_round_trips(self):
+        ny_tz = ZoneInfo("America/New_York")
+        minus_5 = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_5),
+                count=2,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_exrule_constant_offset_zoneinfo_normalizes_until(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Etc/GMT-2")
+                ),
+                until=datetime.datetime(2026, 1, 5, 8, 0, tzinfo=datetime.timezone.utc),
+            )
+        )
+        rset.rdate(datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc))
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Etc/GMT-2"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_same_zone_until_rebuild_emits_no_dateutil_deprecation_warning(self):
+        dtstart = DateTime(
+            2026,
+            1,
+            5,
+            9,
+            0,
+            tzinfo=datetime.timezone(datetime.timedelta(hours=2)),
+        )
+        until = datetime.datetime(2026, 1, 5, 11, 0, tzinfo=datetime.timezone.utc)
+        r = dateutil.rrule.rrule(dateutil.rrule.HOURLY, dtstart=dtstart, until=until)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            schedule = RRuleSchedule.from_rrule(r)
+        assert [w for w in caught if issubclass(w.category, DeprecationWarning)] == []
+        assert schedule.timezone == "Etc/GMT-2"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]

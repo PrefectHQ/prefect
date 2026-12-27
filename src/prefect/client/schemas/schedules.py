@@ -281,7 +281,7 @@ def _normalize_rrule_dtstart(
         target_timezone is None or source_tz == target_timezone
     ):
         if (
-            _is_fixed_offset_timezone(dtstart.tzinfo)
+            _is_constant_offset_timezone(dtstart.tzinfo, dtstart)
             and (until := _rrule_dt(r, "_until")) is not None
             and until.tzinfo is not None
         ):
@@ -299,7 +299,18 @@ def _normalize_rrule_dtstart(
             )
             shifted_until = plain_until.astimezone(target_tz)
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
-                return r.replace(until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+                plain_dtstart = datetime.datetime(
+                    dtstart.year,
+                    dtstart.month,
+                    dtstart.day,
+                    dtstart.hour,
+                    dtstart.minute,
+                    dtstart.second,
+                    dtstart.microsecond,
+                    tzinfo=dtstart.tzinfo,
+                    fold=dtstart.fold,
+                )
+                return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if target_timezone is None:
         target_timezone = "UTC"
@@ -390,15 +401,54 @@ def _normalize_rrule_dtstart(
             if trans is None:
                 offset_changes = True
             else:
-                start_ts = plain_dtstart.astimezone(datetime.timezone.utc).timestamp()
-                for ts in trans:
-                    if ts >= start_ts:
-                        probe = datetime.datetime.fromtimestamp(
-                            ts, tz=datetime.timezone.utc
+                start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
+                start_ts = start_utc.timestamp()
+                end_utc: Optional[datetime.datetime] = None
+                if (
+                    count is not None
+                    and count >= 1
+                    and not has_calendar_selector
+                    and not has_explicit_clock
+                    and not getattr(r, "_bysetpos", None)
+                ):
+                    interval = int(getattr(r, "_interval", 1) or 1)
+                    steps = (count - 1) * interval
+                    freq = getattr(r, "_freq", None)
+                    step_deltas = {
+                        dateutil.rrule.SECONDLY: datetime.timedelta(seconds=steps),
+                        dateutil.rrule.MINUTELY: datetime.timedelta(minutes=steps),
+                        dateutil.rrule.HOURLY: datetime.timedelta(hours=steps),
+                        dateutil.rrule.DAILY: datetime.timedelta(days=steps),
+                        dateutil.rrule.WEEKLY: datetime.timedelta(weeks=steps),
+                    }
+                    if freq in step_deltas:
+                        end_utc = (plain_dtstart + step_deltas[freq]).astimezone(
+                            datetime.timezone.utc
                         )
-                        if probe.astimezone(target_tz).utcoffset() != base_offset:
-                            offset_changes = True
-                            break
+                if end_utc is not None:
+                    end_ts = end_utc.timestamp()
+                    for ts in trans:
+                        if start_ts <= ts <= end_ts:
+                            probe = datetime.datetime.fromtimestamp(
+                                ts, tz=datetime.timezone.utc
+                            )
+                            if probe.astimezone(target_tz).utcoffset() != base_offset:
+                                offset_changes = True
+                                break
+                    if (
+                        not offset_changes
+                        and end_utc.astimezone(target_tz).utcoffset() != base_offset
+                    ):
+                        offset_changes = True
+                else:
+                    for ts in trans:
+                        if ts >= start_ts:
+                            probe = datetime.datetime.fromtimestamp(
+                                ts, tz=datetime.timezone.utc
+                            )
+                            if probe.astimezone(target_tz).utcoffset() != base_offset:
+                                offset_changes = True
+                                break
         if offset_changes:
             raise ValueError(
                 "Cannot normalize fixed-offset rrule into timezone "
