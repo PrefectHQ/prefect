@@ -899,3 +899,73 @@ class TestGcsBucketFolderPrefixBoundary:
             "flows/flow.py",
             "flows/sub/flow.py",
         ]
+
+    def test_leading_slash_bucket_folder_preserved(
+        self, gcp_credentials, tmp_path, monkeypatch
+    ):
+        objects = {
+            "/flows/flow.py": b"leading-slash",
+            "/flows-old/flow.py": b"leading-slash-sibling",
+            "flows/flow.py": b"no-leading-slash",
+        }
+        seen_prefixes = []
+
+        class FakeBlob:
+            def __init__(self, name: str):
+                self.name = name
+
+            def download_to_filename(self, filename, **kwargs):
+                Path(filename).write_bytes(objects[self.name])
+
+            def download_to_file(self, file_obj, **kwargs):
+                file_obj.write(objects[self.name])
+
+        class FakeBucket:
+            def blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+            def get_blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+        class FakeClient:
+            def list_blobs(self, bucket, prefix=None):
+                seen_prefixes.append(prefix)
+                return [
+                    FakeBlob(name)
+                    for name in objects
+                    if not prefix or name.startswith(prefix)
+                ]
+
+            def bucket(self, bucket):
+                return FakeBucket()
+
+            def get_bucket(self, bucket):
+                return FakeBucket()
+
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: FakeClient()
+        )
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder="/flows/",
+        )
+
+        target_get = tmp_path / "target_get"
+        target_get.mkdir()
+        gcs_bucket.get_directory(local_path=str(target_get))
+        assert (target_get / "flow.py").read_bytes() == b"leading-slash"
+        assert sorted(
+            str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
+        ) == ["flow.py"]
+
+        target_dl = tmp_path / "target_dl"
+        target_dl.mkdir()
+        gcs_bucket.download_folder_to_path("", target_dl)
+        assert (target_dl / "flow.py").read_bytes() == b"leading-slash"
+        assert sorted(
+            str(p.relative_to(target_dl)) for p in target_dl.rglob("*") if p.is_file()
+        ) == ["flow.py"]
+
+        assert seen_prefixes == ["/flows/", "/flows/"]

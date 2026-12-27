@@ -281,7 +281,7 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(from_folder)
-        normalized_path = full_container_path.strip("/")
+        normalized_path = full_container_path.rstrip("/")
         folder_prefix = "" if normalized_path in ("", ".") else f"{normalized_path}/"
         async with self.credentials as credentials:
             async with credentials.get_container_client(

@@ -528,3 +528,72 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             "flows/sub/flow.py",
             "root.py",
         ]
+
+    async def test_leading_slash_base_folder_preserved(self, tmp_path):
+        objects = {
+            "/flows/flow.py": b"leading-slash",
+            "/flows-old/flow.py": b"leading-slash-sibling",
+            "flows/flow.py": b"no-leading-slash",
+        }
+        seen_prefixes = []
+
+        class _AsyncIter:
+            def __init__(self, items):
+                self._items = items
+
+            async def __aiter__(self):
+                for item in self._items:
+                    yield item
+
+        class FakeBlobClient:
+            def __init__(self, name: str):
+                self.name = name
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def download_blob(self, **kwargs):
+                data = objects[self.name]
+                return SimpleNamespace(
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                )
+
+        class FakeContainerClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def list_blobs(self, name_starts_with=None, **kwargs):
+                seen_prefixes.append(name_starts_with)
+                items = [
+                    SimpleNamespace(name=name)
+                    for name in objects
+                    if not name_starts_with or name.startswith(name_starts_with)
+                ]
+                return _AsyncIter(items)
+
+            def get_blob_client(self, blob_name: str):
+                return FakeBlobClient(blob_name)
+
+        creds = AzureBlobStorageCredentials(connection_string="mock")
+        creds.get_container_client = Mock(return_value=FakeContainerClient())
+
+        target = tmp_path / "target"
+        target.mkdir()
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+            base_folder="/flows",
+        )
+        await container.download_folder_to_path("", target)
+
+        assert seen_prefixes == ["/flows/"]
+        assert sorted(
+            str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file()
+        ) == ["target/flow.py"]
+        assert (target / "flow.py").read_bytes() == b"leading-slash"
