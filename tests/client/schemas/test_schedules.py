@@ -1,12 +1,15 @@
 import datetime
 from itertools import combinations
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 import dateutil.rrule
 import dateutil.tz
+import pydantic
 import pytest
 import pytz
 
+from prefect._internal import pytz as internal_pytz
+from prefect.client.schemas import schedules as client_schedules
 from prefect.client.schemas.actions import (
     DeploymentFlowRunCreate,
     DeploymentScheduleCreate,
@@ -17,6 +20,7 @@ from prefect.client.schemas.schedules import (
     RRuleSchedule,
     _iana_timezone_name,
     construct_schedule,
+    is_valid_timezone,
 )
 from prefect.types import DateTime
 from prefect.types._datetime import now
@@ -488,3 +492,72 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(ZoneInfo("UTC")) for dt in schedule.to_rrule()] == (
             expected
         )
+
+
+class TestIsValidTimezone:
+    @pytest.mark.skipif(
+        "America/Coyhaique" not in available_timezones(),
+        reason="Platform tzdata does not include America/Coyhaique",
+    )
+    def test_accepts_iana_timezone_added_after_pytz_2023_3(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(internal_pytz, "HAS_PYTZ", False)
+
+        assert "America/Coyhaique" not in internal_pytz.all_timezones_set
+        assert is_valid_timezone("America/Coyhaique") is True
+
+        schedule = RRuleSchedule(rrule="FREQ=DAILY", timezone="America/Coyhaique")
+        assert schedule.timezone == "America/Coyhaique"
+
+        tz = ZoneInfo("America/Coyhaique")
+        rule = dateutil.rrule.rrule(
+            freq=dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 1, 1, 9, 0, tzinfo=tz),
+        )
+        assert RRuleSchedule.from_rrule(rule).timezone == "America/Coyhaique"
+
+    def test_accepts_zoneinfo_timezone_absent_from_pytz_snapshot(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(internal_pytz, "HAS_PYTZ", False)
+        monkeypatch.setattr(
+            client_schedules,
+            "get_timezones",
+            lambda: ("America/Coyhaique", "UTC"),
+        )
+
+        assert is_valid_timezone("America/Coyhaique") is True
+        assert (
+            RRuleSchedule(rrule="FREQ=DAILY", timezone="America/Coyhaique").timezone
+            == "America/Coyhaique"
+        )
+
+    @pytest.mark.parametrize(
+        "timezone",
+        [
+            "",
+            "UTC+2",
+            "Not/A_Zone",
+            "localtime",
+            "posix/America/New_York",
+            "right/UTC",
+            "/UTC",
+            "../etc/passwd",
+        ],
+    )
+    def test_rejects_invalid_and_non_canonical_timezones(self, timezone: str):
+        assert is_valid_timezone(timezone) is False
+        with pytest.raises(pydantic.ValidationError, match="Invalid timezone"):
+            RRuleSchedule(rrule="FREQ=DAILY", timezone=timezone)
+
+    @pytest.mark.parametrize("has_pytz", [True, False])
+    def test_falls_back_to_pytz_when_zoneinfo_has_no_tzdata(
+        self, monkeypatch: pytest.MonkeyPatch, has_pytz: bool
+    ):
+        monkeypatch.setattr(client_schedules, "get_timezones", lambda: ())
+        monkeypatch.setattr(internal_pytz, "HAS_PYTZ", has_pytz)
+
+        assert is_valid_timezone("America/New_York") is True
+        assert is_valid_timezone("Not/A_Zone") is False
+        assert is_valid_timezone("localtime") is False

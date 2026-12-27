@@ -19,7 +19,7 @@ from prefect._internal.schemas.validators import (
     validate_cron_string,
     validate_rrule_string,
 )
-from prefect.types._datetime import Date, DateTime, now
+from prefect.types._datetime import Date, DateTime, get_timezones, now
 
 MAX_ITERATIONS = 1000
 # approx. 1 years worth of RDATEs + buffer
@@ -92,10 +92,11 @@ def _localize_rdate(
 def is_valid_timezone(v: str) -> bool:
     """
     Validate that the provided timezone is a valid IANA timezone.
-
-    Unfortunately this list is slightly different from the list of valid
-    timezones we use for cron and interval timezone validation.
     """
+    timezones = get_timezones()
+    if timezones:
+        return v != "localtime" and v in timezones
+
     from prefect._internal.pytz import HAS_PYTZ
 
     if HAS_PYTZ:
@@ -372,9 +373,6 @@ class RRuleSchedule(PrefectBaseModel):
     def valid_timezone(cls, v: Optional[str]) -> str:
         """
         Validate that the provided timezone is a valid IANA timezone.
-
-        Unfortunately this list is slightly different from the list of valid
-        timezones we use for cron and interval timezone validation.
         """
         if v is None:
             return "UTC"
