@@ -2293,7 +2293,12 @@ class ArtifactFilterType(PrefectFilterBaseModel):
         if self.any_ is not None:
             filters.append(db.Artifact.type.in_(self.any_))
         if self.not_any_:
-            filters.append(db.Artifact.type.notin_(self.not_any_))
+            filters.append(
+                sa.or_(
+                    db.Artifact.type.not_in(self.not_any_),
+                    db.Artifact.type.is_(None),
+                )
+            )
         return filters
 
 
@@ -2442,7 +2447,12 @@ class ArtifactCollectionFilterType(PrefectFilterBaseModel):
         if self.any_ is not None:
             filters.append(db.ArtifactCollection.type.in_(self.any_))
         if self.not_any_:
-            filters.append(db.ArtifactCollection.type.notin_(self.not_any_))
+            filters.append(
+                sa.or_(
+                    db.ArtifactCollection.type.not_in(self.not_any_),
+                    db.ArtifactCollection.type.is_(None),
+                )
+            )
         return filters
 
 
