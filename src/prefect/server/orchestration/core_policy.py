@@ -127,21 +127,29 @@ async def _is_dedicated_deployment_limit(
     return other_deployment is None
 
 
-async def _drain_pending_lease_revocations() -> None:
+async def _drain_pending_lease_revocations(limit_id: UUID | None = None) -> None:
     current_loop = asyncio.get_running_loop()
     for task in list(_PENDING_REVOCATION_TASKS):
         if task.done() or task.get_loop().is_closed():
-            _PENDING_REVOCATION_TASKS.discard(task)
-    while pending_tasks := [
+            _PENDING_REVOCATION_TASKS.pop(task, None)
+    pending_tasks = [
         task
-        for task in _PENDING_REVOCATION_TASKS
-        if not task.done() and task.get_loop() is current_loop
-    ]:
-        await asyncio.gather(*pending_tasks, return_exceptions=True)
+        for task, limit_ids in list(_PENDING_REVOCATION_TASKS.items())
+        if not task.done()
+        and task.get_loop() is current_loop
+        and (limit_id is None or limit_id in limit_ids)
+    ]
+    if pending_tasks:
+        await asyncio.gather(
+            *(asyncio.shield(task) for task in pending_tasks),
+            return_exceptions=True,
+        )
 
 
 def _released_lease_ids(session: AsyncSession) -> set[UUID]:
-    pending: list[UUID] = session.sync_session.info.get(_PENDING_LEASE_REVOCATIONS, ())
+    pending: dict[UUID, frozenset[UUID]] = session.sync_session.info.get(
+        _PENDING_LEASE_REVOCATIONS, {}
+    )
     return set(_COMMITTED_UNREVOKED_LEASES) | set(pending)
 
 
@@ -162,7 +170,7 @@ async def _count_accounted_slots(
     issued via `_release_concurrency_lease_on_commit` are drained and excluded
     even if their asynchronous storage revocation has not completed yet.
     """
-    await _drain_pending_lease_revocations()
+    await _drain_pending_lease_revocations(limit_id)
     released_lease_ids = _released_lease_ids(session)
 
     lease_storage = get_concurrency_lease_storage()
@@ -284,7 +292,7 @@ async def _release_concurrency_lease(
 
 _PENDING_LEASE_REVOCATIONS = "prefect_pending_concurrency_lease_revocations"
 _COMMITTED_UNREVOKED_LEASES: dict[UUID, int] = {}
-_PENDING_REVOCATION_TASKS: set[asyncio.Task[None]] = set()
+_PENDING_REVOCATION_TASKS: dict[asyncio.Task[None], frozenset[UUID]] = {}
 
 
 async def _release_concurrency_lease_on_commit(
@@ -299,7 +307,9 @@ async def _release_concurrency_lease_on_commit(
     not fall back to decrementing the deployment limit.
     """
     sync_session = session.sync_session
-    pending: list[UUID] | None = sync_session.info.get(_PENDING_LEASE_REVOCATIONS)
+    pending: dict[UUID, frozenset[UUID]] | None = sync_session.info.get(
+        _PENDING_LEASE_REVOCATIONS
+    )
     if pending is not None and lease_id in pending:
         return
 
@@ -317,10 +327,10 @@ async def _release_concurrency_lease_on_commit(
         raise RuntimeError(f"Failed to release concurrency slots for lease {lease_id}")
 
     if pending is None:
-        pending = sync_session.info[_PENDING_LEASE_REVOCATIONS] = []
+        pending = sync_session.info[_PENDING_LEASE_REVOCATIONS] = {}
         event.listen(sync_session, "after_commit", _revoke_pending_leases)
         event.listen(sync_session, "after_soft_rollback", _discard_pending_leases)
-    pending.append(lease.id)
+    pending[lease.id] = frozenset(lease.resource_ids)
 
 
 def _release_committed_lease_tracking(lease_ids: list[UUID]) -> None:
@@ -333,10 +343,13 @@ def _release_committed_lease_tracking(lease_ids: list[UUID]) -> None:
 
 
 def _revoke_pending_leases(sync_session: Session) -> None:
-    pending: list[UUID] = sync_session.info.get(_PENDING_LEASE_REVOCATIONS, [])
+    pending: dict[UUID, frozenset[UUID]] = sync_session.info.get(
+        _PENDING_LEASE_REVOCATIONS, {}
+    )
     if not pending:
         return
-    lease_ids = list(pending)
+    lease_ids = list(pending.keys())
+    limit_ids = frozenset().union(*pending.values())
     pending.clear()
     for lease_id in lease_ids:
         _COMMITTED_UNREVOKED_LEASES[lease_id] = (
@@ -375,10 +388,10 @@ def _revoke_pending_leases(sync_session: Session) -> None:
             _cleanup_tracking()
     else:
         task = create_task(revoke())
-        _PENDING_REVOCATION_TASKS.add(task)
+        _PENDING_REVOCATION_TASKS[task] = limit_ids
 
         def _on_done(done_task: asyncio.Task[None]) -> None:
-            _PENDING_REVOCATION_TASKS.discard(done_task)
+            _PENDING_REVOCATION_TASKS.pop(done_task, None)
             _cleanup_tracking()
 
         task.add_done_callback(_on_done)
@@ -387,7 +400,9 @@ def _revoke_pending_leases(sync_session: Session) -> None:
 def _discard_pending_leases(
     sync_session: Session, previous_transaction: SessionTransaction
 ) -> None:
-    pending: list[UUID] = sync_session.info.get(_PENDING_LEASE_REVOCATIONS, [])
+    pending: dict[UUID, frozenset[UUID]] = sync_session.info.get(
+        _PENDING_LEASE_REVOCATIONS, {}
+    )
     pending.clear()
 
 

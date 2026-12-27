@@ -2451,3 +2451,162 @@ class TestValidateDeploymentConcurrencyAtRunning:
                 _COMMITTED_UNREVOKED_LEASES[active_lease.id] = remaining
             else:
                 _COMMITTED_UNREVOKED_LEASES.pop(active_lease.id, None)
+
+    async def test_cancelled_recovery_does_not_cancel_pending_lease_revocation(
+        self,
+        db: PrefectDBInterface,
+        flow: orm_models.Flow,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """
+        Cancelling a transition while `_drain_pending_lease_revocations` awaits
+        in-flight post-commit lease revocations must not cancel those revocation
+        tasks; otherwise the lease remains in storage after its SQL slot was
+        released and can later trigger a duplicate SQL decrement on expiry.
+        """
+        from prefect.server.orchestration.core_policy import (
+            _PENDING_REVOCATION_TASKS,
+            _count_accounted_slots,
+        )
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as setup_session:
+            deployment = await self.create_deployment_with_concurrency_limit(
+                setup_session, 1, flow
+            )
+            assert deployment.concurrency_limit_id is not None
+            limit_id = deployment.concurrency_limit_id
+
+            run_a = await models.flow_runs.create_flow_run(
+                session=setup_session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=states.Scheduled(),
+                ),
+            )
+            pending = await models.flow_runs.set_flow_run_state(
+                session=setup_session,
+                flow_run_id=run_a.id,
+                state=states.Pending(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert pending.status == SetStateStatus.ACCEPT
+            running = await models.flow_runs.set_flow_run_state(
+                session=setup_session,
+                flow_run_id=run_a.id,
+                state=states.Running(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert running.status == SetStateStatus.ACCEPT
+            paused = await models.flow_runs.set_flow_run_state(
+                session=setup_session,
+                flow_run_id=run_a.id,
+                state=states.Paused(reschedule=False),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert paused.status == SetStateStatus.ACCEPT
+            assert paused.state is not None
+            lease_a_id = paused.state.state_details.deployment_concurrency_lease_id
+            assert lease_a_id is not None
+
+        lease_storage = get_concurrency_lease_storage()
+        original_revoke = lease_storage.revoke_lease
+        revoke_started = asyncio.Event()
+        allow_revoke_finish = asyncio.Event()
+
+        async def gated_revoke(lease_id: UUID):
+            if lease_id == lease_a_id:
+                revoke_started.set()
+                await allow_revoke_finish.wait()
+            return await original_revoke(lease_id=lease_id)
+
+        monkeypatch.setattr(lease_storage, "revoke_lease", gated_revoke)
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as exit_session:
+            failed_a = await models.flow_runs.set_flow_run_state(
+                session=exit_session,
+                flow_run_id=run_a.id,
+                state=states.Failed(message="The flow was paused and never resumed."),
+                force=True,
+            )
+            assert failed_a.status == SetStateStatus.ACCEPT
+
+        await asyncio.wait_for(revoke_started.wait(), timeout=2.0)
+        pending_tasks = list(_PENDING_REVOCATION_TASKS.keys())
+        assert pending_tasks
+
+        async def run_count() -> int:
+            async with db.session_context(begin_transaction=False) as read_session:
+                return await _count_accounted_slots(
+                    session=read_session, limit_id=limit_id, excluded_run_id=uuid4()
+                )
+
+        caller_task = asyncio.create_task(run_count())
+        await asyncio.sleep(0)
+        caller_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller_task
+
+        allow_revoke_finish.set()
+        await asyncio.wait_for(asyncio.gather(*pending_tasks), timeout=2.0)
+        assert await lease_storage.read_lease(lease_a_id) is None
+
+    async def test_drain_pending_lease_revocations_ignores_unrelated_limits_and_is_bounded(
+        self,
+    ):
+        """
+        `_drain_pending_lease_revocations(limit_id)` must ignore pending
+        revocations for unrelated limits and wait only on a bounded snapshot
+        rather than spinning if new tasks arrive.
+        """
+        from prefect.server.orchestration.core_policy import (
+            _PENDING_REVOCATION_TASKS,
+            _drain_pending_lease_revocations,
+        )
+
+        target_limit_id = uuid4()
+        unrelated_limit_id = uuid4()
+        unblock_unrelated = asyncio.Event()
+        unblock_snapshot = asyncio.Event()
+        unblock_followup = asyncio.Event()
+        followup_task: asyncio.Task[None] | None = None
+
+        async def wait_event(ev: asyncio.Event) -> None:
+            await ev.wait()
+
+        async def spawn_followup_then_wait() -> None:
+            nonlocal followup_task
+            followup_task = asyncio.create_task(wait_event(unblock_followup))
+            _PENDING_REVOCATION_TASKS[followup_task] = frozenset({target_limit_id})
+            await unblock_snapshot.wait()
+
+        unrelated_task = asyncio.create_task(wait_event(unblock_unrelated))
+        snapshot_task = asyncio.create_task(spawn_followup_then_wait())
+        _PENDING_REVOCATION_TASKS[unrelated_task] = frozenset({unrelated_limit_id})
+        _PENDING_REVOCATION_TASKS[snapshot_task] = frozenset({target_limit_id})
+
+        try:
+            unblock_snapshot.set()
+            await asyncio.wait_for(
+                _drain_pending_lease_revocations(target_limit_id), timeout=1.0
+            )
+            assert not unrelated_task.done()
+            assert snapshot_task.done()
+            assert followup_task is not None and not followup_task.done()
+        finally:
+            unblock_unrelated.set()
+            unblock_snapshot.set()
+            unblock_followup.set()
+            tasks_to_clean = [unrelated_task, snapshot_task]
+            if followup_task is not None:
+                tasks_to_clean.append(followup_task)
+            for t in tasks_to_clean:
+                _PENDING_REVOCATION_TASKS.pop(t, None)
+            await asyncio.gather(*tasks_to_clean, return_exceptions=True)
