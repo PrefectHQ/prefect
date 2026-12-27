@@ -576,3 +576,15 @@ class TestSqlAlchemyConnector:
             [("Marvin", "Highway 42"), ("Ford", "Highway 42")],
             [("Unknown", "Highway 42")],
         ]
+
+    def test_pickle_roundtrip_allows_subsequent_query(self, tmp_path):
+        import pickle
+
+        connector = SqlAlchemyConnector(
+            connection_info=ConnectionComponents(
+                driver=SyncDriver.SQLITE_PYSQLITE,
+                database=str(tmp_path / "pickle.db"),
+            )
+        )
+        restored = pickle.loads(pickle.dumps(connector))
+        assert restored.fetch_one("SELECT 1") == (1,)
