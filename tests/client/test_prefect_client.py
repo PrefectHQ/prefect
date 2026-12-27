@@ -2715,6 +2715,36 @@ class TestVariables:
         assert len(res) == 1
         assert res[0].name == variables[0].name
 
+    async def test_read_variables_with_offset(
+        self, prefect_client: PrefectClient, variables: list[Variable]
+    ):
+        res = await prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == [v.name for v in variables[1:]]
+
+        page = await prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [variables[1].name]
+
+        empty = await prefect_client.read_variables(offset=len(variables))
+        assert empty == []
+
+    def test_sync_read_variables_with_offset(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        names = ["sync_var_1", "sync_var_2", "sync_var_3"]
+        for name in names:
+            sync_prefect_client.create_variable(
+                VariableCreate(name=name, value=f"val-{name}")
+            )
+
+        res = sync_prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == names[1:]
+
+        page = sync_prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [names[1]]
+
+        empty = sync_prefect_client.read_variables(offset=len(names))
+        assert empty == []
+
 
 class TestAutomations:
     @pytest.fixture
