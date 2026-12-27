@@ -15,6 +15,7 @@ from prefect.utilities.schema_tools.hydration import (
 )
 from prefect.utilities.schema_tools.validation import (
     CircularSchemaRefError,
+    ValidationError,
     build_error_obj,
     is_valid,
     preprocess_schema,
@@ -2376,3 +2377,30 @@ class TestPreprocessSchemaNestedRequired:
         obj = {"top": None, "nested": {"inner": None}}
         assert validate(obj, schema, allow_none_with_default=True) == []
         assert len(validate(obj, schema)) == 2
+
+
+class TestValidateRaiseOnErrorFormatChecker:
+    @pytest.mark.parametrize(
+        ("fmt", "invalid_value", "valid_value"),
+        [
+            ("uuid", "not-a-uuid", str(uuid.uuid4())),
+            ("date", "not-a-date", "2026-12-27"),
+            ("date-time", "not-a-datetime", "2026-12-27T12:00:00Z"),
+        ],
+    )
+    def test_raise_on_error_enforces_format_checks(
+        self, fmt: str, invalid_value: str, valid_value: str
+    ):
+        schema = {
+            "type": "object",
+            "properties": {"field": {"type": "string", "format": fmt}},
+            "required": ["field"],
+        }
+
+        assert len(validate({"field": invalid_value}, schema)) == 1
+        with pytest.raises(
+            ValidationError, match="Validation failed for field 'field'"
+        ):
+            validate({"field": invalid_value}, schema, raise_on_error=True)
+
+        assert validate({"field": valid_value}, schema, raise_on_error=True) == []
