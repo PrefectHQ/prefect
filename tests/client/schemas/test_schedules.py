@@ -1540,5 +1540,38 @@ class TestRRuleScheduleFromRRule:
             dtstart=datetime.datetime(2028, 2, 29, 0, 30, tzinfo=utc_plus_530),
             count=2,
         )
-        with pytest.raises(ValueError, match="leap day"):
+        with pytest.raises(ValueError, match="February boundary"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_exrule_named_zone_mismatched_anchor_fails_closed(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 7, 0, tzinfo=ZoneInfo("Europe/London")
+                ),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="DTSTART differs"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_yearly_march_1_rolling_into_february_fails_closed(self):
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.YEARLY,
+            dtstart=datetime.datetime(2026, 3, 1, 0, 30, tzinfo=utc_plus_530),
+            count=3,
+        )
+        with pytest.raises(ValueError, match="February boundary"):
             RRuleSchedule.from_rrule(r)

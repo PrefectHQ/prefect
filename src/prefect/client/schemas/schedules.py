@@ -474,14 +474,11 @@ def _normalize_rrule_dtstart(
         getattr(r, "_freq", None) == dateutil.rrule.YEARLY
         and not has_calendar_selector
         and shifted.date() != plain_dtstart.date()
-        and (
-            (plain_dtstart.month, plain_dtstart.day) == (2, 29)
-            or (shifted.month, shifted.day) == (2, 29)
-        )
+        and (plain_dtstart.month == 2 or shifted.month == 2)
     ):
         raise ValueError(
-            "Cannot normalize YEARLY non-IANA rrule across a date boundary "
-            "when leap day changes recurrence cadence"
+            "Cannot normalize YEARLY non-IANA rrule across a February boundary "
+            "where leap years change recurrence cadence"
         )
 
     return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
@@ -811,6 +808,13 @@ class RRuleSchedule(PrefectBaseModel):
                                 "DTSTART differs from the rruleset DTSTART"
                             )
                     rr = norm_rr
+                elif shared_wall_key is None:
+                    shared_wall_key = ex_wall_key
+                elif ex_wall_key != shared_wall_key:
+                    raise ValueError(
+                        "Cannot serialize EXRULE when its DTSTART differs from "
+                        "the rruleset DTSTART"
+                    )
             normalized_exrules.append(rr)
         if normalized_exrules:
             rruleset_string += "\n" if rruleset_string else ""
