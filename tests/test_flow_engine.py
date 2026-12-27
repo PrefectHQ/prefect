@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import runpy
 import signal
+import sys
 import threading
 import time
 import uuid
@@ -7119,7 +7120,10 @@ def _is_subprocess_alive(pid: int) -> bool:
     if os.name == "posix" and Path(f"/proc/{pid}/stat").exists():
         try:
             state = (
-                Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].split(" ", 1)[0]
+                Path(f"/proc/{pid}/stat")
+                .read_text()
+                .rsplit(") ", 1)[1]
+                .split(" ", 1)[0]
             )
             if state == "Z":
                 return False
@@ -7208,6 +7212,59 @@ def _parent_spawn_grandchild(
     time.sleep(30.0)
 
 
+def _sigterm_ignoring_child(pid_file: str, marker_file: str) -> None:
+    sigterm_received = False
+
+    def _handle_sigterm(signum: int, frame: Any) -> None:
+        nonlocal sigterm_received
+        sigterm_received = True
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    flow_engine_module._PARENT_EXIT_GRACE_SECONDS = 0.5
+    flow_engine_module._start_parent_exit_watchdog()
+    Path(pid_file).write_text(str(os.getpid()))
+    wrote_marker = False
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if sigterm_received and not wrote_marker:
+            Path(marker_file).write_text("sigterm")
+            wrote_marker = True
+        time.sleep(0.01)
+
+
+def _parent_spawn_sigterm_ignoring_child(pid_file: str, marker_file: str) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ctx.Process(
+        target=_sigterm_ignoring_child,
+        args=(pid_file, marker_file),
+    ).start()
+    gc.collect()
+    time.sleep(30.0)
+
+
+def _parent_spawn_child_with_forked_sibling(
+    child_pid_file: str,
+    sibling_pid_file: str,
+    env: dict[str, str],
+) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": child_pid_file},
+        env=env,
+    )
+    gc.collect()
+    _wait_for_pid_file(Path(child_pid_file))
+    sibling_pid = os.fork()
+    if sibling_pid == 0:
+        try:
+            time.sleep(30.0)
+        finally:
+            os._exit(0)
+    Path(sibling_pid_file).write_text(str(sibling_pid))
+    time.sleep(30.0)
+
+
 class TestRunFlowInSubprocessParentExit:
     def test_watchdog_noop_without_parent_process(
         self, monkeypatch: pytest.MonkeyPatch
@@ -7264,7 +7321,7 @@ class TestRunFlowInSubprocessParentExit:
         assert join_calls == 2
         expected = [(os.getpid(), signal.SIGTERM)]
         hard_kill_signal = getattr(signal, "SIGKILL", None)
-        if os.name != "nt" and hard_kill_signal is not None:
+        if sys.platform != "win32" and hard_kill_signal is not None:
             expected.append((os.getpid(), hard_kill_signal))
         assert killed == expected
 
@@ -7298,7 +7355,7 @@ class TestRunFlowInSubprocessParentExit:
         assert not thread.is_alive()
         assert killed == []
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX reparenting check")
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX reparenting check")
     def test_watchdog_detects_reparenting_with_open_sentinel(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -7415,6 +7472,67 @@ class TestRunFlowInSubprocessParentExit:
         processes[0].join(timeout=30.0)
         assert processes[0].exitcode == 0
         assert done_file.read_text() == "done"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGKILL fallback")
+    def test_child_force_killed_when_sigterm_ignored(self, tmp_path: Path):
+        pid_file = tmp_path / "child.pid"
+        marker_file = tmp_path / "sigterm.txt"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_sigterm_ignoring_child,
+            args=(str(pid_file), str(marker_file)),
+        )
+        parent.start()
+        child_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(pid_file)
+            assert _is_subprocess_alive(child_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            assert marker_file.read_text() == "sigterm"
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX reparenting check")
+    def test_child_terminates_when_forked_sibling_holds_sentinel_open(
+        self, tmp_path: Path
+    ):
+        child_pid_file = tmp_path / "child.pid"
+        sibling_pid_file = tmp_path / "sibling.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_child_with_forked_sibling,
+            args=(str(child_pid_file), str(sibling_pid_file), env),
+        )
+        parent.start()
+        child_pid: int | None = None
+        sibling_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(child_pid_file)
+            sibling_pid = _wait_for_pid_file(sibling_pid_file)
+            assert _is_subprocess_alive(child_pid)
+            assert _is_subprocess_alive(sibling_pid)
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            assert _is_subprocess_alive(sibling_pid)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+            if sibling_pid is not None:
+                _kill_pid_if_alive(sibling_pid)
 
 
 class TestLeaseRenewal:

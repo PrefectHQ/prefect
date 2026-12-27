@@ -197,12 +197,12 @@ def _start_parent_exit_watchdog() -> threading.Thread | None:
         try:
             while parent.is_alive():
                 if (
-                    os.name != "nt"
+                    sys.platform != "win32"
                     and parent_pid is not None
                     and os.getppid() != parent_pid
                 ):
                     break
-                if os.name != "nt":
+                if sys.platform != "win32":
                     parent.join(timeout=_PARENT_EXIT_POLL_SECONDS)
                 else:
                     parent.join()
