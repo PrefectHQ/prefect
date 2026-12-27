@@ -7475,15 +7475,17 @@ class TestRunFlowInSubprocessParentExit:
                 env=env,
             )
             processes.append(proc)
+            _wait_for_pid_file(ready_file)
 
         worker = threading.Thread(target=spawn_from_worker)
         worker.start()
-        worker.join(timeout=10.0)
-        assert not worker.is_alive()
-        assert len(processes) == 1
-        proc = processes[0]
         try:
-            child_pid = _wait_for_pid_file(ready_file)
+            worker.join(timeout=30.0)
+            assert not worker.is_alive()
+            assert len(processes) == 1
+            assert ready_file.exists()
+            proc = processes[0]
+            child_pid = int(ready_file.read_text().strip())
             assert proc.is_alive()
             assert _is_subprocess_alive(child_pid)
             assert not done_file.exists()
@@ -7493,12 +7495,14 @@ class TestRunFlowInSubprocessParentExit:
             assert done_file.read_text() == "done"
         finally:
             release_file.write_text("go")
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=5.0)
-            if proc.is_alive():
-                proc.kill()
-                proc.join(timeout=5.0)
+            worker.join(timeout=5.0)
+            for proc in processes:
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=5.0)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=5.0)
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGKILL fallback")
     def test_child_force_killed_when_sigterm_ignored(self, tmp_path: Path):
