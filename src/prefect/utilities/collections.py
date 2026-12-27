@@ -759,16 +759,29 @@ def set_in_dict(
     dct[keys[-1]] = value
 
 
+def _copy_nested_dicts(value: Any) -> Any:
+    """
+    Copy every dictionary reachable through dictionary keys, leaving other values as they are.
+
+    Lists and other containers are returned unchanged, so a dictionary inside a list is still
+    shared with the input.
+    """
+    if isinstance(value, dict):
+        return {key: _copy_nested_dicts(nested) for key, nested in value.items()}
+    return value
+
+
 def deep_merge(
     dct: NestedDict[str, VT1], merge: NestedDict[str, VT2]
 ) -> NestedDict[str, Union[VT1, VT2]]:
     """
     Recursively merges `merge` into `dct`.
 
-    The result holds no dictionary of its own from either input: every nested
-    dictionary is copied while it is merged, so adding, removing or replacing a key
-    in the result never changes `dct` or `merge`. Values that are not dictionaries,
-    such as lists, are still shared by reference, as they were before.
+    The result shares no dictionary with either input: every dictionary reached
+    through dictionary keys is copied, at any depth, so adding, removing or replacing
+    a key in the result never changes `dct` or `merge`. Values that are not
+    dictionaries, such as lists, are still shared by reference, including any
+    dictionary inside a list.
 
     Args:
         dct: The dictionary to merge into.
@@ -777,10 +790,10 @@ def deep_merge(
     Returns:
         A new dictionary with the merged contents.
     """
-    # Copy each nested dictionary, so that the result never shares one with `dct`
-    result: dict[str, Any] = {}
-    for key, value in dct.items():
-        result[key] = value.copy() if isinstance(value, dict) else value
+    # Copy the dictionaries of `dct`, so that the result never shares one with it
+    result: dict[str, Any] = {
+        key: _copy_nested_dicts(value) for key, value in dct.items()
+    }
     for key, value in merge.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             # If both values are dictionaries, merge them recursively
@@ -789,9 +802,9 @@ def deep_merge(
                 cast(NestedDict[str, VT2], value),
             )
         else:
-            # Otherwise, overwrite with the new value, copying a dictionary so that
-            # the result never shares one with `merge`
-            result[key] = value.copy() if isinstance(value, dict) else value
+            # Otherwise, overwrite with the new value, copying any dictionary in it
+            # so that the result never shares one with `merge`
+            result[key] = _copy_nested_dicts(value)
     return result
 
 
