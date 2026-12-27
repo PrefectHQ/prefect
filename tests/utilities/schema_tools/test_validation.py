@@ -2383,7 +2383,7 @@ class TestValidateRaiseOnErrorFormatChecker:
     @pytest.mark.parametrize(
         ("fmt", "invalid_value", "valid_value"),
         [
-            ("uuid", "not-a-uuid", str(uuid.uuid4())),
+            ("uuid", "not-a-uuid", "12345678-1234-5678-1234-567812345678"),
             ("date", "not-a-date", "2026-12-27"),
             ("date-time", "not-a-datetime", "2026-12-27T12:00:00Z"),
         ],
