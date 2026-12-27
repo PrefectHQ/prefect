@@ -9,6 +9,7 @@ import pytest
 import pytz
 
 from prefect._internal import pytz as internal_pytz
+from prefect._internal.schemas.validators import normalize_rrule_string
 from prefect.client.schemas import schedules as client_schedules
 from prefect.client.schemas.actions import (
     DeploymentFlowRunCreate,
@@ -599,3 +600,17 @@ class TestIsValidTimezone:
         assert [dt.astimezone(utc) for dt in occurrences] == [
             dt.astimezone(utc) for dt in rset
         ]
+
+    def test_normalize_rrule_string_falls_back_to_zoneinfo_when_dateutil_gettz_returns_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda _: None)
+
+        now_utc = datetime.datetime(2026, 1, 1, 14, 0, tzinfo=ZoneInfo("UTC"))
+        normalized = normalize_rrule_string(
+            "FREQ=MINUTELY;INTERVAL=1",
+            timezone="America/New_York",
+            now=now_utc,
+        )
+        # 14:00 UTC is 09:00 EST in America/New_York, not 14:00 UTC
+        assert normalized.startswith("DTSTART:20260101T090000\n")
