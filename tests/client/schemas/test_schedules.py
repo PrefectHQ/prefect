@@ -864,13 +864,8 @@ class TestRRuleScheduleFromRRule:
             )
         )
 
-        schedule = RRuleSchedule.from_rrule(rset)
-
-        assert schedule.timezone == "UTC"
-        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
-            datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc),
-            datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc),
-        ]
+        with pytest.raises(ValueError, match="timezone differs"):
+            RRuleSchedule.from_rrule(rset)
 
     def test_explicit_clock_filters_shifted_with_bounds(self):
         tzinfo = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -1748,3 +1743,47 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in r
         ]
+
+    def test_exrule_named_zone_matching_wall_clock_different_tz_fails_closed(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Europe/London")
+                ),
+                count=1,
+            )
+        )
+        rset.rdate(datetime.datetime(2026, 1, 5, 7, 0, tzinfo=datetime.timezone.utc))
+        with pytest.raises(ValueError, match="timezone differs"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_large_secondly_count_does_not_overflow_timedelta(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.SECONDLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_530),
+                count=200_000_000,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"

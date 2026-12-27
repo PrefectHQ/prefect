@@ -414,15 +414,19 @@ def _normalize_rrule_dtstart(
                     interval = int(getattr(r, "_interval", 1) or 1)
                     steps = (count - 1) * interval
                     freq = getattr(r, "_freq", None)
-                    step_deltas = {
-                        dateutil.rrule.SECONDLY: datetime.timedelta(seconds=steps),
-                        dateutil.rrule.MINUTELY: datetime.timedelta(minutes=steps),
-                        dateutil.rrule.HOURLY: datetime.timedelta(hours=steps),
-                        dateutil.rrule.DAILY: datetime.timedelta(days=steps),
-                        dateutil.rrule.WEEKLY: datetime.timedelta(weeks=steps),
-                    }
-                    if freq in step_deltas:
-                        end_utc = (plain_dtstart + step_deltas[freq]).astimezone(
+                    step_delta: Optional[datetime.timedelta] = None
+                    if freq == dateutil.rrule.SECONDLY:
+                        step_delta = datetime.timedelta(seconds=steps)
+                    elif freq == dateutil.rrule.MINUTELY:
+                        step_delta = datetime.timedelta(minutes=steps)
+                    elif freq == dateutil.rrule.HOURLY:
+                        step_delta = datetime.timedelta(hours=steps)
+                    elif freq == dateutil.rrule.DAILY:
+                        step_delta = datetime.timedelta(days=steps)
+                    elif freq == dateutil.rrule.WEEKLY:
+                        step_delta = datetime.timedelta(weeks=steps)
+                    if step_delta is not None:
+                        end_utc = (plain_dtstart + step_delta).astimezone(
                             datetime.timezone.utc
                         )
                 if end_utc is not None:
@@ -896,6 +900,11 @@ class RRuleSchedule(PrefectBaseModel):
                     raise ValueError(
                         "Cannot serialize EXRULE when its DTSTART differs from "
                         "the rruleset DTSTART"
+                    )
+                elif ex_source_tz != timezone:
+                    raise ValueError(
+                        "Cannot serialize EXRULE when its timezone differs from "
+                        "the rruleset timezone"
                     )
             normalized_exrules.append(rr)
         if normalized_exrules:
