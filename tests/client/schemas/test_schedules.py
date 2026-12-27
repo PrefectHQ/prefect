@@ -1575,3 +1575,64 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="February boundary"):
             RRuleSchedule.from_rrule(r)
+
+    def test_exrule_implicit_weekly_dtstart_reverse_carry_fails_closed(self):
+        utc_plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 11, 3, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                dtstart=datetime.datetime(2026, 1, 5, 0, 30, tzinfo=utc_plus_530),
+                byhour=9,
+                byminute=0,
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="DTSTART crosses a date boundary"):
+            RRuleSchedule.from_rrule(rset)
+
+    @pytest.mark.parametrize(
+        "tz",
+        [
+            dateutil.tz.tzstr("UTC0"),
+            dateutil.tz.tzrange("UTC", 0),
+        ],
+        ids=["tzstr_utc0", "tzrange_utc"],
+    )
+    def test_transition_free_dateutil_tzrange_round_trips(self, tz):
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=tz),
+            count=2,
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]
+
+    def test_yearly_within_february_shift_round_trips(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 2, 15, 0, 30, tzinfo=plus_2),
+                count=2,
+            )
+        )
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(
+                    2026, 2, 14, 22, 30, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]

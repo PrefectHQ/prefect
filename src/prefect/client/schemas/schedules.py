@@ -102,6 +102,8 @@ def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
         return True
     if isinstance(tzinfo, dateutil.tz.tzlocal):
         return not getattr(tzinfo, "_hasdst", True)
+    if isinstance(tzinfo, dateutil.tz.tzrange):
+        return not getattr(tzinfo, "hasdst", True)
     return False
 
 
@@ -433,6 +435,16 @@ def _normalize_rrule_dtstart(
             "Cannot normalize non-IANA rrule with calendar selectors when shifted "
             "clock filters cross a date boundary"
         )
+    if (
+        getattr(r, "_freq", None) in (dateutil.rrule.WEEKLY, dateutil.rrule.YEARLY)
+        and not has_calendar_selector
+        and has_explicit_clock
+        and shifted.date() != plain_dtstart.date()
+    ):
+        raise ValueError(
+            "Cannot normalize non-IANA rrule with implicit calendar selectors "
+            "when DTSTART crosses a date boundary"
+        )
     kwargs.update(shifted_filters)
 
     if (
@@ -470,11 +482,23 @@ def _normalize_rrule_dtstart(
                 "when implicit day-of-month > 28 changes skipped-month behavior"
             )
 
+    is_feb_29 = (plain_dtstart.month, plain_dtstart.day) == (2, 29) or (
+        shifted.month,
+        shifted.day,
+    ) == (2, 29)
+    crosses_feb_mar = {plain_dtstart.month, shifted.month} == {2, 3}
     if (
         getattr(r, "_freq", None) == dateutil.rrule.YEARLY
         and not has_calendar_selector
         and shifted.date() != plain_dtstart.date()
-        and (plain_dtstart.month == 2 or shifted.month == 2)
+        and (
+            is_feb_29
+            or crosses_feb_mar
+            or (
+                2 in (plain_dtstart.month, shifted.month)
+                and abs((shifted.date() - plain_dtstart.date()).days) > 1
+            )
+        )
     ):
         raise ValueError(
             "Cannot normalize YEARLY non-IANA rrule across a February boundary "
