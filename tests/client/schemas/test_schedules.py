@@ -1918,3 +1918,21 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc)
         ]
+
+    def test_rdate_only_named_zone_exrule_normalizes_until(self):
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MINUTELY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata")
+                ),
+                until=datetime.datetime(
+                    2026, 1, 5, 10, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"
+        assert list(schedule.to_rrule()) == []
