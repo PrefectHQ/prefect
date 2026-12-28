@@ -6,12 +6,13 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 from httpx._client import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect._internal.testing import retry_asserts
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.server import models, schemas
-from prefect.server.database.orm_models import Flow
+from prefect.server.database.orm_models import Deployment, Flow
 from prefect.server.events.clients import AssertingEventsClient
 from prefect.server.schemas.actions import DeploymentCreate, DeploymentUpdate
 from prefect.server.utilities.database import get_dialect
@@ -4192,7 +4193,11 @@ class TestScheduleDeployment:
         assert actual_dates == set(expected_dates)
 
     async def test_schedule_deployment_without_timezone(
-        self, client, session, deployment, deployment_schedule
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        deployment: Deployment,
+        deployment_schedule: schemas.core.DeploymentSchedule,
     ):
         """Like in the other routes, a datetime without a timezone is treated as UTC."""
         start = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
