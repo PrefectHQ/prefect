@@ -1,7 +1,28 @@
 ---
 title: prefect-aws release notes
 sidebarTitle: prefect-aws
-description: Release notes for prefect-aws 0.5.14 through 0.8.4, including S3 file handling and explicit ECS queue encryption.
+description: Release notes for prefect-aws 0.5.14 through 0.8.5, including SNS notifications, S3 file handling, and ECS queue encryption.
+---
+
+## 0.8.5
+
+_Released on December 28, 2026_
+
+**Features**
+
+- Add an `SNS` notification block for Amazon SNS topics [#24458](https://github.com/PrefectHQ/prefect/pull/24458) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Restrict `S3Bucket` folder downloads to the requested folder; exact-prefix IAM policies may need a trailing slash [#24604](https://github.com/PrefectHQ/prefect/pull/24604) by [@nachiiiket](https://github.com/nachiiiket)
+
+**Maintenance**
+
+- Update the AWS Lambda MicroVM base image digest [#24412](https://github.com/PrefectHQ/prefect/pull/24412) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update `uv` to `0.14.0` in the AWS Lambda MicroVM image [#24413](https://github.com/PrefectHQ/prefect/pull/24413) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update the AWS CDK CLI to `2.1150.0` [#24418](https://github.com/PrefectHQ/prefect/pull/24418) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Retry transient `prefect-aws` package lookup failures during image builds [#24554](https://github.com/PrefectHQ/prefect/pull/24554) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.8.4
