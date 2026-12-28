@@ -93,8 +93,9 @@ export async function nodeBarFactory() {
 					columnSize,
 					radius,
 				);
-				const capLeft = index === 0 || isInstantAttempt;
-				const capRightForSegment = index === segments.length - 1 && capRight;
+				const isFinalSegment = index === segments.length - 1;
+				const capRightForSegment = isFinalSegment && capRight;
+				const capLeft = index === 0 || (isInstantAttempt && !capRightForSegment);
 				const capWidth =
 					(capLeft ? radius : 0) + (capRightForSegment ? radius : 0);
 				const visibleWidth = Math.max(segmentWidth, capWidth);
@@ -102,9 +103,15 @@ export async function nodeBarFactory() {
 					(differenceInMilliseconds(segment.start_time, node.start_time) /
 						millisecondsInSecond) *
 					columnSize;
-				const segmentX = isInstantAttempt
-					? Math.min(requestedSegmentX, Math.max(0, width - visibleWidth))
-					: requestedSegmentX;
+				const isFinalInstantAttempt = isInstantAttempt && isFinalSegment;
+				const segmentOverflowsNode = requestedSegmentX + visibleWidth > width;
+				const segmentX =
+					isFinalInstantAttempt ||
+					(capRightForSegment && segmentOverflowsNode)
+						? Math.max(0, width - visibleWidth)
+						: isInstantAttempt
+							? Math.min(requestedSegmentX, Math.max(0, width - visibleWidth))
+							: requestedSegmentX;
 				const background =
 					segment.kind === "waiting"
 						? styles.waiting.background

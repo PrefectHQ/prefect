@@ -168,11 +168,64 @@ describe("nodeBarFactory rendering", () => {
 
 		const marker = barElements[2];
 		const markerStyle = barStyles[2][0];
-		expect(marker.x).toBe(18);
-		expect(marker.x + 12).toBeLessThanOrEqual(30);
+		expect(marker.x).toBe(24);
+		expect(marker.x + 6).toBeLessThanOrEqual(30);
 		expect(markerStyle).toMatchObject({
 			width: 6,
-			capLeft: true,
+			capLeft: false,
+			capRight: true,
+		});
+	});
+
+	it("keeps a final instant retry visible beside the first attempt on a minimum-width node", async () => {
+		const node = createNode({
+			state_type: "COMPLETED",
+			end_time: at(0.1),
+			task_run_states: [
+				state("running", "Running", "RUNNING", 0),
+				state("awaiting-retry", "AwaitingRetry", "SCHEDULED", 0.1),
+				state("retrying", "Retrying", "RUNNING", 0.1),
+				state("completed", "Completed", "COMPLETED", 0.1),
+			],
+		});
+		const nodeBar = await nodeBarFactory();
+
+		await nodeBar.render(node);
+
+		const firstAttempt = barElements[0];
+		const finalAttempt = barElements[1];
+		expect(firstAttempt.x).toBe(0);
+		expect(finalAttempt.x).toBe(6);
+		expect(finalAttempt.x).toBeGreaterThanOrEqual(firstAttempt.x + 6);
+		expect(finalAttempt.x + 6).toBe(12);
+		expect(barStyles[1][0]).toMatchObject({
+			width: 6,
+			capLeft: false,
+			capRight: true,
+		});
+	});
+
+	it("clamps a short final attempt to the node endpoint", async () => {
+		const node = createNode({
+			state_type: "COMPLETED",
+			end_time: at(10),
+			task_run_states: [
+				state("running", "Running", "RUNNING", 0),
+				state("awaiting-retry", "AwaitingRetry", "SCHEDULED", 1),
+				state("retrying", "Retrying", "RUNNING", 9.9),
+				state("completed", "Completed", "COMPLETED", 10),
+			],
+		});
+		const nodeBar = await nodeBarFactory();
+
+		await nodeBar.render(node);
+
+		const finalAttempt = barElements[2];
+		expect(finalAttempt.x).toBe(94);
+		expect(finalAttempt.x + 6).toBe(100);
+		expect(barStyles[2][0]).toMatchObject({
+			width: 1,
+			capLeft: false,
 			capRight: true,
 		});
 	});
