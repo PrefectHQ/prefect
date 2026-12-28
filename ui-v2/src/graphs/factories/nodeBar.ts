@@ -60,7 +60,7 @@ export function mapTaskRunRetryEventsToStates(
 				name: "AwaitingRetry",
 			});
 		} else {
-			if (!awaitingRetry || runCount !== retryCount + 2) {
+			if (runCount !== retryCount + 2) {
 				return undefined;
 			}
 			awaitingRetry = undefined;

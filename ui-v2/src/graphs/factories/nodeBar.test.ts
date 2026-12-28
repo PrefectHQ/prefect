@@ -326,6 +326,29 @@ describe("mapTaskRunRetryEventsToStates", () => {
 		]);
 	});
 
+	it("accepts consecutive Retrying events for retries without a delay", () => {
+		const node = createNode({
+			end_time: new Date(startTime.getTime() + 3_000),
+		});
+		const events = [
+			retryEvent("retrying-1", "Retrying", 1, 2),
+			retryEvent("retrying-2", "Retrying", 2, 3),
+		];
+		const states = mapTaskRunRetryEventsToStates(node, events);
+
+		expect(states?.map(({ name }) => name)).toEqual([
+			"Running",
+			"Retrying",
+			"Retrying",
+			"COMPLETED",
+		]);
+		expect(
+			getNodeBarSegments({ ...node, task_run_states: states }, now).map(
+				({ state_type }) => state_type,
+			),
+		).toEqual(["FAILED", "FAILED", "COMPLETED"]);
+	});
+
 	it("falls back when retry event history is incomplete", () => {
 		expect(
 			mapTaskRunRetryEventsToStates(createNode(), [
