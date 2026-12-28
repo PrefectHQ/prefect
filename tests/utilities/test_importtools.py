@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import inspect
 import runpy
 import sys
 from pathlib import Path
@@ -303,6 +304,25 @@ def test_safe_load_namespace():
     assert "my_fn" in namespace
 
     assert namespace["MyModel"].__name__ == "MyModel"
+
+
+def test_safe_load_namespace_loads_async_defs_and_annotated_assignments():
+    source_code = dedent(
+        """
+        async def async_fn():
+            return 2
+
+        x: int = 5
+        y = 10
+        """
+    )
+
+    namespace = safe_load_namespace(source_code)
+
+    assert "async_fn" in namespace
+    assert inspect.iscoroutinefunction(namespace["async_fn"])
+    assert namespace["x"] == 5
+    assert namespace["y"] == 10
 
 
 def test_safe_load_namespace_ignores_import_errors():

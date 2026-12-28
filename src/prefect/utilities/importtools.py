@@ -473,7 +473,16 @@ def safe_load_namespace(
                         logger.debug("Failed to import from %s: %s", module_name, e)
         # Handle local definitions
         for node in parsed_code.body:
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.Assign)):
+            if isinstance(
+                node,
+                (
+                    ast.ClassDef,
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.Assign,
+                    ast.AnnAssign,
+                ),
+            ):
                 try:
                     code = compile(
                         ast.Module(body=[node], type_ignores=[]),
