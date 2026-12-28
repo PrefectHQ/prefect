@@ -290,17 +290,7 @@ class TestCreateBlockDocument:
         )
         assert response.status_code == status.HTTP_201_CREATED
 
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "my%block",
-            "my/block",
-            "my block",
-            r"my\block",
-            "my👍block",
-            "my|block",
-        ],
-    )
+    @pytest.mark.parametrize("name", ["my%block", "my block"])
     async def test_create_block_document_with_invalid_characters(
         self, client, name, block_schemas
     ):

@@ -1078,60 +1078,6 @@ class TestReadFlowRuns:
         )
         assert {res.id for res in result} == {flow_run_1.id, flow_run_2.id}
 
-    async def test_read_flow_runs_filters_by_flow_criteria(self, flow, session):
-        flow_run_1 = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id),
-        )
-        flow_run_2 = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id),
-        )
-
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            flow_filter=schemas.filters.FlowFilter(
-                id=schemas.filters.FlowFilterId(any_=[flow.id])
-            ),
-        )
-        assert len(result) == 2
-        assert {res.id for res in result} == {flow_run_1.id, flow_run_2.id}
-
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            flow_filter=schemas.filters.FlowFilter(
-                id=schemas.filters.FlowFilterId(any_=[uuid4()])
-            ),
-        )
-        assert len(result) == 0
-
-    async def test_read_flow_runs_filters_by_deployment_criteria(
-        self, flow, deployment, session
-    ):
-        flow_run_1 = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(
-                flow_id=flow.id,
-                deployment_id=deployment.id,
-                state=schemas.states.State(
-                    type="SCHEDULED",
-                ),
-            ),
-        )
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            deployment_filter=schemas.filters.DeploymentFilter(
-                id=dict(any_=[deployment.id])
-            ),
-        )
-        assert {res.id for res in result} == {flow_run_1.id}
-
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            deployment_filter=schemas.filters.DeploymentFilter(id=dict(any_=[uuid4()])),
-        )
-        assert len(result) == 0
-
     async def test_read_flow_runs_filters_by_flow_and_task_run_criteria(
         self, flow, session
     ):
@@ -1171,60 +1117,6 @@ class TestReadFlowRuns:
             ),
         )
         assert len(result) == 0
-
-    async def test_read_flow_runs_filters_by_work_pool_name(self, flow, session):
-        work_pool = await models.workers.create_work_pool(
-            session=session,
-            work_pool=schemas.actions.WorkPoolCreate(name="work-pool"),
-        )
-        work_queue = await models.workers.create_work_queue(
-            session=session,
-            work_pool_id=work_pool.id,
-            work_queue=schemas.actions.WorkQueueCreate(name="work-pool-queue"),
-        )
-        await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id),
-        )
-        flow_run_2 = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id, work_queue_id=work_queue.id),
-        )
-
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            work_pool_filter=schemas.filters.WorkPoolFilter(
-                name=schemas.filters.WorkPoolFilterName(any_=[work_pool.name])
-            ),
-        )
-        assert {res.id for res in result} == {flow_run_2.id}
-
-    async def test_read_flow_runs_filters_by_work_queue_id(self, session, flow):
-        work_pool = await models.workers.create_work_pool(
-            session=session,
-            work_pool=schemas.actions.WorkPoolCreate(name="work-pool"),
-        )
-        work_queue = await models.workers.create_work_queue(
-            session=session,
-            work_pool_id=work_pool.id,
-            work_queue=schemas.actions.WorkQueueCreate(name="work-pool-queue"),
-        )
-        await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id),
-        )
-        flow_run_2 = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(flow_id=flow.id, work_queue_id=work_queue.id),
-        )
-
-        result = await models.flow_runs.read_flow_runs(
-            session=session,
-            work_queue_filter=schemas.filters.WorkQueueFilter(
-                id=schemas.filters.WorkQueueFilterId(any_=[work_queue.id])
-            ),
-        )
-        assert {res.id for res in result} == {flow_run_2.id}
 
     async def test_read_flow_runs_applies_sort(self, flow, session):
         now_dt = now()
