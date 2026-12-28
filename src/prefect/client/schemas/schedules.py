@@ -896,6 +896,7 @@ class RRuleSchedule(PrefectBaseModel):
             if shared_dtstart is not None
             else None
         )
+        has_inclusion_rrules = bool(unique_dstarts or unique_tz_names)
         normalized_exrules: list[dateutil.rrule.rrule] = []
         for rr in _rrule(rrule, "_exrule"):
             ex_dt = _rrule_dt(rr)
@@ -911,6 +912,13 @@ class RRuleSchedule(PrefectBaseModel):
                     ex_dt.second,
                     ex_dt.microsecond,
                 )
+                if (
+                    not has_inclusion_rrules
+                    and shared_wall_key is None
+                    and ex_source_tz is not None
+                ):
+                    timezone = ex_source_tz
+                    shared_wall_key = ex_wall_key
                 needs_normalization = ex_source_tz is None or (
                     _is_constant_offset_timezone(ex_dt.tzinfo, ex_dt)
                     and (
