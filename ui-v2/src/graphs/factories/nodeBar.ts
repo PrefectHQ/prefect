@@ -4,7 +4,7 @@ import { Container } from "pixi.js";
 import { barFactory } from "@/graphs/factories/bar";
 import { selectedBorderFactory } from "@/graphs/factories/selectedBorder";
 import { isTaskRunRetryEvent, type RunGraphEvent } from "@/graphs/models/event";
-import type { RunGraphNode } from "@/graphs/models/RunGraph";
+import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
 import type { RunGraphStateEvent, StateType } from "@/graphs/models/states";
 import { isSelected } from "@/graphs/objects/selection";
 import {
@@ -125,6 +125,20 @@ function getTaskRunEventRunCount(event: RunGraphEvent): number | undefined {
 
 	const runCount = (taskRun as { run_count?: unknown }).run_count;
 	return typeof runCount === "number" ? runCount : undefined;
+}
+
+export function applyTaskRunRetryEventsToGraph(
+	data: RunGraphData,
+	events: RunGraphEvent[],
+): void {
+	for (const node of data.nodes.values()) {
+		if (node.kind === "task-run") {
+			node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
+		}
+	}
+	for (const nestedGraph of data.nested_task_run_graphs?.values() ?? []) {
+		applyTaskRunRetryEventsToGraph(nestedGraph, events);
+	}
 }
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

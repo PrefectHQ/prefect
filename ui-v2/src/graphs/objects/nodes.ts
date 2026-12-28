@@ -1,7 +1,7 @@
 import { type Container, Ticker } from "pixi.js";
 import { dataFactory } from "@/graphs/factories/data";
 import { nodesContainerFactory } from "@/graphs/factories/nodes";
-import { mapTaskRunRetryEventsToStates } from "@/graphs/factories/nodeBar";
+import { applyTaskRunRetryEventsToGraph } from "@/graphs/factories/nodeBar";
 import type { RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphData } from "@/graphs/models/RunGraph";
 import { waitForConfig } from "@/graphs/objects/config";
@@ -27,7 +27,7 @@ export async function startNodes(): Promise<void> {
 		const event: EventKey = runGraphData ? "runDataUpdated" : "runDataCreated";
 
 		runGraphData = data;
-		applyTaskRunRetryEvents(data, taskRunRetryEvents);
+		applyTaskRunRetryEventsToGraph(data, taskRunRetryEvents);
 
 		emitter.emit(event, runGraphData);
 
@@ -51,7 +51,7 @@ export async function startNodes(): Promise<void> {
 			return;
 		}
 
-		applyTaskRunRetryEvents(runGraphData, events);
+		applyTaskRunRetryEventsToGraph(runGraphData, events);
 		render(runGraphData);
 	});
 
@@ -79,17 +79,6 @@ export async function waitForRunData(): Promise<RunGraphData> {
 	}
 
 	return await waitForEvent("runDataCreated");
-}
-
-function applyTaskRunRetryEvents(
-	data: RunGraphData,
-	events: RunGraphEvent[],
-): void {
-	for (const node of data.nodes.values()) {
-		if (node.kind === "task-run") {
-			node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
-		}
-	}
 }
 
 function centerAfterFirstRender(): void {

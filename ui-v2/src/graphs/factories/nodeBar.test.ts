@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { RunGraphEvent } from "@/graphs/models/event";
-import type { RunGraphNode } from "@/graphs/models/RunGraph";
+import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
 import {
+	applyTaskRunRetryEventsToGraph,
 	getNodeBarSegmentWidth,
 	getNodeBarSegments,
 	getNodeBarWidth,
@@ -33,6 +34,7 @@ function retryEvent(
 	state: "AwaitingRetry" | "Retrying",
 	seconds: number,
 	runCount: number,
+	taskRunId = "task-run-id",
 ): RunGraphEvent {
 	const timestamp = new Date(startTime.getTime() + seconds * 1000);
 	return {
@@ -40,7 +42,7 @@ function retryEvent(
 		event: `prefect.task-run.${state}`,
 		occurred: timestamp,
 		received: timestamp,
-		resource: { "prefect.resource.id": "prefect.task-run.task-run-id" },
+		resource: { "prefect.resource.id": `prefect.task-run.${taskRunId}` },
 		payload: { task_run: { run_count: runCount } },
 		related: [],
 	};
@@ -361,5 +363,35 @@ describe("mapTaskRunRetryEventsToStates", () => {
 				retryEvent("retrying", "Retrying", 2, 3),
 			]),
 		).toBeUndefined();
+	});
+
+	it("applies retry events to task runs in nested graphs", () => {
+		const nestedTask = createNode({ id: "nested-task" });
+		const nestedGraph: RunGraphData = {
+			root_node_ids: ["nested-task"],
+			start_time: startTime,
+			end_time: nestedTask.end_time,
+			nodes: new Map([[nestedTask.id, nestedTask]]),
+		};
+		const graph: RunGraphData = {
+			root_node_ids: ["parent-task"],
+			start_time: startTime,
+			end_time: nestedTask.end_time,
+			nodes: new Map([["parent-task", createNode({ id: "parent-task" })]]),
+			nested_task_run_graphs: new Map([[
+				"parent-task",
+				nestedGraph,
+			]]),
+		};
+
+		applyTaskRunRetryEventsToGraph(graph, [
+			retryEvent("nested-retrying", "Retrying", 1, 2, "nested-task"),
+		]);
+
+		expect(nestedTask.task_run_states?.map(({ name }) => name)).toEqual([
+			"Running",
+			"Retrying",
+			"COMPLETED",
+		]);
 	});
 });
