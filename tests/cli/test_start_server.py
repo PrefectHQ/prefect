@@ -59,7 +59,14 @@ async def wait_for_server(api_url: str, timeout: float | None = None) -> None:
             while True:
                 try:
                     response = await client.get(api_url + "/health")
-                except httpx.ConnectError:
+                except (
+                    httpx.ConnectError,
+                    httpx.RemoteProtocolError,
+                    httpx.ReadError,
+                    httpx.TimeoutException,
+                ):
+                    # Transient connection/read errors can occur while uvicorn
+                    # is still binding and initializing the server.
                     pass
                 else:
                     if response.status_code == 200:
