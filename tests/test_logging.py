@@ -406,12 +406,21 @@ loggers:
     try:
         with (
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning) as record,
+            pytest.warns(UserWarning, match="Failed to configure logging") as record,
         ):
             setup_logging(incremental=False)
 
-        assert len(record) == 1
-        warning_msg = str(record[0].message)
+        # pytest.warns() installs a process-wide "always" filter and records every
+        # warning category (including GC/background warnings from earlier tests on
+        # the same xdist worker), so filter to the logging-config warning.
+        logging_warnings = [
+            w
+            for w in record
+            if issubclass(w.category, UserWarning)
+            and "Failed to configure logging" in str(w.message)
+        ]
+        assert len(logging_warnings) == 1
+        warning_msg = str(logging_warnings[0].message)
         assert str(config_file) in warning_msg
         assert "Unable to configure filter 'my_filter'" in warning_msg
         assert "nonexistent_pkg" not in warning_msg
@@ -434,7 +443,12 @@ loggers:
                 warnings.simplefilter("always")
                 ensure_logging_setup()
 
-            assert retry_warnings == []
+            assert not [
+                w
+                for w in retry_warnings
+                if issubclass(w.category, UserWarning)
+                and "Failed to configure logging" in str(w.message)
+            ]
             assert not user_handler.stream.closed
             user_logger.info("log after ensure_logging_setup")
             user_handler.flush()
@@ -468,15 +482,25 @@ handlers:
     try:
         with (
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning) as record,
+            pytest.warns(UserWarning, match="Failed to configure logging") as record,
         ):
             setup_logging(incremental=False)
 
-        assert len(record) == 1
-        warning_msg = str(record[0].message)
+        # pytest.warns() installs a process-wide "always" filter and records every
+        # warning category (including GC/background warnings from earlier tests on
+        # the same xdist worker), so filter to the logging-config warning.
+        logging_warnings = [
+            w
+            for w in record
+            if issubclass(w.category, UserWarning)
+            and "Failed to configure logging" in str(w.message)
+        ]
+        assert len(logging_warnings) == 1
+        warning_msg = str(logging_warnings[0].message)
         assert str(config_file) in warning_msg
         assert "Unable to configure handler 'file'" in warning_msg
         assert dummy_secret not in warning_msg
+        assert all(dummy_secret not in str(w.message) for w in record)
 
         # With warnings treated as errors, the traceback must not chain the
         # underlying FileNotFoundError containing the configured path
@@ -484,7 +508,11 @@ handlers:
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
             warnings.catch_warnings(),
         ):
-            warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings(
+                "error",
+                message="Failed to configure logging",
+                category=UserWarning,
+            )
             with pytest.raises(UserWarning) as exc_info:
                 setup_logging(incremental=False)
 
@@ -502,7 +530,11 @@ handlers:
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
             warnings.catch_warnings(),
         ):
-            warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings(
+                "error",
+                message="Failed to configure logging",
+                category=UserWarning,
+            )
             with pytest.raises(UserWarning) as retry_exc_info:
                 setup_logging()
 
