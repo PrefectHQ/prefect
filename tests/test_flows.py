@@ -6671,6 +6671,32 @@ class TestSafeLoadFlowFromEntrypoint:
         assert result is not None
         assert result.fn.__annotations__["return"] == "Result"
 
+    async def test_async_entrypoint_loads_async_helpers_and_annotated_assignments(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+                from missing_dependency import missing
+
+                label: str = "value"
+
+                async def helper(value):
+                    return value.upper()
+
+                @flow
+                async def sample(x=label) -> str:
+                    return await helper(x)
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.fn.__annotations__["return"] == "str"
+        assert await result.fn() == "VALUE"
+
     @pytest.mark.skipif(
         sys.version_info >= (3, 14), reason="Requires eager annotations"
     )

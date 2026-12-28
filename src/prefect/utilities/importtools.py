@@ -349,6 +349,16 @@ def safe_load_namespace(
     Returns:
         The namespace loaded from the source code.
     """
+    return _safe_load_namespace(source_code, filepath)
+
+
+def _safe_load_namespace(
+    source_code: str,
+    filepath: str | None = None,
+    *,
+    skip_async_function: str | None = None,
+) -> dict[str, Any]:
+    """Load definitions, optionally leaving an async entrypoint to its caller."""
     parsed_code = ast.parse(source_code)
 
     namespace: dict[str, Any] = {"__name__": "prefect_safe_namespace_loader"}
@@ -473,6 +483,11 @@ def safe_load_namespace(
                         logger.debug("Failed to import from %s: %s", module_name, e)
         # Handle local definitions
         for node in parsed_code.body:
+            if (
+                isinstance(node, ast.AsyncFunctionDef)
+                and node.name == skip_async_function
+            ):
+                continue
             if isinstance(
                 node,
                 (
