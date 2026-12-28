@@ -16,7 +16,7 @@ from typing import (
     Optional,
     Tuple,
 )
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,7 @@ from typing_extensions import Literal, TypeAlias
 import prefect.types._datetime
 from prefect._internal.retries import retry_async_fn
 from prefect._internal.schemas.serializers import from_json
+from prefect._internal.uuid7 import uuid7
 from prefect.logging import get_logger
 from prefect.server.database import PrefectDBInterface, db_injector
 from prefect.server.events import messaging
@@ -197,6 +198,22 @@ async def evaluate(
             extra=logging_context,
         )
 
+        # For a standalone reactive trigger with `count > 0`, `triggering_event`
+        # falls after `bucket.end` and belongs to the next window. If this bucket
+        # already counted expected events (`bucket.count > 0`), preserve its own
+        # `bucket.last_event` so the two windows don't share one action ID.
+        # Composite child triggers keep the existing `triggering_event or
+        # bucket.last_event` selection.
+        firing_event = (
+            bucket.last_event or triggering_event
+            if (
+                isinstance(trigger.parent, Automation)
+                and trigger.posture == Posture.Reactive
+                and count
+                and bucket.count > 0
+            )
+            else triggering_event or bucket.last_event
+        )
         firing = Firing(
             trigger=trigger,
             trigger_states={TriggerState.Triggered},
@@ -205,10 +222,27 @@ async def evaluate(
                 label: value
                 for label, value in zip(sorted(trigger.for_each), bucket.bucketing_key)
             },
-            triggering_event=triggering_event or bucket.last_event,
+            triggering_event=firing_event,
         )
 
-        await fire(session, firing)
+        # An expired empty bucket (`count > 0 and bucket.count == 0`) with no
+        # `after` and nonzero `within` will also recursively fire a second window
+        # for the same `triggering_event` below, so tag this first firing with a
+        # distinct deterministic qualifier so it neither collides with the second
+        # window nor changes ID when the event is replayed.
+        shares_event_with_next_window = (
+            count > 0
+            and bucket.count == 0
+            and not trigger.after
+            and trigger.within != timedelta(seconds=0)
+        )
+        await fire(
+            session,
+            firing,
+            invocation_qualifier=(
+                "expired-window" if shares_event_with_next_window else None
+            ),
+        )
 
         # when acting, remove the current bucket from the database immediately to avoid
         # potentially double-acting in the case of a crash between now and the next
@@ -330,9 +364,17 @@ async def evaluate(
             )
 
 
-async def fire(session: AsyncSession, firing: Firing) -> None:
+async def fire(
+    session: AsyncSession,
+    firing: Firing,
+    *,
+    invocation_qualifier: Optional[str] = None,
+) -> None:
     if isinstance(firing.trigger.parent, Automation):
-        await act(firing)
+        await act(
+            firing,
+            invocation_qualifier=invocation_qualifier,
+        )
     elif isinstance(firing.trigger.parent, CompositeTrigger):
         await evaluate_composite_trigger(session, firing)
     else:
@@ -450,7 +492,37 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
         )
 
 
-async def act(firing: Firing) -> None:
+def _triggered_action_id(
+    firing: Firing,
+    action_index: int,
+    *,
+    invocation_qualifier: Optional[str] = None,
+) -> UUID:
+    """Derive a deterministic invocation ID for standalone reactive event-driven
+    firings so redelivered events produce the same `TriggeredAction.id` and
+    idempotency key. Proactive firings and composite triggers keep `uuid7()`."""
+    if (
+        firing.triggering_event is None
+        or not isinstance(firing.trigger, EventTrigger)
+        or firing.trigger.posture != Posture.Reactive
+    ):
+        return uuid7()
+
+    trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
+    seed = (
+        f"prefect:triggered-action:{firing.trigger.automation.id}:"
+        f"{firing.trigger.id}:{trigger_states}:{firing.triggering_event.id}:{action_index}"
+    )
+    if invocation_qualifier is not None:
+        seed = f"{seed}:{invocation_qualifier}"
+    return uuid5(NAMESPACE_URL, seed)
+
+
+async def act(
+    firing: Firing,
+    *,
+    invocation_qualifier: Optional[str] = None,
+) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
     (if there was one), publish an action for the `actions` service to process."""
     automation = firing.trigger.automation
@@ -500,6 +572,11 @@ async def act(firing: Firing) -> None:
 
     actions = [
         TriggeredAction(
+            id=_triggered_action_id(
+                firing,
+                index,
+                invocation_qualifier=invocation_qualifier,
+            ),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,
