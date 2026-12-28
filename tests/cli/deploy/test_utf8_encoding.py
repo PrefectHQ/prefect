@@ -27,6 +27,7 @@ def _run_utf8_subprocess(code: str, cwd: Path) -> subprocess.CompletedProcess[st
         capture_output=True,
         text=True,
         encoding="utf-8",
+        check=False,
     )
 
 
@@ -176,7 +177,7 @@ def test_deploy_paths_explicit_encoding(tmp_path: Path):
         f"{{w.filename}}:{{w.lineno}}: {{w.message}}"
         for w in caught
         if issubclass(w.category, EncodingWarning)
-        and str(Path(w.filename).resolve()).startswith(prefect_root)
+        and Path(w.filename).resolve().is_relative_to(Path(prefect_root))
     ]
     assert not prefect_encoding_warnings, "\\n".join(prefect_encoding_warnings)
     """
@@ -236,8 +237,19 @@ def test_save_and_reload_prefect_yaml_utf8_under_legacy_locale(tmp_path: Path):
     from pathlib import Path
     from rich.console import Console
     from prefect.cli.deploy._config import _load_deploy_configs_and_actions
+    from prefect.deployments.base import _save_deployment_to_prefect_file
 
-    configs, _ = _load_deploy_configs_and_actions(Path({str(prefect_yaml)!r}), console=Console())
+    prefect_yaml = Path({str(prefect_yaml)!r})
+    _save_deployment_to_prefect_file(
+        {{
+            "name": {UTF8_NAME!r},
+            "description": {EMOJI_DESCRIPTION!r},
+            "entrypoint": "flow.py:my_flow",
+            "parameter_openapi_schema": {{}},
+        }},
+        prefect_file=prefect_yaml,
+    )
+    configs, _ = _load_deploy_configs_and_actions(prefect_yaml, console=Console())
     assert configs[0]["name"] == {UTF8_NAME!r}, f"got {{configs[0]['name']!a}}"
     assert configs[0]["description"] == {EMOJI_DESCRIPTION!r}, f"got {{configs[0]['description']!a}}"
     """
