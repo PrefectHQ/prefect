@@ -3,7 +3,7 @@ from typing import Any, List
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 from pydantic import SecretBytes, SecretStr
 
 from prefect._internal.compatibility.starlette import status

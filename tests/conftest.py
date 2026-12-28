@@ -658,8 +658,7 @@ def leaves_no_extraneous_files():
 @pytest.fixture
 def respx_mock():
     """
-    Temporary override of respx to mock httpx instead of httpcore until respx supports
-    httpx>=0.28.0
+    Override of the `httpx2_respx` fixture to mock `httpx2` instead of `httpcore2`.
     """
-    with respx.mock(using="httpx") as xmock:
+    with httpx2_respx.mock(using="httpx2") as xmock:
         yield xmock

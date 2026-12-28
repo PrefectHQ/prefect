@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional
 from wsgiref.simple_server import WSGIServer
 
 import anyio
-import httpx
+import httpx2
 
 from prefect.logging.loggers import get_logger
 from prefect.settings import PREFECT_CLIENT_METRICS_ENABLED, PREFECT_CLIENT_METRICS_PORT
@@ -31,8 +31,8 @@ class ServiceErrorThresholdExceeded(RuntimeError):
 
 def is_transient_http_error(exc: BaseException) -> bool:
     """Return True for transient transport failures and retryable HTTP responses (408, 429, 5xx)."""
-    return isinstance(exc, httpx.TransportError) or (
-        isinstance(exc, httpx.HTTPStatusError)
+    return isinstance(exc, httpx2.TransportError) or (
+        isinstance(exc, httpx2.HTTPStatusError)
         and (exc.response.status_code >= 500 or exc.response.status_code in {408, 429})
     )
 
@@ -58,7 +58,7 @@ def parse_retry_after(value: str) -> float | None:
 
 def retry_after_seconds(exc: BaseException) -> float | None:
     """Return the parsed `Retry-After` delay in seconds from an HTTPStatusError, if present."""
-    if isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, httpx2.HTTPStatusError):
         retry_after = exc.response.headers.get("Retry-After")
         if retry_after is not None:
             return parse_retry_after(retry_after)
@@ -119,8 +119,8 @@ async def critical_service_loop(
                 backoff_count = 0
 
             track_record.append(True)
-        except httpx.TransportError as exc:
-            # httpx.TransportError is the base class for any kind of communications
+        except httpx2.TransportError as exc:
+            # httpx2.TransportError is the base class for any kind of communications
             # error, like timeouts, connection failures, etc.  This does _not_ cover
             # routine HTTP error codes (even 5xx errors like 502/503) so this
             # handler should not be attempting to cover cases where the Prefect server
@@ -131,7 +131,7 @@ async def critical_service_loop(
             logger.debug(
                 f"Run of {workload!r} failed with TransportError", exc_info=exc
             )
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             if exc.response.status_code >= 500:
                 # 5XX codes indicate a potential outage of the Prefect API which is
                 # likely to be temporary and transient.  Don't quit over these unless

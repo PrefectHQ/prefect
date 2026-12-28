@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from unittest import mock
 from uuid import UUID, uuid4
 
-import httpx
+import httpx2
 import pytest
 
 from prefect import flow
@@ -47,10 +47,10 @@ def _wait_for(predicate, timeout: float = 2.0) -> bool:
     return predicate()
 
 
-def _lease_gone() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "http://prefect.test/api/leases/renew")
-    return httpx.HTTPStatusError(
-        "410 Gone", request=request, response=httpx.Response(410, request=request)
+def _lease_gone() -> httpx2.HTTPStatusError:
+    request = httpx2.Request("POST", "http://prefect.test/api/leases/renew")
+    return httpx2.HTTPStatusError(
+        "410 Gone", request=request, response=httpx2.Response(410, request=request)
     )
 
 

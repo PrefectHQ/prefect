@@ -63,7 +63,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pandas as pd
 
 from prefect import flow, task
@@ -81,7 +81,7 @@ def fetch_page(page: int, api_base: str, per_page: int) -> list[dict[str, Any]]:
     url = f"{api_base}/articles"
     params = {"page": page, "per_page": per_page}
     print(f"Fetching page {page} …")
-    response = httpx.get(url, params=params, timeout=30)
+    response = httpx2.get(url, params=params, timeout=30)
     response.raise_for_status()
     return response.json()
 

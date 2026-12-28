@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import anyio
-import httpx
+import httpx2
 import pytest
 
 import prefect.runner._cancellation_manager as cancellation_manager_module
@@ -941,10 +941,10 @@ class TestCancellationManagerCancelById:
         flow_run.state.is_cancelled.return_value = True
         flow_run.state.is_final.return_value = True
 
-        service_unavailable = httpx.HTTPStatusError(
+        service_unavailable = httpx2.HTTPStatusError(
             "503 Service Unavailable",
-            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
-            response=httpx.Response(503),
+            request=httpx2.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx2.Response(503),
         )
         retry_gate = asyncio.Event()
         sleep_started = asyncio.Event()
@@ -1012,10 +1012,10 @@ class TestCancellationManagerCancelById:
     ):
         """Process removal wakes a pending lookup retry and exits cleanly."""
         flow_run_id = uuid4()
-        service_unavailable = httpx.HTTPStatusError(
+        service_unavailable = httpx2.HTTPStatusError(
             "503 Service Unavailable",
-            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
-            response=httpx.Response(503),
+            request=httpx2.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx2.Response(503),
         )
         sleep_started = asyncio.Event()
 
@@ -1058,7 +1058,7 @@ class TestCancellationManagerCancelById:
         monkeypatch.setattr(cancellation_manager_module, "_sleep", blocking_sleep)
 
         client = MagicMock()
-        client.read_flow_run = AsyncMock(side_effect=httpx.ConnectError("down"))
+        client.read_flow_run = AsyncMock(side_effect=httpx2.ConnectError("down"))
 
         process_manager = MagicMock()
         process_manager.get.return_value = _make_process_handle()
@@ -1108,10 +1108,10 @@ class TestCancellationManagerCancelById:
         flow_run.state.is_cancelled.return_value = True
         flow_run.state.is_final.return_value = True
 
-        throttled = httpx.HTTPStatusError(
+        throttled = httpx2.HTTPStatusError(
             f"{status_code} retryable",
-            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
-            response=httpx.Response(status_code, headers={"Retry-After": "42"}),
+            request=httpx2.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx2.Response(status_code, headers={"Retry-After": "42"}),
         )
         sleep_mock = AsyncMock(return_value=None)
         monkeypatch.setattr(cancellation_manager_module, "_sleep", sleep_mock)
@@ -1152,10 +1152,10 @@ class TestCancellationManagerCancelById:
         """Replacing the tracked process while lookup is pending must not kill the replacement."""
         flow_run = _make_flow_run()
         flow_run_id = flow_run.id
-        service_unavailable = httpx.HTTPStatusError(
+        service_unavailable = httpx2.HTTPStatusError(
             "503 Service Unavailable",
-            request=httpx.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
-            response=httpx.Response(503),
+            request=httpx2.Request("GET", f"http://test/flow_runs/{flow_run_id}"),
+            response=httpx2.Response(503),
         )
         sleep_started = asyncio.Event()
         release_sleep = asyncio.Event()
@@ -1432,11 +1432,11 @@ class TestCancellationManagerCancelById:
         flow_run = _make_flow_run()
         flow_run_id = flow_run.id
         handle = _make_process_handle(pid=1001)
-        request = httpx.Request("GET", f"http://test/api/flow_runs/{flow_run_id}")
-        rate_limited = httpx.HTTPStatusError(
+        request = httpx2.Request("GET", f"http://test/api/flow_runs/{flow_run_id}")
+        rate_limited = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )

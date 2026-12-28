@@ -16,9 +16,9 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import anyio.abc
 import cloudpickle
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 from exceptiongroup import ExceptionGroup
 from pydantic import Field
 from pydantic_core import to_json
@@ -208,14 +208,14 @@ async def test_worker_requires_api_url_when_not_in_test_mode():
 
 class TestStartupWhenTheAPIIsUnreachable:
     @pytest.fixture
-    def connect_error(self) -> httpx.ConnectError:
-        return httpx.ConnectError("All connection attempts failed")
+    def connect_error(self) -> httpx2.ConnectError:
+        return httpx2.ConnectError("All connection attempts failed")
 
     async def test_setup_continues_when_the_api_is_unreachable(
         self,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
-        connect_error: httpx.ConnectError,
+        connect_error: httpx2.ConnectError,
     ):
         monkeypatch.setattr(
             WorkerTestImpl, "sync_with_backend", AsyncMock(side_effect=connect_error)
@@ -232,24 +232,24 @@ class TestStartupWhenTheAPIIsUnreachable:
     async def test_setup_fails_for_non_transient_errors(
         self, monkeypatch: pytest.MonkeyPatch
     ):
-        request = httpx.Request("GET", "https://api.prefect.io/work_pools/test")
-        unauthorized = httpx.HTTPStatusError(
+        request = httpx2.Request("GET", "https://api.prefect.io/work_pools/test")
+        unauthorized = httpx2.HTTPStatusError(
             "Unauthorized",
             request=request,
-            response=httpx.Response(401, request=request),
+            response=httpx2.Response(401, request=request),
         )
         monkeypatch.setattr(
             WorkerTestImpl, "sync_with_backend", AsyncMock(side_effect=unauthorized)
         )
 
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises(httpx2.HTTPStatusError):
             async with WorkerTestImpl(name="test", work_pool_name="test-work-pool"):
                 pass
 
     async def test_polling_waits_for_a_complete_sync(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        connect_error: httpx.ConnectError,
+        connect_error: httpx2.ConnectError,
         work_pool: WorkPool,
         worker_channel_endpoint_unavailable: None,
     ):
@@ -278,7 +278,7 @@ class TestStartupWhenTheAPIIsUnreachable:
     async def test_worker_recovers_and_initializes_sync_dependent_services(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        connect_error: httpx.ConnectError,
+        connect_error: httpx2.ConnectError,
         prefect_client: PrefectClient,
         worker_deployment_wq1: Deployment,
         work_pool: WorkPool,
@@ -393,7 +393,7 @@ class TestStartupWhenTheAPIIsUnreachable:
     async def test_sustained_sync_failures_stop_the_worker(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        connect_error: httpx.ConnectError,
+        connect_error: httpx2.ConnectError,
     ):
         monkeypatch.setattr(
             WorkerTestImpl, "sync_with_backend", AsyncMock(side_effect=connect_error)
@@ -501,7 +501,7 @@ async def test_worker_sends_heartbeat_messages(
 
 
 async def test_worker_sends_heartbeat_gets_id(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     worker_channel_endpoint_unavailable: None,
 ):
     work_pool_name = "test-work-pool"
@@ -514,7 +514,7 @@ async def test_worker_sends_heartbeat_gets_id(
 
     respx_mock.post(
         f"api/work_pools/{work_pool_name}/workers/heartbeat",
-    ).mock(return_value=httpx.Response(status.HTTP_200_OK, text=str(test_worker_id)))
+    ).mock(return_value=httpx2.Response(status.HTTP_200_OK, text=str(test_worker_id)))
     async with WorkerTestImpl(name="test", work_pool_name=work_pool_name) as worker:
         worker._client.server_type = ServerType.CLOUD
 
@@ -524,7 +524,7 @@ async def test_worker_sends_heartbeat_gets_id(
 
 
 async def test_worker_heartbeats_against_server_without_worker_ids(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     worker_channel_endpoint_unavailable: None,
     work_pool: WorkPool,
 ):
@@ -542,7 +542,7 @@ async def test_worker_heartbeats_against_server_without_worker_ids(
 
 
 async def test_worker_only_probes_once_if_server_rejects_worker_id(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
     worker_channel_endpoint_unavailable: None,
     work_pool: WorkPool,
     caplog: pytest.LogCaptureFixture,
@@ -553,7 +553,7 @@ async def test_worker_only_probes_once_if_server_rejects_worker_id(
         f"api/work_pools/{work_pool.name}/workers/heartbeat",
     )
     heartbeat.mock(
-        side_effect=lambda request: httpx.Response(
+        side_effect=lambda request: httpx2.Response(
             422
             if "return_id" in json.loads(request.content)
             else status.HTTP_204_NO_CONTENT
@@ -854,15 +854,15 @@ async def test_worker_handles_double_release_gracefully(
     assert updated_flow_run.state.is_crashed()
 
 
-def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
-    request = httpx.Request("GET", "http://test/api/deployments/123")
-    response = httpx.Response(status_code, request=request)
-    return httpx.HTTPStatusError(
+def _http_status_error(status_code: int) -> httpx2.HTTPStatusError:
+    request = httpx2.Request("GET", "http://test/api/deployments/123")
+    response = httpx2.Response(status_code, request=request)
+    return httpx2.HTTPStatusError(
         f"HTTP {status_code}", request=request, response=response
     )
 
 
-def _bad_gateway_error() -> httpx.HTTPStatusError:
+def _bad_gateway_error() -> httpx2.HTTPStatusError:
     return _http_status_error(status.HTTP_502_BAD_GATEWAY)
 
 
@@ -2704,8 +2704,8 @@ def clear_maintenance_backoff() -> Generator[None, None, None]:
     reset_maintenance_backoff()
 
 
-def maintenance_response(retry_after: str) -> httpx.Response:
-    return httpx.Response(
+def maintenance_response(retry_after: str) -> httpx2.Response:
+    return httpx2.Response(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         headers={"Prefect-Maintenance": "true", "Retry-After": retry_after},
     )
@@ -2723,7 +2723,7 @@ class TestHealthCheckDuringServerMaintenance:
             yield
 
     def mock_scheduled_flow_runs(
-        self, respx_mock: respx.MockRouter, work_pool: WorkPool, side_effect: Any
+        self, respx_mock: httpx2_respx.MockRouter, work_pool: WorkPool, side_effect: Any
     ) -> None:
         respx_mock.post(
             path__regex=rf"/work_pools/{work_pool.name}/get_scheduled_flow_runs$"
@@ -2733,19 +2733,21 @@ class TestHealthCheckDuringServerMaintenance:
     async def test_worker_waiting_out_maintenance_reports_healthy(
         self,
         work_pool: WorkPool,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         mock_anyio_sleep: AsyncMock,
     ):
         worker = WorkerTestImpl(work_pool_name=work_pool.name)
         healthy_at_each_attempt: list[bool] = []
 
-        def in_maintenance_for_three_attempts(request: httpx.Request) -> httpx.Response:
+        def in_maintenance_for_three_attempts(
+            request: httpx2.Request,
+        ) -> httpx2.Response:
             healthy_at_each_attempt.append(
                 worker.is_worker_still_polling(query_interval_seconds=10)
             )
             if len(healthy_at_each_attempt) <= 3:
                 return maintenance_response("200")
-            return httpx.Response(status.HTTP_200_OK, json=[])
+            return httpx2.Response(status.HTTP_200_OK, json=[])
 
         self.mock_scheduled_flow_runs(
             respx_mock, work_pool, in_maintenance_for_three_attempts
@@ -2760,13 +2762,13 @@ class TestHealthCheckDuringServerMaintenance:
     async def test_worker_gets_the_polling_window_after_maintenance_ends(
         self,
         work_pool: WorkPool,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         mock_anyio_sleep: AsyncMock,
     ):
         worker = WorkerTestImpl(work_pool_name=work_pool.name)
         attempts: list[tuple[datetime, bool]] = []
 
-        def unavailable_after_maintenance(request: httpx.Request) -> httpx.Response:
+        def unavailable_after_maintenance(request: httpx2.Request) -> httpx2.Response:
             attempts.append(
                 (
                     prefect.types._datetime.now("UTC"),
@@ -2776,7 +2778,7 @@ class TestHealthCheckDuringServerMaintenance:
             if len(attempts) <= 3:
                 return maintenance_response("200")
             # Maintenance is over, but the API is not answering yet.
-            return httpx.Response(status.HTTP_503_SERVICE_UNAVAILABLE)
+            return httpx2.Response(status.HTTP_503_SERVICE_UNAVAILABLE)
 
         self.mock_scheduled_flow_runs(
             respx_mock, work_pool, unavailable_after_maintenance
@@ -2804,21 +2806,21 @@ class TestHealthCheckDuringServerMaintenance:
     async def test_ordinary_retries_do_not_extend_the_polling_window(
         self,
         work_pool: WorkPool,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         mock_anyio_sleep: AsyncMock,
     ):
         worker = WorkerTestImpl(work_pool_name=work_pool.name)
         healthy_at_each_attempt: list[bool] = []
 
-        def unavailable_without_maintenance(request: httpx.Request) -> httpx.Response:
+        def unavailable_without_maintenance(request: httpx2.Request) -> httpx2.Response:
             healthy_at_each_attempt.append(
                 worker.is_worker_still_polling(query_interval_seconds=10)
             )
             if len(healthy_at_each_attempt) <= 3:
-                return httpx.Response(
+                return httpx2.Response(
                     status.HTTP_503_SERVICE_UNAVAILABLE, headers={"Retry-After": "200"}
                 )
-            return httpx.Response(status.HTTP_200_OK, json=[])
+            return httpx2.Response(status.HTTP_200_OK, json=[])
 
         self.mock_scheduled_flow_runs(
             respx_mock, work_pool, unavailable_without_maintenance
@@ -2855,7 +2857,7 @@ class TestBaseWorkerStart:
     async def test_healthcheck_answers_while_startup_waits_out_maintenance(
         self,
         work_pool: WorkPool,
-        respx_mock: respx.MockRouter,
+        respx_mock: httpx2_respx.MockRouter,
         monkeypatch: pytest.MonkeyPatch,
         unused_tcp_port: int,
     ):
@@ -2873,8 +2875,8 @@ class TestBaseWorkerStart:
         monkeypatch.setattr("anyio.sleep", sleep)
 
         def in_maintenance_once(
-            request: httpx.Request,
-        ) -> httpx.Response | httpx.Request:
+            request: httpx2.Request,
+        ) -> httpx2.Response | httpx2.Request:
             if work_pool_route.call_count == 0:
                 return maintenance_response("600")
             return request
@@ -2899,13 +2901,13 @@ class TestBaseWorkerStart:
                 response = None
                 with anyio.fail_after(10):
                     await waiting_out_maintenance.wait()
-                    async with httpx.AsyncClient() as http:
+                    async with httpx2.AsyncClient() as http:
                         while response is None:
                             try:
                                 response = await http.get(
                                     f"http://localhost:{unused_tcp_port}/health"
                                 )
-                            except httpx.ConnectError:
+                            except httpx2.ConnectError:
                                 await original_sleep(0.1)
 
                 assert response.status_code == 200

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid1
 
 import pytest
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import FlushError
 

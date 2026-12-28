@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import anyio
-import httpx
+import httpx2
 import pytest
 from starlette.status import WS_1008_POLICY_VIOLATION
 from websockets.asyncio.server import (
@@ -134,17 +134,17 @@ async def hosted_api_server(
 
             # Wait for the server to be ready. Under parallel xdist runs on CI,
             # multiple workers cold-starting uvicorn simultaneously can exceed 20s.
-            async with httpx.AsyncClient() as client:
+            async with httpx2.AsyncClient() as client:
                 response = None
                 with anyio.move_on_after(60):
                     while True:
                         try:
                             response = await client.get(api_url + "/health")
                         except (
-                            httpx.ConnectError,
-                            httpx.RemoteProtocolError,
-                            httpx.ReadError,
-                            httpx.TimeoutException,
+                            httpx2.ConnectError,
+                            httpx2.RemoteProtocolError,
+                            httpx2.ReadError,
+                            httpx2.TimeoutException,
                         ):
                             if process.returncode is not None:
                                 break

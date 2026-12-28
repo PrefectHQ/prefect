@@ -163,7 +163,7 @@ First, create a new directory. This will serve as the root of your project's rep
 Navigate to the `flows` subdirectory and create a new file for your flow. Feel free to write your own flow, but here's a ready-made one for your convenience:
 
 ```python
-import httpx
+import httpx2
 from prefect import flow, task
 from prefect.artifacts import create_markdown_artifact
 
@@ -187,7 +187,7 @@ def mark_it_down(temp):
 @flow
 def fetch_weather(lat: float, lon: float):
     base_url = "https://api.open-meteo.com/v1/forecast/"
-    weather = httpx.get(
+    weather = httpx2.get(
         base_url,
         params=dict(latitude=lat, longitude=lon, hourly="temperature_2m"),
     )

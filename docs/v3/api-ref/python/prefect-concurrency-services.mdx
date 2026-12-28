@@ -13,7 +13,7 @@ description: "API reference for the prefect.concurrency.services module."
 #### `acquire` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/concurrency/services.py#L77" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-acquire(self, slots: int, mode: Literal['concurrency', 'rate_limit'], timeout_seconds: Optional[float] = None, max_retries: Optional[int] = None) -> httpx.Response
+acquire(self, slots: int, mode: Literal['concurrency', 'rate_limit'], timeout_seconds: Optional[float] = None, max_retries: Optional[int] = None) -> httpx2.Response
 ```
 
 ### `ConcurrencySlotAcquisitionWithLeaseService` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/concurrency/services.py#L107" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
@@ -34,7 +34,7 @@ Each unique set of limit names gets its own singleton service instance.
 #### `acquire` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/concurrency/services.py#L144" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-acquire(self, slots: int, mode: Literal['concurrency', 'rate_limit'], timeout_seconds: Optional[float] = None, max_retries: Optional[int] = None, lease_duration: float = 300, strict: bool = False, holder: Optional['ConcurrencyLeaseHolder'] = None) -> httpx.Response
+acquire(self, slots: int, mode: Literal['concurrency', 'rate_limit'], timeout_seconds: Optional[float] = None, max_retries: Optional[int] = None, lease_duration: float = 300, strict: bool = False, holder: Optional['ConcurrencyLeaseHolder'] = None) -> httpx2.Response
 ```
 
 Acquire concurrency slots with a lease, with retry logic for 423 responses.
@@ -52,14 +52,14 @@ Acquire concurrency slots with a lease, with retry logic for 423 responses.
 - HTTP response from the server
 
 **Raises:**
-- `httpx.HTTPStatusError`: If the server returns an error other than 423 LOCKED
+- `httpx2.HTTPStatusError`: If the server returns an error other than 423 LOCKED
 - `TimeoutError`: If acquisition times out
 
 
 #### `release_orphaned_lease` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/concurrency/services.py#L237" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-release_orphaned_lease(self, response: httpx.Response) -> 'concurrent.futures.Future[None]'
+release_orphaned_lease(self, response: httpx2.Response) -> 'concurrent.futures.Future[None]'
 ```
 
 Release a lease that was delivered to a caller which is already gone.

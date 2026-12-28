@@ -48,7 +48,7 @@ and serializes any `pydantic.BaseModel` types.
 ### `execute_endpoint` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-databricks/prefect_databricks/rest.py#L78" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-execute_endpoint(endpoint: str, databricks_credentials: 'DatabricksCredentials', http_method: HTTPMethod = HTTPMethod.GET, params: Dict[str, Any] = None, json: Dict[str, Any] = None, **kwargs: Dict[str, Any]) -> httpx.Response
+execute_endpoint(endpoint: str, databricks_credentials: 'DatabricksCredentials', http_method: HTTPMethod = HTTPMethod.GET, params: Dict[str, Any] = None, json: Dict[str, Any] = None, **kwargs: Dict[str, Any]) -> httpx2.Response
 ```
 
 
@@ -63,7 +63,7 @@ Generic function for executing REST endpoints.
 - `**kwargs`: Additional keyword arguments to pass.
 
 **Returns:**
-- The httpx.Response from interacting with the endpoint.
+- The httpx2.Response from interacting with the endpoint.
 
 **Examples:**
 

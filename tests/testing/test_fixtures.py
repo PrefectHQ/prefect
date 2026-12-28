@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from unittest import mock
 
 import anyio
-import httpx
+import httpx2
 import pytest
 
 from prefect.testing import fixtures
@@ -51,7 +51,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -94,7 +94,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -143,7 +143,7 @@ class TestHostedApiServerWindowsProcessHandling:
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
 
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         # Call the underlying generator function directly (not as a fixture)
         gen = fixtures.hosted_api_server.__wrapped__(
@@ -193,7 +193,7 @@ class TestHostedApiServerPortAllocation:
             )
             api_url = await gen.__anext__()
             try:
-                async with httpx.AsyncClient() as client:
+                async with httpx2.AsyncClient() as client:
                     response = await client.get(f"{api_url}/hello")
                 assert response.json() == "👋"
             finally:
@@ -217,11 +217,11 @@ class TestHostedApiServerStartupFailure:
 
         mock_client = mock.MagicMock()
         mock_client.get = mock.AsyncMock(
-            side_effect=httpx.ConnectError("connection refused")
+            side_effect=httpx2.ConnectError("connection refused")
         )
         mock_client.__aenter__ = mock.AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = mock.AsyncMock(return_value=None)
-        monkeypatch.setattr("httpx.AsyncClient", lambda: mock_client)
+        monkeypatch.setattr("httpx2.AsyncClient", lambda: mock_client)
 
         gen = fixtures.hosted_api_server.__wrapped__(
             unused_tcp_port_factory=lambda: 8000,

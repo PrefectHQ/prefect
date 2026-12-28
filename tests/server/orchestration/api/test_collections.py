@@ -1,6 +1,6 @@
+import httpx2_respx
 import pytest
-import respx
-from httpx import Response
+from httpx2 import Response
 
 pytestmark = pytest.mark.clear_db
 
@@ -59,8 +59,8 @@ class TestReadCollectionViews:
         mock_block_response,
         mock_worker_response,
     ):
-        with respx.mock(
-            using="httpx", assert_all_mocked=False, assert_all_called=False
+        with httpx2_respx.mock(
+            using="httpx2", assert_all_mocked=False, assert_all_called=False
         ) as respx_mock:
             flow_route = respx_mock.get(self.collection_view_url("flow")).mock(
                 return_value=Response(200, json=mock_flow_response)
@@ -82,8 +82,8 @@ class TestReadCollectionViews:
         mock_block_response,
         mock_collection_response,
     ):
-        with respx.mock(
-            using="httpx",
+        with httpx2_respx.mock(
+            using="httpx2",
             assert_all_mocked=False,
             assert_all_called=False,
             base_url="https://raw.githubusercontent.com",

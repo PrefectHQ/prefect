@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-import httpx
+import httpx2
 import pytest
 from tests.cli.cloud.test_cloud import gen_test_workspace
 
@@ -75,7 +75,7 @@ def account_with_ip_allowlisting_enabled(respx_mock, workspace_with_logged_in_pr
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             # presence of the setting key means account has access to it. enable/disable toggles the value
             json={"enforce_ip_allowlist": True},
@@ -92,7 +92,7 @@ def test_ip_allowlist_requires_access_to_ip_allowlisting(
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             # absence of the setting key means account does not have access to it
             json={},
@@ -112,7 +112,7 @@ def test_ip_allowlist_enable(respx_mock, workspace_with_logged_in_profile):
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"enforce_ip_allowlist": False},
         )
@@ -120,7 +120,7 @@ def test_ip_allowlist_enable(respx_mock, workspace_with_logged_in_profile):
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist/my_access"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"allowed": True, "detail": "You're in."},
         )
@@ -130,7 +130,7 @@ def test_ip_allowlist_enable(respx_mock, workspace_with_logged_in_profile):
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings",
         json={"enforce_ip_allowlist": True},
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_204_NO_CONTENT,
         )
     )
@@ -151,7 +151,7 @@ def test_ip_allowlist_enable_already_enabled(
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"enforce_ip_allowlist": True},
         )
@@ -174,7 +174,7 @@ def test_ip_allowlist_enable_aborts_if_would_block_current_user(
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"enforce_ip_allowlist": False},
         )
@@ -182,7 +182,7 @@ def test_ip_allowlist_enable_aborts_if_would_block_current_user(
     respx_mock.get(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist/my_access"
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"allowed": False, "detail": "You're not in."},
         )
@@ -203,7 +203,7 @@ def test_ip_allowlist_disable(respx_mock, workspace_with_logged_in_profile):
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/settings",
         json={"enforce_ip_allowlist": False},
     ).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_204_NO_CONTENT,
         )
     )
@@ -223,7 +223,7 @@ def test_ip_allowlist_ls(respx_mock, workspace_with_logged_in_profile):
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=SAMPLE_ALLOWLIST.model_dump(mode="json"),
         )
@@ -248,7 +248,7 @@ def test_ip_allowlist_ls_empty_list(respx_mock, workspace_with_logged_in_profile
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json={"entries": []},
         )
@@ -272,7 +272,7 @@ def test_ip_allowlist_add(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=SAMPLE_ALLOWLIST.model_dump(mode="json"),
         )
@@ -289,7 +289,7 @@ def test_ip_allowlist_add(
     )
     mocked_put_request = respx_mock.put(
         url, json=expected_update_request.model_dump(mode="json")
-    ).mock(return_value=httpx.Response(status.HTTP_204_NO_CONTENT))
+    ).mock(return_value=httpx2.Response(status.HTTP_204_NO_CONTENT))
 
     with use_profile(profile):
         invoke_and_assert(
@@ -334,14 +334,14 @@ def test_ip_allowlist_add_existing_ip_entry(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK, json=allowlist.model_dump(mode="json")
         )
     )
     expected_update_request = allowlist.model_dump(mode="json")
     expected_update_request["entries"][0]["description"] = "updated description"
     mocked_put_request = respx_mock.put(url, json=expected_update_request).mock(
-        return_value=httpx.Response(status.HTTP_204_NO_CONTENT)
+        return_value=httpx2.Response(status.HTTP_204_NO_CONTENT)
     )
 
     with use_profile(profile):
@@ -368,7 +368,7 @@ def test_ip_allowlist_remove(workspace_with_logged_in_profile, respx_mock):
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=SAMPLE_ALLOWLIST.model_dump(mode="json"),
         )
@@ -384,7 +384,7 @@ def test_ip_allowlist_remove(workspace_with_logged_in_profile, respx_mock):
     )
     mocked_put_request = respx_mock.put(
         url, json=expected_update_request.model_dump(mode="json")
-    ).mock(return_value=httpx.Response(status.HTTP_204_NO_CONTENT))
+    ).mock(return_value=httpx2.Response(status.HTTP_204_NO_CONTENT))
 
     with use_profile(profile):
         invoke_and_assert(
@@ -419,7 +419,7 @@ def test_ip_allowlist_handles_422_on_removal_of_own_ip_address(
         ]
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=allowlist.model_dump(mode="json"),
         )
@@ -428,7 +428,7 @@ def test_ip_allowlist_handles_422_on_removal_of_own_ip_address(
     allowlist.entries.remove(my_ip_entry)
     expected_server_error = "Your current IP address (127.0.0.1) must be included in the IP allowlist to prevent account lockout."
     respx_mock.put(url, json=allowlist.model_dump(mode="json")).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             json={"detail": expected_server_error},
         )
@@ -450,7 +450,7 @@ def test_ip_allowlist_toggle(workspace_with_logged_in_profile, respx_mock):
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=SAMPLE_ALLOWLIST.model_dump(mode="json"),
         )
@@ -472,7 +472,7 @@ def test_ip_allowlist_toggle(workspace_with_logged_in_profile, respx_mock):
     )
     mocked_put_request = respx_mock.put(
         url, json=expected_update_request.model_dump(mode="json")
-    ).mock(return_value=httpx.Response(status.HTTP_204_NO_CONTENT))
+    ).mock(return_value=httpx2.Response(status.HTTP_204_NO_CONTENT))
 
     with use_profile(profile):
         invoke_and_assert(
@@ -492,7 +492,7 @@ def test_ip_allowlist_toggle_nonexistent_entry(
         f"{PREFECT_CLOUD_API_URL.value()}/accounts/{workspace.account_id}/ip_allowlist"
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=SAMPLE_ALLOWLIST.model_dump(mode="json"),
         )
@@ -536,7 +536,7 @@ def test_ip_allowlist_toggle_handles_422_on_disable_of_own_ip_address(
         ]
     )
     respx_mock.get(url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=allowlist.model_dump(mode="json"),
         )
@@ -545,7 +545,7 @@ def test_ip_allowlist_toggle_handles_422_on_disable_of_own_ip_address(
     my_ip_entry.enabled = False
     expected_server_error = "Your current IP address (127.0.0.1) must be included in the IP allowlist to prevent account lockout."
     respx_mock.put(url, json=allowlist.model_dump(mode="json")).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             json={"detail": expected_server_error},
         )

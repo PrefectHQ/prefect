@@ -6,9 +6,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
 from dbt.node_types import NodeType
 from prefect_dbt.cloud import DbtCloudExecutor
 from prefect_dbt.cloud.runs import DbtCloudJobRunStatus
@@ -43,7 +43,7 @@ def _make_node(
 
 
 def _make_mock_credentials() -> MagicMock:
-    """Return a credentials mock that satisfies httpx.Client construction."""
+    """Return a credentials mock that satisfies httpx2.Client construction."""
     credentials = MagicMock()
     credentials.api_key.get_secret_value.return_value = "test-api-key"
     credentials.account_id = _ACCOUNT_ID
@@ -83,21 +83,21 @@ def _mock_ephemeral_job(
     Yields the `MockRouter`. Assertions on `mock.calls` must be made
     *inside* this context — respx clears calls on exit.
     """
-    with respx.mock as mock:
+    with httpx2_respx.mock as mock:
         mock.post(f"{_BASE}/jobs/").mock(
-            return_value=httpx.Response(200, json={"data": {"id": job_id}})
+            return_value=httpx2.Response(200, json={"data": {"id": job_id}})
         )
         mock.post(f"{_BASE}/jobs/{job_id}/run/").mock(
-            return_value=httpx.Response(200, json={"data": {"id": run_id}})
+            return_value=httpx2.Response(200, json={"data": {"id": run_id}})
         )
         mock.get(f"{_BASE}/runs/{run_id}/").mock(
-            return_value=httpx.Response(200, json={"data": {"status": final_status}})
+            return_value=httpx2.Response(200, json={"data": {"status": final_status}})
         )
         mock.get(f"{_BASE}/runs/{run_id}/artifacts/run_results.json").mock(
-            return_value=httpx.Response(200, json=run_results or {"results": []})
+            return_value=httpx2.Response(200, json=run_results or {"results": []})
         )
         mock.delete(f"{_BASE}/jobs/{job_id}/").mock(
-            return_value=httpx.Response(500 if delete_raises else 200, json={})
+            return_value=httpx2.Response(500 if delete_raises else 200, json={})
         )
         yield mock
 
@@ -393,20 +393,20 @@ class TestExecuteNode:
 
     def test_timeout_raises_error_when_run_stays_non_terminal(self):
         ex = _make_executor(timeout_seconds=0, poll_frequency_seconds=0)
-        with respx.mock:
-            respx.post(f"{_BASE}/jobs/").mock(
-                return_value=httpx.Response(200, json={"data": {"id": 42}})
+        with httpx2_respx.mock:
+            httpx2_respx.post(f"{_BASE}/jobs/").mock(
+                return_value=httpx2.Response(200, json={"data": {"id": 42}})
             )
-            respx.post(f"{_BASE}/jobs/42/run/").mock(
-                return_value=httpx.Response(200, json={"data": {"id": 100}})
+            httpx2_respx.post(f"{_BASE}/jobs/42/run/").mock(
+                return_value=httpx2.Response(200, json={"data": {"id": 100}})
             )
-            respx.get(f"{_BASE}/runs/100/").mock(
-                return_value=httpx.Response(
+            httpx2_respx.get(f"{_BASE}/runs/100/").mock(
+                return_value=httpx2.Response(
                     200, json={"data": {"status": DbtCloudJobRunStatus.RUNNING.value}}
                 )
             )
-            respx.delete(f"{_BASE}/jobs/42/").mock(
-                return_value=httpx.Response(200, json={})
+            httpx2_respx.delete(f"{_BASE}/jobs/42/").mock(
+                return_value=httpx2.Response(200, json={})
             )
             result = ex.execute_node(_make_node(), "run")
 
@@ -425,15 +425,15 @@ class TestExecuteNode:
 
     def test_exception_during_trigger_cleans_up(self):
         ex = _make_executor()
-        with respx.mock as mock:
-            respx.post(f"{_BASE}/jobs/").mock(
-                return_value=httpx.Response(200, json={"data": {"id": 42}})
+        with httpx2_respx.mock as mock:
+            httpx2_respx.post(f"{_BASE}/jobs/").mock(
+                return_value=httpx2.Response(200, json={"data": {"id": 42}})
             )
-            respx.post(f"{_BASE}/jobs/42/run/").mock(
-                return_value=httpx.Response(500, text="network error")
+            httpx2_respx.post(f"{_BASE}/jobs/42/run/").mock(
+                return_value=httpx2.Response(500, text="network error")
             )
-            respx.delete(f"{_BASE}/jobs/42/").mock(
-                return_value=httpx.Response(200, json={})
+            httpx2_respx.delete(f"{_BASE}/jobs/42/").mock(
+                return_value=httpx2.Response(200, json={})
             )
             result = ex.execute_node(_make_node(), "run")
             # Job was created so cleanup DELETE must have been called.
@@ -444,12 +444,12 @@ class TestExecuteNode:
     def test_exception_during_create_job_no_cleanup(self):
         """If create_job fails, job_id is never set, so DELETE is never called."""
         ex = _make_executor()
-        with respx.mock as mock:
+        with httpx2_respx.mock as mock:
             # Only register POST /jobs/ with 500.
             # Strict mode means any extra (DELETE) call would also raise,
             # giving automatic verification that cleanup was skipped.
-            respx.post(f"{_BASE}/jobs/").mock(
-                return_value=httpx.Response(500, text="error")
+            httpx2_respx.post(f"{_BASE}/jobs/").mock(
+                return_value=httpx2.Response(500, text="error")
             )
             result = ex.execute_node(_make_node(), "run")
             assert len(mock.calls) == 1
@@ -608,9 +608,9 @@ class TestFetchManifestFromJob:
     def test_fetches_manifest(self):
         manifest_data = {"metadata": {"dbt_version": "1.7.0"}, "nodes": {}}
         ex = _make_executor()
-        with respx.mock:
-            respx.get(f"{_BASE}/jobs/111/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json=manifest_data)
+        with httpx2_respx.mock:
+            httpx2_respx.get(f"{_BASE}/jobs/111/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json=manifest_data)
             )
             result = ex.fetch_manifest_from_job(job_id=111)
 
@@ -618,9 +618,9 @@ class TestFetchManifestFromJob:
 
     def test_correct_endpoint_called(self):
         ex = _make_executor()
-        with respx.mock as mock:
-            respx.get(f"{_BASE}/jobs/999/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json={"nodes": {}})
+        with httpx2_respx.mock as mock:
+            httpx2_respx.get(f"{_BASE}/jobs/999/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json={"nodes": {}})
             )
             ex.fetch_manifest_from_job(job_id=999)
             call = mock.calls[0]
@@ -644,24 +644,24 @@ def _mock_generate_manifest(
 
     Yields the `MockRouter`. Assertions on `mock.calls` must be made inside.
     """
-    with respx.mock as mock:
+    with httpx2_respx.mock as mock:
         mock.post(f"{_BASE}/jobs/").mock(
-            return_value=httpx.Response(200, json={"data": {"id": job_id}})
+            return_value=httpx2.Response(200, json={"data": {"id": job_id}})
         )
         mock.post(f"{_BASE}/jobs/{job_id}/run/").mock(
-            return_value=httpx.Response(200, json={"data": {"id": run_id}})
+            return_value=httpx2.Response(200, json={"data": {"id": run_id}})
         )
         mock.get(f"{_BASE}/runs/{run_id}/").mock(
-            return_value=httpx.Response(200, json={"data": {"status": final_status}})
+            return_value=httpx2.Response(200, json={"data": {"status": final_status}})
         )
         if final_status == DbtCloudJobRunStatus.SUCCESS.value:
             mock.get(f"{_BASE}/runs/{run_id}/artifacts/manifest.json").mock(
-                return_value=httpx.Response(
+                return_value=httpx2.Response(
                     200, json=manifest_data or {"nodes": {}, "sources": {}}
                 )
             )
         mock.delete(f"{_BASE}/jobs/{job_id}/").mock(
-            return_value=httpx.Response(200, json={})
+            return_value=httpx2.Response(200, json={})
         )
         yield mock
 
@@ -717,9 +717,9 @@ class TestResolveManifestPath:
     def test_uses_defer_to_job_id(self):
         manifest_data = {"nodes": {}, "sources": {}}
         ex = _make_executor(defer_to_job_id=111)
-        with respx.mock as mock:
-            respx.get(f"{_BASE}/jobs/111/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json=manifest_data)
+        with httpx2_respx.mock as mock:
+            httpx2_respx.get(f"{_BASE}/jobs/111/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json=manifest_data)
             )
             path = ex.resolve_manifest_path()
             assert "/jobs/111/" in str(mock.calls[0].request.url)
@@ -746,9 +746,9 @@ class TestResolveManifestPath:
         ex1 = _make_executor(defer_to_job_id=1)
         ex2 = _make_executor(defer_to_job_id=1)
 
-        with respx.mock:
-            respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json=manifest_data)
+        with httpx2_respx.mock:
+            httpx2_respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json=manifest_data)
             )
             path_a = ex1.resolve_manifest_path()
             path_b = ex2.resolve_manifest_path()
@@ -758,9 +758,9 @@ class TestResolveManifestPath:
     def test_temp_dir_cleaned_up_on_executor_gc(self):
         manifest_data = {"nodes": {}}
         ex = _make_executor(defer_to_job_id=1)
-        with respx.mock:
-            respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json=manifest_data)
+        with httpx2_respx.mock:
+            httpx2_respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json=manifest_data)
             )
             path = ex.resolve_manifest_path()
 
@@ -771,9 +771,9 @@ class TestResolveManifestPath:
     def test_returns_absolute_path_object(self):
         manifest_data = {"nodes": {}}
         ex = _make_executor(defer_to_job_id=1)
-        with respx.mock:
-            respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
-                return_value=httpx.Response(200, json=manifest_data)
+        with httpx2_respx.mock:
+            httpx2_respx.get(f"{_BASE}/jobs/1/artifacts/manifest.json").mock(
+                return_value=httpx2.Response(200, json=manifest_data)
             )
             path = ex.resolve_manifest_path()
 

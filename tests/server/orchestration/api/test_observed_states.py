@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-import httpx
+import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,13 +10,13 @@ from prefect.server.database import orm_models
 pytestmark = pytest.mark.clear_db
 
 
-async def test_empty(client: httpx.AsyncClient):
+async def test_empty(client: httpx2.AsyncClient):
     response = await client.get("/observed-states")
     assert response.status_code == 200
     assert response.json() == []
 
 
-async def test_cloud_compatible_schema(client: httpx.AsyncClient):
+async def test_cloud_compatible_schema(client: httpx2.AsyncClient):
     response = await client.get("/openapi.json")
     schema = response.json()
     observed = schema["components"]["schemas"]["ObservedState"]
@@ -100,7 +100,7 @@ async def observations(
 
 
 async def test_retained_transition_timestamps(
-    client: httpx.AsyncClient, observations: list[dict[str, str]]
+    client: httpx2.AsyncClient, observations: list[dict[str, str]]
 ):
     response = await client.get("/observed-states")
     assert response.status_code == 200
@@ -114,7 +114,7 @@ async def test_retained_transition_timestamps(
 
 @pytest.mark.parametrize("query", [" bAsE ", "fAiL", "", "   ", "no match"])
 async def test_prefix_search(
-    client: httpx.AsyncClient, observations: list[dict[str, str]], query: str
+    client: httpx2.AsyncClient, observations: list[dict[str, str]], query: str
 ):
     response = await client.get("/observed-states", params={"query": query})
     assert response.status_code == 200
@@ -134,7 +134,7 @@ async def test_prefix_search(
 
 
 async def test_name_order_and_limit(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     session: AsyncSession,
     flow_run: orm_models.FlowRun,
 ):
@@ -160,7 +160,7 @@ async def test_name_order_and_limit(
 
 @pytest.mark.parametrize("prefix", ["%", "_", "/", "\\", "release%", "release_"])
 async def test_prefix_search_treats_pattern_characters_literally(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     session: AsyncSession,
     flow_run: orm_models.FlowRun,
     prefix: str,
@@ -182,7 +182,7 @@ async def test_prefix_search_treats_pattern_characters_literally(
 
 
 async def test_deleted_runs_remove_observations(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     session: AsyncSession,
     flow_run: orm_models.FlowRun,
     observations: list[dict[str, str]],
@@ -196,6 +196,6 @@ async def test_deleted_runs_remove_observations(
 @pytest.mark.parametrize(
     "params", [{"limit": 0}, {"limit": 201}, {"order_by": "bad"}, {"query": "a" * 101}]
 )
-async def test_invalid_query(client: httpx.AsyncClient, params: dict[str, str | int]):
+async def test_invalid_query(client: httpx2.AsyncClient, params: dict[str, str | int]):
     response = await client.get("/observed-states", params=params)
     assert response.status_code == 422

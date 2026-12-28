@@ -13,7 +13,7 @@ from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anyio
-import httpx
+import httpx2
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
@@ -2959,11 +2959,11 @@ class TestSharedFlowRunSuspensionObserver:
 
         async def fake_read_flow_runs(self, *args, **kwargs):
             if not api_recovered.is_set():
-                request = httpx.Request("POST", "http://api/flow_runs/filter")
-                raise httpx.HTTPStatusError(
+                request = httpx2.Request("POST", "http://api/flow_runs/filter")
+                raise httpx2.HTTPStatusError(
                     "403 Forbidden",
                     request=request,
-                    response=httpx.Response(403, request=request),
+                    response=httpx2.Response(403, request=request),
                 )
             return []
 
@@ -3380,10 +3380,10 @@ class HeldReads:
         return self.reads[self.taken - 1]
 
 
-def unavailable() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "http://api/flow_runs/filter")
-    return httpx.HTTPStatusError(
-        "unavailable", request=request, response=httpx.Response(503, request=request)
+def unavailable() -> httpx2.HTTPStatusError:
+    request = httpx2.Request("POST", "http://api/flow_runs/filter")
+    return httpx2.HTTPStatusError(
+        "unavailable", request=request, response=httpx2.Response(503, request=request)
     )
 
 
@@ -3689,7 +3689,7 @@ class TestObserverRecovery:
         api: FakeAPI,
     ):
         flow_run_id = uuid.uuid4()
-        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+        api.failures = [httpx2.ConnectError("down") for _ in range(3)]
 
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)
@@ -3975,7 +3975,7 @@ class TestObserverRecovery:
             await assert_not_polling(api)
 
             # Full outage: websocket closes and fallback polling exhausts retries.
-            api.failures = [httpx.ConnectError("down") for _ in range(3)]
+            api.failures = [httpx2.ConnectError("down") for _ in range(3)]
             first.send(CLOSE)
             await until(lambda: case.on_failure.called)
             await until(lambda: timer.pending == 1)
@@ -4049,7 +4049,7 @@ class TestObserverRecovery:
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)
             for cycle, connection in enumerate(connections[:-1], start=1):
-                api.failures = [httpx.ConnectError("down") for _ in range(3)]
+                api.failures = [httpx2.ConnectError("down") for _ in range(3)]
                 connection.send(CLOSE)
                 await until(lambda cycle=cycle: case.on_failure.call_count == cycle)
                 await until(lambda: timer.pending == 1)
@@ -4075,7 +4075,7 @@ class TestObserverRecovery:
     ):
         stream.script = [ConnectionError("down"), ConnectionError("still down")]
         flow_run_id = uuid.uuid4()
-        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+        api.failures = [httpx2.ConnectError("down") for _ in range(3)]
 
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)
@@ -4104,7 +4104,7 @@ class TestObserverRecovery:
     ):
         stream.script = [ConnectionError("down"), ConnectionError("still down")]
         flow_run_id = uuid.uuid4()
-        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+        api.failures = [httpx2.ConnectError("down") for _ in range(3)]
 
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)
@@ -4139,7 +4139,7 @@ class TestObserverRecovery:
             ScriptedConnection(CLOSE),
         ]
         flow_run_id = uuid.uuid4()
-        api.failures = [httpx.ConnectError("down") for _ in range(3)]
+        api.failures = [httpx2.ConnectError("down") for _ in range(3)]
 
         async with case.observer:
             case.observer.add_in_flight_flow_run_id(flow_run_id)
@@ -4536,11 +4536,11 @@ class TestCancellationDispatch:
             ConnectionError("still down"),
             recovered,
         ]
-        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
-        throttled_probe = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://api.test/flow_runs/filter")
+        throttled_probe = httpx2.HTTPStatusError(
             "503 Service Unavailable",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 503, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -4631,11 +4631,11 @@ class TestCancellationDispatch:
             ConnectionError("still down"),
             ConnectionError("still down after 429"),
         ]
-        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
-        too_many_requests = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://api.test/flow_runs/filter")
+        too_many_requests = httpx2.HTTPStatusError(
             "429 Too Many Requests",
             request=request,
-            response=httpx.Response(429, request=request),
+            response=httpx2.Response(429, request=request),
         )
         # 3 polling failures -> UNAVAILABLE; next read is the recovery probe (succeeds);
         # then the first poll back in POLLING raises 429, followed by normal polling.
@@ -4695,12 +4695,12 @@ class TestCancellationDispatch:
             ConnectionError("initial down"),
             ConnectionError("still down"),
         ]
-        request = httpx.Request("POST", "http://api.test/flow_runs/filter")
+        request = httpx2.Request("POST", "http://api.test/flow_runs/filter")
         api.failures = [
-            httpx.HTTPStatusError(
+            httpx2.HTTPStatusError(
                 "429 Too Many Requests",
                 request=request,
-                response=httpx.Response(
+                response=httpx2.Response(
                     429, headers={"Retry-After": "600"}, request=request
                 ),
             )
@@ -4855,11 +4855,11 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        rate_limited_600 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -4932,11 +4932,11 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        rate_limited_600 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -5002,11 +5002,11 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        rate_limited_600 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        rate_limited_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -5065,18 +5065,18 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        poller_429_600 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
-        reconcile_503_short = httpx.HTTPStatusError(
+        reconcile_503_short = httpx2.HTTPStatusError(
             "service unavailable",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 503, headers={"Retry-After": "0.05"}, request=request
             ),
         )
@@ -5138,16 +5138,16 @@ class TestCancellationDispatch:
         """
         reconnected = ScriptedConnection()
         stream.script = [ConnectionError("initial down"), reconnected]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        unavailable_503 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        unavailable_503 = httpx2.HTTPStatusError(
             "service unavailable",
             request=request,
-            response=httpx.Response(503, request=request),
+            response=httpx2.Response(503, request=request),
         )
-        poller_429_600 = httpx.HTTPStatusError(
+        poller_429_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -5208,16 +5208,16 @@ class TestCancellationDispatch:
         )
         reconnected = ScriptedConnection()
         stream.script = [ConnectionError("initial down"), reconnected]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        unavailable_503 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        unavailable_503 = httpx2.HTTPStatusError(
             "service unavailable",
             request=request,
-            response=httpx.Response(503, request=request),
+            response=httpx2.Response(503, request=request),
         )
-        poller_429_short = httpx.HTTPStatusError(
+        poller_429_short = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "0.2"}, request=request
             ),
         )
@@ -5279,11 +5279,11 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        poller_429_600 = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_600 = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "600"}, request=request
             ),
         )
@@ -5352,11 +5352,11 @@ class TestCancellationDispatch:
             reconnected,
             ConnectionError("still down after disconnect"),
         ]
-        request = httpx.Request("POST", "http://test/api/flow_runs/filter")
-        poller_429_short = httpx.HTTPStatusError(
+        request = httpx2.Request("POST", "http://test/api/flow_runs/filter")
+        poller_429_short = httpx2.HTTPStatusError(
             "too many requests",
             request=request,
-            response=httpx.Response(
+            response=httpx2.Response(
                 429, headers={"Retry-After": "0.05"}, request=request
             ),
         )

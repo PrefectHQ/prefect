@@ -1,9 +1,9 @@
 import json
 import platform
 
+import httpx2_respx
 import pytest
-import respx
-from httpx import Response
+from httpx2 import Response
 
 import prefect
 from prefect.server.services.telemetry import (
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.clear_db
 
 @pytest.fixture
 def sens_o_matic_mock():
-    with respx.mock(using="httpx") as respx_mock:
+    with httpx2_respx.mock(using="httpx2") as respx_mock:
         sens_o_matic = respx_mock.post(
             "https://sens-o-matic.prefect.io/",
         ).mock(return_value=Response(200, json={}))
@@ -26,7 +26,7 @@ def sens_o_matic_mock():
 
 @pytest.fixture
 def error_sens_o_matic_mock():
-    with respx.mock(using="httpx") as respx_mock:
+    with httpx2_respx.mock(using="httpx2") as respx_mock:
         sens_o_matic = respx_mock.post(
             "https://sens-o-matic.prefect.io/",
         ).mock(return_value=Response(500, json={}))
