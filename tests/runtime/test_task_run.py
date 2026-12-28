@@ -21,7 +21,17 @@ class TestAttributeAccessPatterns:
             from prefect.runtime.task_run import boop  # noqa # type: ignore
 
     async def test_known_attributes_autocomplete(self):
-        assert "id" in dir(task_run)
+        missing = {
+            "id",
+            "tags",
+            "run_count",
+            "parameters",
+            "name",
+            "task_name",
+            "api_url",
+            "ui_url",
+        } - set(dir(task_run))
+        assert not missing
         assert "foo" not in dir(task_run)
 
     async def test_new_attribute_via_env_var(self, monkeypatch: pytest.MonkeyPatch):
@@ -81,9 +91,6 @@ class TestAttributeAccessPatterns:
 
 
 class TestID:
-    async def test_id_is_attribute(self):
-        assert "id" in dir(task_run)
-
     async def test_id_is_none_when_not_set(self):
         assert task_run.id is None
 
@@ -93,9 +100,6 @@ class TestID:
 
 
 class TestTags:
-    async def test_tags_is_attribute(self):
-        assert "tags" in dir(task_run)
-
     async def test_tags_is_empty_when_not_set(self):
         assert task_run.tags == []
 
@@ -107,9 +111,6 @@ class TestTags:
 
 
 class TestRunCount:
-    async def test_run_count_is_attribute(self):
-        assert "run_count" in dir(task_run)
-
     async def test_run_count_is_zero_when_not_set(self):
         assert task_run.run_count == 0
 
@@ -125,9 +126,6 @@ class TestRunCount:
 
 
 class TestParameters:
-    async def test_parameters_is_attribute(self):
-        assert "parameters" in dir(task_run)
-
     async def test_parameters_is_dict_when_not_set(self):
         assert task_run.parameters == {}
 
@@ -137,9 +135,6 @@ class TestParameters:
 
 
 class TestName:
-    async def test_name_is_attribute(self):
-        assert "name" in dir(task_run)
-
     async def test_name_is_none_when_not_set(self):
         assert task_run.name is None
 
@@ -151,9 +146,6 @@ class TestName:
 
 
 class TestTaskName:
-    async def test_task_name_is_attribute(self):
-        assert "task_name" in dir(task_run)
-
     async def test_task_name_is_none_when_not_set(self):
         assert task_run.task_name is None
 
@@ -163,10 +155,6 @@ class TestTaskName:
 
 
 class TestURL:
-    @pytest.mark.parametrize("url_type", ["api_url", "ui_url"])
-    async def test_url_is_attribute(self, url_type: str):
-        assert url_type in dir(task_run)
-
     @pytest.mark.parametrize("url_type", ["api_url", "ui_url"])
     async def test_url_is_none_when_id_not_set(self, url_type: str):
         assert getattr(task_run, url_type) is None

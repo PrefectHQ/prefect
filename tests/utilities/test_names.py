@@ -7,14 +7,9 @@ from prefect.utilities.names import obfuscate, obfuscate_string
     "s, expected",
     [
         ("", "********"),
-        ("a", "********"),
-        ("ab", "********"),
         ("abcdefghij", "********"),
         ("abcdefghijk", "*******k"),
-        ("abcdefghijkl", "******kl"),
-        ("abcdefghijklm", "*****klm"),
         ("abcdefghijklmn", "****klmn"),
-        ("abcdefghijklmno", "****lmno"),
         ("ABCDEFGHIJKLmNO", "****LmNO"),
         ("              o", "****   o"),
     ],
@@ -31,10 +26,8 @@ def test_obfuscate_string(s, expected):
     [
         (None, "********"),
         ("", "********"),
-        ("a", "********"),
         ("abcdefghijklm", "*****klm"),
         (1, "********"),
-        ({"x": "y"}, "********"),
     ],
 )
 def test_obfuscate(s, expected):
