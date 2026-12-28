@@ -2004,3 +2004,53 @@ class TestRRuleScheduleFromRRule:
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
         assert list(schedule.to_rrule()) == []
+
+    def test_exrule_utc_and_etc_greenwich_equivalent_round_trips(self):
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Etc/Greenwich")
+                ),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "UTC"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc)
+        ]
+
+    def test_exrule_count_zero_into_dst_zone_round_trips(self):
+        ny_tz = ZoneInfo("America/New_York")
+        minus_5 = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_5),
+                count=0,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]

@@ -123,7 +123,14 @@ def _are_equivalent_iana_zones(tz_a: str, tz_b: str) -> bool:
     return (
         getattr(a, "_trans_list_utc", None) == getattr(b, "_trans_list_utc", None)
         and getattr(a, "_trans_idx", None) == getattr(b, "_trans_idx", None)
-        and getattr(a, "_ttinfo_list", None) == getattr(b, "_ttinfo_list", None)
+        and [
+            (t.offset, t.isdst, t.dstoffset)
+            for t in (getattr(a, "_ttinfo_list", None) or ())
+        ]
+        == [
+            (t.offset, t.isdst, t.dstoffset)
+            for t in (getattr(b, "_ttinfo_list", None) or ())
+        ]
     )
 
 
@@ -380,8 +387,8 @@ def _normalize_rrule_dtstart(
         until_dt = _rrule_dt(r, "_until")
         offset_changes = False
         # Avoid iterating r directly (count limits yielded matches, not scanned
-        # candidates). Only a bare count==1 rule is guaranteed to stop at dtstart.
-        if (
+        # candidates). Only empty (count==0) or bare count==1 rules stop immediately.
+        if count == 0 or (
             count == 1
             and not has_calendar_selector
             and not has_explicit_clock
