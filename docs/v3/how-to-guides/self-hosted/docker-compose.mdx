@@ -285,7 +285,13 @@ docker compose exec prefect-worker prefect gcl ls
 docker compose exec prefect-worker prefect gcl update <limit-name> --active-slots 0
 ```
 
-Tag-based concurrency limits can be left stale the same way. Reset them with `docker compose exec prefect-worker prefect concurrency-limit reset <tag>`.
+Tag-based concurrency limits can be left stale the same way. They appear in `prefect gcl ls` as `tag:<tag>`, so reset them with the same command:
+
+```bash
+docker compose exec prefect-worker prefect gcl update 'tag:<tag>' --active-slots 0
+```
+
+`prefect concurrency-limit reset` does not clear these slots after a restore, because it only releases leases that still exist.
 
 Store backups off the host and test a restore. See the [database maintenance guide](/v3/advanced/database-maintenance) for retention and cleanup of old flow run data.
 
