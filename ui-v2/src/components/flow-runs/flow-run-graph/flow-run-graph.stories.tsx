@@ -13,7 +13,7 @@ import PendingDownstreamData from "./pending-downstream-data.json";
 const retryGraphData: components["schemas"]["Graph"] = {
 	start_time: "2023-09-27T15:50:39.425118+00:00",
 	end_time: "2023-09-27T15:51:08.999871+00:00",
-	root_node_ids: ["retry-task"],
+	root_node_ids: ["retry-task", "immediate-retries", "instant-final-attempt"],
 	nodes: [
 		[
 			"retry-task",
@@ -50,6 +50,118 @@ const retryGraphData: components["schemas"]["Graph"] = {
 					{
 						id: "retry-state-completed",
 						timestamp: "2023-09-27T15:51:08.000000+00:00",
+						type: "COMPLETED",
+						name: "Completed",
+					},
+				],
+			},
+		],
+		[
+			"immediate-retries",
+			{
+				kind: "task-run",
+				id: "immediate-retries",
+				label: "immediate_retries",
+				state_type: "FAILED",
+				start_time: "2023-09-27T15:50:40.000000+00:00",
+				end_time: "2023-09-27T15:50:52.000000+00:00",
+				parents: [],
+				children: [],
+				encapsulating: [],
+				artifacts: [],
+				task_run_states: [
+					{
+						id: "immediate-running-1",
+						timestamp: "2023-09-27T15:50:40.000000+00:00",
+						type: "RUNNING",
+						name: "Running",
+					},
+					{
+						id: "immediate-awaiting-1",
+						timestamp: "2023-09-27T15:50:43.000000+00:00",
+						type: "SCHEDULED",
+						name: "AwaitingRetry",
+					},
+					{
+						id: "immediate-retrying-1",
+						timestamp: "2023-09-27T15:50:43.000000+00:00",
+						type: "RUNNING",
+						name: "Retrying",
+					},
+					{
+						id: "immediate-awaiting-2",
+						timestamp: "2023-09-27T15:50:46.000000+00:00",
+						type: "SCHEDULED",
+						name: "AwaitingRetry",
+					},
+					{
+						id: "immediate-retrying-2",
+						timestamp: "2023-09-27T15:50:46.000000+00:00",
+						type: "RUNNING",
+						name: "Retrying",
+					},
+					{
+						id: "immediate-awaiting-3",
+						timestamp: "2023-09-27T15:50:49.000000+00:00",
+						type: "SCHEDULED",
+						name: "AwaitingRetry",
+					},
+					{
+						id: "immediate-retrying-3",
+						timestamp: "2023-09-27T15:50:49.000000+00:00",
+						type: "RUNNING",
+						name: "Retrying",
+					},
+					{
+						id: "immediate-awaiting-4",
+						timestamp: "2023-09-27T15:50:52.000000+00:00",
+						type: "SCHEDULED",
+						name: "AwaitingRetry",
+					},
+					{
+						id: "immediate-failed",
+						timestamp: "2023-09-27T15:50:52.000000+00:00",
+						type: "FAILED",
+						name: "Failed",
+					},
+				],
+			},
+		],
+		[
+			"instant-final-attempt",
+			{
+				kind: "task-run",
+				id: "instant-final-attempt",
+				label: "instant_final_attempt",
+				state_type: "COMPLETED",
+				start_time: "2023-09-27T15:50:54.000000+00:00",
+				end_time: "2023-09-27T15:50:56.000000+00:00",
+				parents: [],
+				children: [],
+				encapsulating: [],
+				artifacts: [],
+				task_run_states: [
+					{
+						id: "instant-running",
+						timestamp: "2023-09-27T15:50:54.000000+00:00",
+						type: "RUNNING",
+						name: "Running",
+					},
+					{
+						id: "instant-awaiting",
+						timestamp: "2023-09-27T15:50:55.000000+00:00",
+						type: "SCHEDULED",
+						name: "AwaitingRetry",
+					},
+					{
+						id: "instant-retrying",
+						timestamp: "2023-09-27T15:50:56.000000+00:00",
+						type: "RUNNING",
+						name: "Retrying",
+					},
+					{
+						id: "instant-completed",
+						timestamp: "2023-09-27T15:50:56.000000+00:00",
 						type: "COMPLETED",
 						name: "Completed",
 					},
@@ -117,7 +229,7 @@ export const TaskRetryTimeline: Story = {
 					return HttpResponse.json(DemoEvents);
 				}),
 				http.post(buildApiUrl("/task_runs/count"), () => {
-					return HttpResponse.json(5);
+					return HttpResponse.json(3);
 				}),
 				http.post(buildApiUrl("/flow_runs/count"), () => {
 					return HttpResponse.json(0);

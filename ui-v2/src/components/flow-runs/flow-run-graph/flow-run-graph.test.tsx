@@ -12,6 +12,9 @@ import { buildApiUrl, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { ThemeProvider } from "next-themes";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setConfig } from "@/graphs";
+import { getStateColor } from "@/utils/state-colors";
+import { getStateTypeShade } from "./consts";
 import DemoData from "./demo-data.json";
 import DemoEvents from "./demo-events.json";
 import { FlowRunGraph } from "./flow-run-graph";
@@ -37,7 +40,10 @@ vi.mock("@/graphs", () => ({
 	updateViewportFromDateRange: vi.fn(),
 }));
 
-const renderWithProviders = (ui: React.ReactNode) => {
+const renderWithProviders = (
+	ui: React.ReactNode,
+	defaultTheme: "light" | "dark" = "light",
+) => {
 	const queryClient = new QueryClient({
 		defaultOptions: {
 			queries: {
@@ -48,7 +54,7 @@ const renderWithProviders = (ui: React.ReactNode) => {
 
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<ThemeProvider attribute="class" defaultTheme="light">
+			<ThemeProvider attribute="class" defaultTheme={defaultTheme}>
 				{ui}
 			</ThemeProvider>
 		</QueryClientProvider>,
@@ -57,6 +63,7 @@ const renderWithProviders = (ui: React.ReactNode) => {
 
 describe("FlowRunGraph", () => {
 	beforeEach(() => {
+		vi.mocked(setConfig).mockClear();
 		server.use(
 			http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
 				return HttpResponse.json(DemoData);
@@ -66,6 +73,27 @@ describe("FlowRunGraph", () => {
 			}),
 		);
 	});
+
+	it.each(["light", "dark"] as const)(
+		"uses the %s theme shade for retry wait segments",
+		async (theme) => {
+			renderWithProviders(<FlowRunGraph flowRunId="test-flow-run" />, theme);
+
+			await waitFor(() => {
+				const config = vi.mocked(setConfig).mock.calls.at(-1)?.[0];
+				expect(config?.theme).toBe(theme);
+			});
+
+			const config = vi.mocked(setConfig).mock.calls.at(-1)?.[0];
+			if (!config?.styles) {
+				throw new Error("Expected the graph styles to be set");
+			}
+
+			expect(config.styles(theme).waiting?.background).toBe(
+				getStateColor("PENDING", getStateTypeShade("PENDING", theme)),
+			);
+		},
+	);
 
 	it("does not show empty state message when task runs exist", async () => {
 		server.use(

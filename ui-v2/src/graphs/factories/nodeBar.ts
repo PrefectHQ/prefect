@@ -24,6 +24,7 @@ export async function nodeBarFactory() {
 	const segmentBars: Array<Awaited<ReturnType<typeof barFactory>>> = [
 		firstSegmentBar,
 	];
+	const attemptBoundaryBars: Array<Awaited<ReturnType<typeof barFactory>>> = [];
 	barsContainer.addChild(firstSegmentBar.element);
 	const { element: border, render: renderBorder } =
 		await selectedBorderFactory();
@@ -39,6 +40,16 @@ export async function nodeBarFactory() {
 			barsContainer.addChild(segmentBar.element);
 		}
 		return segmentBar;
+	}
+
+	async function getAttemptBoundaryBar(index: number) {
+		let boundaryBar = attemptBoundaryBars[index];
+		if (!boundaryBar) {
+			boundaryBar = await barFactory();
+			attemptBoundaryBars[index] = boundaryBar;
+			barsContainer.addChild(boundaryBar.element);
+		}
+		return boundaryBar;
 	}
 
 	async function render(node: RunGraphNode): Promise<Container> {
@@ -68,6 +79,9 @@ export async function nodeBarFactory() {
 			for (const segmentBar of segmentBars.slice(1)) {
 				segmentBar.element.visible = false;
 			}
+			for (const boundaryBar of attemptBoundaryBars) {
+				boundaryBar.element.visible = false;
+			}
 		} else {
 			for (const [index, segment] of segments.entries()) {
 				const segmentBar = await getSegmentBar(index);
@@ -79,15 +93,23 @@ export async function nodeBarFactory() {
 					columnSize,
 					radius,
 				);
-				const segmentX =
+				const capLeft = index === 0 || isInstantAttempt;
+				const capRightForSegment = index === segments.length - 1 && capRight;
+				const capWidth =
+					(capLeft ? radius : 0) + (capRightForSegment ? radius : 0);
+				const visibleWidth = Math.max(segmentWidth, capWidth);
+				const requestedSegmentX =
 					(differenceInMilliseconds(segment.start_time, node.start_time) /
 						millisecondsInSecond) *
 					columnSize;
+				const segmentX = isInstantAttempt
+					? Math.min(requestedSegmentX, Math.max(0, width - visibleWidth))
+					: requestedSegmentX;
 				const background =
 					segment.kind === "waiting"
 						? styles.waiting.background
 						: styles.node({ ...node, state_type: segment.state_type })
-								.background;
+							.background;
 
 				segmentBar.element.x = segmentX;
 				segmentBar.element.zIndex = isInstantAttempt ? 1 : 0;
@@ -97,9 +119,46 @@ export async function nodeBarFactory() {
 					height,
 					radius,
 					background: background ?? "#fff",
-					capLeft: index === 0 || isInstantAttempt,
-					capRight: index === segments.length - 1 && capRight,
+					capLeft,
+					capRight: capRightForSegment,
 				});
+			}
+
+			const attemptBoundaries = segments.flatMap((segment, index) => {
+				const previousSegment = segments[index - 1];
+				if (
+					previousSegment?.kind === "attempt" &&
+					segment.kind === "attempt" &&
+					previousSegment.state_type === segment.state_type &&
+					previousSegment.end_time.getTime() === segment.start_time.getTime()
+				) {
+					return [segment.start_time];
+				}
+				return [];
+			});
+
+			for (const [index, boundaryTime] of attemptBoundaries.entries()) {
+				const boundaryBar = await getAttemptBoundaryBar(index);
+				boundaryBar.element.x =
+					(differenceInMilliseconds(boundaryTime, node.start_time) /
+						millisecondsInSecond) *
+					columnSize;
+				boundaryBar.element.zIndex = 2;
+				boundaryBar.element.visible = true;
+				await boundaryBar.render({
+					width: 2,
+					height,
+					radius,
+					background: styles.waiting.background ?? "#fff",
+					capLeft: false,
+					capRight: false,
+				});
+			}
+
+			for (const boundaryBar of attemptBoundaryBars.slice(
+				attemptBoundaries.length,
+			)) {
+				boundaryBar.element.visible = false;
 			}
 
 			for (const segmentBar of segmentBars.slice(segments.length)) {
