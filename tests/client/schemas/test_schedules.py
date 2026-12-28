@@ -1978,3 +1978,29 @@ class TestRRuleScheduleFromRRule:
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
         assert list(schedule.to_rrule()) == []
+
+    def test_exrule_unchanged_dtstart_normalizes_aware_until(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MINUTELY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_530),
+                until=datetime.datetime(
+                    2026, 1, 5, 10, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"
+        assert list(schedule.to_rrule()) == []

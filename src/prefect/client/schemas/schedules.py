@@ -509,6 +509,21 @@ def _normalize_rrule_dtstart(
         ).total_seconds()
     )
     if offset_seconds == 0:
+        if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
+            plain_until = datetime.datetime(
+                until.year,
+                until.month,
+                until.day,
+                until.hour,
+                until.minute,
+                until.second,
+                until.microsecond,
+                tzinfo=until.tzinfo,
+                fold=until.fold,
+            )
+            shifted_until = plain_until.astimezone(target_tz)
+            if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
+                return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if shifted.date() != plain_dtstart.date() and has_calendar_selector:
         raise ValueError(
