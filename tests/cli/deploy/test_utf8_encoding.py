@@ -192,7 +192,7 @@ def test_entrypoint_source_honors_pep263_encoding_cookie(
     """_entrypoint_definition_and_source honors PEP 263 declarations (e.g. latin-1)."""
     flow_file = tmp_path / "latin1_mod_for_15869.py"
     flow_file.write_bytes(
-        b'# -*- coding: latin-1 -*-\ndef my_flow():\n    """caf\xe9"""\n'
+        b'# -*- coding: latin-1 -*-\ndef my_flow():\n    """latin1-\xe9"""\n'
     )
     if form == "path":
         entrypoint = f"{flow_file}:my_flow"
@@ -202,7 +202,7 @@ def test_entrypoint_source_honors_pep263_encoding_cookie(
 
     _, source_code, parts = _entrypoint_definition_and_source(entrypoint)
     assert parts == ["my_flow"]
-    assert "café" in source_code
+    assert "latin1-é" in source_code
 
 
 def test_entrypoint_source_reads_utf8_without_locale_dependency(tmp_path: Path):
