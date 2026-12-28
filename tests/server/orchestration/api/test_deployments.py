@@ -12,7 +12,7 @@ from starlette import status
 from prefect._internal.testing import retry_asserts
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.server import models, schemas
-from prefect.server.database.orm_models import Deployment, Flow
+from prefect.server.database.orm_models import Flow
 from prefect.server.events.clients import AssertingEventsClient
 from prefect.server.schemas.actions import DeploymentCreate, DeploymentUpdate
 from prefect.server.utilities.database import get_dialect
@@ -4192,27 +4192,55 @@ class TestScheduleDeployment:
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
 
+    @pytest.mark.parametrize(
+        ("start", "body", "n"),
+        [
+            ("2030-01-01T00:00:00Z", {"end_time": "2030-01-02T00:00:00"}, 3),
+            ("2030-01-01T01:00:00", {"end_time": "2030-01-02T00:00:00"}, 3),
+            ("2030-01-01T01:00:00", {"min_runs": 1, "min_time": 48 * 3600}, 3),
+            # across the end of daylight saving time
+            ("2030-11-02T23:30:00", {"min_runs": 1, "min_time": 25 * 3600}, 2),
+        ],
+    )
     async def test_schedule_deployment_without_timezone(
         self,
         client: AsyncClient,
         session: AsyncSession,
-        deployment: Deployment,
-        deployment_schedule: schemas.core.DeploymentSchedule,
+        flow: Flow,
+        start: str,
+        body: dict[str, Any],
+        n: int,
     ):
-        """Like in the other routes, a datetime without a timezone is treated as UTC."""
-        start = datetime.datetime(2030, 1, 1, tzinfo=datetime.timezone.utc)
-        end = start + datetime.timedelta(days=7)
+        """The schedule decides how to interpret a datetime without a timezone."""
+        schedule = schemas.schedules.IntervalSchedule(
+            interval=datetime.timedelta(days=1),
+            anchor_date=parse_datetime("2030-01-01T00:00:00-05:00"),
+            timezone="America/New_York",
+        )
+        create_response = await client.post(
+            "/deployments/",
+            json={
+                "name": "midnight-in-new-york",
+                "flow_id": str(flow.id),
+                "schedules": [{"schedule": schedule.model_dump(mode="json")}],
+            },
+        )
+        assert create_response.status_code == 201, create_response.text
 
         response = await client.post(
-            f"/deployments/{deployment.id}/schedule",
-            json=dict(start_time="2030-01-01T00:00:00", end_time="2030-01-08T00:00:00"),
+            f"/deployments/{create_response.json()['id']}/schedule",
+            json={"start_time": start, **body},
         )
         assert response.status_code == 200, response.text
 
-        runs = await models.flow_runs.read_flow_runs(session)
-        expected_dates = await deployment_schedule.schedule.get_dates(
-            n=PREFECT_API_SERVICES_SCHEDULER_MIN_RUNS.value(), start=start, end=end
+        # Interval schedules use their own timezone on Python 3.13+ and UTC before that
+        end = body.get("end_time")
+        expected_dates = await schedule.get_dates(
+            n=n,
+            start=datetime.datetime.fromisoformat(start),
+            end=datetime.datetime.fromisoformat(end) if end else None,
         )
+        runs = await models.flow_runs.read_flow_runs(session)
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
 
