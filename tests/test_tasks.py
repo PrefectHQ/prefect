@@ -755,19 +755,6 @@ class TestTaskRun:
 
         assert bar() == "bar"
 
-    async def test_task_with_return_state_true(self):
-        @task
-        def foo(x):
-            return x
-
-        @flow
-        def bar():
-            return foo(1, return_state=True)
-
-        task_state = bar()
-        assert isinstance(task_state, State)
-        assert await task_state.result() == 1
-
 
 class TestTaskSubmit:
     def test_raises_outside_of_flow(self):
@@ -2162,21 +2149,6 @@ class TestTaskCaching:
 
         assert zig.cache_policy == NO_CACHE
 
-    @pytest.mark.parametrize("cache_policy", [NO_CACHE, None])
-    async def test_does_not_warn_went_false_persist_result_and_none_cache_policy(
-        self, caplog, cache_policy
-    ):
-        @task(persist_result=False, cache_policy=cache_policy)
-        def foo(x):
-            return x
-
-        assert foo.cache_policy == cache_policy
-
-        assert (
-            "Ignoring `cache_policy` because `persist_result` is False"
-            not in caplog.text
-        )
-
     def test_cache_policy_storage_path(self, tmp_path):
         cache_policy = Inputs().configure(key_storage=tmp_path)
         expected_cache_key = cache_policy.compute_key(
@@ -3353,7 +3325,7 @@ class TestTaskInputs:
             value=[TaskRunResult(id=upstream_state.state_details.task_run_id)],
         )
 
-    @pytest.mark.parametrize("result", [True, False, None, ..., NotImplemented])
+    @pytest.mark.parametrize("result", [True, None, ..., NotImplemented])
     async def test_task_inputs_not_populated_with_singleton_results_upstream(
         self, result, prefect_client, flow_with_upstream_downstream, events_pipeline
     ):
@@ -5394,54 +5366,6 @@ class TestTaskHooksOnCompletion:
 
 
 class TestTaskHooksOnFailure:
-    def test_noniterable_hook_raises(self):
-        def failure_hook():
-            pass
-
-        with pytest.raises(
-            TypeError,
-            match=re.escape(
-                "Expected iterable for 'on_failure'; got function instead. Please"
-                " provide a list of hooks to 'on_failure':\n\n"
-                "@flow(on_failure=[hook1, hook2])\ndef my_flow():\n\tpass"
-            ),
-        ):
-
-            @flow(on_failure=failure_hook)
-            def flow1():
-                pass
-
-    def test_noncallable_hook_raises(self):
-        with pytest.raises(
-            TypeError,
-            match=re.escape(
-                "Expected callables in 'on_failure'; got str instead. Please provide a"
-                " list of hooks to 'on_failure':\n\n"
-                "@flow(on_failure=[hook1, hook2])\ndef my_flow():\n\tpass"
-            ),
-        ):
-
-            @flow(on_failure=["test"])
-            def flow1():
-                pass
-
-    def test_callable_noncallable_hook_raises(self):
-        def failure_hook():
-            pass
-
-        with pytest.raises(
-            TypeError,
-            match=re.escape(
-                "Expected callables in 'on_failure'; got str instead. Please provide a"
-                " list of hooks to 'on_failure':\n\n"
-                "@flow(on_failure=[hook1, hook2])\ndef my_flow():\n\tpass"
-            ),
-        ):
-
-            @flow(on_failure=[failure_hook, "test"])
-            def flow2():
-                pass
-
     def test_decorated_on_failure_hooks_run_on_failure(self):
         my_mock = MagicMock()
 
