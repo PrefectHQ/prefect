@@ -87,6 +87,7 @@ def test_bounded_poisson_interval_stays_within_bounds():
     average = sum(intervals) / len(intervals)
     assert lower < average < upper
 
+
 @pytest.mark.parametrize(
     ("lower_bound", "upper_bound"),
     [(0, 0), (0.0, 0.0)],
