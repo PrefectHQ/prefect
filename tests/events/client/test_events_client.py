@@ -252,7 +252,6 @@ async def test_reconnects_and_resends_after_hard_disconnect(
 
 @pytest.mark.parametrize("attempts", [4, 1, 0])
 async def test_gives_up_after_a_certain_amount_of_tries(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -260,7 +259,7 @@ async def test_gives_up_after_a_certain_amount_of_tries(
     puppeteer: Puppeteer,
     attempts: int,
 ):
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1,
         reconnection_attempts=attempts,
     )
@@ -327,7 +326,6 @@ async def test_handles_api_url_with_trailing_slash(
 
 
 async def test_recovers_from_temporary_error_reconnecting(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -336,7 +334,7 @@ async def test_recovers_from_temporary_error_reconnecting(
 ):
     """Regression test for an error where the client encountered assertion errors in
     PrefectEventsClient._emit because the websocket was None"""
-    client = Client(checkpoint_every=1, reconnection_attempts=3)
+    client = PrefectEventsClient(checkpoint_every=1, reconnection_attempts=3)
     async with client:
         assert recorder.connections == 1
 
@@ -366,7 +364,6 @@ async def test_recovers_from_temporary_error_reconnecting(
 
 
 async def test_recovers_from_long_lasting_error_reconnecting(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -375,7 +372,7 @@ async def test_recovers_from_long_lasting_error_reconnecting(
 ):
     """Regression test for an error where the client encountered assertion errors in
     PrefectEventsClient._emit because the websocket was None"""
-    client = Client(checkpoint_every=1, reconnection_attempts=3)
+    client = PrefectEventsClient(checkpoint_every=1, reconnection_attempts=3)
     async with client:
         assert recorder.connections == 1
 
@@ -867,7 +864,6 @@ async def test_background_checkpoint_clears_unconfirmed_events(
 
 
 async def test_reconnect_only_resends_events_after_interval_checkpoint(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -876,7 +872,7 @@ async def test_reconnect_only_resends_events_after_interval_checkpoint(
 ):
     """After a background checkpoint clears confirmed events, a reconnect should
     only resend events emitted after the checkpoint, not the full history."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -910,7 +906,6 @@ async def test_reconnect_only_resends_events_after_interval_checkpoint(
 
 
 async def test_background_checkpoint_reconnects_after_connection_loss(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
@@ -918,7 +913,7 @@ async def test_background_checkpoint_reconnects_after_connection_loss(
     """If the connection dies while events are unconfirmed (e.g. a server
     restart) and nothing else is emitted, the background checkpoint task should
     reconnect and resend them instead of pinging the dead connection forever."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -940,7 +935,6 @@ async def test_background_checkpoint_reconnects_after_connection_loss(
 
 
 async def test_background_checkpoint_retries_reconnect_until_server_available(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
@@ -948,7 +942,7 @@ async def test_background_checkpoint_retries_reconnect_until_server_available(
     """If the server is unavailable when the background checkpoint tries to
     reconnect, it should keep retrying each interval and deliver the
     unconfirmed events once the server comes back."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -970,7 +964,6 @@ async def test_background_checkpoint_retries_reconnect_until_server_available(
 
 
 async def test_failed_resend_keeps_unconfirmed_events(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -981,7 +974,7 @@ async def test_failed_resend_keeps_unconfirmed_events(
     """If the connection dies again partway through resending unconfirmed
     events, the events not yet confirmed stay in the buffer so a later
     reconnect can retry them."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1,
         checkpoint_interval=60,  # keep the background loop out of the way
     )
