@@ -1851,3 +1851,51 @@ class TestRRuleScheduleFromRRule:
         )
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
+
+    def test_rdate_only_first_exrule_normalized_before_shared_anchor(self):
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 10, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 14, 30, tzinfo=plus_530),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="DTSTART differs"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_yearly_standard_time_only_into_dst_zone_round_trips(self):
+        ny_tz = ZoneInfo("America/New_York")
+        minus_5 = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_5),
+                until=datetime.datetime(
+                    2027, 1, 5, 14, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]

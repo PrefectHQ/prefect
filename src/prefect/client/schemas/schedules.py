@@ -397,25 +397,47 @@ def _normalize_rrule_dtstart(
                     datetime.timezone.utc
                 )
             )
-            trans = getattr(target_tz, "_trans_list_utc", None)
-            if trans is None:
-                offset_changes = True
+            freq = getattr(r, "_freq", None)
+            interval = int(getattr(r, "_interval", 1) or 1)
+            is_bare_yearly = (
+                freq == dateutil.rrule.YEARLY
+                and not has_calendar_selector
+                and not has_explicit_clock
+                and not getattr(r, "_bysetpos", None)
+                and (end_utc.year - plain_dtstart.year) // interval <= 100
+            )
+            if is_bare_yearly:
+                for year in range(plain_dtstart.year, end_utc.year + 1, interval):
+                    try:
+                        occ = plain_dtstart.replace(year=year)
+                    except ValueError:
+                        continue
+                    occ_utc = occ.astimezone(datetime.timezone.utc)
+                    if occ_utc > end_utc:
+                        break
+                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                        offset_changes = True
+                        break
             else:
-                start_ts = start_utc.timestamp()
-                end_ts = end_utc.timestamp()
-                for ts in trans:
-                    if start_ts <= ts <= end_ts:
-                        probe = datetime.datetime.fromtimestamp(
-                            ts, tz=datetime.timezone.utc
-                        )
-                        if probe.astimezone(target_tz).utcoffset() != base_offset:
-                            offset_changes = True
-                            break
-                if (
-                    not offset_changes
-                    and end_utc.astimezone(target_tz).utcoffset() != base_offset
-                ):
+                trans = getattr(target_tz, "_trans_list_utc", None)
+                if trans is None:
                     offset_changes = True
+                else:
+                    start_ts = start_utc.timestamp()
+                    end_ts = end_utc.timestamp()
+                    for ts in trans:
+                        if start_ts <= ts <= end_ts:
+                            probe = datetime.datetime.fromtimestamp(
+                                ts, tz=datetime.timezone.utc
+                            )
+                            if probe.astimezone(target_tz).utcoffset() != base_offset:
+                                offset_changes = True
+                                break
+                    if (
+                        not offset_changes
+                        and end_utc.astimezone(target_tz).utcoffset() != base_offset
+                    ):
+                        offset_changes = True
         else:
             trans = getattr(target_tz, "_trans_list_utc", None)
             if trans is None:
@@ -893,7 +915,7 @@ class RRuleSchedule(PrefectBaseModel):
                     _is_constant_offset_timezone(ex_dt.tzinfo, ex_dt)
                     and (
                         (ex_until is not None and ex_until.tzinfo is not None)
-                        or (ex_source_tz != timezone and shared_wall_key is not None)
+                        or ex_source_tz != timezone
                     )
                 )
                 if needs_normalization:
@@ -918,13 +940,22 @@ class RRuleSchedule(PrefectBaseModel):
                             )
                     rr = norm_rr
                 elif shared_wall_key is None:
+                    if ex_source_tz is None or not _are_equivalent_iana_zones(
+                        ex_source_tz, timezone
+                    ):
+                        raise ValueError(
+                            "Cannot serialize EXRULE when its timezone differs from "
+                            "the rruleset timezone"
+                        )
                     shared_wall_key = ex_wall_key
                 elif ex_wall_key != shared_wall_key:
                     raise ValueError(
                         "Cannot serialize EXRULE when its DTSTART differs from "
                         "the rruleset DTSTART"
                     )
-                elif not _are_equivalent_iana_zones(ex_source_tz, timezone):
+                elif ex_source_tz is None or not _are_equivalent_iana_zones(
+                    ex_source_tz, timezone
+                ):
                     raise ValueError(
                         "Cannot serialize EXRULE when its timezone differs from "
                         "the rruleset timezone"
