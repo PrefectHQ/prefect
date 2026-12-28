@@ -61,23 +61,23 @@ get(self, route: str, **kwargs: Any) -> Any
 #### `raw_request` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/cloud.py#L191" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-raw_request(self, method: str, path: str, params: dict[str, Any] | None = None, path_params: dict[str, Any] | None = None, **kwargs: Any) -> httpx.Response
+raw_request(self, method: str, path: str, params: dict[str, Any] | None = None, path_params: dict[str, Any] | None = None, **kwargs: Any) -> httpx2.Response
 ```
 
 Make a raw HTTP request and return the Response object.
 
 Unlike request(), this does not parse JSON or raise special exceptions,
-returning the raw httpx.Response for direct access to headers, status, etc.
+returning the raw httpx2.Response for direct access to headers, status, etc.
 
 **Args:**
 - `method`: HTTP method (GET, POST, etc.)
 - `path`: API path/route
 - `params`: Query parameters
 - `path_params`: Path parameters for formatting
-- `**kwargs`: Additional arguments passed to httpx (json, headers, etc.)
+- `**kwargs`: Additional arguments passed to httpx2 (json, headers, etc.)
 
 **Returns:**
-- Raw httpx.Response object
+- Raw httpx2.Response object
 
 
 #### `read_account_ip_allowlist` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/cloud.py#L157" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>

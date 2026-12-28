@@ -13,7 +13,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import certifi
-import httpx
+import httpx2
 from websockets import Subprotocol
 from websockets.asyncio.client import connect
 from websockets.datastructures import Headers
@@ -74,8 +74,8 @@ def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
     settings = get_current_settings()
     kwargs = _websocket_connect_kwargs(uri, subprotocols=[Subprotocol("prefect")])
     if settings.api.auth_string and not cloud:
-        destination = httpx.URL(uri)
-        cloud_api = httpx.URL(settings.cloud.api_url)
+        destination = httpx2.URL(uri)
+        cloud_api = httpx2.URL(settings.cloud.api_url)
         cloud_path = cloud_api.path.rstrip("/") + "/"
         is_cloud_api = destination.netloc == cloud_api.netloc and (
             destination.path.rstrip("/") + "/"

@@ -7,10 +7,10 @@ from time import sleep
 from unittest import mock
 from uuid import UUID, uuid4
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
 import readchar
-import respx
 import yaml
 
 import prefect
@@ -127,11 +127,11 @@ class TestClientApplySla:
                 PREFECT_API_URL: prefect_api_url,
             }
         ):
-            with respx.mock(
+            with httpx2_respx.mock(
                 assert_all_mocked=True,
                 assert_all_called=False,
                 base_url=prefect_api_url,
-                using="httpx",
+                using="httpx2",
             ) as router:
                 sla_name = "test-sla"
 
@@ -139,7 +139,7 @@ class TestClientApplySla:
                 router.post(
                     f"/slas/apply-resource-slas/prefect.deployment.{deployment_id}",
                 ).mock(
-                    return_value=httpx.Response(
+                    return_value=httpx2.Response(
                         status_code=201,
                         json={
                             "created": [{"name": sla_name}],

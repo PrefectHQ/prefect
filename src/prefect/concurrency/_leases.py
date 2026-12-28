@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, AsyncGenerator, Generator
 from uuid import UUID
 
-import httpx
+import httpx2
 
 from prefect._internal.compatibility.starlette import status
 from prefect._internal.concurrency.cancellation import (
@@ -105,7 +105,7 @@ def _lease_released_by_final_flow_run(
     engine has received the response to its terminal state proposal.
     """
     if flow_run_id is None or not (
-        isinstance(exc, httpx.HTTPStatusError)
+        isinstance(exc, httpx2.HTTPStatusError)
         and exc.response.status_code == status.HTTP_410_GONE
     ):
         return False

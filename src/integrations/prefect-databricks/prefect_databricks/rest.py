@@ -9,7 +9,7 @@ import json
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
-import httpx
+import httpx2
 from pydantic import BaseModel
 
 from prefect import task
@@ -82,7 +82,7 @@ async def execute_endpoint(
     params: Dict[str, Any] = None,
     json: Dict[str, Any] = None,
     **kwargs: Dict[str, Any],
-) -> httpx.Response:
+) -> httpx2.Response:
     """
     Generic function for executing REST endpoints.
 
@@ -95,7 +95,7 @@ async def execute_endpoint(
         **kwargs: Additional keyword arguments to pass.
 
     Returns:
-        The httpx.Response from interacting with the endpoint.
+        The httpx2.Response from interacting with the endpoint.
 
     Examples:
         Lists jobs on the Databricks instance.
@@ -142,22 +142,22 @@ async def execute_endpoint(
 
 
 def _unpack_contents(
-    response: httpx.Response, responses: Optional[Dict[int, str]] = None
+    response: httpx2.Response, responses: Optional[Dict[int, str]] = None
 ) -> Union[Dict[str, Any], bytes]:
     """
-    Helper method to unpack the contents from the httpx.Response,
+    Helper method to unpack the contents from the httpx2.Response,
     reporting errors in a helpful manner, if any.
     """
     try:
         response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
+    except httpx2.HTTPStatusError as exc:
         helpful_error_response = (responses or {}).get(response.status_code, "")
         try:
             helpful_error_response += f"JSON response: {response.json()}"
         except Exception:
             pass
         if helpful_error_response:
-            raise httpx.HTTPStatusError(
+            raise httpx2.HTTPStatusError(
                 helpful_error_response, request=exc.request, response=exc.response
             ) from exc
         else:

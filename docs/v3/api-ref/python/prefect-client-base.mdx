@@ -65,7 +65,7 @@ not enabled
 ### `PrefectResponse` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L164" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 
-A Prefect wrapper for the `httpx.Response` class.
+A Prefect wrapper for the `httpx2.Response` class.
 
 Provides more informative error messages.
 
@@ -75,10 +75,10 @@ Provides more informative error messages.
 #### `from_httpx_response` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L184" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-from_httpx_response(cls: type[Self], response: httpx.Response) -> Response
+from_httpx_response(cls: type[Self], response: httpx2.Response) -> Response
 ```
 
-Create a `PrefectResponse` from an `httpx.Response`.
+Create a `PrefectResponse` from an `httpx2.Response`.
 
 By changing the `__class__` attribute of the Response, we change the method
 resolution order to look for methods defined in PrefectResponse, while leaving
@@ -100,7 +100,7 @@ is not contained in the `HTTPStatusError`.
 ### `PrefectHttpxAsyncClient` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L222" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 
-A Prefect wrapper for the async httpx client with support for retry-after headers
+A Prefect wrapper for the async httpx2 client with support for retry-after headers
 for the provided status codes (typically 429, 502 and 503).
 
 Additionally, this client will always call `raise_for_status` on responses.
@@ -130,7 +130,7 @@ Send a request with automatic retry behavior for the following status codes:
 ### `PrefectHttpxSyncClient` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/prefect/client/base.py#L530" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 
-A Prefect wrapper for the async httpx client with support for retry-after headers
+A Prefect wrapper for the async httpx2 client with support for retry-after headers
 for the provided status codes (typically 429, 502 and 503).
 
 Additionally, this client will always call `raise_for_status` on responses.

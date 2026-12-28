@@ -2,7 +2,7 @@ import re
 from functools import partial
 
 import pytest
-from httpx import Response
+from httpx2 import Response
 from prefect_databricks.credentials import DatabricksCredentials
 from prefect_databricks.flows import (
     DatabricksJobInternalError,

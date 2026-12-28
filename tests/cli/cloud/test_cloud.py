@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
 import readchar
-import respx
 from starlette import status
 
 from prefect.cli._cloud_utils import LoginFailed, LoginSuccess
@@ -129,10 +129,10 @@ def mock_webbrowser(monkeypatch: pytest.MonkeyPatch):
     ],
 )
 def test_login_with_invalid_key(
-    key: str, expected_output: str, respx_mock: respx.MockRouter
+    key: str, expected_output: str, respx_mock: httpx2_respx.MockRouter
 ):
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(status.HTTP_403_FORBIDDEN)
+        return_value=httpx2.Response(status.HTTP_403_FORBIDDEN)
     )
     invoke_and_assert(
         ["cloud", "login", "--key", key, "--workspace", "foo"],
@@ -184,10 +184,13 @@ def test_login_with_prefect_api_key_env_var_different_than_key_exits_with_error(
     ],
 )
 def test_login_with_prefect_api_key_env_var_equal_to_invalid_key_exits_with_error(
-    key: str, expected_output: str, env_var_api_key: str, respx_mock: respx.MockRouter
+    key: str,
+    expected_output: str,
+    env_var_api_key: str,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(status.HTTP_403_FORBIDDEN)
+        return_value=httpx2.Response(status.HTTP_403_FORBIDDEN)
     )
     with temporary_settings({PREFECT_API_KEY: env_var_api_key}):
         invoke_and_assert(
@@ -198,12 +201,12 @@ def test_login_with_prefect_api_key_env_var_equal_to_invalid_key_exits_with_erro
 
 
 def test_login_with_prefect_api_key_env_var_equal_to_valid_key_succeeds(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -219,12 +222,12 @@ def test_login_with_prefect_api_key_env_var_equal_to_valid_key_succeeds(
         )
 
 
-def test_login_with_key_and_missing_workspace(respx_mock: respx.MockRouter):
+def test_login_with_key_and_missing_workspace(respx_mock: httpx2_respx.MockRouter):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -243,9 +246,11 @@ def test_login_with_key_and_missing_workspace(respx_mock: respx.MockRouter):
     )
 
 
-def test_login_with_key_and_workspace_with_no_workspaces(respx_mock: respx.MockRouter):
+def test_login_with_key_and_workspace_with_no_workspaces(
+    respx_mock: httpx2_respx.MockRouter,
+):
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(status.HTTP_200_OK, json=[])
+        return_value=httpx2.Response(status.HTTP_200_OK, json=[])
     )
     invoke_and_assert(
         ["cloud", "login", "--key", "foo", "--workspace", "bar"],
@@ -254,12 +259,12 @@ def test_login_with_key_and_workspace_with_no_workspaces(respx_mock: respx.MockR
     )
 
 
-def test_login_with_key_and_workspace(respx_mock: respx.MockRouter):
+def test_login_with_key_and_workspace(respx_mock: httpx2_respx.MockRouter):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -292,13 +297,13 @@ def test_login_with_non_interactive_missing_args(args: list[str]):
 
 
 def test_login_with_key_and_workspace_overrides_current_workspace(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -326,9 +331,9 @@ def test_login_with_key_and_workspace_overrides_current_workspace(
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_key_and_no_workspaces(respx_mock: respx.MockRouter):
+def test_login_with_key_and_no_workspaces(respx_mock: httpx2_respx.MockRouter):
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[],
         )
@@ -345,11 +350,11 @@ def test_login_with_key_and_no_workspaces(respx_mock: respx.MockRouter):
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_key_and_select_first_workspace(respx_mock: respx.MockRouter):
+def test_login_with_key_and_select_first_workspace(respx_mock: httpx2_respx.MockRouter):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -375,11 +380,13 @@ def test_login_with_key_and_select_first_workspace(respx_mock: respx.MockRouter)
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_key_and_select_second_workspace(respx_mock: respx.MockRouter):
+def test_login_with_key_and_select_second_workspace(
+    respx_mock: httpx2_respx.MockRouter,
+):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -405,11 +412,13 @@ def test_login_with_key_and_select_second_workspace(respx_mock: respx.MockRouter
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_interactive_key_single_workspace(respx_mock: respx.MockRouter):
+def test_login_with_interactive_key_single_workspace(
+    respx_mock: httpx2_respx.MockRouter,
+):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -437,12 +446,14 @@ def test_login_with_interactive_key_single_workspace(respx_mock: respx.MockRoute
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_interactive_key_multiple_workspaces(respx_mock: respx.MockRouter):
+def test_login_with_interactive_key_multiple_workspaces(
+    respx_mock: httpx2_respx.MockRouter,
+):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -483,12 +494,12 @@ def test_login_with_interactive_key_multiple_workspaces(respx_mock: respx.MockRo
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_with_browser_single_workspace(
-    respx_mock: respx.MockRouter, mock_webbrowser: MagicMock
+    respx_mock: httpx2_respx.MockRouter, mock_webbrowser: MagicMock
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -501,7 +512,7 @@ def test_login_with_browser_single_workspace(
         )
         # Bypass the mocks
         respx_mock.route(url__startswith=callback).pass_through()
-        httpx.post(
+        httpx2.post(
             callback + "/success",
             json=LoginSuccess(api_key="foo").model_dump(mode="json"),
         )
@@ -533,7 +544,7 @@ def test_login_with_browser_single_workspace(
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_with_browser_failure_in_browser(
-    respx_mock: respx.MockRouter, mock_webbrowser: MagicMock
+    respx_mock: httpx2_respx.MockRouter, mock_webbrowser: MagicMock
 ):
     def post_failure(ui_url: str):
         # Parse the callback url that the UI would send a response to
@@ -542,7 +553,7 @@ def test_login_with_browser_failure_in_browser(
         )
         # Bypass the mocks
         respx_mock.route(url__startswith=callback).pass_through()
-        httpx.post(
+        httpx2.post(
             callback + "/failure",
             json=LoginFailed(reason="Oh no!").model_dump(mode="json"),
         )
@@ -575,12 +586,12 @@ def test_login_with_browser_failure_in_browser(
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_already_logged_in_to_current_profile_no_reauth(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -622,13 +633,13 @@ def test_login_already_logged_in_to_current_profile_no_reauth(
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_already_logged_in_to_current_profile_no_reauth_new_workspace(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -687,12 +698,12 @@ def test_login_already_logged_in_to_current_profile_no_reauth_new_workspace(
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_already_logged_in_to_current_profile_yes_reauth(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -750,13 +761,13 @@ def test_login_already_logged_in_to_current_profile_yes_reauth(
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_already_logged_in_with_invalid_api_url_prompts_workspace_change(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -813,11 +824,13 @@ def test_login_already_logged_in_with_invalid_api_url_prompts_workspace_change(
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_already_logged_in_to_another_profile(respx_mock: respx.MockRouter):
+def test_login_already_logged_in_to_another_profile(
+    respx_mock: httpx2_respx.MockRouter,
+):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -874,12 +887,12 @@ def test_login_already_logged_in_to_another_profile(respx_mock: respx.MockRouter
 
 @pytest.mark.usefixtures("interactive_console")
 def test_login_already_logged_in_to_another_profile_cancel_during_select(
-    respx_mock: respx.MockRouter,
+    respx_mock: httpx2_respx.MockRouter,
 ):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[foo_workspace.model_dump(mode="json")],
         )
@@ -999,12 +1012,12 @@ def test_cannot_set_workspace_if_you_are_not_logged_in():
         )
 
 
-def test_set_workspace_updates_profile(respx_mock: respx.MockRouter):
+def test_set_workspace_updates_profile(respx_mock: httpx2_respx.MockRouter):
     foo_workspace = gen_test_workspace(account_handle="test", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -1051,11 +1064,11 @@ def test_set_workspace_with_account_selection():
     foo_workspace = gen_test_workspace(account_handle="test1", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test2", workspace_handle="bar")
 
-    with respx.mock(
-        using="httpx", base_url=PREFECT_CLOUD_API_URL.value()
+    with httpx2_respx.mock(
+        using="httpx2", base_url=PREFECT_CLOUD_API_URL.value()
     ) as respx_mock:
         respx_mock.get("/me/workspaces").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK,
                 json=[
                     foo_workspace.model_dump(mode="json"),
@@ -1098,12 +1111,14 @@ def test_set_workspace_with_account_selection():
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_set_workspace_with_less_than_10_workspaces(respx_mock: respx.MockRouter):
+def test_set_workspace_with_less_than_10_workspaces(
+    respx_mock: httpx2_respx.MockRouter,
+):
     foo_workspace = gen_test_workspace(account_handle="test1", workspace_handle="foo")
     bar_workspace = gen_test_workspace(account_handle="test2", workspace_handle="bar")
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[
                 foo_workspace.model_dump(mode="json"),
@@ -1147,7 +1162,7 @@ def test_set_workspace_with_less_than_10_workspaces(respx_mock: respx.MockRouter
 
 class TestCloudWorkspaceLs:
     @pytest.fixture
-    def workspaces(self, respx_mock: respx.MockRouter):
+    def workspaces(self, respx_mock: httpx2_respx.MockRouter):
         foo_workspace = gen_test_workspace(
             account_handle="test1", workspace_handle="foo"
         )
@@ -1156,7 +1171,7 @@ class TestCloudWorkspaceLs:
         )
 
         respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK,
                 json=[
                     foo_workspace.model_dump(mode="json"),
@@ -1286,11 +1301,11 @@ def test_set_workspace_with_go_back_to_account_selection():
     # We'll target selecting the second workspace in account2
     target_workspace = account2_workspaces[1]  # workspace2 in account2
 
-    with respx.mock(
-        using="httpx", base_url=PREFECT_CLOUD_API_URL.value()
+    with httpx2_respx.mock(
+        using="httpx2", base_url=PREFECT_CLOUD_API_URL.value()
     ) as respx_mock:
         respx_mock.get("/me/workspaces").mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 status.HTTP_200_OK,
                 json=[
                     workspace.model_dump(mode="json") for workspace in all_workspaces
@@ -1347,7 +1362,7 @@ def test_set_workspace_with_go_back_to_account_selection():
 
 
 @pytest.mark.usefixtures("interactive_console")
-def test_login_with_go_back_to_account_selection(respx_mock: respx.MockRouter):
+def test_login_with_go_back_to_account_selection(respx_mock: httpx2_respx.MockRouter):
     # Create workspaces in different accounts - need more than 10 total to trigger account selection
     account1_id = uuid.uuid4()
     account2_id = uuid.uuid4()
@@ -1377,7 +1392,7 @@ def test_login_with_go_back_to_account_selection(respx_mock: respx.MockRouter):
     target_workspace = account2_workspaces[1]  # workspace2 in account2
 
     respx_mock.get(PREFECT_CLOUD_API_URL.value() + "/me/workspaces").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status.HTTP_200_OK,
             json=[workspace.model_dump(mode="json") for workspace in all_workspaces],
         )

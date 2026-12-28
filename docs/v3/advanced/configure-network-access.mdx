@@ -70,8 +70,8 @@ Set `PREFECT_SERVER_ANALYTICS_ENABLED=false` on the server to disable the server
 
 ## Configure a proxy
 
-The Prefect client uses [`httpx`](https://www.python-httpx.org/) for HTTP requests.
-`httpx` respects standard proxy environment variables, so you can route Prefect traffic through a
+The Prefect client uses [`httpx2`](https://github.com/pydantic/httpx2) for HTTP requests.
+`httpx2` respects standard proxy environment variables, so you can route Prefect traffic through a
 corporate proxy:
 
 {/* pmd-metadata: notest */}

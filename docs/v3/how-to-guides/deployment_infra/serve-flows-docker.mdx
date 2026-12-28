@@ -20,13 +20,13 @@ In this example, you will set up:
 Say we have a flow that retrieves the number of stars for a GitHub repository:
 
 ```python serve_retrieve_github_stars.py {19-23}
-import httpx
+import httpx2
 from prefect import flow, task
 
 
 @task(log_prints=True)
 def get_stars_for_repo(repo: str) -> int:
-    response = httpx.Client().get(f"https://api.github.com/repos/{repo}")
+    response = httpx2.Client().get(f"https://api.github.com/repos/{repo}")
     stargazer_count = response.json()["stargazers_count"]
     print(f"{repo} has {stargazer_count} stars")
     return stargazer_count

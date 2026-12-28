@@ -1,9 +1,9 @@
 import uuid
 
-import httpx
+import httpx2
+import httpx2_respx
 import pytest
-import respx
-from respx.patterns import M
+from httpx2_respx.patterns import M
 
 from prefect.client.cloud import get_cloud_client
 from prefect.settings import (
@@ -32,7 +32,7 @@ mock_work_pool_types_response = {
 
 @pytest.fixture
 async def mock_work_pool_types():
-    with respx.mock(
+    with httpx2_respx.mock(
         assert_all_mocked=False, base_url=PREFECT_API_URL.value()
     ) as respx_mock:
         respx_mock.route(
@@ -43,7 +43,7 @@ async def mock_work_pool_types():
             ),
             method="GET",
         ).mock(
-            return_value=httpx.Response(
+            return_value=httpx2.Response(
                 200,
                 json=mock_work_pool_types_response,
             )
@@ -84,8 +84,8 @@ async def test_get_cloud_work_pool_types():
             PREFECT_API_URL: f"https://api.prefect.cloud/api/accounts/{account_id}/workspaces/{workspace_id}/"
         }
     ):
-        with respx.mock(
-            assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx"
+        with httpx2_respx.mock(
+            assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx2"
         ) as respx_mock:
             respx_mock.route(
                 M(
@@ -96,7 +96,7 @@ async def test_get_cloud_work_pool_types():
                 ),
                 method="GET",
             ).mock(
-                return_value=httpx.Response(
+                return_value=httpx2.Response(
                     200,
                     json=mock_work_pool_types_response,
                 )
@@ -112,11 +112,11 @@ async def test_read_current_workspace():
     api_url = f"https://api.prefect.cloud/api/accounts/{account_id}/workspaces/{workspace_id}/"
 
     with temporary_settings(updates={PREFECT_API_URL: api_url}):
-        with respx.mock(
-            assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx"
+        with httpx2_respx.mock(
+            assert_all_mocked=False, base_url=PREFECT_API_URL.value(), using="httpx2"
         ) as respx_mock:
             respx_mock.get("https://api.prefect.cloud/api/me/workspaces").mock(
-                return_value=httpx.Response(
+                return_value=httpx2.Response(
                     200,
                     json=[
                         {

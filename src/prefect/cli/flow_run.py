@@ -19,7 +19,7 @@ from uuid import UUID
 
 import anyio
 import cyclopts
-import httpx
+import httpx2
 from rich.markup import escape
 from rich.pretty import Pretty
 from rich.table import Table
@@ -677,7 +677,7 @@ async def logs(
                     offset=offset,
                     sort=sort,
                 )
-            except httpx.HTTPStatusError as exc:
+            except httpx2.HTTPStatusError as exc:
                 if (
                     page_size is None
                     and limit is not None

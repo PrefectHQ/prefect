@@ -53,7 +53,7 @@ You can configure retries for individual tasks in a workflow to limit the scope 
 ```python
 import random
 
-import httpx
+import httpx2
 from prefect import flow, task
 
 
@@ -67,7 +67,7 @@ def mercurial_task() -> dict:
     # Will fail half of the time
     url = f"https://httpbin.org/status/{random.choice([200, 500])}"
 
-    response = httpx.get(url)
+    response = httpx2.get(url)
     response.raise_for_status()
     
 
@@ -115,14 +115,14 @@ The HTTP responses are mocked so you can run both cases without a live API.
 from http import HTTPStatus
 from unittest.mock import patch
 
-import httpx
+import httpx2
 from prefect import flow, task
 
 
 def retry_on_service_unavailable(task, task_run, state) -> bool:
     try:
         state.result()
-    except httpx.HTTPStatusError as exc:
+    except httpx2.HTTPStatusError as exc:
         return exc.response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
     except Exception:
         return False
@@ -136,7 +136,7 @@ def retry_on_service_unavailable(task, task_run, state) -> bool:
     persist_result=False,
 )
 def fetch_report(url: str) -> dict:
-    response = httpx.get(url)
+    response = httpx2.get(url)
     response.raise_for_status()
     return response.json()
 
@@ -147,17 +147,17 @@ def load_report(url: str) -> dict:
 
 
 url = "https://api.example.com/report"
-request = httpx.Request("GET", url)
+request = httpx2.Request("GET", url)
 responses = [
-    httpx.Response(503, request=request),
-    httpx.Response(200, request=request, json={"rows": 10}),
+    httpx2.Response(503, request=request),
+    httpx2.Response(200, request=request, json={"rows": 10}),
 ]
-with patch.object(httpx, "get", side_effect=responses) as mock_get:
+with patch.object(httpx2, "get", side_effect=responses) as mock_get:
     assert load_report(url) == {"rows": 10}
     assert mock_get.call_count == 2
 
-unauthorized = httpx.Response(401, request=request)
-with patch.object(httpx, "get", return_value=unauthorized) as mock_get:
+unauthorized = httpx2.Response(401, request=request)
+with patch.object(httpx2, "get", return_value=unauthorized) as mock_get:
     failed = load_report(url, return_state=True)
     assert failed.is_failed()
     assert mock_get.call_count == 1

@@ -4,8 +4,8 @@ from typing import Generator
 from unittest import mock
 from uuid import UUID
 
+import httpx2_respx
 import pytest
-import respx
 
 from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
@@ -556,7 +556,7 @@ def test_update_gcl_not_found():
 
 
 @pytest.mark.parametrize("status_code", [403, 409, 500])
-def test_update_gcl_server_error(respx_mock: respx.MockRouter, status_code: int):
+def test_update_gcl_server_error(respx_mock: httpx2_respx.MockRouter, status_code: int):
     update_route = respx_mock.patch(
         url__regex=r".*/v2/concurrency_limits/my-gcl$"
     ).respond(status_code, json={"detail": "nope"})

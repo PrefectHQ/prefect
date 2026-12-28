@@ -19,7 +19,7 @@ extract_user_message(ex: HTTPStatusError) -> str | None
 Extracts user message from a error response from the dbt Cloud administrative API.
 
 **Args:**
-- `ex`: An HTTPStatusError raised by httpx
+- `ex`: An HTTPStatusError raised by httpx2
 
 **Returns:**
 - user_message from dbt Cloud administrative API response or None if a
@@ -37,7 +37,7 @@ Extracts developer message from a error response from the dbt Cloud
 administrative API.
 
 **Args:**
-- `ex`: An HTTPStatusError raised by httpx
+- `ex`: An HTTPStatusError raised by httpx2
 
 **Returns:**
 - developer_message from dbt Cloud administrative API response or None if a

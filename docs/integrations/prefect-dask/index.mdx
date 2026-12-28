@@ -61,7 +61,7 @@ Below is code with and without the DaskTaskRunner:
 from typing import List
 from pathlib import Path
 
-import httpx
+import httpx2
 from prefect import flow, task
 
 URL_FORMAT = (
@@ -73,7 +73,7 @@ URL_FORMAT = (
 def download_image(year: int, month: int, directory: Path) -> Path:
     # download image from URL
     url = URL_FORMAT.format(year=year, month=month)
-    resp = httpx.get(url)
+    resp = httpx2.get(url)
 
     # save content to directory/YYYYMM.png
     file_path = (directory / url.split("/")[-1]).with_stem(f"{year:04d}{month:02d}")
@@ -107,7 +107,7 @@ if __name__ == "__main__":
 from typing import List
 from pathlib import Path
 
-import httpx
+import httpx2
 from prefect import flow, task
 from prefect_dask import DaskTaskRunner
 
@@ -120,7 +120,7 @@ URL_FORMAT = (
 def download_image(year: int, month: int, directory: Path) -> Path:
     # download image from URL
     url = URL_FORMAT.format(year=year, month=month)
-    resp = httpx.get(url)
+    resp = httpx2.get(url)
 
     # save content to directory/YYYYMM.png
     file_path = (directory / url.split("/")[-1]).with_stem(f"{year:04d}{month:02d}")

@@ -2,7 +2,7 @@
 # title: API-sourced ETL
 # description: Build a small ETL pipeline that fetches JSON from a public API, transforms it with pandas, and writes a CSV – all orchestrated by Prefect.
 # icon: database
-# dependencies: ["prefect", "httpx", "pandas"]
+# dependencies: ["prefect", "httpx2", "pandas"]
 # keywords: ["getting_started", "etl", "pandas"]
 # draft: false
 # order: 2
@@ -59,7 +59,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pandas as pd
 
 from prefect import flow, task
@@ -75,7 +75,7 @@ def fetch_page(page: int, api_base: str, per_page: int) -> list[dict[str, Any]]:
     url = f"{api_base}/articles"
     params = {"page": page, "per_page": per_page}
     print(f"Fetching page {page} …")
-    response = httpx.get(url, params=params, timeout=30)
+    response = httpx2.get(url, params=params, timeout=30)
     response.raise_for_status()
     return response.json()
 

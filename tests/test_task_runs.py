@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Self
 from unittest.mock import MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 from websockets.exceptions import ConnectionClosedError
 
@@ -197,7 +197,7 @@ class FakeTaskRunsAPI:
     ) -> list[MagicMock]:
         if self.failing or self.failures_remaining:
             self.failures_remaining = max(0, self.failures_remaining - 1)
-            raise httpx.ConnectError("down")
+            raise httpx2.ConnectError("down")
         assert task_run_filter.id is not None and task_run_filter.id.any_ is not None
         if self.max_filter_ids is not None:
             assert len(task_run_filter.id.any_) <= self.max_filter_ids
