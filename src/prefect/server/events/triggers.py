@@ -198,13 +198,20 @@ async def evaluate(
             extra=logging_context,
         )
 
-        # For a reactive trigger with `count > 0`, `triggering_event` falls after
-        # `bucket.end` and belongs to the next window. If this bucket already
-        # counted expected events (`bucket.count > 0`), preserve its own
+        # For a standalone reactive trigger with `count > 0`, `triggering_event`
+        # falls after `bucket.end` and belongs to the next window. If this bucket
+        # already counted expected events (`bucket.count > 0`), preserve its own
         # `bucket.last_event` so the two windows don't share one action ID.
+        # Composite child triggers keep the existing `triggering_event or
+        # bucket.last_event` selection.
         firing_event = (
             bucket.last_event or triggering_event
-            if trigger.posture == Posture.Reactive and count and bucket.count > 0
+            if (
+                isinstance(trigger.parent, Automation)
+                and trigger.posture == Posture.Reactive
+                and count
+                and bucket.count > 0
+            )
             else triggering_event or bucket.last_event
         )
         firing = Firing(
@@ -220,8 +227,9 @@ async def evaluate(
 
         # An expired empty bucket (`count > 0 and bucket.count == 0`) with no
         # `after` and nonzero `within` will also recursively fire a second window
-        # for the same `triggering_event` below, so keep `uuid7()` on this first
-        # firing to avoid colliding with the second window's deterministic ID.
+        # for the same `triggering_event` below, so tag this first firing with a
+        # distinct deterministic qualifier so it neither collides with the second
+        # window nor changes ID when the event is replayed.
         shares_event_with_next_window = (
             count > 0
             and bucket.count == 0
@@ -232,9 +240,10 @@ async def evaluate(
             session,
             firing,
             is_reactive=(
-                trigger.posture == Posture.Reactive
-                and triggering_event is not None
-                and not shares_event_with_next_window
+                trigger.posture == Posture.Reactive and triggering_event is not None
+            ),
+            invocation_qualifier=(
+                "expired-window" if shares_event_with_next_window else None
             ),
         )
 
@@ -363,9 +372,14 @@ async def fire(
     firing: Firing,
     *,
     is_reactive: bool = True,
+    invocation_qualifier: Optional[str] = None,
 ) -> None:
     if isinstance(firing.trigger.parent, Automation):
-        await act(firing, is_reactive=is_reactive)
+        await act(
+            firing,
+            is_reactive=is_reactive,
+            invocation_qualifier=invocation_qualifier,
+        )
     elif isinstance(firing.trigger.parent, CompositeTrigger):
         await evaluate_composite_trigger(session, firing)
     else:
@@ -488,6 +502,7 @@ def _triggered_action_id(
     action_index: int,
     *,
     is_reactive: bool = True,
+    invocation_qualifier: Optional[str] = None,
 ) -> UUID:
     """Derive a deterministic invocation ID for standalone reactive event-driven
     firings so redelivered events produce the same `TriggeredAction.id` and
@@ -500,17 +515,20 @@ def _triggered_action_id(
         return uuid7()
 
     trigger_states = ",".join(sorted(s.value for s in firing.trigger_states))
-    return uuid5(
-        NAMESPACE_URL,
+    seed = (
         f"prefect:triggered-action:{firing.trigger.automation.id}:"
-        f"{firing.trigger.id}:{trigger_states}:{firing.triggering_event.id}:{action_index}",
+        f"{firing.trigger.id}:{trigger_states}:{firing.triggering_event.id}:{action_index}"
     )
+    if invocation_qualifier is not None:
+        seed = f"{seed}:{invocation_qualifier}"
+    return uuid5(NAMESPACE_URL, seed)
 
 
 async def act(
     firing: Firing,
     *,
     is_reactive: bool = True,
+    invocation_qualifier: Optional[str] = None,
 ) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
     (if there was one), publish an action for the `actions` service to process."""
@@ -561,7 +579,12 @@ async def act(
 
     actions = [
         TriggeredAction(
-            id=_triggered_action_id(firing, index, is_reactive=is_reactive),
+            id=_triggered_action_id(
+                firing,
+                index,
+                is_reactive=is_reactive,
+                invocation_qualifier=invocation_qualifier,
+            ),
             automation=automation,
             firing=firing,
             triggered=firing.triggered,

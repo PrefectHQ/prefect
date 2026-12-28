@@ -2620,11 +2620,13 @@ async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_r
     automations_session: AsyncSession,
     frozen_time: DateTime,
     actions_publish: mock.AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """For a standalone reactive trigger with `threshold=0`, nonzero `within`,
     and no `after`, an earlier firing leaves an empty next bucket. When the next
     event arrives after that bucket expires, both the expired empty bucket and
-    the new bucket fire with distinct action IDs and produce separate runs."""
+    the new bucket fire with distinct, stable action IDs so replaying the second
+    event after a commit timeout still produces exactly three runs."""
     flow = await flows.create_flow(
         session=session,
         flow=Flow(name=f"reactive-zero-two-window-flow-{uuid4().hex[:8]}"),
@@ -2672,7 +2674,8 @@ async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_r
     assert actions_publish.await_count == 1
 
     # event_1 opened the next empty bucket [T+5s, T+10s). event_2 at T+12s arrives
-    # after that bucket expires, firing both the expired empty bucket and the new bucket.
+    # after that bucket expires, firing both the expired empty bucket and the new
+    # bucket. Simulate a commit timeout and replay event_2.
     event_2 = ReceivedEvent(
         occurred=frozen_time + timedelta(seconds=12),
         event="repro.window_event",
@@ -2680,11 +2683,46 @@ async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_r
         id=uuid4(),
         received=frozen_time + timedelta(seconds=12),
     )
-    await triggers.reactive_evaluation(event_2)
+
+    original_automations_session = triggers.automations_session
+    fail_next_commit = True
+
+    @asynccontextmanager
+    async def flaky_automations_session(
+        begin_transaction: bool = False,
+        with_for_update: bool = False,
+    ):
+        async with original_automations_session(
+            begin_transaction=begin_transaction, with_for_update=with_for_update
+        ) as tx_session:
+            if fail_next_commit:
+                original_commit = tx_session.commit
+
+                async def failing_commit() -> None:
+                    nonlocal fail_next_commit
+                    if fail_next_commit:
+                        fail_next_commit = False
+                        raise TimeoutError("Simulated Postgres commit timeout")
+                    await original_commit()
+
+                monkeypatch.setattr(tx_session, "commit", failing_commit)
+            yield tx_session
+
+    monkeypatch.setattr(triggers, "automations_session", flaky_automations_session)
+
+    with pytest.raises(TimeoutError, match="Simulated Postgres commit timeout"):
+        await triggers.reactive_evaluation(event_2)
     assert actions_publish.await_count == 3
+
+    # Replay event_2 after commit recovery.
+    await triggers.reactive_evaluation(event_2)
+    assert actions_publish.await_count == 5
 
     payloads = [call.args[0] for call in actions_publish.await_args_list]
     triggered_actions = [TriggeredAction.model_validate_json(p) for p in payloads]
+    assert triggered_actions[1].id != triggered_actions[2].id
+    assert triggered_actions[1].id == triggered_actions[3].id
+    assert triggered_actions[2].id == triggered_actions[4].id
     assert len({a.id for a in triggered_actions}) == 3
     assert len({a.idempotency_key() for a in triggered_actions}) == 3
 
@@ -2697,6 +2735,118 @@ async def test_reactive_threshold_zero_expired_empty_bucket_preserves_distinct_r
         deployment_filter=DeploymentFilter(id=DeploymentFilterId(any_=[deployment_id])),
     )
     assert len(created_runs) == 3
+
+
+async def test_compound_trigger_late_event_after_failed_publish_preserves_event_selection(
+    cleared_buckets: None,
+    cleared_automations: None,
+    session: AsyncSession,
+    automations_session: AsyncSession,
+    frozen_time: DateTime,
+    actions_publish: mock.AsyncMock,
+):
+    """Composite child triggers preserve the existing `triggering_event or
+    bucket.last_event` selection when a late event fires an expired bucket after
+    an earlier failed publish."""
+    flow_a = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"compound-late-flow-a-{uuid4().hex[:8]}"),
+    )
+    flow_b = await flows.create_flow(
+        session=session,
+        flow=Flow(name=f"compound-late-flow-b-{uuid4().hex[:8]}"),
+    )
+    await session.flush()
+    deployment_a = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"compound-late-dep-a-{uuid4().hex[:8]}",
+            flow_id=flow_a.id,
+        ),
+    )
+    deployment_b = await deployments.create_deployment(
+        session=session,
+        deployment=Deployment(
+            name=f"compound-late-dep-b-{uuid4().hex[:8]}",
+            flow_id=flow_b.id,
+        ),
+    )
+    deployment_a_id = deployment_a.id
+    deployment_b_id = deployment_b.id
+    await session.commit()
+
+    automation = await automations.create_automation(
+        automations_session,
+        Automation(
+            name=f"compound-late-event-{uuid4().hex[:8]}",
+            trigger=CompoundTrigger(
+                require="any",
+                within=timedelta(seconds=60),
+                triggers=[
+                    EventTrigger(
+                        expect={"repro.compound_window"},
+                        posture=Posture.Reactive,
+                        threshold=1,
+                        within=timedelta(seconds=5),
+                    ),
+                ],
+            ),
+            actions=[actions.RunDeployment(source="inferred")],
+        ),
+    )
+    await automations_session.commit()
+    triggers.load_automation(automation)
+
+    event_1 = ReceivedEvent(
+        occurred=frozen_time,
+        event="repro.compound_window",
+        resource={"prefect.resource.id": f"prefect.deployment.{deployment_a_id}"},
+        id=uuid4(),
+        received=frozen_time,
+    )
+    actions_publish.side_effect = [RuntimeError("broker down"), None, None]
+    with pytest.raises(RuntimeError, match="broker down"):
+        await triggers.reactive_evaluation(event_1)
+
+    event_2 = ReceivedEvent(
+        occurred=frozen_time + timedelta(seconds=6),
+        event="repro.compound_window",
+        resource={"prefect.resource.id": f"prefect.deployment.{deployment_b_id}"},
+        id=uuid4(),
+        received=frozen_time + timedelta(seconds=6),
+    )
+    await triggers.reactive_evaluation(event_2)
+    assert actions_publish.await_count == 3
+
+    # Both the expired bucket and the new bucket fired using event_2 (deployment_b),
+    # matching existing composite trigger behavior.
+    second_payload = actions_publish.await_args_list[1].args[0]
+    third_payload = actions_publish.await_args_list[2].args[0]
+    second_action = TriggeredAction.model_validate_json(second_payload)
+    third_action = TriggeredAction.model_validate_json(third_payload)
+    assert second_action.triggering_event is not None
+    assert second_action.triggering_event.id == event_2.id
+    assert third_action.triggering_event is not None
+    assert third_action.triggering_event.id == event_2.id
+
+    async with actions.consumer() as action_handler:
+        await action_handler(MemoryMessage(data=second_payload, attributes={}))
+        await action_handler(MemoryMessage(data=third_payload, attributes={}))
+
+    runs_a = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(
+            id=DeploymentFilterId(any_=[deployment_a_id])
+        ),
+    )
+    runs_b = await flow_runs.read_flow_runs(
+        session=session,
+        deployment_filter=DeploymentFilter(
+            id=DeploymentFilterId(any_=[deployment_b_id])
+        ),
+    )
+    assert len(runs_a) == 0
+    assert len(runs_b) == 2
 
 
 async def test_reactive_threshold_zero_after_pending_redelivery_deduplicates_deployment_run(
