@@ -757,12 +757,7 @@ def _raise_if_resume_failed(response: Any) -> None:
 
 
 async def aresume_flow_run(
-    flow_run_id: UUID,
-    run_input: dict[str, Any] | None = None,
-    *,
-    pause_key: str | None = None,
-    state_id: UUID | None = None,
-    run_input_keyset: dict[str, str] | None = None,
+    flow_run_id: UUID, run_input: dict[str, Any] | None = None
 ) -> None:
     """
     Resumes a paused flow asynchronously.
@@ -770,9 +765,6 @@ async def aresume_flow_run(
     Args:
         flow_run_id: the flow_run_id to resume
         run_input: a dictionary of inputs to provide to the flow run.
-        pause_key: if provided, resume only the pause with this key
-        state_id: if provided, resume only the paused state with this ID
-        run_input_keyset: if provided, resume only the pause waiting for this keyset
     """
     async with get_client() as client:
         flow_run = await client.read_flow_run(flow_run_id)
@@ -780,35 +772,19 @@ async def aresume_flow_run(
         if not flow_run.state or not flow_run.state.is_paused():
             raise NotPausedError("Cannot resume a run that isn't paused!")
 
-        response = await client.resume_flow_run(
-            flow_run_id,
-            run_input=run_input,
-            pause_key=pause_key,
-            state_id=state_id,
-            run_input_keyset=run_input_keyset,
-        )
+        response = await client.resume_flow_run(flow_run_id, run_input=run_input)
 
     _raise_if_resume_failed(response)
 
 
 @async_dispatch(aresume_flow_run)
-def resume_flow_run(
-    flow_run_id: UUID,
-    run_input: dict[str, Any] | None = None,
-    *,
-    pause_key: str | None = None,
-    state_id: UUID | None = None,
-    run_input_keyset: dict[str, str] | None = None,
-) -> None:
+def resume_flow_run(flow_run_id: UUID, run_input: dict[str, Any] | None = None) -> None:
     """
     Resumes a paused flow.
 
     Args:
         flow_run_id: the flow_run_id to resume
         run_input: a dictionary of inputs to provide to the flow run.
-        pause_key: if provided, resume only the pause with this key
-        state_id: if provided, resume only the paused state with this ID
-        run_input_keyset: if provided, resume only the pause waiting for this keyset
     """
     with get_client(sync_client=True) as client:
         flow_run = client.read_flow_run(flow_run_id)
@@ -816,13 +792,7 @@ def resume_flow_run(
         if not flow_run.state or not flow_run.state.is_paused():
             raise NotPausedError("Cannot resume a run that isn't paused!")
 
-        response = client.resume_flow_run(
-            flow_run_id,
-            run_input=run_input,
-            pause_key=pause_key,
-            state_id=state_id,
-            run_input_keyset=run_input_keyset,
-        )
+        response = client.resume_flow_run(flow_run_id, run_input=run_input)
 
     _raise_if_resume_failed(response)
 
