@@ -19,6 +19,7 @@ from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
 from prefect.blocks.core import Block
 from prefect.blocks.system import Secret
 from prefect.client.orchestration import PrefectClient, get_client
+from prefect.client.schemas.objects import StateType
 from prefect.deployments.steps import run_step
 from prefect.deployments.steps.core import (
     StepExecutionError,
@@ -1602,6 +1603,43 @@ class TestRunShellScript:
         out, err = capsys.readouterr()
         assert out.strip() == expected
         assert err == ""
+
+    async def test_run_shell_script_with_non_string_env_values(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("TEST_INHERITED", "inherited")
+        script = (
+            f'"{sys.executable}" -c "import os; print(os.environ['
+            "'TEST_PORT'], os.environ['TEST_FLAG'], os.environ['TEST_RATIO'], "
+            "os.environ['TEST_INHERITED'])\""
+        )
+        # Unquoted YAML values such as `PORT: 8080` reach the step as non-strings
+        result = await run_step(
+            {
+                "prefect.deployments.steps.run_shell_script": {
+                    "script": script,
+                    "env": {
+                        "TEST_PORT": 8080,
+                        "TEST_FLAG": True,
+                        "TEST_RATIO": 0.5,
+                        "TEST_INHERITED": None,
+                    },
+                    "stream_output": False,
+                }
+            }
+        )
+        assert result["stdout"] == "8080 True 0.5 inherited"
+        assert result["stderr"] == ""
+
+    async def test_run_shell_script_with_string_enum_env_value(self):
+        # `str(StateType.RUNNING)` is "StateType.RUNNING", but the subprocess
+        # should get the member's string value
+        script = f'"{sys.executable}" -c "import os; print(os.environ[\'TEST_STATE\'])"'
+        result = await run_shell_script(
+            script, env={"TEST_STATE": StateType.RUNNING}, stream_output=False
+        )
+        assert result["stdout"] == "RUNNING"
+        assert result["stderr"] == ""
 
     @pytest.mark.parametrize(
         "script",
