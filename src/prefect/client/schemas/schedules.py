@@ -919,38 +919,6 @@ class RRuleSchedule(PrefectBaseModel):
                 ):
                     timezone = ex_source_tz
                     shared_wall_key = ex_wall_key
-                    if ex_until is not None and ex_until.tzinfo is not None:
-                        target_tz = dateutil.tz.gettz(ex_source_tz)
-                        plain_until = datetime.datetime(
-                            ex_until.year,
-                            ex_until.month,
-                            ex_until.day,
-                            ex_until.hour,
-                            ex_until.minute,
-                            ex_until.second,
-                            ex_until.microsecond,
-                            tzinfo=ex_until.tzinfo,
-                            fold=ex_until.fold,
-                        )
-                        shifted_until = plain_until.astimezone(target_tz)
-                        if shifted_until.replace(tzinfo=None) != plain_until.replace(
-                            tzinfo=None
-                        ):
-                            plain_ex_dt = datetime.datetime(
-                                ex_dt.year,
-                                ex_dt.month,
-                                ex_dt.day,
-                                ex_dt.hour,
-                                ex_dt.minute,
-                                ex_dt.second,
-                                ex_dt.microsecond,
-                                tzinfo=ex_dt.tzinfo,
-                                fold=ex_dt.fold,
-                            )
-                            rr = rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
-                                dtstart=plain_ex_dt,
-                                until=shifted_until,
-                            )
                 needs_normalization = ex_source_tz is None or (
                     _is_constant_offset_timezone(ex_dt.tzinfo, ex_dt)
                     and (
@@ -1000,6 +968,49 @@ class RRuleSchedule(PrefectBaseModel):
                         "Cannot serialize EXRULE when its timezone differs from "
                         "the rruleset timezone"
                     )
+                if (
+                    not needs_normalization
+                    and ex_until is not None
+                    and ex_until.tzinfo is not None
+                ):
+                    target_tz = dateutil.tz.gettz(timezone)
+                    plain_until = datetime.datetime(
+                        ex_until.year,
+                        ex_until.month,
+                        ex_until.day,
+                        ex_until.hour,
+                        ex_until.minute,
+                        ex_until.second,
+                        ex_until.microsecond,
+                        tzinfo=ex_until.tzinfo,
+                        fold=ex_until.fold,
+                    )
+                    shifted_until = plain_until.astimezone(target_tz)
+                    if shifted_until.fold and dateutil.tz.datetime_ambiguous(
+                        shifted_until
+                    ):
+                        raise ValueError(
+                            "Cannot serialize EXRULE with an ambiguous repeated-hour "
+                            f"UNTIL bound in timezone {timezone!r}"
+                        )
+                    if shifted_until.replace(tzinfo=None) != plain_until.replace(
+                        tzinfo=None
+                    ):
+                        plain_ex_dt = datetime.datetime(
+                            ex_dt.year,
+                            ex_dt.month,
+                            ex_dt.day,
+                            ex_dt.hour,
+                            ex_dt.minute,
+                            ex_dt.second,
+                            ex_dt.microsecond,
+                            tzinfo=ex_dt.tzinfo,
+                            fold=ex_dt.fold,
+                        )
+                        rr = rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+                            dtstart=plain_ex_dt,
+                            until=shifted_until,
+                        )
             normalized_exrules.append(rr)
         if normalized_exrules:
             rruleset_string += "\n" if rruleset_string else ""

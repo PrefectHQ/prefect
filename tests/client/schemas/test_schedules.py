@@ -1936,3 +1936,45 @@ class TestRRuleScheduleFromRRule:
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
         assert list(schedule.to_rrule()) == []
+
+    def test_rdate_only_ambiguous_repeated_hour_until_fails_closed(self):
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 5, 45, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MINUTELY,
+                dtstart=datetime.datetime(
+                    2026, 11, 1, 0, 0, tzinfo=ZoneInfo("America/New_York")
+                ),
+                until=datetime.datetime(
+                    2026, 11, 1, 6, 30, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour UNTIL"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_subsequent_named_zone_exrule_normalizes_until(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 9, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.SU,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MINUTELY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                until=datetime.datetime(
+                    2026, 1, 5, 10, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"
+        assert list(schedule.to_rrule()) == []
