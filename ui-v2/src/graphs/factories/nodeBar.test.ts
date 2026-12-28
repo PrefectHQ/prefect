@@ -35,6 +35,10 @@ function retryEvent(
 	seconds: number,
 	runCount: number,
 	taskRunId = "task-run-id",
+	empiricalPolicy: {
+		retry_delay?: number | number[] | null;
+		retry_delay_seconds?: number;
+	} = { retry_delay: 0, retry_delay_seconds: 0 },
 ): RunGraphEvent {
 	const timestamp = new Date(startTime.getTime() + seconds * 1000);
 	return {
@@ -43,7 +47,12 @@ function retryEvent(
 		occurred: timestamp,
 		received: timestamp,
 		resource: { "prefect.resource.id": `prefect.task-run.${taskRunId}` },
-		payload: { task_run: { run_count: runCount } },
+		payload: {
+			task_run: {
+				run_count: runCount,
+				empirical_policy: empiricalPolicy,
+			},
+		},
 		related: [],
 	};
 }
@@ -297,8 +306,12 @@ describe("mapTaskRunRetryEventsToStates", () => {
 
 		expect(
 			mapTaskRunRetryEventsToStates(node, [
-				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
-				retryEvent("retrying", "Retrying", 2, 2),
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1, undefined, {
+					retry_delay: 5,
+				}),
+				retryEvent("retrying", "Retrying", 2, 2, undefined, {
+					retry_delay: 5,
+				}),
 			]),
 		).toEqual([
 			{
@@ -354,13 +367,45 @@ describe("mapTaskRunRetryEventsToStates", () => {
 	it("falls back when retry event history is incomplete", () => {
 		expect(
 			mapTaskRunRetryEventsToStates(createNode(), [
-				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1, undefined, {
+					retry_delay: 5,
+				}),
 			]),
 		).toBeUndefined();
 		expect(
 			mapTaskRunRetryEventsToStates(createNode(), [
-				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
-				retryEvent("retrying", "Retrying", 2, 3),
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1, undefined, {
+					retry_delay: 5,
+				}),
+				retryEvent("retrying", "Retrying", 2, 3, undefined, {
+					retry_delay: 5,
+				}),
+			]),
+		).toBeUndefined();
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("retrying", "Retrying", 2, 2, undefined, {
+					retry_delay: 5,
+				}),
+			]),
+		).toBeUndefined();
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("retrying", "Retrying", 2, 2, undefined, {
+					retry_delay_seconds: 5,
+				}),
+			]),
+		).toBeUndefined();
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("retrying", "Retrying", 2, 2, undefined, {
+					retry_delay: [0],
+				}),
+			]),
+		).toBeUndefined();
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("retrying", "Retrying", 2, 2, undefined, {}),
 			]),
 		).toBeUndefined();
 	});

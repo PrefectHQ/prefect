@@ -63,6 +63,9 @@ export function mapTaskRunRetryEventsToStates(
 			if (runCount !== retryCount + 2) {
 				return undefined;
 			}
+			if (!awaitingRetry && hasTaskRunEventRetryDelay(event) !== false) {
+				return undefined;
+			}
 			awaitingRetry = undefined;
 			retryCount += 1;
 			retryStates.push({
@@ -106,25 +109,46 @@ export function mapTaskRunRetryEventsToStates(
 }
 
 function getTaskRunEventRunCount(event: RunGraphEvent): number | undefined {
-	if (
-		typeof event.payload !== "object" ||
-		event.payload === null ||
-		Array.isArray(event.payload)
-	) {
-		return undefined;
-	}
-
-	const taskRun = (event.payload as { task_run?: unknown }).task_run;
-	if (
-		typeof taskRun !== "object" ||
-		taskRun === null ||
-		Array.isArray(taskRun)
-	) {
-		return undefined;
-	}
-
-	const runCount = (taskRun as { run_count?: unknown }).run_count;
+	const runCount = getTaskRunEventPayload(event)?.run_count;
 	return typeof runCount === "number" ? runCount : undefined;
+}
+
+function hasTaskRunEventRetryDelay(event: RunGraphEvent): boolean | undefined {
+	const policy = getTaskRunEventPayload(event)?.empirical_policy;
+	if (!isRecord(policy)) {
+		return undefined;
+	}
+
+	const retryDelay = policy.retry_delay;
+	if (typeof retryDelay === "number") {
+		return retryDelay !== 0;
+	}
+	if (Array.isArray(retryDelay)) {
+		return retryDelay.length > 0;
+	}
+	if (retryDelay !== undefined && retryDelay !== null) {
+		return undefined;
+	}
+
+	const legacyRetryDelay = policy.retry_delay_seconds;
+	return typeof legacyRetryDelay === "number"
+		? legacyRetryDelay !== 0
+		: undefined;
+}
+
+function getTaskRunEventPayload(
+	event: RunGraphEvent,
+): Record<string, unknown> | undefined {
+	if (!isRecord(event.payload)) {
+		return undefined;
+	}
+
+	const taskRun = event.payload.task_run;
+	return isRecord(taskRun) ? taskRun : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Applies retry events to task-run nodes throughout the nested graph hierarchy. */
