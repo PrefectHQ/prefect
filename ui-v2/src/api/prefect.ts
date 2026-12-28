@@ -8666,7 +8666,7 @@ export interface components {
          */
         "IntervalSchedule-Output": {
             /** Interval */
-            interval: number;
+            interval: number | string;
             /**
              * Anchor Date
              * Format: date-time
@@ -10789,7 +10789,7 @@ export interface components {
             /**
              * Memo Store Path
              * Format: path
-             * @description Deprecated and unused. Block auto-registration memoization is stored in the server database.
+             * @description Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml
              */
             memo_store_path?: string;
             /**

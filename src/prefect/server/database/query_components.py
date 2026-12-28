@@ -428,6 +428,7 @@ class BaseQueryComponents(ABC):
             query,
             params=dict(flow_run_id=flow_run_id, since=since, max_nodes=max_nodes + 1),
         )
+
         graph_artifacts = await self._get_flow_run_graph_artifacts(
             db, session, flow_run_id, max_artifacts
         )
