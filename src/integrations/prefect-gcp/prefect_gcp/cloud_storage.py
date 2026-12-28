@@ -1157,10 +1157,10 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
     @staticmethod
     def _normalize_folder_prefix(path: Optional[str]) -> Optional[str]:
-        if path is None:
+        if path is None or path in ("", "."):
             return None
         normalized = path.rstrip("/")
-        if normalized in ("", "."):
+        if normalized == ".":
             return None
         return f"{normalized}/"
 
