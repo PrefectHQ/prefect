@@ -32,6 +32,7 @@ from prefect.server.events.schemas.automations import (
     CompoundTrigger,
     EventTrigger,
     Posture,
+    TriggeredAction,
 )
 from prefect.server.models import deployments
 from prefect.settings import (
@@ -1798,6 +1799,40 @@ async def test_upgrade_reads_existing_automation_with_non_string_hydration_field
     get_res = await client.get(f"{automations_url}/{legacy_id}")
     assert get_res.status_code == 200, get_res.text
     assert get_res.json()["actions"][0]["parameters"] == parameters
+
+    # Partial updates (PATCH) on existing legacy automations succeed.
+    patch_res = await client.patch(
+        f"{automations_url}/{legacy_id}", json={"enabled": True}
+    )
+    assert patch_res.status_code == 204, patch_res.text
+
+    patch_disable_res = await client.patch(
+        f"{automations_url}/{legacy_id}", json={"enabled": False}
+    )
+    assert patch_disable_res.status_code == 204, patch_disable_res.text
+
+    # TriggeredAction consumer deserialization succeeds with from_db context.
+    legacy_automation = Automation.model_validate(
+        get_res.json(), context={"from_db": True}
+    )
+    assert legacy_automation.trigger.automation is legacy_automation
+    triggered_action_json = TriggeredAction(
+        automation=legacy_automation,
+        triggered=now_fn("UTC"),
+        triggering_labels={},
+        triggering_event=None,
+        action=legacy_automation.actions[0],
+    ).model_dump_json()
+    deserialized_action = TriggeredAction.model_validate_json(
+        triggered_action_json, context={"from_db": True}
+    )
+    assert deserialized_action.automation.id == legacy_id
+    assert (
+        deserialized_action.automation.trigger.automation
+        is deserialized_action.automation
+    )
+    assert isinstance(deserialized_action.action, actions.RunDeployment)
+    assert deserialized_action.action.parameters == parameters
 
     # Trigger loader succeeds and loads the other enabled automations.
     try:
