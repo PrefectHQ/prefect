@@ -911,11 +911,9 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
 
         return response
 
-    @field_validator("parameters")
-    def validate_parameters(
-        cls, value: dict[str, Any] | None, info: ValidationInfo
-    ) -> dict[str, Any] | None:
-        if not value or (info.context and info.context.get("from_db")):
+    @classmethod
+    def validate_parameters(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not value:
             return value
 
         for_testing = copy.deepcopy(value) or {}
@@ -940,6 +938,14 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
                 f"{k + ':' if k else ''} {e.message}" for k, e in problems.items()
             )
         )
+
+    @field_validator("parameters")
+    def _validate_parameters(
+        cls, value: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        if info.context and info.context.get("from_db"):
+            return value
+        return cls.validate_parameters(value)
 
     @classmethod
     def _collect_errors(
