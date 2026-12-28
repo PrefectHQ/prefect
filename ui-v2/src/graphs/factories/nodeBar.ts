@@ -151,10 +151,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function indexTaskRunRetryEventsByResourceId(
+	events: RunGraphEvent[],
+): Map<string, RunGraphEvent[]> {
+	const eventsByResourceId = new Map<string, RunGraphEvent[]>();
+	for (const event of events) {
+		if (!isTaskRunRetryEvent(event)) {
+			continue;
+		}
+
+		const resourceId = event.resource["prefect.resource.id"];
+		const resourceEvents = eventsByResourceId.get(resourceId);
+		if (resourceEvents) {
+			resourceEvents.push(event);
+		} else {
+			eventsByResourceId.set(resourceId, [event]);
+		}
+	}
+	return eventsByResourceId;
+}
+
 /** Applies retry events to task-run nodes throughout the nested graph hierarchy. */
 export function applyTaskRunRetryEventsToGraph(
 	data: RunGraphData,
-	events: RunGraphEvent[],
+	eventsByResourceId: ReadonlyMap<string, RunGraphEvent[]>,
 ): void {
 	const visited = new Set<RunGraphData>();
 	const applyToGraph = (graph: RunGraphData): void => {
@@ -165,7 +185,12 @@ export function applyTaskRunRetryEventsToGraph(
 
 		for (const node of graph.nodes.values()) {
 			if (node.kind === "task-run") {
-				node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
+				const retryEvents = eventsByResourceId.get(
+					`prefect.task-run.${node.id}`,
+				);
+				node.task_run_states = retryEvents
+					? mapTaskRunRetryEventsToStates(node, retryEvents)
+					: undefined;
 			}
 		}
 		for (const nestedGraph of graph.nested_task_run_graphs?.values() ?? []) {

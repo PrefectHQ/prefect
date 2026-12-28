@@ -14,6 +14,7 @@ import { nodeLabelFactory } from "@/graphs/factories/label";
 import { nodeArrowButtonFactory } from "@/graphs/factories/nodeArrowButton";
 import {
 	applyTaskRunRetryEventsToGraph,
+	indexTaskRunRetryEventsByResourceId,
 	nodeBarFactory,
 } from "@/graphs/factories/nodeBar";
 import { nodesContainerFactory } from "@/graphs/factories/nodes";
@@ -76,7 +77,7 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 
 	let internalNode = node;
 	let isOpen = false;
-	let retryEvents: RunGraphEvent[] = [];
+	let retryEventsByResourceId = new Map<string, RunGraphEvent[]>();
 	let nestedRunGraphData: RunGraphData | null = null;
 
 	container.sortableChildren = true;
@@ -98,7 +99,7 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 		internalNode.id,
 		(data) => {
 			nestedRunGraphData = data;
-			applyTaskRunRetryEventsToGraph(data, retryEvents);
+			applyTaskRunRetryEventsToGraph(data, retryEventsByResourceId);
 			hasArtifacts = !!data.artifacts && data.artifacts.length > 0;
 
 			renderNodes(data);
@@ -116,9 +117,13 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 				until: internalNode.end_time ?? new Date(),
 			}),
 			(data) => {
-				retryEvents = data.filter(isTaskRunRetryEvent);
+				retryEventsByResourceId =
+					indexTaskRunRetryEventsByResourceId(data);
 				if (nestedRunGraphData) {
-					applyTaskRunRetryEventsToGraph(nestedRunGraphData, retryEvents);
+					applyTaskRunRetryEventsToGraph(
+						nestedRunGraphData,
+						retryEventsByResourceId,
+					);
 					renderNodes(nestedRunGraphData);
 				}
 

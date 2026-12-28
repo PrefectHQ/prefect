@@ -1,7 +1,10 @@
 import { type Container, Ticker } from "pixi.js";
 import { dataFactory } from "@/graphs/factories/data";
 import { nodesContainerFactory } from "@/graphs/factories/nodes";
-import { applyTaskRunRetryEventsToGraph } from "@/graphs/factories/nodeBar";
+import {
+	applyTaskRunRetryEventsToGraph,
+	indexTaskRunRetryEventsByResourceId,
+} from "@/graphs/factories/nodeBar";
 import type { RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphData } from "@/graphs/models/RunGraph";
 import { waitForConfig } from "@/graphs/objects/config";
@@ -12,7 +15,7 @@ import { centerViewport, waitForViewport } from "@/graphs/objects/viewport";
 let stopData: (() => void) | null = null;
 let runGraphData: RunGraphData | null = null;
 let nodesContainer: Container | null = null;
-let taskRunRetryEvents: RunGraphEvent[] = [];
+let taskRunRetryEventsByResourceId = new Map<string, RunGraphEvent[]>();
 
 export async function startNodes(): Promise<void> {
 	const viewport = await waitForViewport();
@@ -27,7 +30,7 @@ export async function startNodes(): Promise<void> {
 		const event: EventKey = runGraphData ? "runDataUpdated" : "runDataCreated";
 
 		runGraphData = data;
-		applyTaskRunRetryEventsToGraph(data, taskRunRetryEvents);
+		applyTaskRunRetryEventsToGraph(data, taskRunRetryEventsByResourceId);
 
 		emitter.emit(event, runGraphData);
 
@@ -46,12 +49,16 @@ export async function startNodes(): Promise<void> {
 		render(runGraphData);
 	});
 	emitter.on("taskRunRetryEventsUpdated", (events) => {
-		taskRunRetryEvents = events;
+		taskRunRetryEventsByResourceId =
+			indexTaskRunRetryEventsByResourceId(events);
 		if (!runGraphData) {
 			return;
 		}
 
-		applyTaskRunRetryEventsToGraph(runGraphData, events);
+		applyTaskRunRetryEventsToGraph(
+			runGraphData,
+			taskRunRetryEventsByResourceId,
+		);
 		render(runGraphData);
 	});
 
@@ -70,7 +77,7 @@ export function stopNodes(): void {
 	stopData = null;
 		nodesContainer = null;
 		runGraphData = null;
-		taskRunRetryEvents = [];
+		taskRunRetryEventsByResourceId = new Map();
 }
 
 export async function waitForRunData(): Promise<RunGraphData> {

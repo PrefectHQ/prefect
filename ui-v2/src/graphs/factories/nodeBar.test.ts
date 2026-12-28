@@ -3,6 +3,7 @@ import type { RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
 import {
 	applyTaskRunRetryEventsToGraph,
+	indexTaskRunRetryEventsByResourceId,
 	getNodeBarSegmentWidth,
 	getNodeBarSegments,
 	getNodeBarWidth,
@@ -429,14 +430,63 @@ describe("mapTaskRunRetryEventsToStates", () => {
 			nested_task_run_graphs: nestedTaskRunGraphs,
 		};
 
-		applyTaskRunRetryEventsToGraph(graph, [
+		applyTaskRunRetryEventsToGraph(graph, indexTaskRunRetryEventsByResourceId([
 			retryEvent("nested-retrying", "Retrying", 1, 2, "nested-task"),
-		]);
+		]));
 
 		expect(nestedTask.task_run_states?.map(({ name }) => name)).toEqual([
 			"Running",
 			"Retrying",
 			"COMPLETED",
 		]);
+	});
+});
+
+describe("indexTaskRunRetryEventsByResourceId", () => {
+	it("groups retry events by task-run resource and ignores other events", () => {
+		const firstRetry = retryEvent(
+			"awaiting-retry",
+			"AwaitingRetry",
+			1,
+			1,
+			"task-run-a",
+			{ retry_delay: 5 },
+		);
+		const secondRetry = retryEvent(
+			"retrying",
+			"Retrying",
+			2,
+			2,
+			"task-run-a",
+			{ retry_delay: 5 },
+		);
+		const otherTaskRetry = retryEvent(
+			"other-task-retrying",
+			"Retrying",
+			2,
+			2,
+			"task-run-b",
+		);
+		const flowRunEvent = {
+			...otherTaskRetry,
+			event: "prefect.flow-run.Completed",
+			resource: { "prefect.resource.id": "prefect.flow-run-id" },
+		};
+
+		const eventsByResourceId = indexTaskRunRetryEventsByResourceId([
+			firstRetry,
+			flowRunEvent,
+			otherTaskRetry,
+			secondRetry,
+		]);
+
+		expect(eventsByResourceId.get("prefect.task-run.task-run-a")).toEqual([
+			firstRetry,
+			secondRetry,
+		]);
+		expect(eventsByResourceId.get("prefect.task-run.task-run-b")).toEqual([
+			otherTaskRetry,
+		]);
+		expect(eventsByResourceId.has("prefect.flow-run-id")).toBe(false);
 	});
 });
