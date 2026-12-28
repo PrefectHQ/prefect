@@ -1393,6 +1393,25 @@ class TestParametersToArgsKwargs:
 
 
 class TestEntrypointToSchema:
+    @pytest.mark.parametrize("values", ["[10]", "[10, 20]"])
+    def test_async_function_default_is_evaluated_once(
+        self, tmp_path: Path, values: str
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                values = iter({values})
+
+                async def sample(x: int = next(values)):
+                    pass
+                """
+            )
+        )
+
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
+
     def test_function_not_found(self, tmp_path: Path):
         source_code = dedent(
             """

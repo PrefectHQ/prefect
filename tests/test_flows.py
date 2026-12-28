@@ -6398,6 +6398,27 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    @pytest.mark.parametrize("names", ["['first']", "['first', 'second']"])
+    def test_async_flow_decorator_argument_is_evaluated_once(
+        self, tmp_path: Path, names: str
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                f"""
+                from prefect import flow
+
+                names = iter({names})
+
+                @flow(name=next(names))
+                async def sample():
+                    pass
+                """
+            )
+        )
+
+        assert load_flow_arguments_from_entrypoint(f"{path}:sample")["name"] == "first"
+
     def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(

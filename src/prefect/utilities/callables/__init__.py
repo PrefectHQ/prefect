@@ -34,7 +34,7 @@ from prefect.exceptions import (
 from prefect.logging.loggers import disable_logger, get_logger
 from prefect.utilities.annotations import allow_failure, quote, unmapped
 from prefect.utilities.collections import isiterable
-from prefect.utilities.importtools import safe_load_namespace
+from prefect.utilities.importtools import _safe_load_namespace, safe_load_namespace
 
 logger: Logger = get_logger(__name__)
 
@@ -703,9 +703,6 @@ def _generate_signature_from_source(
     Returns:
         The signature of the function.
     """
-    # Load the namespace from the source code. Missing imports and exceptions while
-    # loading local class definitions are ignored.
-    namespace = safe_load_namespace(source_code, filepath=filepath)
     # Parse the source code into an AST
     parsed_code = ast.parse(source_code)
 
@@ -726,6 +723,15 @@ def _generate_signature_from_source(
     )
     if func_def is None:
         raise ValueError(f"Function {func_name} not found in source code")
+
+    # Async entrypoint defaults are evaluated below. Do not evaluate them once
+    # while loading the namespace and then again while extracting the signature.
+    if isinstance(func_def, ast.AsyncFunctionDef):
+        namespace = _safe_load_namespace(
+            source_code, filepath=filepath, skip_async_function=func_def.name
+        )
+    else:
+        namespace = safe_load_namespace(source_code, filepath=filepath)
     parameters: list[inspect.Parameter] = []
 
     # Handle annotations for positional only args e.g. def func(a, /, b, c)

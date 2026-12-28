@@ -3657,7 +3657,16 @@ def load_flow_arguments_from_entrypoint(
                 # if the arg value is not a raw str (i.e. a variable or expression),
                 # then attempt to evaluate it
                 if namespace is None:
-                    namespace = safe_load_namespace(source_code, filepath=path)
+                    # The decorator arguments of an async entrypoint are evaluated
+                    # below; skip its definition to avoid evaluating them twice.
+                    if isinstance(func_def, ast.AsyncFunctionDef):
+                        namespace = _safe_load_namespace(
+                            source_code,
+                            filepath=path,
+                            skip_async_function=func_def.name,
+                        )
+                    else:
+                        namespace = safe_load_namespace(source_code, filepath=path)
                 literal_arg_value = ast.get_source_segment(source_code, keyword.value)
                 cleaned_value = (
                     literal_arg_value.replace("\n", "") if literal_arg_value else ""
