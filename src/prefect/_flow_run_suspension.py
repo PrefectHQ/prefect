@@ -488,7 +488,7 @@ def _get_shared_observer_key(
         settings.api.enable_http2,
         settings.api.request_timeout,
         settings.cloud.api_url,
-        tuple(sorted(settings.client.custom_headers.items())),
+        tuple(settings.client.custom_headers.items()),
         settings.client.csrf_support_enabled,
         settings.client.max_retries,
         settings.client.retry_jitter_factor,

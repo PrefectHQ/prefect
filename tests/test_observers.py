@@ -3134,6 +3134,81 @@ class TestSharedFlowRunSuspensionObserver:
         finally:
             api_recovered.set()
 
+    async def test_custom_headers_preserve_order_for_case_colliding_keys(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        flow_run_west = uuid.uuid4()
+        flow_run_east = uuid.uuid4()
+        initial_ts = now("UTC")
+        observers: list[FlowRunSuspendingObserver] = []
+        observed_regions: dict[uuid.UUID, str | None] = {}
+
+        original_init = FlowRunSuspendingObserver.__init__
+
+        def tracking_init(self, *args, **kwargs):
+            original_init(self, *args, **kwargs)
+            observers.append(self)
+
+        class QuietSubscriber:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc_info):
+                pass
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                await asyncio.Event().wait()
+
+        async def recording_read_flow_run(self, requested_id: uuid.UUID):
+            observed_regions[requested_id] = self._client.headers.get("x-region")
+            return MagicMock(id=requested_id, state=Running(timestamp=initial_ts))
+
+        monkeypatch.setattr(FlowRunSuspendingObserver, "__init__", tracking_init)
+        monkeypatch.setattr(
+            "prefect._internal.observers.get_events_subscriber",
+            lambda **kwargs: QuietSubscriber(),
+        )
+        monkeypatch.setattr(PrefectClient, "read_flow_run", recording_read_flow_run)
+
+        async with AsyncExitStack() as stack:
+            with temporary_settings(
+                {
+                    "client.custom_headers": {
+                        "X-Region": "east",
+                        "x-region": "west",
+                    }
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        flow_run_west, FlowRunSuspensionRequest()
+                    )
+                )
+
+            with temporary_settings(
+                {
+                    "client.custom_headers": {
+                        "x-region": "west",
+                        "X-Region": "east",
+                    }
+                }
+            ):
+                await stack.enter_async_context(
+                    observe_flow_run_suspension_async(
+                        flow_run_east, FlowRunSuspensionRequest()
+                    )
+                )
+
+            assert len(observers) == 2
+            assert observed_regions == {
+                flow_run_west: "west",
+                flow_run_east: "east",
+            }
+
 
 CLOSE = object()
 HANG = object()
