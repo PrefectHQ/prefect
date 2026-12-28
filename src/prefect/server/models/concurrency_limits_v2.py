@@ -287,13 +287,13 @@ async def bulk_decrement_active_slots(
     slots: int,
     occupancy_seconds: Optional[float] = None,
 ) -> bool:
+    if not concurrency_limit_ids:
+        return True
+
     query = (
         sa.update(db.ConcurrencyLimitV2)
         .where(
-            sa.and_(
-                db.ConcurrencyLimitV2.id.in_(concurrency_limit_ids),
-                db.ConcurrencyLimitV2.active == True,  # noqa
-            )
+            db.ConcurrencyLimitV2.id.in_(concurrency_limit_ids),
         )
         .values(
             active_slots=sa.case(
