@@ -57,6 +57,11 @@ def _find_iana_timezone_name(
     if _is_fixed_offset_timezone(tzinfo) and dt is not None:
         offset = tzinfo.utcoffset(dt)
         if offset is not None:
+            if offset.microseconds != 0:
+                raise ValueError(
+                    "Cannot serialize fixed-offset timezone with fractional seconds "
+                    f"({offset}) in RRULE"
+                )
             total_seconds = int(offset.total_seconds())
             if total_seconds == 0:
                 return "UTC"
@@ -446,7 +451,38 @@ def _normalize_rrule_dtstart(
                     ):
                         offset_changes = True
         else:
-            trans = getattr(target_tz, "_trans_list_utc", None)
+            freq = getattr(r, "_freq", None)
+            interval = int(getattr(r, "_interval", 1) or 1)
+            yearly_checked = False
+            if (
+                freq == dateutil.rrule.YEARLY
+                and count is not None
+                and 1 <= count <= 100
+                and not has_calendar_selector
+                and not has_explicit_clock
+                and not getattr(r, "_bysetpos", None)
+            ):
+                seen = checked = 0
+                year = plain_dtstart.year
+                while seen < count and year <= datetime.MAXYEAR and checked < 500:
+                    checked += 1
+                    try:
+                        occ = plain_dtstart.replace(year=year)
+                    except ValueError:
+                        year += interval
+                        continue
+                    occ_utc = occ.astimezone(datetime.timezone.utc)
+                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                        offset_changes = True
+                        break
+                    seen += 1
+                    year += interval
+                yearly_checked = seen == count
+            trans = (
+                ()
+                if (yearly_checked or offset_changes)
+                else getattr(target_tz, "_trans_list_utc", None)
+            )
             if trans is None:
                 offset_changes = True
             else:
@@ -464,23 +500,23 @@ def _normalize_rrule_dtstart(
                     steps = (count - 1) * interval
                     freq = getattr(r, "_freq", None)
                     step_delta: Optional[datetime.timedelta] = None
-                    if freq == dateutil.rrule.SECONDLY:
-                        step_delta = datetime.timedelta(seconds=steps)
-                    elif freq == dateutil.rrule.MINUTELY:
-                        step_delta = datetime.timedelta(minutes=steps)
-                    elif freq == dateutil.rrule.HOURLY:
-                        step_delta = datetime.timedelta(hours=steps)
-                    elif freq == dateutil.rrule.DAILY:
-                        step_delta = datetime.timedelta(days=steps)
-                    elif freq == dateutil.rrule.WEEKLY:
-                        step_delta = datetime.timedelta(weeks=steps)
-                    if step_delta is not None:
-                        try:
+                    try:
+                        if freq == dateutil.rrule.SECONDLY:
+                            step_delta = datetime.timedelta(seconds=steps)
+                        elif freq == dateutil.rrule.MINUTELY:
+                            step_delta = datetime.timedelta(minutes=steps)
+                        elif freq == dateutil.rrule.HOURLY:
+                            step_delta = datetime.timedelta(hours=steps)
+                        elif freq == dateutil.rrule.DAILY:
+                            step_delta = datetime.timedelta(days=steps)
+                        elif freq == dateutil.rrule.WEEKLY:
+                            step_delta = datetime.timedelta(weeks=steps)
+                        if step_delta is not None:
                             end_utc = (plain_dtstart + step_delta).astimezone(
                                 datetime.timezone.utc
                             )
-                        except OverflowError:
-                            end_utc = None
+                    except OverflowError:
+                        end_utc = None
                 if end_utc is not None:
                     end_ts = end_utc.timestamp()
                     for ts in trans:

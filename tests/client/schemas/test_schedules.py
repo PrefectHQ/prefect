@@ -2077,3 +2077,65 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="ambiguous repeated-hour UNTIL"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_yearly_count_in_dst_zone_checks_occurrences(self):
+        ny_tz = ZoneInfo("America/New_York")
+        minus_5 = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny_tz),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=minus_5),
+                count=2,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2028, 1, 5, 14, 0, tzinfo=datetime.timezone.utc)
+        ]
+
+    def test_fractional_second_fixed_offset_fails_closed(self):
+        plus_2_half = datetime.timezone(
+            datetime.timedelta(hours=2, microseconds=500_000)
+        )
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 7, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_2_half),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="fractional seconds"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_huge_count_timedelta_overflow_is_guarded(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_530),
+                count=2_000_000_000,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"
+        assert list(schedule.to_rrule()) == []
