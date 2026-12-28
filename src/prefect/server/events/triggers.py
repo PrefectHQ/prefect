@@ -239,9 +239,6 @@ async def evaluate(
         await fire(
             session,
             firing,
-            is_reactive=(
-                trigger.posture == Posture.Reactive and triggering_event is not None
-            ),
             invocation_qualifier=(
                 "expired-window" if shares_event_with_next_window else None
             ),
@@ -371,13 +368,11 @@ async def fire(
     session: AsyncSession,
     firing: Firing,
     *,
-    is_reactive: bool = True,
     invocation_qualifier: Optional[str] = None,
 ) -> None:
     if isinstance(firing.trigger.parent, Automation):
         await act(
             firing,
-            is_reactive=is_reactive,
             invocation_qualifier=invocation_qualifier,
         )
     elif isinstance(firing.trigger.parent, CompositeTrigger):
@@ -501,16 +496,15 @@ def _triggered_action_id(
     firing: Firing,
     action_index: int,
     *,
-    is_reactive: bool = True,
     invocation_qualifier: Optional[str] = None,
 ) -> UUID:
     """Derive a deterministic invocation ID for standalone reactive event-driven
     firings so redelivered events produce the same `TriggeredAction.id` and
     idempotency key. Proactive firings and composite triggers keep `uuid7()`."""
     if (
-        not is_reactive
-        or firing.triggering_event is None
-        or isinstance(firing.trigger, CompositeTrigger)
+        firing.triggering_event is None
+        or not isinstance(firing.trigger, EventTrigger)
+        or firing.trigger.posture != Posture.Reactive
     ):
         return uuid7()
 
@@ -527,7 +521,6 @@ def _triggered_action_id(
 async def act(
     firing: Firing,
     *,
-    is_reactive: bool = True,
     invocation_qualifier: Optional[str] = None,
 ) -> None:
     """Given a Automation that has been triggered, the triggering labels and event
@@ -582,7 +575,6 @@ async def act(
             id=_triggered_action_id(
                 firing,
                 index,
-                is_reactive=is_reactive,
                 invocation_qualifier=invocation_qualifier,
             ),
             automation=automation,

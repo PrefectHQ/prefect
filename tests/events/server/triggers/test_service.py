@@ -341,6 +341,41 @@ async def test_acting_produces_distinct_ids_for_proactive_firings_without_event(
     assert first.id != second.id
 
 
+async def test_acting_produces_distinct_ids_for_proactive_firings_with_same_event(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    proactive = Automation(
+        name="proactive-with-event",
+        trigger=EventTrigger(
+            expect={"animal.walked"},
+            posture=Posture.Proactive,
+            threshold=1,
+            within=timedelta(seconds=10),
+        ),
+        actions=[actions.DoNothing()],
+    )
+    firing = Firing(
+        trigger=proactive.trigger,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=daddy_long_legs_walked,
+    )
+    await triggers.act(firing)
+    await triggers.act(firing)
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+    assert first.idempotency_key() != second.idempotency_key()
+
+
 @pytest.fixture(autouse=True)
 def load_automations(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
     m = mock.AsyncMock()
