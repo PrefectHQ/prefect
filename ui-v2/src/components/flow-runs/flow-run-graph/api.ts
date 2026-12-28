@@ -11,6 +11,7 @@ import type {
 	RunGraphNode,
 	RunGraphStateEvent,
 } from "@/graphs";
+import { TASK_RUN_RETRY_EVENT_NAMES } from "@/graphs/models/event";
 
 /**
  * Fetches the graph data for a flow run.
@@ -44,14 +45,64 @@ export async function fetchFlowRunEvents({
 	until,
 	nodeId,
 }: RunGraphFetchEventsContext): Promise<RunGraphEvent[]> {
-	const { data } = await (await getQueryService()).POST("/events/filter", {
+	const service = await getQueryService();
+	const [flowRunEventsResponse, retryEventsResponse] = await Promise.allSettled(
+		[
+			service.POST("/events/filter", {
+				body: {
+					filter: {
+						any_resource: {
+							id: [`prefect.flow-run.${nodeId}`],
+						},
+						event: {
+							exclude_prefix: ["prefect.log.write", "prefect.task-run."],
+						},
+						occurred: {
+							since: since.toISOString(),
+							until: until.toISOString(),
+						},
+						order: "ASC",
+					},
+					limit: 50,
+				},
+			}),
+			fetchFlowRunRetryEvents({ nodeId, since, until }),
+		],
+	);
+
+	if (flowRunEventsResponse.status === "rejected") {
+		throw flowRunEventsResponse.reason;
+	}
+	const { data } = flowRunEventsResponse.value;
+	if (!data) {
+		throw new Error("No data returned from API");
+	}
+
+	const flowRunEvents = mapApiResponseToRunGraphEvents(data);
+	const retryEvents =
+		retryEventsResponse.status === "fulfilled" ? retryEventsResponse.value : [];
+	return [...flowRunEvents, ...retryEvents];
+}
+
+async function fetchFlowRunRetryEvents({
+	nodeId,
+	since,
+	until,
+}: RunGraphFetchEventsContext): Promise<RunGraphEvent[]> {
+	const service = await getQueryService();
+	const firstPage = await service.POST("/events/filter", {
 		body: {
 			filter: {
-				any_resource: {
+				related: {
 					id: [`prefect.flow-run.${nodeId}`],
+					role: ["flow-run"],
+				},
+				resource: {
+					id_prefix: ["prefect.task-run."],
+					distinct: false,
 				},
 				event: {
-					exclude_prefix: ["prefect.log.write", "prefect.task-run."],
+					name: [...TASK_RUN_RETRY_EVENT_NAMES],
 				},
 				occurred: {
 					since: since.toISOString(),
@@ -63,11 +114,38 @@ export async function fetchFlowRunEvents({
 		},
 	});
 
-	if (!data) {
-		throw new Error("No data returned from API");
+	if (!firstPage.data) {
+		throw new Error("No retry events returned from API");
 	}
 
-	return mapApiResponseToRunGraphEvents(data);
+	const events = [...firstPage.data.events];
+	let nextPage = firstPage.data.next_page;
+	while (nextPage) {
+		const pageToken = new URL(nextPage).searchParams.get("page-token");
+		if (!pageToken) {
+			throw new Error("Missing page token for retry events");
+		}
+
+		const page = await service.GET("/events/filter/next", {
+			params: { query: { "page-token": pageToken } },
+		});
+		if (!page.data) {
+			throw new Error("No retry events returned from API");
+		}
+
+		events.push(...page.data.events);
+		nextPage = page.data.next_page;
+	}
+
+	if (events.length !== firstPage.data.total) {
+		throw new Error("Incomplete retry event history");
+	}
+
+	return mapApiResponseToRunGraphEvents({
+		events,
+		total: firstPage.data.total,
+		next_page: null,
+	});
 }
 
 type GraphResponse = components["schemas"]["Graph"];
@@ -206,7 +284,6 @@ function mapNode([id, node]: GraphResponseNode): [string, RunGraphNode] {
 			state_type: node.state_type,
 			start_time: parseISO(node.start_time),
 			end_time: node.end_time ? parseISO(node.end_time) : null,
-			task_run_states: node.task_run_states?.map(mapState) ?? [],
 			parents: node.parents,
 			children: node.children,
 			artifacts: node.artifacts.map(mapArtifact),

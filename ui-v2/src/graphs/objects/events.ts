@@ -38,6 +38,7 @@ type Events = {
 	runDataUpdated: RunGraphData;
 	eventDataCreated: RunGraphEvent[];
 	eventDataUpdated: RunGraphEvent[];
+	taskRunRetryEventsUpdated: RunGraphEvent[];
 	itemSelected: GraphItemSelection | null;
 	layoutUpdated: void;
 	toggleCullCreated: VisibilityCull;

@@ -2,7 +2,7 @@ import { buildApiUrl, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { getColumns } from "@/graphs/utilities/columns";
-import { fetchFlowRunGraph } from "./api";
+import { fetchFlowRunEvents, fetchFlowRunGraph } from "./api";
 
 describe("fetchFlowRunGraph", () => {
 	const createMockGraphResponse = (overrides = {}) => ({
@@ -108,68 +108,6 @@ describe("fetchFlowRunGraph", () => {
 			const result = await fetchFlowRunGraph("test-flow-run-id");
 
 			expect(result.states).toEqual([]);
-		});
-	});
-
-	describe("task run state history mapping", () => {
-		it("maps task run states with their timestamps", async () => {
-			const taskRunStates = [
-				{
-					id: "task-state-1",
-					timestamp: "2023-09-27T15:50:39.995728+00:00",
-					type: "RUNNING",
-					name: "Running",
-				},
-				{
-					id: "task-state-2",
-					timestamp: "2023-09-27T15:50:40.532868+00:00",
-					type: "SCHEDULED",
-					name: "AwaitingRetry",
-				},
-			];
-
-			server.use(
-				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
-					return HttpResponse.json(
-						createMockGraphResponse({
-							nodes: [
-								[
-									"node-1",
-									{
-										kind: "task-run",
-										id: "node-1",
-										label: "test-task",
-										state_type: "SCHEDULED",
-										start_time: "2023-09-27T15:50:39.995728+00:00",
-										end_time: null,
-										parents: [],
-										children: [],
-										artifacts: [],
-										task_run_states: taskRunStates,
-									},
-								],
-							],
-						}),
-					);
-				}),
-			);
-
-			const result = await fetchFlowRunGraph("test-flow-run-id");
-
-			expect(result.nodes.get("node-1")?.task_run_states).toEqual([
-				{
-					id: "task-state-1",
-					timestamp: new Date("2023-09-27T15:50:39.995728+00:00"),
-					type: "RUNNING",
-					name: "Running",
-				},
-				{
-					id: "task-state-2",
-					timestamp: new Date("2023-09-27T15:50:40.532868+00:00"),
-					type: "SCHEDULED",
-					name: "AwaitingRetry",
-				},
-			]);
 		});
 	});
 
@@ -436,5 +374,87 @@ describe("fetchFlowRunGraph", () => {
 				]),
 			);
 		});
+	});
+});
+
+describe("fetchFlowRunEvents", () => {
+	it("fetches all retry state event pages for a flow run", async () => {
+		const retryEvent = (
+			id: string,
+			state: "AwaitingRetry" | "Retrying",
+			timestamp: string,
+			runCount: number,
+		) => ({
+			id,
+			event: `prefect.task-run.${state}`,
+			occurred: timestamp,
+			received: timestamp,
+			resource: { "prefect.resource.id": "prefect.task-run.task-id" },
+			payload: { task_run: { run_count: runCount } },
+		});
+		let retryFilter: unknown;
+
+		server.use(
+			http.post(buildApiUrl("/events/filter"), async ({ request }) => {
+				const body = (await request.json()) as {
+					filter?: { event?: { name?: string[] } };
+				};
+				if (!body.filter?.event?.name) {
+					return HttpResponse.json({
+						events: [],
+						total: 0,
+						next_page: null,
+					});
+				}
+
+				retryFilter = body.filter;
+				return HttpResponse.json({
+					events: [
+						retryEvent(
+							"awaiting-retry",
+							"AwaitingRetry",
+							"2024-01-01T00:00:01.000Z",
+							1,
+						),
+					],
+					total: 2,
+					next_page: "http://test/api/events/filter/next?page-token=next-token",
+				});
+			}),
+			http.get(buildApiUrl("/events/filter/next"), ({ request }) => {
+				expect(new URL(request.url).searchParams.get("page-token")).toBe(
+					"next-token",
+				);
+				return HttpResponse.json({
+					events: [
+						retryEvent("retrying", "Retrying", "2024-01-01T00:00:02.000Z", 2),
+					],
+					total: 2,
+					next_page: null,
+				});
+			}),
+		);
+
+		const result = await fetchFlowRunEvents({
+			nodeId: "flow-run-id",
+			since: new Date("2024-01-01T00:00:00.000Z"),
+			until: new Date("2024-01-01T00:01:00.000Z"),
+		});
+
+		expect(retryFilter).toMatchObject({
+			related: {
+				id: ["prefect.flow-run.flow-run-id"],
+				role: ["flow-run"],
+			},
+			resource: { id_prefix: ["prefect.task-run."], distinct: false },
+			event: {
+				name: ["prefect.task-run.AwaitingRetry", "prefect.task-run.Retrying"],
+			},
+			order: "ASC",
+		});
+		expect(result.map(({ event }) => event)).toEqual([
+			"prefect.task-run.AwaitingRetry",
+			"prefect.task-run.Retrying",
+		]);
 	});
 });

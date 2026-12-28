@@ -9024,8 +9024,6 @@ export interface components {
             encapsulating: components["schemas"]["Edge"][];
             /** Artifacts */
             artifacts: components["schemas"]["GraphArtifact"][];
-            /** Task Run States */
-            task_run_states?: components["schemas"]["GraphState"][];
         };
         /**
          * ObservedState

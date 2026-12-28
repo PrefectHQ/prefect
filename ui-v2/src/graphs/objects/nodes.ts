@@ -1,6 +1,8 @@
 import { type Container, Ticker } from "pixi.js";
 import { dataFactory } from "@/graphs/factories/data";
 import { nodesContainerFactory } from "@/graphs/factories/nodes";
+import { mapTaskRunRetryEventsToStates } from "@/graphs/factories/nodeBar";
+import type { RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphData } from "@/graphs/models/RunGraph";
 import { waitForConfig } from "@/graphs/objects/config";
 import { type EventKey, emitter, waitForEvent } from "@/graphs/objects/events";
@@ -10,6 +12,7 @@ import { centerViewport, waitForViewport } from "@/graphs/objects/viewport";
 let stopData: (() => void) | null = null;
 let runGraphData: RunGraphData | null = null;
 let nodesContainer: Container | null = null;
+let taskRunRetryEvents: RunGraphEvent[] = [];
 
 export async function startNodes(): Promise<void> {
 	const viewport = await waitForViewport();
@@ -24,6 +27,7 @@ export async function startNodes(): Promise<void> {
 		const event: EventKey = runGraphData ? "runDataUpdated" : "runDataCreated";
 
 		runGraphData = data;
+		applyTaskRunRetryEvents(data, taskRunRetryEvents);
 
 		emitter.emit(event, runGraphData);
 
@@ -41,6 +45,15 @@ export async function startNodes(): Promise<void> {
 
 		render(runGraphData);
 	});
+	emitter.on("taskRunRetryEventsUpdated", (events) => {
+		taskRunRetryEvents = events;
+		if (!runGraphData) {
+			return;
+		}
+
+		applyTaskRunRetryEvents(runGraphData, events);
+		render(runGraphData);
+	});
 
 	nodesContainer = element;
 	stopData = response.stop;
@@ -55,8 +68,9 @@ export async function startNodes(): Promise<void> {
 export function stopNodes(): void {
 	stopData?.();
 	stopData = null;
-	nodesContainer = null;
-	runGraphData = null;
+		nodesContainer = null;
+		runGraphData = null;
+		taskRunRetryEvents = [];
 }
 
 export async function waitForRunData(): Promise<RunGraphData> {
@@ -65,6 +79,17 @@ export async function waitForRunData(): Promise<RunGraphData> {
 	}
 
 	return await waitForEvent("runDataCreated");
+}
+
+function applyTaskRunRetryEvents(
+	data: RunGraphData,
+	events: RunGraphEvent[],
+): void {
+	for (const node of data.nodes.values()) {
+		if (node.kind === "task-run") {
+			node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
+		}
+	}
 }
 
 function centerAfterFirstRender(): void {

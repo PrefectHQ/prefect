@@ -3,8 +3,9 @@ import { millisecondsInSecond } from "date-fns/constants";
 import { Container } from "pixi.js";
 import { barFactory } from "@/graphs/factories/bar";
 import { selectedBorderFactory } from "@/graphs/factories/selectedBorder";
+import { isTaskRunRetryEvent, type RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
-import type { StateType } from "@/graphs/models/states";
+import type { RunGraphStateEvent, StateType } from "@/graphs/models/states";
 import { isSelected } from "@/graphs/objects/selection";
 import {
 	getHorizontalColumnSize,
@@ -12,6 +13,119 @@ import {
 	waitForSettings,
 } from "@/graphs/objects/settings";
 import { waitForStyles } from "@/graphs/objects/styles";
+
+export function mapTaskRunRetryEventsToStates(
+	node: RunGraphNode,
+	events: RunGraphEvent[],
+): RunGraphStateEvent[] | undefined {
+	if (node.kind !== "task-run") {
+		return undefined;
+	}
+
+	const resourceId = `prefect.task-run.${node.id}`;
+	const retryEvents = events.filter(
+		(event) =>
+			isTaskRunRetryEvent(event) &&
+			event.resource["prefect.resource.id"] === resourceId,
+	);
+	if (retryEvents.length === 0) {
+		return undefined;
+	}
+
+	const retryStates: RunGraphStateEvent[] = [];
+	let awaitingRetry: RunGraphEvent | undefined;
+	let retryCount = 0;
+	for (const event of retryEvents) {
+		if (
+			event.occurred < node.start_time ||
+			(node.end_time && event.occurred > node.end_time)
+		) {
+			return undefined;
+		}
+
+		const runCount = getTaskRunEventRunCount(event);
+		if (runCount === undefined) {
+			return undefined;
+		}
+
+		if (event.event === "prefect.task-run.AwaitingRetry") {
+			if (awaitingRetry || runCount !== retryCount + 1) {
+				return undefined;
+			}
+			awaitingRetry = event;
+			retryStates.push({
+				id: event.id,
+				timestamp: event.occurred,
+				type: "SCHEDULED",
+				name: "AwaitingRetry",
+			});
+		} else {
+			if (!awaitingRetry || runCount !== retryCount + 2) {
+				return undefined;
+			}
+			awaitingRetry = undefined;
+			retryCount += 1;
+			retryStates.push({
+				id: event.id,
+				timestamp: event.occurred,
+				type: "RUNNING",
+				name: "Retrying",
+			});
+		}
+	}
+
+	if (
+		awaitingRetry &&
+		node.state_type !== "SCHEDULED" &&
+		!((node.state_type === "CANCELLED" || node.state_type === "CRASHED") &&
+			node.end_time) &&
+		!(node.end_time?.getTime() === awaitingRetry.occurred.getTime())
+	) {
+		return undefined;
+	}
+
+	return [
+		{
+			id: `retry-timeline-start-${node.id}`,
+			timestamp: node.start_time,
+			type: "RUNNING",
+			name: "Running",
+		},
+		...retryStates,
+		...(node.end_time
+			? [
+					{
+						id: `retry-timeline-end-${node.id}`,
+						timestamp: node.end_time,
+						type: node.state_type,
+						name: node.state_type,
+					},
+				]
+			: []),
+	];
+}
+
+function getTaskRunEventRunCount(event: RunGraphEvent): number | undefined {
+	if (
+		typeof event.payload !== "object" ||
+		event.payload === null ||
+		Array.isArray(event.payload)
+	) {
+		return undefined;
+	}
+
+	const taskRun = (event.payload as { task_run?: unknown }).task_run;
+	if (
+		typeof taskRun !== "object" ||
+		taskRun === null ||
+		Array.isArray(taskRun)
+	) {
+		return undefined;
+	}
+
+	const runCount = (taskRun as { run_count?: unknown }).run_count;
+	return typeof runCount === "number" ? runCount : undefined;
+}
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 export async function nodeBarFactory() {

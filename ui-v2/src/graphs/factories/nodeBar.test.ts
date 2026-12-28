@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import type { RunGraphEvent } from "@/graphs/models/event";
 import type { RunGraphNode } from "@/graphs/models/RunGraph";
 import {
 	getNodeBarSegmentWidth,
 	getNodeBarSegments,
 	getNodeBarWidth,
+	mapTaskRunRetryEventsToStates,
 } from "./nodeBar";
 
 const startTime = new Date("2024-01-01T00:00:00.000Z");
@@ -23,6 +25,24 @@ function createNode(overrides: Partial<RunGraphNode> = {}): RunGraphNode {
 		children: [],
 		artifacts: [],
 		...overrides,
+	};
+}
+
+function retryEvent(
+	id: string,
+	state: "AwaitingRetry" | "Retrying",
+	seconds: number,
+	runCount: number,
+): RunGraphEvent {
+	const timestamp = new Date(startTime.getTime() + seconds * 1000);
+	return {
+		id,
+		event: `prefect.task-run.${state}`,
+		occurred: timestamp,
+		received: timestamp,
+		resource: { "prefect.resource.id": "prefect.task-run.task-run-id" },
+		payload: { task_run: { run_count: runCount } },
+		related: [],
 	};
 }
 
@@ -266,5 +286,57 @@ describe("getNodeBarSegments", () => {
 		expect(getNodeBarSegmentWidth(segments[0], columnSize, borderRadius)).toBe(
 			borderRadius,
 		);
+	});
+});
+
+describe("mapTaskRunRetryEventsToStates", () => {
+	it("uses retry events with the graph node's start and end times", () => {
+		const node = createNode();
+
+		expect(
+			mapTaskRunRetryEventsToStates(node, [
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
+				retryEvent("retrying", "Retrying", 2, 2),
+			]),
+		).toEqual([
+			{
+				id: "retry-timeline-start-task-run-id",
+				timestamp: startTime,
+				type: "RUNNING",
+				name: "Running",
+			},
+			{
+				id: "awaiting-retry",
+				timestamp: new Date(startTime.getTime() + 1000),
+				type: "SCHEDULED",
+				name: "AwaitingRetry",
+			},
+			{
+				id: "retrying",
+				timestamp: new Date(startTime.getTime() + 2000),
+				type: "RUNNING",
+				name: "Retrying",
+			},
+			{
+				id: "retry-timeline-end-task-run-id",
+				timestamp: node.end_time,
+				type: "COMPLETED",
+				name: "COMPLETED",
+			},
+		]);
+	});
+
+	it("falls back when retry event history is incomplete", () => {
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
+			]),
+		).toBeUndefined();
+		expect(
+			mapTaskRunRetryEventsToStates(createNode(), [
+				retryEvent("awaiting-retry", "AwaitingRetry", 1, 1),
+				retryEvent("retrying", "Retrying", 2, 3),
+			]),
+		).toBeUndefined();
 	});
 });
