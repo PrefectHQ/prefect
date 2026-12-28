@@ -153,17 +153,82 @@ def _released_lease_ids(session: AsyncSession) -> set[UUID]:
     return set(_COMMITTED_UNREVOKED_LEASES) | set(pending)
 
 
+async def _count_unleased_slot_holders(
+    session: AsyncSession,
+    limit_id: UUID,
+    run_ids: set[UUID],
+) -> int:
+    """
+    Count unleased candidate runs that hold a slot on `limit_id`.
+
+    An unleased active run only holds a deployment concurrency slot if its
+    current active execution episode includes a `PENDING` state with an
+    acquired `deployment_concurrency_lease_id` created at or after `limit_id`
+    (i.e. a pre-3.4.11 client whose lease was removed upon entering `RUNNING`
+    or `CANCELLING`). Runs that started before the limit existed or bypassed
+    `PENDING` lease acquisition never incremented `active_slots`.
+    """
+    if not run_ids:
+        return 0
+
+    db = provide_database_interface()
+    limit_created = await session.scalar(
+        sa.select(db.ConcurrencyLimitV2.created).where(
+            db.ConcurrencyLimitV2.id == limit_id
+        )
+    )
+    state_rows = await session.execute(
+        sa.select(
+            db.FlowRunState.flow_run_id,
+            db.FlowRunState.type,
+            db.FlowRunState.name,
+            db.FlowRunState.state_details,
+            db.FlowRunState.created,
+        )
+        .where(db.FlowRunState.flow_run_id.in_(run_ids))
+        .order_by(
+            db.FlowRunState.flow_run_id,
+            db.FlowRunState.timestamp.desc(),
+            db.FlowRunState.created.desc(),
+        )
+    )
+
+    counted = 0
+    decided_run_ids: set[UUID] = set()
+    for flow_run_id, state_type, state_name, state_details, state_created in state_rows:
+        if flow_run_id in decided_run_ids:
+            continue
+
+        in_active_episode = state_type in {
+            StateType.PENDING,
+            StateType.RUNNING,
+            StateType.CANCELLING,
+        } or (state_type == StateType.SCHEDULED and state_name == "AwaitingRetry")
+        if not in_active_episode:
+            decided_run_ids.add(flow_run_id)
+            continue
+
+        if state_details.deployment_concurrency_lease_id is not None and (
+            limit_created is None or state_created >= limit_created
+        ):
+            counted += 1
+            decided_run_ids.add(flow_run_id)
+
+    return counted
+
+
 async def _count_accounted_slots(
     session: AsyncSession,
     limit_id: UUID,
     excluded_run_id: UUID,
 ) -> int:
     """
-    Count slots held by leases in storage or deliberately unleased holders.
+    Count slots held by leases in storage or legacy unleased holders.
 
     Includes all active and expired leases for `limit_id` as well as other
-    deliberately unleased runs (`deployment_concurrency_lease_id is None`) in
-    `PENDING`, `RUNNING`, `CANCELLING`, or in-process `AwaitingRetry`. Runs
+    legacy unleased holders (`deployment_concurrency_lease_id is None`) in
+    `RUNNING`, `CANCELLING`, or in-process `AwaitingRetry` that previously
+    acquired a lease on `limit_id` during their current active episode. Runs
     whose lease ID is non-null but absent from storage were already reaped (or
     lost in storage) and are excluded so an already-reaped run cannot mask
     another run's orphaned slot. Leases whose SQL decrement has already been
@@ -191,7 +256,12 @@ async def _count_accounted_slots(
 
     db = provide_database_interface()
     active_runs = await session.execute(
-        sa.select(db.FlowRunState, db.FlowRun.state_type, db.FlowRun.empirical_policy)
+        sa.select(
+            db.FlowRun.id,
+            db.FlowRunState,
+            db.FlowRun.state_type,
+            db.FlowRun.empirical_policy,
+        )
         .join(db.FlowRun, db.FlowRun.state_id == db.FlowRunState.id)
         .join(db.Deployment, db.Deployment.id == db.FlowRun.deployment_id)
         .where(
@@ -213,8 +283,8 @@ async def _count_accounted_slots(
             ),
         )
     )
-    accounted_slots = 0
-    for run_state, state_type, empirical_policy in active_runs:
+    unleased_candidate_run_ids: set[UUID] = set()
+    for run_id, run_state, state_type, empirical_policy in active_runs:
         if run_lease_id := run_state.state_details.deployment_concurrency_lease_id:
             if (
                 run_lease_id not in leases_by_id
@@ -222,13 +292,19 @@ async def _count_accounted_slots(
             ):
                 missing_lease_ids.add(run_lease_id)
             continue
-        if state_type == StateType.PAUSED:
+        if state_type in {StateType.PAUSED, StateType.PENDING}:
             continue
         if state_type == StateType.SCHEDULED and (
             empirical_policy is None or empirical_policy.retry_type != "in_process"
         ):
             continue
-        accounted_slots += 1
+        unleased_candidate_run_ids.add(run_id)
+
+    accounted_slots = await _count_unleased_slot_holders(
+        session=session,
+        limit_id=limit_id,
+        run_ids=unleased_candidate_run_ids,
+    )
 
     if missing_lease_ids:
         read_leases = getattr(lease_storage, "read_leases", None)

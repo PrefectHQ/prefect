@@ -2581,22 +2581,26 @@ class TestValidateDeploymentConcurrencyAtRunning:
         async def wait_event(ev: asyncio.Event) -> None:
             await ev.wait()
 
-        async def spawn_followup_then_wait() -> None:
+        async def spawn_followup_after_snapshot() -> None:
             nonlocal followup_task
+            await unblock_snapshot.wait()
             followup_task = asyncio.create_task(wait_event(unblock_followup))
             _PENDING_REVOCATION_TASKS[followup_task] = frozenset({target_limit_id})
-            await unblock_snapshot.wait()
 
         unrelated_task = asyncio.create_task(wait_event(unblock_unrelated))
-        snapshot_task = asyncio.create_task(spawn_followup_then_wait())
+        snapshot_task = asyncio.create_task(spawn_followup_after_snapshot())
         _PENDING_REVOCATION_TASKS[unrelated_task] = frozenset({unrelated_limit_id})
         _PENDING_REVOCATION_TASKS[snapshot_task] = frozenset({target_limit_id})
 
         try:
-            unblock_snapshot.set()
-            await asyncio.wait_for(
-                _drain_pending_lease_revocations(target_limit_id), timeout=1.0
+            # Let `snapshot_task` suspend on `unblock_snapshot` and `drain_task`
+            # capture its snapshot before `followup_task` is registered.
+            drain_task = asyncio.create_task(
+                _drain_pending_lease_revocations(target_limit_id)
             )
+            await asyncio.sleep(0)
+            unblock_snapshot.set()
+            await asyncio.wait_for(drain_task, timeout=1.0)
             assert not unrelated_task.done()
             assert snapshot_task.done()
             assert followup_task is not None and not followup_task.done()
@@ -2610,3 +2614,127 @@ class TestValidateDeploymentConcurrencyAtRunning:
             for t in tasks_to_clean:
                 _PENDING_REVOCATION_TASKS.pop(t, None)
             await asyncio.gather(*tasks_to_clean, return_exceptions=True)
+
+    async def test_running_to_running_ignores_unleased_run_started_before_limit_enabled(
+        self,
+        db: PrefectDBInterface,
+        flow: orm_models.Flow,
+    ):
+        """
+        A run already RUNNING before a deployment concurrency limit was enabled
+        never acquired a slot and must not block retained-slot recovery for a
+        later run whose lease was lost.
+        """
+        async with db.session_context(begin_transaction=True) as setup_session:
+            deployment = await models.deployments.create_deployment(
+                session=setup_session,
+                deployment=schemas.core.Deployment(
+                    name=f"test-deployment-{uuid4()}",
+                    flow_id=flow.id,
+                ),
+            )
+            run_a = await models.flow_runs.create_flow_run(
+                session=setup_session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=states.Scheduled(),
+                ),
+            )
+            assert (
+                await models.flow_runs.set_flow_run_state(
+                    session=setup_session,
+                    flow_run_id=run_a.id,
+                    state=states.Pending(),
+                    flow_policy=CoreFlowPolicy,
+                    client_version="3.5.0",
+                )
+            ).status == SetStateStatus.ACCEPT
+            assert (
+                await models.flow_runs.set_flow_run_state(
+                    session=setup_session,
+                    flow_run_id=run_a.id,
+                    state=states.Running(),
+                    flow_policy=CoreFlowPolicy,
+                    client_version="3.5.0",
+                )
+            ).status == SetStateStatus.ACCEPT
+
+            # Enable concurrency_limit=1 while Run A is already RUNNING.
+            await models.deployments.update_deployment(
+                session=setup_session,
+                deployment_id=deployment.id,
+                deployment=schemas.actions.DeploymentUpdate(concurrency_limit=1),
+            )
+            await setup_session.flush()
+            await setup_session.refresh(deployment)
+            assert deployment.concurrency_limit_id is not None
+            limit_id = deployment.concurrency_limit_id
+
+            run_b = await models.flow_runs.create_flow_run(
+                session=setup_session,
+                flow_run=schemas.core.FlowRun(
+                    flow_id=flow.id,
+                    deployment_id=deployment.id,
+                    state=states.Scheduled(),
+                ),
+            )
+            pending_b = await models.flow_runs.set_flow_run_state(
+                session=setup_session,
+                flow_run_id=run_b.id,
+                state=states.Pending(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert pending_b.status == SetStateStatus.ACCEPT
+            assert pending_b.state is not None
+            lease_b_id = pending_b.state.state_details.deployment_concurrency_lease_id
+            assert lease_b_id is not None
+            assert (
+                await models.flow_runs.set_flow_run_state(
+                    session=setup_session,
+                    flow_run_id=run_b.id,
+                    state=states.Running(),
+                    flow_policy=CoreFlowPolicy,
+                    client_version="3.5.0",
+                )
+            ).status == SetStateStatus.ACCEPT
+
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.revoke_lease(lease_b_id)
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as recovery_session:
+            recovered_b = await models.flow_runs.set_flow_run_state(
+                session=recovery_session,
+                flow_run_id=run_b.id,
+                state=states.Running(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert recovered_b.status == SetStateStatus.ACCEPT
+            limit = await models.concurrency_limits_v2.read_concurrency_limit(
+                session=recovery_session,
+                concurrency_limit_id=limit_id,
+            )
+            assert limit is not None
+            assert limit.active_slots == 1
+
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as finish_session:
+            completed_b = await models.flow_runs.set_flow_run_state(
+                session=finish_session,
+                flow_run_id=run_b.id,
+                state=states.Completed(),
+                flow_policy=CoreFlowPolicy,
+                client_version="3.5.0",
+            )
+            assert completed_b.status == SetStateStatus.ACCEPT
+            limit = await models.concurrency_limits_v2.read_concurrency_limit(
+                session=finish_session,
+                concurrency_limit_id=limit_id,
+            )
+            assert limit is not None
+            assert limit.active_slots == 0
