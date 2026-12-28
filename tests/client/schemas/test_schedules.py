@@ -1787,3 +1787,67 @@ class TestRRuleScheduleFromRRule:
         )
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
+
+    def test_utc_tzfile_without_iana_filename_accepted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        utc_tzfile = dateutil.tz.gettz("UTC")
+        assert utc_tzfile is not None
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=utc_tzfile),
+            count=2,
+        )
+        monkeypatch.setattr(
+            "prefect.client.schemas.schedules._find_iana_timezone_name",
+            lambda _tz, _dt=None: None,
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "UTC"
+
+    def test_exrule_equivalent_iana_alias_round_trips(self):
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Europe/London")
+                ),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 1, 5, 9, 0, tzinfo=ZoneInfo("Europe/Belfast")
+                ),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Europe/London"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in rset
+        ]
+
+    def test_exrule_count_exceeding_datetime_max_in_stable_iana_zone_round_trips(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=plus_530),
+                count=100_000_000,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Asia/Kolkata"

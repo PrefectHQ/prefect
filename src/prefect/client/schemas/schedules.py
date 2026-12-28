@@ -104,7 +104,27 @@ def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
         return not getattr(tzinfo, "_hasdst", True)
     if isinstance(tzinfo, dateutil.tz.tzrange):
         return not getattr(tzinfo, "hasdst", True)
+    if isinstance(tzinfo, dateutil.tz.tzfile):
+        return (
+            not getattr(tzinfo, "_trans_list_utc", None)
+            and getattr(tzinfo, "_ttinfo_dst", None) is None
+        )
     return False
+
+
+def _are_equivalent_iana_zones(tz_a: str, tz_b: str) -> bool:
+    """Return True when two IANA timezone names have identical transition tables."""
+    if tz_a == tz_b:
+        return True
+    a = dateutil.tz.gettz(tz_a)
+    b = dateutil.tz.gettz(tz_b)
+    if not (isinstance(a, dateutil.tz.tzfile) and isinstance(b, dateutil.tz.tzfile)):
+        return False
+    return (
+        getattr(a, "_trans_list_utc", None) == getattr(b, "_trans_list_utc", None)
+        and getattr(a, "_trans_idx", None) == getattr(b, "_trans_idx", None)
+        and getattr(a, "_ttinfo_list", None) == getattr(b, "_ttinfo_list", None)
+    )
 
 
 def _iana_timezone_name(
@@ -426,9 +446,12 @@ def _normalize_rrule_dtstart(
                     elif freq == dateutil.rrule.WEEKLY:
                         step_delta = datetime.timedelta(weeks=steps)
                     if step_delta is not None:
-                        end_utc = (plain_dtstart + step_delta).astimezone(
-                            datetime.timezone.utc
-                        )
+                        try:
+                            end_utc = (plain_dtstart + step_delta).astimezone(
+                                datetime.timezone.utc
+                            )
+                        except OverflowError:
+                            end_utc = None
                 if end_utc is not None:
                     end_ts = end_utc.timestamp()
                     for ts in trans:
@@ -901,7 +924,7 @@ class RRuleSchedule(PrefectBaseModel):
                         "Cannot serialize EXRULE when its DTSTART differs from "
                         "the rruleset DTSTART"
                     )
-                elif ex_source_tz != timezone:
+                elif not _are_equivalent_iana_zones(ex_source_tz, timezone):
                     raise ValueError(
                         "Cannot serialize EXRULE when its timezone differs from "
                         "the rruleset timezone"
