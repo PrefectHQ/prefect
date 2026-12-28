@@ -529,6 +529,11 @@ def _normalize_rrule_dtstart(
                 fold=until.fold,
             )
             shifted_until = plain_until.astimezone(target_tz)
+            if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
+                raise ValueError(
+                    "Cannot serialize EXRULE with an ambiguous repeated-hour "
+                    f"UNTIL bound in timezone {target_timezone!r}"
+                )
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
@@ -551,7 +556,13 @@ def _normalize_rrule_dtstart(
             tzinfo=until.tzinfo,
             fold=until.fold,
         )
-        kwargs["until"] = plain_until.astimezone(target_tz)
+        shifted_until = plain_until.astimezone(target_tz)
+        if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
+            raise ValueError(
+                "Cannot serialize EXRULE with an ambiguous repeated-hour "
+                f"UNTIL bound in timezone {target_timezone!r}"
+            )
+        kwargs["until"] = shifted_until
 
     shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
         r, plain_dtstart, offset_seconds

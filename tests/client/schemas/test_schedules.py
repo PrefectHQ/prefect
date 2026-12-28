@@ -2054,3 +2054,26 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             dt.astimezone(datetime.timezone.utc) for dt in rset
         ]
+
+    def test_exrule_offset_zero_ambiguous_repeated_hour_until_fails_closed(self):
+        ny_tz = ZoneInfo("America/New_York")
+        minus_4 = datetime.timezone(datetime.timedelta(hours=-4))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 11, 1, 1, 45, tzinfo=ny_tz),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2026, 11, 1, 1, 45, tzinfo=minus_4),
+                until=datetime.datetime(
+                    2026, 11, 1, 6, 30, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour UNTIL"):
+            RRuleSchedule.from_rrule(rset)
