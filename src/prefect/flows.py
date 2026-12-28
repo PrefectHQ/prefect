@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import tempfile
+import tokenize
 import uuid
 import warnings
 from copy import copy
@@ -3709,13 +3710,15 @@ def _entrypoint_definition_and_source(
     """
     if ":" in entrypoint:
         path, object_path = entrypoint.rsplit(":", maxsplit=1)
-        source_code = Path(path).read_text()
+        with tokenize.open(path) as f:
+            source_code = f.read()
     else:
         path, object_path = entrypoint.rsplit(".", maxsplit=1)
         spec = importlib.util.find_spec(path)
         if not spec or not spec.origin:
             raise ValueError(f"Could not find module {path!r}")
-        source_code = Path(spec.origin).read_text()
+        with tokenize.open(spec.origin) as f:
+            source_code = f.read()
 
     parsed_code = ast.parse(source_code)
     parts = object_path.split(".")
