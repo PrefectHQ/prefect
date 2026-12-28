@@ -604,7 +604,11 @@ class TestCronRandomExpressionValidationOnWrite:
             "0 r(0-5) * * *",
         ],
     )
-    def test_random_expression_is_rejected(self, schema_type, cron: str):
+    def test_random_expression_is_rejected(
+        self,
+        schema_type: type[DeploymentScheduleCreate] | type[DeploymentScheduleUpdate],
+        cron: str,
+    ):
         with pytest.raises(
             ValidationError, match="Random and Hashed expressions are unsupported"
         ):
@@ -617,7 +621,11 @@ class TestCronRandomExpressionValidationOnWrite:
     @pytest.mark.parametrize(
         "cron", ["*/5 * * * *", "0 0 * * mon-fri", "0 12 * * ?", "@hourly"]
     )
-    def test_other_expressions_are_accepted(self, schema_type, cron: str):
+    def test_other_expressions_are_accepted(
+        self,
+        schema_type: type[DeploymentScheduleCreate] | type[DeploymentScheduleUpdate],
+        cron: str,
+    ):
         assert schema_type(schedule=CronSchedule(cron=cron)).schedule.cron == cron
 
     def test_cron_schedule_constructed_directly_keeps_random_expression(self):

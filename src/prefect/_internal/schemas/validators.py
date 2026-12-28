@@ -24,6 +24,7 @@ import jsonschema
 import referencing.exceptions
 
 from prefect._internal.schemas._registry import non_fetching_registry
+from prefect._vendor.croniter.croniter import hash_expression_re
 from prefect.types._datetime import DateTime, create_datetime_instance, get_timezones
 from prefect.utilities.collections import isiterable
 from prefect.utilities.filesystem import relative_path_to_current_platform
@@ -511,8 +512,6 @@ def validate_cron_schedule_not_random(schedule: _T) -> _T:
     `CronSchedule` so that schedules already stored with them stay readable and
     replaceable.
     """
-    from prefect._vendor.croniter.croniter import hash_expression_re
-
     cron = getattr(schedule, "cron", None)
     if not isinstance(cron, str):
         return schedule
