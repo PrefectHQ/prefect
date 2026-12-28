@@ -229,4 +229,28 @@ describe("nodeBarFactory rendering", () => {
 			capRight: true,
 		});
 	});
+
+	it("keeps the boundary visible before a clamped same-state retry", async () => {
+		const node = createNode({
+			state_type: "FAILED",
+			end_time: at(10.1),
+			task_run_states: [
+				state("running", "Running", "RUNNING", 0),
+				state("awaiting-retry", "AwaitingRetry", "SCHEDULED", 10),
+				state("retrying", "Retrying", "RUNNING", 10),
+				state("failed", "Failed", "FAILED", 10.1),
+			],
+		});
+		const nodeBar = await nodeBarFactory();
+
+		await nodeBar.render(node);
+
+		const finalAttempt = barElements[1];
+		const boundary = barElements[2];
+		expect(barStyles[0][0].background).toBe("FAILED");
+		expect(barStyles[1][0].background).toBe("FAILED");
+		expect(finalAttempt.x).toBe(95);
+		expect(boundary.x).toBe(finalAttempt.x);
+		expect(boundary.zIndex).toBe(2);
+	});
 });
