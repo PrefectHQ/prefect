@@ -1,3 +1,4 @@
+from datetime import timedelta
 from typing import List, Optional, Sequence, Union
 from uuid import UUID
 
@@ -9,9 +10,14 @@ import prefect.server.schemas as schemas
 from prefect.server.database import PrefectDBInterface, db_injector, orm_models
 from prefect.server.events import clients
 from prefect.server.events.schemas import lifecycle
-from prefect.server.utilities.database import greatest, least
+from prefect.server.utilities.database import (
+    get_max_query_parameters,
+    greatest,
+    least,
+)
 from prefect.settings import get_current_settings
 from prefect.types._datetime import now
+from prefect.utilities.collections import batched_iterable
 
 
 async def emit_concurrency_limit_v2_created_event(
@@ -286,45 +292,151 @@ async def bulk_decrement_active_slots(
     concurrency_limit_ids: List[UUID],
     slots: int,
     occupancy_seconds: Optional[float] = None,
+    include_inactive: bool = False,
 ) -> bool:
-    query = (
-        sa.update(db.ConcurrencyLimitV2)
-        .where(
-            sa.and_(
-                db.ConcurrencyLimitV2.id.in_(concurrency_limit_ids),
+    if not concurrency_limit_ids:
+        return True
+
+    batch_size = max(1, get_max_query_parameters() - 64)
+    updated_rows = 0
+    for id_batch in batched_iterable(concurrency_limit_ids, batch_size):
+        where = (
+            db.ConcurrencyLimitV2.id.in_(id_batch)
+            if include_inactive
+            else sa.and_(
+                db.ConcurrencyLimitV2.id.in_(id_batch),
                 db.ConcurrencyLimitV2.active == True,  # noqa
             )
         )
-        .values(
-            active_slots=sa.case(
-                (active_slots_after_decay(db) - slots < 0, 0),
-                else_=active_slots_after_decay(db) - slots,
-            ),
-            denied_slots=denied_slots_after_decay(db),
+        query = (
+            sa.update(db.ConcurrencyLimitV2)
+            .where(where)
+            .values(
+                active_slots=sa.case(
+                    (active_slots_after_decay(db) - slots < 0, 0),
+                    else_=active_slots_after_decay(db) - slots,
+                ),
+                denied_slots=denied_slots_after_decay(db),
+            )
+        )
+
+        if occupancy_seconds:
+            occupancy_seconds_per_slot = max(
+                occupancy_seconds / slots, MINIMUM_OCCUPANCY_SECONDS_PER_SLOT
+            )
+            avg_occupancy_update = (
+                db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
+                + (
+                    occupancy_seconds_per_slot
+                    / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+                )
+                - (
+                    db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
+                    / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+                )
+            )
+            query = query.values(
+                # Update the average occupancy seconds per slot as a weighted
+                # average over the last `limit * OCCUPANCY_SAMPLE_MULTIPLIER` samples.
+                avg_slot_occupancy_seconds=(
+                    sa.case(
+                        (
+                            sa.and_(
+                                db.ConcurrencyLimitV2.active.is_(False),
+                                db.ConcurrencyLimitV2.limit == 0,
+                            ),
+                            db.ConcurrencyLimitV2.avg_slot_occupancy_seconds,
+                        ),
+                        else_=avg_occupancy_update,
+                    )
+                    if include_inactive
+                    else avg_occupancy_update
+                ),
+            )
+
+        result = await session.execute(query)
+        updated_rows += result.rowcount
+
+    return updated_rows == len(concurrency_limit_ids)
+
+
+# A marker must outlive its orphaned run, which can stay non-terminal for weeks,
+# and guard reaper retries and duplicate reapers.
+# shortcut: markers reuse the `configuration` table (no migration) and a run
+# orphaned for longer than 90 days falls back to the missing-lease release;
+# replace with the durable SQL claim from formal/tla/deployment-concurrency
+# once claim authority is implemented.
+_LEASE_MARKER_PREFIX = "repossessed-concurrency-lease:"
+_LEASE_MARKER_RETENTION = timedelta(days=90)
+
+
+@db_injector
+async def mark_lease_repossessed(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    lease_id: UUID,
+) -> None:
+    """
+    Record, in the caller's transaction, that the repossessor reclaimed a
+    lease's slots, so the record commits or rolls back with the decrement.
+    The unique `key` makes a concurrent duplicate repossession fail.
+    """
+    session.add(db.Configuration(key=f"{_LEASE_MARKER_PREFIX}{lease_id}", value={}))
+    await session.flush()
+
+
+@db_injector
+async def is_lease_repossessed(
+    db: PrefectDBInterface, session: AsyncSession, lease_id: UUID
+) -> bool:
+    """Return whether the repossessor already reclaimed a lease's slots."""
+    result = await session.execute(
+        sa.select(db.Configuration.id).where(
+            db.Configuration.key == f"{_LEASE_MARKER_PREFIX}{lease_id}"
         )
     )
+    return result.first() is not None
 
-    if occupancy_seconds:
-        occupancy_seconds_per_slot = max(
-            occupancy_seconds / slots, MINIMUM_OCCUPANCY_SECONDS_PER_SLOT
-        )
 
-        query = query.values(
-            # Update the average occupancy seconds per slot as a weighted
-            # average over the last `limit * OCCUPANCY_SAMPLE_MULTIPLIER` samples.
-            avg_slot_occupancy_seconds=db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
-            + (
-                occupancy_seconds_per_slot
-                / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
+@db_injector
+async def delete_expired_repossessed_lease_markers(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    limit: Optional[int] = None,
+) -> int:
+    """Delete repossession markers older than their retention window."""
+    # Markers are never updated, so `updated` equals `created` and uses ix_configuration__updated.
+    cutoff = now("UTC") - _LEASE_MARKER_RETENTION
+    max_batch = max(1, get_max_query_parameters() - 8)
+    batch_size = (
+        max(1, min(limit, max_batch)) if limit is not None else min(500, max_batch)
+    )
+    deleted = 0
+    while limit is None or deleted < limit:
+        step = batch_size if limit is None else min(batch_size, limit - deleted)
+        ids = list(
+            (
+                await session.execute(
+                    sa.select(db.Configuration.id)
+                    .where(
+                        db.Configuration.key.startswith(_LEASE_MARKER_PREFIX),
+                        db.Configuration.updated < cutoff,
+                    )
+                    .limit(step)
+                )
             )
-            - (
-                db.ConcurrencyLimitV2.avg_slot_occupancy_seconds
-                / (db.ConcurrencyLimitV2.limit * OCCUPANCY_SAMPLES_MULTIPLIER)
-            ),
+            .scalars()
+            .all()
         )
-
-    result = await session.execute(query)
-    return result.rowcount == len(concurrency_limit_ids)
+        if not ids:
+            break
+        await session.execute(
+            sa.delete(db.Configuration).where(db.Configuration.id.in_(ids))
+        )
+        deleted += len(ids)
+        if len(ids) < step:
+            break
+    return deleted
 
 
 @db_injector

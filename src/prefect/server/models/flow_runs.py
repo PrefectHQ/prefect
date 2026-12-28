@@ -36,6 +36,7 @@ from prefect.server.orchestration.core_policy import (
     MinimalFlowPolicy,
     _is_leased_blocking_pause,
     _release_concurrency_lease_on_commit,
+    _skip_repossessed_lease,
 )
 from prefect.server.orchestration.global_policy import GlobalFlowPolicy
 from prefect.server.orchestration.policies import (
@@ -377,6 +378,12 @@ async def cleanup_flow_run_concurrency_slots(
             schemas.states.StateType.CANCELLING,
         )
     ):
+        lease_id = (
+            state.state_details.deployment_concurrency_lease_id if state else None
+        )
+        if lease_id is not None and await _skip_repossessed_lease(session, lease_id):
+            return
+
         deployment = await models.deployments.read_deployment(
             session, flow_run.deployment_id
         )
