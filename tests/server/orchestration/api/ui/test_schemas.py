@@ -176,3 +176,60 @@ class TestUISchemasValidate:
             )
             urlopen.assert_not_called()
         assert res.status_code == 422, res.text
+
+    @pytest.mark.parametrize(
+        "value, expected_error",
+        [
+            (
+                {"__prefect_kind": "jinja", "template": 123},
+                "Invalid jinja: expected a string, got int",
+            ),
+            (
+                {"__prefect_kind": "jinja", "template": ["a"]},
+                "Invalid jinja: expected a string, got list",
+            ),
+            (
+                {"__prefect_kind": "workspace_variable", "variable_name": ["a"]},
+                "Invalid variable_name: expected a string, got list",
+            ),
+            (
+                {"__prefect_kind": "workspace_variable", "variable_name": {"a": 1}},
+                "Invalid variable_name: expected a string, got dict",
+            ),
+            (
+                {"__prefect_kind": "workspace_variable", "variable_name": 123},
+                "Invalid variable_name: expected a string, got int",
+            ),
+        ],
+        ids=[
+            "jinja-int",
+            "jinja-list",
+            "variable-name-list",
+            "variable-name-dict",
+            "variable-name-int",
+        ],
+    )
+    async def test_non_string_jinja_template_or_variable_name(
+        self,
+        value: dict[str, object],
+        expected_error: str,
+        client: AsyncClient,
+    ):
+        res = await client.post(
+            "/ui/schemas/validate",
+            json={
+                "schema": {
+                    "title": "Parameters",
+                    "type": "object",
+                    "properties": {
+                        "param": {"title": "param", "position": 0, "type": "string"}
+                    },
+                },
+                "values": {"param": value},
+            },
+        )
+        assert res.status_code == 200, res.text
+        assert res.json() == {
+            "valid": False,
+            "errors": [{"property": "param", "errors": [expected_error]}],
+        }

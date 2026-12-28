@@ -1034,3 +1034,16 @@ class TestUpgradeV1Templates:
                 "static",
             ]
         }
+
+
+def test_validate_parameters_direct_call():
+    assert actions.RunDeployment.validate_parameters({}) == {}
+    assert actions.RunDeployment.validate_parameters(None) is None
+    assert actions.RunDeployment.validate_parameters({"x": 1}) == {"x": 1}
+
+    with pytest.raises(
+        ValueError, match="Invalid variable_name: expected a string, got list"
+    ):
+        actions.RunDeployment.validate_parameters(
+            {"x": {"__prefect_kind": "workspace_variable", "variable_name": ["a"]}}
+        )
