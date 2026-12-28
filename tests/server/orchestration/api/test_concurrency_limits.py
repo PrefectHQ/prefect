@@ -3,10 +3,12 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect.server import schemas
 from prefect.server.api.concurrency_limits_v2 import MinimalConcurrencyLimitResponse
+from prefect.server.database import PrefectDBInterface
 from prefect.server.schemas.actions import ConcurrencyLimitCreate
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
 
@@ -33,6 +35,25 @@ class TestConcurrencyLimits:
         )
         assert response.status_code == 422, response.text
         assert "String should match pattern" in response.text
+        assert response.json()["exception_detail"][0]["loc"] == ["body", "tag"]
+
+    async def test_updating_migrated_concurrency_limit_with_invalid_tag(
+        self, db: PrefectDBInterface, session: AsyncSession, client: AsyncClient
+    ):
+        # The V1 to V2 migration copied tags without validating them
+        migrated_limit = db.ConcurrencyLimitV2(name="tag:team/etl", limit=42)
+        session.add(migrated_limit)
+        await session.commit()
+
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": "team/etl", "concurrency_limit": 4242}
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["id"] == str(migrated_limit.id)
+
+        read_response = await client.get(f"/concurrency_limits/{migrated_limit.id}")
+        assert read_response.json()["tag"] == "team/etl"
+        assert read_response.json()["concurrency_limit"] == 4242
 
     async def test_upserting_concurrency_limits(self, session, client):
         insert_data = ConcurrencyLimitCreate(
