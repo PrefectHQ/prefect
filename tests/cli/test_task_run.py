@@ -18,7 +18,7 @@ from prefect.client.schemas.actions import LogCreate
 from prefect.client.schemas.objects import TaskRun
 from prefect.exceptions import ObjectNotFound
 from prefect.settings import PREFECT_UI_URL, temporary_settings
-from prefect.states import Completed, Late, Running, Scheduled
+from prefect.states import AwaitingRetry, Completed, Late, Running, Scheduled
 from prefect.testing.cli import invoke_and_assert
 from prefect.types._datetime import now
 from prefect.utilities.asyncutils import run_sync_in_worker_thread
@@ -285,6 +285,60 @@ def test_ls_state_name_filter(
         result,
         expected=[late_task_run],
         unexpected=[running_task_run, scheduled_task_run, completed_task_run],
+    )
+
+
+@pytest.mark.parametrize("state_name", ["AwaitingRetry", "awaitingretry"])
+async def test_ls_multi_word_state_name_filter(
+    prefect_client: PrefectClient,
+    late_task_run: TaskRun,
+    state_name: str,
+):
+    flow_run = await prefect_client.create_flow_run(flow=test_flow)
+    awaiting_retry_task_run = await prefect_client.create_task_run(
+        task=hello_task,
+        name="awaiting_retry_task_run",
+        flow_run_id=flow_run.id,
+        state=AwaitingRetry(),
+        dynamic_key="0",
+    )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=["task-run", "ls", "--state", state_name],
+        expected_code=0,
+    )
+
+    assert_task_runs_in_result(
+        result,
+        expected=[awaiting_retry_task_run],
+        unexpected=[late_task_run],
+    )
+
+
+async def test_ls_custom_state_name_filter(
+    prefect_client: PrefectClient,
+    late_task_run: TaskRun,
+):
+    flow_run = await prefect_client.create_flow_run(flow=test_flow)
+    custom_task_run = await prefect_client.create_task_run(
+        task=hello_task,
+        name="custom_state_task_run",
+        flow_run_id=flow_run.id,
+        state=Completed(name="AllGood"),
+        dynamic_key="0",
+    )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=["task-run", "ls", "--state", "AllGood"],
+        expected_code=0,
+    )
+
+    assert_task_runs_in_result(
+        result,
+        expected=[custom_task_run],
+        unexpected=[late_task_run],
     )
 
 
