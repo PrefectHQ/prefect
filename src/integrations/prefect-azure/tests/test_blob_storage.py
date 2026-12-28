@@ -659,20 +659,109 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             base_folder="/",
         )
 
-        target_get = tmp_path / "target_get"
-        target_get.mkdir()
-        await container.get_directory(local_path=target_get)
-        assert (target_get / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate([None, "", ".", "/"]):
+            target_get = tmp_path / f"target_get_{idx}"
+            target_get.mkdir()
+            await container.get_directory(from_path=from_arg, local_path=target_get)
+            assert (target_get / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_get))
+                for p in target_get.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        target_dl = tmp_path / "target_dl"
-        target_dl.mkdir()
-        await container.download_folder_to_path("", target_dl)
-        assert (target_dl / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_dl)) for p in target_dl.rglob("*") if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate(["", ".", "/"]):
+            target_dl = tmp_path / f"target_dl_{idx}"
+            target_dl.mkdir()
+            await container.download_folder_to_path(from_arg, target_dl)
+            assert (target_dl / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_dl))
+                for p in target_dl.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        assert seen_prefixes == ["/", "/"]
+        assert seen_prefixes == ["/"] * 7
+
+    async def test_multiple_trailing_slashes_preserved(self, tmp_path):
+        objects = {
+            "flows//flow.py": b"double-slash",
+            "flows/flow.py": b"single-slash",
+        }
+        seen_prefixes = []
+
+        class _AsyncIter:
+            def __init__(self, items):
+                self._items = items
+
+            async def __aiter__(self):
+                for item in self._items:
+                    yield item
+
+        class FakeBlobClient:
+            def __init__(self, name: str):
+                self.name = name
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def download_blob(self, **kwargs):
+                data = objects[self.name]
+                return SimpleNamespace(
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                )
+
+        class FakeContainerClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def list_blobs(self, name_starts_with=None, **kwargs):
+                seen_prefixes.append(name_starts_with)
+                items = [
+                    SimpleNamespace(name=name)
+                    for name in objects
+                    if not name_starts_with or name.startswith(name_starts_with)
+                ]
+                return _AsyncIter(items)
+
+            def get_blob_client(self, blob_name: str):
+                return FakeBlobClient(blob_name)
+
+        creds = AzureBlobStorageCredentials(connection_string="mock")
+        creds.get_container_client = Mock(return_value=FakeContainerClient())
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+            base_folder="flows//",
+        )
+
+        for idx, from_arg in enumerate([None, "", "."]):
+            target_get = tmp_path / f"target_get_{idx}"
+            target_get.mkdir()
+            await container.get_directory(from_path=from_arg, local_path=target_get)
+            assert (target_get / "flow.py").read_bytes() == b"double-slash"
+            assert sorted(
+                str(p.relative_to(target_get))
+                for p in target_get.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
+
+        for idx, from_arg in enumerate(["", "."]):
+            target_dl = tmp_path / f"target_dl_{idx}"
+            target_dl.mkdir()
+            await container.download_folder_to_path(from_arg, target_dl)
+            assert (target_dl / "flow.py").read_bytes() == b"double-slash"
+            assert sorted(
+                str(p.relative_to(target_dl))
+                for p in target_dl.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
+
+        assert seen_prefixes == ["flows//"] * 5

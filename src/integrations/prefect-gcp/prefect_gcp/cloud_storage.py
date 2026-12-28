@@ -1157,12 +1157,11 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
     @staticmethod
     def _normalize_folder_prefix(path: Optional[str]) -> Optional[str]:
-        if path is None or path in ("", "."):
+        if path is None or path in ("", ".", "./"):
             return None
-        normalized = path.rstrip("/")
-        if normalized == ".":
-            return None
-        return f"{normalized}/"
+        if path.endswith("/"):
+            return path
+        return f"{path}/"
 
     async def aget_directory(
         self, from_path: Optional[str] = None, local_path: Optional[str] = None
@@ -1181,10 +1180,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         Returns:
             A list of downloaded file paths.
         """
-        from_path = (
-            self.bucket_folder if from_path is None else self._resolve_path(from_path)
+        resolved_path = (
+            self.bucket_folder
+            if from_path is None or str(from_path) in ("", ".", "./")
+            else self._resolve_path(from_path)
         )
-        folder_prefix = self._normalize_folder_prefix(from_path)
+        folder_prefix = self._normalize_folder_prefix(resolved_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1239,10 +1240,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         Returns:
             A list of downloaded file paths.
         """
-        from_path = (
-            self.bucket_folder if from_path is None else self._resolve_path(from_path)
+        resolved_path = (
+            self.bucket_folder
+            if from_path is None or str(from_path) in ("", ".", "./")
+            else self._resolve_path(from_path)
         )
-        folder_prefix = self._normalize_folder_prefix(from_path)
+        folder_prefix = self._normalize_folder_prefix(resolved_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1991,9 +1994,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         to_folder = Path(to_folder).absolute()
 
         client = self.gcp_credentials.get_cloud_storage_client()
-        folder_prefix = self._normalize_folder_prefix(
-            self._join_bucket_folder(from_folder)
+        resolved_path = (
+            self.bucket_folder
+            if from_folder is None or str(from_folder) in ("", ".", "./")
+            else self._join_bucket_folder(from_folder)
         )
+        folder_prefix = self._normalize_folder_prefix(resolved_path)
         listed_blobs = await run_sync_in_worker_thread(
             client.list_blobs, self.bucket, prefix=folder_prefix
         )
@@ -2065,9 +2071,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         to_folder = Path(to_folder).absolute()
 
         client = self.gcp_credentials.get_cloud_storage_client()
-        folder_prefix = self._normalize_folder_prefix(
-            self._join_bucket_folder(from_folder)
+        resolved_path = (
+            self.bucket_folder
+            if from_folder is None or str(from_folder) in ("", ".", "./")
+            else self._join_bucket_folder(from_folder)
         )
+        folder_prefix = self._normalize_folder_prefix(resolved_path)
         listed_blobs = client.list_blobs(self.bucket, prefix=folder_prefix)
         blobs = [blob for blob in listed_blobs if not blob.name.endswith("/")]
         if len(blobs) == 0:

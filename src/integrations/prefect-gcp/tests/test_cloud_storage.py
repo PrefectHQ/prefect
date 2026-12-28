@@ -1024,23 +1024,29 @@ class TestGcsBucketFolderPrefixBoundary:
             bucket_folder="/",
         )
 
-        target_get = tmp_path / "target_get"
-        target_get.mkdir()
-        gcs_bucket.get_directory(local_path=str(target_get))
-        assert (target_get / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate([None, "", ".", "/"]):
+            target_get = tmp_path / f"target_get_{idx}"
+            target_get.mkdir()
+            gcs_bucket.get_directory(from_path=from_arg, local_path=str(target_get))
+            assert (target_get / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_get))
+                for p in target_get.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        target_dl = tmp_path / "target_dl"
-        target_dl.mkdir()
-        gcs_bucket.download_folder_to_path("/", target_dl)
-        assert (target_dl / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_dl)) for p in target_dl.rglob("*") if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate(["", ".", "/"]):
+            target_dl = tmp_path / f"target_dl_{idx}"
+            target_dl.mkdir()
+            gcs_bucket.download_folder_to_path(from_arg, target_dl)
+            assert (target_dl / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_dl))
+                for p in target_dl.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        assert seen_prefixes == ["/", "/"]
+        assert seen_prefixes == ["/"] * 7
 
     async def test_async_slash_bucket_folder_preserved(
         self, gcp_credentials, tmp_path, monkeypatch
@@ -1093,22 +1099,105 @@ class TestGcsBucketFolderPrefixBoundary:
             bucket_folder="/",
         )
 
-        target_aget = tmp_path / "target_aget"
-        target_aget.mkdir()
-        await gcs_bucket.aget_directory(local_path=str(target_aget))
-        assert (target_aget / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_aget))
-            for p in target_aget.rglob("*")
-            if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate([None, "", ".", "/"]):
+            target_aget = tmp_path / f"target_aget_{idx}"
+            target_aget.mkdir()
+            await gcs_bucket.aget_directory(
+                from_path=from_arg, local_path=str(target_aget)
+            )
+            assert (target_aget / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_aget))
+                for p in target_aget.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        target_adl = tmp_path / "target_adl"
-        target_adl.mkdir()
-        await gcs_bucket.adownload_folder_to_path("/", target_adl)
-        assert (target_adl / "flow.py").read_bytes() == b"slash-prefixed"
-        assert sorted(
-            str(p.relative_to(target_adl)) for p in target_adl.rglob("*") if p.is_file()
-        ) == ["flow.py"]
+        for idx, from_arg in enumerate(["", ".", "/"]):
+            target_adl = tmp_path / f"target_adl_{idx}"
+            target_adl.mkdir()
+            await gcs_bucket.adownload_folder_to_path(from_arg, target_adl)
+            assert (target_adl / "flow.py").read_bytes() == b"slash-prefixed"
+            assert sorted(
+                str(p.relative_to(target_adl))
+                for p in target_adl.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
 
-        assert seen_prefixes == ["/", "/"]
+        assert seen_prefixes == ["/"] * 7
+
+    async def test_multiple_trailing_slashes_preserved(
+        self, gcp_credentials, tmp_path, monkeypatch
+    ):
+        objects = {
+            "flows//flow.py": b"double-slash",
+            "flows/flow.py": b"single-slash",
+        }
+        seen_prefixes = []
+
+        class FakeBlob:
+            def __init__(self, name: str):
+                self.name = name
+
+            def download_to_filename(self, filename, **kwargs):
+                Path(filename).write_bytes(objects[self.name])
+
+            def download_to_file(self, file_obj, **kwargs):
+                file_obj.write(objects[self.name])
+
+        class FakeBucket:
+            def blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+            def get_blob(self, name: str, **kwargs):
+                return FakeBlob(name)
+
+        class FakeClient:
+            def list_blobs(self, bucket, prefix=None):
+                seen_prefixes.append(prefix)
+                return [
+                    FakeBlob(name)
+                    for name in objects
+                    if not prefix or name.startswith(prefix)
+                ]
+
+            def bucket(self, bucket):
+                return FakeBucket()
+
+            def get_bucket(self, bucket):
+                return FakeBucket()
+
+        monkeypatch.setattr(
+            gcp_credentials, "get_cloud_storage_client", lambda **kwargs: FakeClient()
+        )
+
+        gcs_bucket = GcsBucket(
+            bucket="test-bucket",
+            gcp_credentials=gcp_credentials,
+            bucket_folder="flows//",
+        )
+
+        for idx, from_arg in enumerate([None, "", "."]):
+            target_aget = tmp_path / f"target_aget_{idx}"
+            target_aget.mkdir()
+            await gcs_bucket.aget_directory(
+                from_path=from_arg, local_path=str(target_aget)
+            )
+            assert (target_aget / "flow.py").read_bytes() == b"double-slash"
+            assert sorted(
+                str(p.relative_to(target_aget))
+                for p in target_aget.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
+
+        for idx, from_arg in enumerate(["", "."]):
+            target_adl = tmp_path / f"target_adl_{idx}"
+            target_adl.mkdir()
+            await gcs_bucket.adownload_folder_to_path(from_arg, target_adl)
+            assert (target_adl / "flow.py").read_bytes() == b"double-slash"
+            assert sorted(
+                str(p.relative_to(target_adl))
+                for p in target_adl.rglob("*")
+                if p.is_file()
+            ) == ["flow.py"]
+
+        assert seen_prefixes == ["flows//"] * 5
