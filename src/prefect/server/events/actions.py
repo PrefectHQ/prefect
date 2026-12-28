@@ -912,8 +912,10 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
         return response
 
     @field_validator("parameters")
-    def validate_parameters(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        if not value:
+    def validate_parameters(
+        cls, value: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        if not value or (info.context and info.context.get("from_db")):
             return value
 
         for_testing = copy.deepcopy(value) or {}
@@ -1918,7 +1920,9 @@ async def consumer() -> AsyncGenerator[MessageHandler, None]:
             if not message.data:
                 return
 
-            triggered_action = TriggeredAction.model_validate_json(message.data)
+            triggered_action = TriggeredAction.model_validate_json(
+                message.data, context={"from_db": True}
+            )
             action = triggered_action.action
 
             if await action_has_already_happened(triggered_action.id):
