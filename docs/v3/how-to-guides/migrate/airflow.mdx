@@ -403,6 +403,8 @@ SqlAlchemyConnector.load("BLOCK_NAME-PLACEHOLDER")
 3. **Use Prefect Blocks for secrets management**, similar to Airflow Connections, to separate credentials from code.
 
 **Replacing Airflow Operators with Prefect Tasks**
+For common operators, see the [operator map](/integrations/integrations#map-airflow-operators-to-prefect).
+
 - **Prefect tasks** can call any Python library, eliminating the need for custom Airflow operators.
 - Example: Instead of using a **BashOperator** to call an API via a shell script, install the necessary package in the flow's environment and call it directly in a task.
 
