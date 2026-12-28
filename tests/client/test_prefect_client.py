@@ -581,6 +581,31 @@ async def test_client_runs_migrations_for_ephemeral_app_only_once(enabled, monke
             mock.assert_not_awaited()
 
 
+async def test_cached_app_lifespan_drains_pending_state_events(monkeypatch):
+    """Reusing a cached app skips services teardown, so its lifespan
+    exit must still drain deferred flow run state event publishers."""
+    unique_docket = f"test-docket-{uuid4().hex[:8]}"
+    with temporary_settings(updates={PREFECT_SERVER_DOCKET_NAME: unique_docket}):
+        monkeypatch.setattr(prefect.server.api.server, "LIFESPAN_RAN_FOR_APP", set())
+        app = create_app(ephemeral=True, ignore_cache=True)
+
+        async with PrefectClient(app):
+            pass
+
+        drain = AsyncMock()
+        monkeypatch.setattr(
+            "prefect.server.orchestration.instrumentation_policies."
+            "drain_pending_flow_run_state_events",
+            drain,
+        )
+
+        # Second context takes the cached lifespan path.
+        async with PrefectClient(app):
+            pass
+
+        drain.assert_awaited_once_with()
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_client_runs_migrations_for_two_different_ephemeral_apps(
     enabled, monkeypatch
