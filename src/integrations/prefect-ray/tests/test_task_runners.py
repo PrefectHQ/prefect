@@ -1129,3 +1129,31 @@ class TestRuntimeEnvSettingsPropagation:
             settings = get_current_settings()
             assert settings.client.max_retries == 3
             assert settings.client.retry_jitter_factor == 0.1
+
+    def test_submit_replaces_colliding_nested_group_keys_before_expanding(
+        self, monkeypatch
+    ):
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_CLIENT": (
+                            '{"metrics": {"enabled": true}, "METRICS": {"port": 9999}}'
+                        ),
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        assert captured["settings_context"]["settings"]["client"] == {
+            "metrics": {"port": 9999}
+        }
+
+        with hydrated_context(captured):
+            settings = get_current_settings()
+            assert settings.client.metrics.enabled is False
+            assert settings.client.metrics.port == 9999

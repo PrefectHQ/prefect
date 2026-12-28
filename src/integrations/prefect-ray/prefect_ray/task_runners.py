@@ -254,6 +254,7 @@ def _expand_group_mapping(
                     lookup_key = choice if case_sensitive else choice.lower()
                     field_lookup.setdefault(lookup_key, (field_name, priority))
 
+    resolved_fields: dict[str, tuple[int, Any]] = {}
     for raw_key, value in data.items():
         if not isinstance(raw_key, str):
             continue
@@ -262,6 +263,11 @@ def _expand_group_mapping(
         if matched is None:
             continue
         field_name, sub_priority = matched
+        existing = resolved_fields.get(field_name)
+        if existing is None or sub_priority <= existing[0]:
+            resolved_fields[field_name] = (sub_priority, value)
+
+    for field_name, (sub_priority, value) in resolved_fields.items():
         field = settings_cls.model_fields[field_name]
         accessor = f"{accessor_prefix}.{field_name}"
         if (
@@ -501,12 +507,12 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             if isinstance(source_env_vars, Mapping):
                 source_env_maps.append(source_env_vars)
 
-        # Ray replaces identical env-var keys as whole values, so a later source
-        # defining the same group env var supersedes any earlier source's value
-        # before the JSON payload is expanded into leaf fields.
-        latest_group_source: dict[str, int] = {}
+        # Ray replaces identical env-var keys as whole values, so a later entry
+        # defining the same group env var supersedes any earlier value before
+        # the JSON payload is expanded into leaf fields.
+        latest_group_entry: dict[str, tuple[int, int]] = {}
         for source_idx, source_env_vars in enumerate(source_env_maps):
-            for key in source_env_vars:
+            for key_idx, key in enumerate(source_env_vars):
                 if not isinstance(key, str):
                     continue
                 upper_key = key.upper()
@@ -517,14 +523,14 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                     and key != env_group.env_name
                 ):
                     continue
-                latest_group_source[upper_key] = source_idx
+                latest_group_entry[upper_key] = (source_idx, key_idx)
 
         resolved_updates: dict[str, tuple[_EnvVarSetting | None, Any]] = {}
         for source_idx, source_env_vars in enumerate(source_env_maps):
             source_updates: dict[
                 str, tuple[tuple[int, int], _EnvVarSetting | None, Any]
             ] = {}
-            for key, value in source_env_vars.items():
+            for key_idx, (key, value) in enumerate(source_env_vars.items()):
                 if not isinstance(key, str):
                     continue
                 upper_key = key.upper()
@@ -548,7 +554,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                         and key != env_group.env_name
                     ):
                         continue
-                    if latest_group_source.get(upper_key) != source_idx:
+                    if latest_group_entry.get(upper_key) != (source_idx, key_idx):
                         continue
                     parsed: Any = value
                     if isinstance(value, str):
