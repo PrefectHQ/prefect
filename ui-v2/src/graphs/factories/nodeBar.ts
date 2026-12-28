@@ -132,14 +132,24 @@ export function applyTaskRunRetryEventsToGraph(
 	data: RunGraphData,
 	events: RunGraphEvent[],
 ): void {
-	for (const node of data.nodes.values()) {
-		if (node.kind === "task-run") {
-			node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
+	const visited = new Set<RunGraphData>();
+	const applyToGraph = (graph: RunGraphData): void => {
+		if (visited.has(graph)) {
+			return;
 		}
-	}
-	for (const nestedGraph of data.nested_task_run_graphs?.values() ?? []) {
-		applyTaskRunRetryEventsToGraph(nestedGraph, events);
-	}
+		visited.add(graph);
+
+		for (const node of graph.nodes.values()) {
+			if (node.kind === "task-run") {
+				node.task_run_states = mapTaskRunRetryEventsToStates(node, events);
+			}
+		}
+		for (const nestedGraph of graph.nested_task_run_graphs?.values() ?? []) {
+			applyToGraph(nestedGraph);
+		}
+	};
+
+	applyToGraph(data);
 }
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

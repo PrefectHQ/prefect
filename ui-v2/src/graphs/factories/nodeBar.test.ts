@@ -367,21 +367,21 @@ describe("mapTaskRunRetryEventsToStates", () => {
 
 	it("applies retry events to task runs in nested graphs", () => {
 		const nestedTask = createNode({ id: "nested-task" });
+		const nestedTaskRunGraphs = new Map<string, RunGraphData>();
 		const nestedGraph: RunGraphData = {
 			root_node_ids: ["nested-task"],
 			start_time: startTime,
 			end_time: nestedTask.end_time,
 			nodes: new Map([[nestedTask.id, nestedTask]]),
+			nested_task_run_graphs: nestedTaskRunGraphs,
 		};
+		nestedTaskRunGraphs.set("parent-task", nestedGraph);
 		const graph: RunGraphData = {
 			root_node_ids: ["parent-task"],
 			start_time: startTime,
 			end_time: nestedTask.end_time,
 			nodes: new Map([["parent-task", createNode({ id: "parent-task" })]]),
-			nested_task_run_graphs: new Map([[
-				"parent-task",
-				nestedGraph,
-			]]),
+			nested_task_run_graphs: nestedTaskRunGraphs,
 		};
 
 		applyTaskRunRetryEventsToGraph(graph, [
