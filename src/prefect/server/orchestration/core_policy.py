@@ -1868,9 +1868,9 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
 class RescheduleManualRetries(FlowRunUniversalTransform):
     """Let workers pick up forced retries after an in-process attempt has ended.
 
-    Forced retries skip `HandleFlowTerminalStateTransitions`. Only reset the
-    retry type when leaving a terminal state since a scheduled run may still
-    be waiting to retry in its original process.
+    Forced retries skip `HandleFlowTerminalStateTransitions`, so the pause metadata
+    is also reset here. Only do this when leaving a terminal state since a scheduled
+    run may still be waiting to retry in its original process.
     """
 
     async def before_transition(
@@ -1880,11 +1880,13 @@ class RescheduleManualRetries(FlowRunUniversalTransform):
         if (
             context.initial_state_type in TERMINAL_STATES
             and context.proposed_state_type == StateType.SCHEDULED
-            and context.run.empirical_policy.retry_type == "in_process"
         ):
-            context.run.empirical_policy = context.run.empirical_policy.model_copy(
-                update={"retry_type": "reschedule"}
-            )
+            updated_policy = context.run.empirical_policy.model_dump()
+            updated_policy["resuming"] = False
+            updated_policy["pause_keys"] = set()
+            if updated_policy["retry_type"] == "in_process":
+                updated_policy["retry_type"] = "reschedule"
+            context.run.empirical_policy = core.FlowRunPolicy(**updated_policy)
 
 
 class PreventResultDataLoss(FlowRunOrchestrationRule):

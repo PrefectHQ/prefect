@@ -711,11 +711,20 @@ class TestManualFlowRetries:
         retry_name: str,
     ):
         run = in_process_retry
-        for state in (states.Running(), states.State(type=terminal_state)):
-            result = await flow_runs.set_flow_run_state(
-                session, run.id, state, flow_policy=CoreFlowPolicy
-            )
-            assert result.status == SetStateStatus.ACCEPT
+        result = await flow_runs.set_flow_run_state(
+            session, run.id, states.Running(), flow_policy=CoreFlowPolicy
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        # Without force, failing with no retries left already clears the retry type.
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.State(type=terminal_state),
+            force=terminal_state == StateType.FAILED,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.retry_type == "in_process"
 
         result = await flow_runs.set_flow_run_state(
             session,
@@ -725,10 +734,51 @@ class TestManualFlowRetries:
             flow_policy=CoreFlowPolicy,
         )
         assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.retry_type == "reschedule"
         polled = await workers.get_scheduled_flow_runs(
             session, work_pool_ids=[work_pool.id]
         )
         assert [row.flow_run.id for row in polled] == [run.id]
+
+    @pytest.mark.parametrize("force", [True, False])
+    @pytest.mark.parametrize("retry_type", ["in_process", None])
+    async def test_keyed_pause_can_fire_again_after_manual_retry(
+        self,
+        session: AsyncSession,
+        deployment: orm.Deployment,
+        retry_type: str | None,
+        force: bool,
+    ):
+        run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=deployment.flow_id,
+                deployment_id=deployment.id,
+                empirical_policy=schemas.core.FlowRunPolicy(
+                    pause_keys={"approval"}, resuming=True, retry_type=retry_type
+                ),
+                state=states.Crashed(),
+            ),
+        )
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.AwaitingRetry(),
+            force=force,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.pause_keys == set()
+        assert run.empirical_policy.resuming is False
+
+        for state in (
+            states.Running(),
+            states.Paused(pause_key="approval", timeout_seconds=60),
+        ):
+            result = await flow_runs.set_flow_run_state(
+                session, run.id, state, flow_policy=CoreFlowPolicy
+            )
+            assert result.status == SetStateStatus.ACCEPT
 
     @pytest.mark.parametrize("force", [True, False])
     async def test_workers_cannot_pick_up_a_waiting_in_process_retry(
