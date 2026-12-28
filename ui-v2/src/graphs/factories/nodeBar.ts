@@ -127,6 +127,7 @@ function getTaskRunEventRunCount(event: RunGraphEvent): number | undefined {
 	return typeof runCount === "number" ? runCount : undefined;
 }
 
+/** Applies retry events to task-run nodes throughout the nested graph hierarchy. */
 export function applyTaskRunRetryEventsToGraph(
 	data: RunGraphData,
 	events: RunGraphEvent[],
