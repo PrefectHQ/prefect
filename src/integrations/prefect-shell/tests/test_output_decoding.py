@@ -278,3 +278,38 @@ async def test_shell_operation_keeps_an_empty_line_in_a_part():
         process = await op.atrigger()
         await process.await_for_completion()
         assert await process.afetch_result() == ["first", "", "last"]
+
+
+@pytest.fixture
+def output_with_padded_line(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    # One part ends a line with trailing spaces and starts the next.
+    receive_text = commands._receive_text
+    sep = request.param
+
+    async def fragments(source: object) -> AsyncIterator[str]:
+        if "".join([text async for text in receive_text(source)]):
+            yield f"first  {sep}la"
+            yield f"st{sep}"
+
+    monkeypatch.setattr(commands, "_receive_text", fragments)
+
+
+@pytest.mark.parametrize("output_with_padded_line", ["\n"], indirect=True)
+@pytest.mark.usefixtures("output_with_padded_line")
+async def test_shell_run_command_keeps_trailing_spaces_before_more_output():
+    @flow
+    async def test_flow() -> list[str] | str:
+        return await shell_run_command(command="echo x", return_all=True)
+
+    assert await test_flow() == ["first  ", "last"]
+
+
+@pytest.mark.parametrize("output_with_padded_line", [os.linesep], indirect=True)
+@pytest.mark.usefixtures("output_with_padded_line")
+async def test_shell_operation_keeps_trailing_spaces_before_more_output():
+    async with ShellOperation(commands=["echo x"]) as op:
+        process = await op.atrigger()
+        await process.await_for_completion()
+        assert await process.afetch_result() == ["first  ", "last"]

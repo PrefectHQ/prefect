@@ -225,7 +225,9 @@ def _take_lines(held: list[str], text: str, sep: str) -> list[str]:
     # Remove only the last line end, so that empty lines in `ended` stay.
     ended = ended[:-2] if ended.endswith("\r\n") else ended[:-1]
     lines = [line.removesuffix("\r") for line in ended.split(sep)]
-    lines[-1] = lines[-1].rstrip()
+    if end == len(text):
+        # Nothing follows the last line yet, so it can be the last of the output.
+        lines[-1] = lines[-1].rstrip()
     return lines
 
 
