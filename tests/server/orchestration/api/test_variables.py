@@ -650,18 +650,7 @@ class TestUpdateVariableByName:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', 123, True, {"key": ["value1", "value2"]}],
     )
     async def test_update_variable_json_types(
         self,

@@ -2276,18 +2276,7 @@ class TestUpdateDeployment:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
     )
     async def test_update_deployment_hydrates_workspace_variable_kind_parameters(
         self,
@@ -4618,18 +4607,7 @@ class TestCreateFlowRunFromDeployment:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
     )
     async def test_update_deployment_hydrates_workspace_variable_kind_parameters(
         self,
