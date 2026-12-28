@@ -232,9 +232,26 @@ class AzureBlobStorageContainer(
             return ""
         if path is None:
             return self.base_folder
-        if self.base_folder is None:
+        if self.base_folder is None or not self.base_folder:
             return path
-        return (Path(self.base_folder) / Path(path)).as_posix()
+        if path in ("", "."):
+            return self.base_folder
+        if path.startswith("/"):
+            return path
+        if self.base_folder.endswith("/"):
+            return f"{self.base_folder}{path}"
+        return f"{self.base_folder}/{path}"
+
+    def _resolve_folder_prefix(self, folder: Optional[str]) -> str:
+        if folder is None or str(folder) in ("", "."):
+            full_container_path = self.base_folder or ""
+        else:
+            full_container_path = self._get_path_relative_to_base_folder(folder)
+        if full_container_path in ("", "."):
+            return ""
+        if full_container_path.endswith("/"):
+            return full_container_path
+        return f"{full_container_path}/"
 
     @sync_compatible
     async def download_folder_to_path(
@@ -280,21 +297,14 @@ class AzureBlobStorageContainer(
             self.container_name,
             to_folder,
         )
-        if from_folder is None or str(from_folder) in ("", ".", "./"):
-            full_container_path = self.base_folder or ""
-        else:
-            full_container_path = self._get_path_relative_to_base_folder(from_folder)
-        if full_container_path in ("", ".", "./"):
-            folder_prefix = ""
-        elif full_container_path.endswith("/"):
-            folder_prefix = full_container_path
-        else:
-            folder_prefix = f"{full_container_path}/"
+        folder_prefix = self._resolve_folder_prefix(from_folder)
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
             ) as container_client:
                 try:
+                    downloads = []
+                    seen_local_paths: Dict[Path, str] = {}
                     async for blob in container_client.list_blobs(
                         name_starts_with=folder_prefix
                     ):
@@ -307,6 +317,17 @@ class AzureBlobStorageContainer(
                             else Path(blob_path.lstrip("/"))
                         )
                         local_path = Path(to_folder) / relative_path
+                        resolved_local_path = local_path.resolve()
+                        if resolved_local_path in seen_local_paths:
+                            raise ValueError(
+                                f"Cannot download blob {blob_path!r}: local path "
+                                f"{str(local_path)!r} collides with blob "
+                                f"{seen_local_paths[resolved_local_path]!r}."
+                            )
+                        seen_local_paths[resolved_local_path] = blob_path
+                        downloads.append((blob_path, local_path))
+
+                    for blob_path, local_path in downloads:
                         local_path.parent.mkdir(parents=True, exist_ok=True)
                         async with container_client.get_blob_client(
                             blob_path
@@ -611,6 +632,7 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(to_folder)
+        folder_prefix = self._resolve_folder_prefix(to_folder)
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
@@ -619,11 +641,11 @@ class AzureBlobStorageContainer(
                     raise ValueError(f"{from_folder} is not a directory")
                 for path in Path(from_folder).rglob("*"):
                     if path.is_file():
-                        blob_path = Path(full_container_path) / path.relative_to(
-                            from_folder
+                        blob_path = (
+                            f"{folder_prefix}{path.relative_to(from_folder).as_posix()}"
                         )
                         async with container_client.get_blob_client(
-                            blob_path.as_posix()
+                            blob_path
                         ) as blob_client:
                             try:
                                 await blob_client.upload_blob(

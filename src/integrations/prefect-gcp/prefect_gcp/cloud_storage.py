@@ -1157,7 +1157,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
     @staticmethod
     def _normalize_folder_prefix(path: Optional[str]) -> Optional[str]:
-        if path is None or path in ("", ".", "./"):
+        if path is None or path in ("", "."):
             return None
         if path.endswith("/"):
             return path
@@ -1182,7 +1182,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         """
         resolved_path = (
             self.bucket_folder
-            if from_path is None or str(from_path) in ("", ".", "./")
+            if from_path is None or str(from_path) in ("", ".")
             else self._resolve_path(from_path)
         )
         folder_prefix = self._normalize_folder_prefix(resolved_path)
@@ -1199,7 +1199,8 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             client.list_blobs, self.bucket, prefix=folder_prefix
         )
 
-        file_paths = []
+        blobs_to_download = []
+        seen_local_paths: Dict[Path, str] = {}
         for blob in blobs:
             blob_path = blob.name
             if blob_path[-1] == "/":
@@ -1211,6 +1212,18 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
                 else blob_path.lstrip("/")
             )
             local_file_path = os.path.join(local_path, relative_blob_path)
+            resolved_local_path = Path(local_file_path).resolve()
+            if resolved_local_path in seen_local_paths:
+                raise ValueError(
+                    f"Cannot download blob {blob_path!r}: local path "
+                    f"{local_file_path!r} collides with blob "
+                    f"{seen_local_paths[resolved_local_path]!r}."
+                )
+            seen_local_paths[resolved_local_path] = blob_path
+            blobs_to_download.append((blob_path, local_file_path))
+
+        file_paths = []
+        for blob_path, local_file_path in blobs_to_download:
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
             file_path = await _download_blob_to_file(
@@ -1242,7 +1255,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         """
         resolved_path = (
             self.bucket_folder
-            if from_path is None or str(from_path) in ("", ".", "./")
+            if from_path is None or str(from_path) in ("", ".")
             else self._resolve_path(from_path)
         )
         folder_prefix = self._normalize_folder_prefix(resolved_path)
@@ -1257,7 +1270,8 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
 
         blobs = client.list_blobs(self.bucket, prefix=folder_prefix)
 
-        file_paths = []
+        blobs_to_download = []
+        seen_local_paths: Dict[Path, str] = {}
         for blob in blobs:
             blob_path = blob.name
             if blob_path[-1] == "/":
@@ -1268,6 +1282,18 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
                 else blob_path.lstrip("/")
             )
             local_file_path = os.path.join(local_path, relative_blob_path)
+            resolved_local_path = Path(local_file_path).resolve()
+            if resolved_local_path in seen_local_paths:
+                raise ValueError(
+                    f"Cannot download blob {blob_path!r}: local path "
+                    f"{local_file_path!r} collides with blob "
+                    f"{seen_local_paths[resolved_local_path]!r}."
+                )
+            seen_local_paths[resolved_local_path] = blob_path
+            blobs_to_download.append((blob_path, local_file_path))
+
+        file_paths = []
+        for blob_path, local_file_path in blobs_to_download:
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
             file_path = _download_blob_to_file_sync(
@@ -1307,7 +1333,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         else:
             local_path = os.path.expanduser(local_path)
 
-        to_path = self.bucket_folder if to_path is None else self._resolve_path(to_path)
+        resolved_path = (
+            self.bucket_folder
+            if to_path is None or str(to_path) in ("", ".")
+            else self._resolve_path(to_path)
+        )
+        folder_prefix = self._normalize_folder_prefix(resolved_path) or ""
 
         included_files = None
         if ignore_file:
@@ -1323,9 +1354,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             ):
                 continue
             elif stat.S_ISREG(local_file_path.stat().st_mode):
-                remote_file_path = str(
-                    PurePosixPath(to_path, local_file_path.relative_to(local_path))
-                )
+                remote_file_path = f"{folder_prefix}{local_file_path.relative_to(local_path).as_posix()}"
                 files_to_upload.append((local_file_path, remote_file_path))
 
         # Upload files concurrently, reusing a single client
@@ -1387,7 +1416,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         else:
             local_path = os.path.expanduser(local_path)
 
-        to_path = self.bucket_folder if to_path is None else self._resolve_path(to_path)
+        resolved_path = (
+            self.bucket_folder
+            if to_path is None or str(to_path) in ("", ".")
+            else self._resolve_path(to_path)
+        )
+        folder_prefix = self._normalize_folder_prefix(resolved_path) or ""
 
         included_files = None
         if ignore_file:
@@ -1403,9 +1437,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             ):
                 continue
             elif stat.S_ISREG(local_file_path.stat().st_mode):
-                remote_file_path = str(
-                    PurePosixPath(to_path, local_file_path.relative_to(local_path))
-                )
+                remote_file_path = f"{folder_prefix}{local_file_path.relative_to(local_path).as_posix()}"
                 files_to_upload.append((local_file_path, remote_file_path))
 
         # Upload files sequentially in sync mode
@@ -1996,7 +2028,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         client = self.gcp_credentials.get_cloud_storage_client()
         resolved_path = (
             self.bucket_folder
-            if from_folder is None or str(from_folder) in ("", ".", "./")
+            if from_folder is None or str(from_folder) in ("", ".")
             else self._join_bucket_folder(from_folder)
         )
         folder_prefix = self._normalize_folder_prefix(resolved_path)
@@ -2011,7 +2043,8 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             )
             return to_folder
 
-        async_coros = []
+        downloads = []
+        seen_local_paths: Dict[Path, str] = {}
         for blob in blobs:
             bucket_path = (
                 PurePosixPath(blob.name).relative_to(folder_prefix)
@@ -2021,6 +2054,17 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             if str(bucket_path).endswith("/"):
                 continue
             to_path = to_folder / bucket_path
+            resolved_local_path = to_path.resolve()
+            if resolved_local_path in seen_local_paths:
+                raise ValueError(
+                    f"Cannot download blob {blob.name!r}: local path {str(to_path)!r} "
+                    f"collides with blob {seen_local_paths[resolved_local_path]!r}."
+                )
+            seen_local_paths[resolved_local_path] = blob.name
+            downloads.append((blob, bucket_path, to_path))
+
+        async_coros = []
+        for blob, bucket_path, to_path in downloads:
             to_path.parent.mkdir(parents=True, exist_ok=True)
             self.logger.info(
                 f"Downloading blob from bucket {self.bucket!r} path "
@@ -2073,7 +2117,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         client = self.gcp_credentials.get_cloud_storage_client()
         resolved_path = (
             self.bucket_folder
-            if from_folder is None or str(from_folder) in ("", ".", "./")
+            if from_folder is None or str(from_folder) in ("", ".")
             else self._join_bucket_folder(from_folder)
         )
         folder_prefix = self._normalize_folder_prefix(resolved_path)
@@ -2086,6 +2130,8 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             )
             return to_folder
 
+        downloads = []
+        seen_local_paths: Dict[Path, str] = {}
         for blob in blobs:
             bucket_path = (
                 PurePosixPath(blob.name).relative_to(folder_prefix)
@@ -2095,6 +2141,16 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             if str(bucket_path).endswith("/"):
                 continue
             to_path = to_folder / bucket_path
+            resolved_local_path = to_path.resolve()
+            if resolved_local_path in seen_local_paths:
+                raise ValueError(
+                    f"Cannot download blob {blob.name!r}: local path {str(to_path)!r} "
+                    f"collides with blob {seen_local_paths[resolved_local_path]!r}."
+                )
+            seen_local_paths[resolved_local_path] = blob.name
+            downloads.append((blob, to_path))
+
+        for blob, to_path in downloads:
             to_path.parent.mkdir(parents=True, exist_ok=True)
             blob.download_to_filename(filename=str(to_path), **download_kwargs)
 
@@ -2322,6 +2378,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         # when it returns None, we need to convert it back to empty string
         # so relative_to works
         bucket_folder = self._join_bucket_folder(to_folder or "") or ""
+        resolved_folder = (
+            self.bucket_folder
+            if to_folder is None or str(to_folder) in ("", ".")
+            else self._join_bucket_folder(to_folder)
+        )
+        folder_prefix = self._normalize_folder_prefix(resolved_folder) or ""
 
         num_uploaded = 0
         bucket = await self.aget_bucket()
@@ -2330,7 +2392,9 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         for from_path in from_folder.rglob("**/*"):
             if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
-            bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
+            bucket_path = (
+                f"{folder_prefix}{from_path.relative_to(from_folder).as_posix()}"
+            )
             self.logger.info(
                 f"Uploading from {str(from_path)!r} to the bucket "
                 f"{self.bucket!r} path {bucket_path!r}."
@@ -2379,6 +2443,12 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         """
         from_folder = Path(from_folder)
         bucket_folder = self._join_bucket_folder(to_folder or "") or ""
+        resolved_folder = (
+            self.bucket_folder
+            if to_folder is None or str(to_folder) in ("", ".")
+            else self._join_bucket_folder(to_folder)
+        )
+        folder_prefix = self._normalize_folder_prefix(resolved_folder) or ""
 
         num_uploaded = 0
         bucket = self.get_bucket()
@@ -2386,7 +2456,9 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         for from_path in from_folder.rglob("**/*"):
             if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
-            bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
+            bucket_path = (
+                f"{folder_prefix}{from_path.relative_to(from_folder).as_posix()}"
+            )
             blob = bucket.blob(bucket_path)
             blob.upload_from_filename(filename=from_path, **upload_kwargs)
             num_uploaded += 1
