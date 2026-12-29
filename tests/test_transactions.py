@@ -1525,7 +1525,10 @@ class TestRollbackLockReleaseAndErrorIsolation:
             self, tmp_path: Path
         ):
             store = _make_serializable_store(tmp_path)
-            parent_rollback = MagicMock()
+            rolled_back_parents: list[Transaction] = []
+
+            def parent_rollback(txn: Transaction) -> None:
+                rolled_back_parents.append(txn)
 
             def failing_child_hook(txn: Transaction) -> None:
                 raise RuntimeError("child hook failed")
@@ -1547,7 +1550,7 @@ class TestRollbackLockReleaseAndErrorIsolation:
 
             assert child.is_rolled_back()
             assert parent.is_rolled_back()
-            parent_rollback.assert_called_once_with(parent)
+            assert rolled_back_parents == [parent]
             assert not store.is_locked("child")
             assert not store.is_locked("parent")
 
@@ -1763,7 +1766,10 @@ class TestRollbackLockReleaseAndErrorIsolation:
             self, tmp_path: Path
         ):
             store = _make_serializable_store(tmp_path)
-            parent_rollback = MagicMock()
+            rolled_back_parents: list[AsyncTransaction] = []
+
+            async def parent_rollback(txn: AsyncTransaction) -> None:
+                rolled_back_parents.append(txn)
 
             async def failing_child_hook(txn: AsyncTransaction) -> None:
                 raise RuntimeError("child hook failed")
@@ -1785,7 +1791,7 @@ class TestRollbackLockReleaseAndErrorIsolation:
 
             assert child.is_rolled_back()
             assert parent.is_rolled_back()
-            parent_rollback.assert_called_once_with(parent)
+            assert rolled_back_parents == [parent]
             assert not store.is_locked("child")
             assert not store.is_locked("parent")
 
