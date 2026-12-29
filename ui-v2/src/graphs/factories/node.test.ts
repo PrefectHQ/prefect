@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { RunGraphNode } from "@/graphs/models/RunGraph";
+import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
 import {
 	getNodeCacheEndTime,
+	getNestedGraphTaskRunStatesCacheKey,
 	getNodeTaskRunStatesCacheKey,
 	shouldNodeTick,
 } from "./node";
@@ -108,6 +109,31 @@ describe("getNodeTaskRunStatesCacheKey", () => {
 
 		expect(getNodeTaskRunStatesCacheKey(node)).not.toBe(
 			getNodeTaskRunStatesCacheKey(withRetryHistory),
+		);
+	});
+});
+
+describe("getNestedGraphTaskRunStatesCacheKey", () => {
+	it("changes when a nested task's retry history arrives", () => {
+		const nestedTask = createNode({ id: "nested-task" });
+		const nestedGraph: RunGraphData = {
+			root_node_ids: [nestedTask.id],
+			start_time: startTime,
+			end_time: endTime,
+			nodes: new Map([[nestedTask.id, nestedTask]]),
+		};
+		const initialCacheKey = getNestedGraphTaskRunStatesCacheKey(nestedGraph);
+		nestedTask.task_run_states = [
+			{
+				id: "running",
+				timestamp: startTime,
+				type: "RUNNING",
+				name: "Running",
+			},
+		];
+
+		expect(getNestedGraphTaskRunStatesCacheKey(nestedGraph)).not.toBe(
+			initialCacheKey,
 		);
 	});
 });
