@@ -1069,6 +1069,25 @@ class TestDeepMerge:
         assert dct == {"a": {"b": 1}}
         assert merge == {"a": {"c": 2}}
 
+    def test_deep_merge_keeps_a_nested_counter(self):
+        merged = deep_merge({"nested": Counter({"a": 1})}, {})
+
+        assert isinstance(merged["nested"], Counter)
+        assert merged["nested"]["missing"] == 0
+
+    def test_deep_merge_keeps_a_nested_defaultdict_factory(self):
+        merged = deep_merge({"nested": defaultdict(list, {"a": []})}, {})
+
+        assert isinstance(merged["nested"], defaultdict)
+        assert merged["nested"].default_factory is list
+        assert merged["nested"]["missing"] == []
+
+    def test_deep_merge_keeps_a_counter_below_the_first_level(self):
+        merged = deep_merge({"outer": {"inner": Counter({"a": 1})}}, {})
+
+        assert isinstance(merged["outer"]["inner"], Counter)
+        assert merged["outer"]["inner"]["missing"] == 0
+
 
 class TestDeepMergeDicts:
     @pytest.mark.parametrize(
