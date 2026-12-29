@@ -7810,6 +7810,46 @@ class TestRunFlowInSubprocessParentExit:
         assert proposed_state.is_cancelled()
         assert exc._after_final_state is True
 
+    @pytest.mark.parametrize(
+        "server_state",
+        [
+            states.Cancelled(message="The parent flow run was cancelled."),
+            states.Completed(),
+        ],
+    )
+    async def test_async_runtime_cancellation_preserves_cancelled_error(
+        self,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+        server_state: states.State[Any],
+    ):
+        @flow
+        async def subflow():
+            return 42
+
+        engine = AsyncFlowRunEngine(flow=subflow)
+        engine.handle_crash = AsyncMock()
+        mock_kill = MagicMock()
+
+        with monkeypatch.context() as m:
+            m.setattr(os, "kill", mock_kill)
+            with pytest.raises(asyncio.CancelledError):
+                async with engine.initialize_run():
+                    await engine.begin_run()
+                    engine.flow_run.parent_task_run_id = uuid.uuid4()
+                    engine.flow_run.deployment_id = None
+                    await prefect_client.set_flow_run_state(
+                        engine.flow_run.id, server_state, force=True
+                    )
+                    # Simulate a stale local Running state when Task.cancel() arrives.
+                    engine.flow_run.state = states.Running()
+                    raise asyncio.CancelledError()
+
+        mock_kill.assert_not_called()
+        engine.handle_crash.assert_not_awaited()
+        assert engine.flow_run.state is not None
+        assert engine.flow_run.state.type == server_state.type
+
 
 class TestLeaseRenewal:
     async def test_no_lease_renewal_sync(

@@ -2402,10 +2402,7 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                                 exc
                             )
                         ):
-                            term_exc = TerminationSignal(signal.SIGTERM)
-                            if not self._started_with_in_process_parent_flow_run_context:
-                                term_exc._after_final_state = True
-                            raise term_exc from exc
+                            raise
                         # We don't want to crash a flow run if the user code finished executing
                         if self.flow_run.state and not self.flow_run.state.is_final():
                             # BaseExceptions are caught and handled as crashes
