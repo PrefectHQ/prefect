@@ -7153,6 +7153,17 @@ def _wait_for_pid_file(path: Path, timeout: float = 30.0) -> int:
     raise AssertionError(f"Timed out waiting for PID file {path}")
 
 
+def _wait_for_text_file(path: Path, timeout: float = 30.0) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            content = path.read_text().strip()
+            if content:
+                return content
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for file {path}")
+
+
 def _wait_for_pid_exit(pid: int, timeout: float = 10.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -7246,6 +7257,49 @@ def _parent_spawn_sigterm_ignoring_child(pid_file: str, marker_file: str) -> Non
     ).start()
     gc.collect()
     time.sleep(30.0)
+
+
+def _record_watchdog_crashed_hook(flow: Any, flow_run: Any, state: Any) -> None:
+    Path(flow_run.parameters["hook_file"]).write_text("crashed")
+
+
+@flow(on_crashed=[_record_watchdog_crashed_hook])
+def _watchdog_sync_child_with_hook(info_file: str, hook_file: str) -> None:
+    Path(info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow(on_crashed=[_record_watchdog_crashed_hook])
+async def _watchdog_async_child_with_hook(info_file: str, hook_file: str) -> None:
+    Path(info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+
+
+@flow
+def _watchdog_parent_spawning_child(
+    parent_info_file: str,
+    child_info_file: str,
+    hook_file: str,
+    child_is_async: bool,
+) -> None:
+    Path(parent_info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    child = (
+        _watchdog_async_child_with_hook
+        if child_is_async
+        else _watchdog_sync_child_with_hook
+    )
+    run_flow_in_subprocess(
+        child,
+        parameters={"info_file": child_info_file, "hook_file": hook_file},
+    )
+    gc.collect()
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
 
 
 def _parent_spawn_child_with_forked_sibling(
@@ -7564,6 +7618,197 @@ class TestRunFlowInSubprocessParentExit:
                 _kill_pid_if_alive(child_pid)
             if sibling_pid is not None:
                 _kill_pid_if_alive(sibling_pid)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows SIGTERM invokes TerminateProcess before signal handler runs",
+    )
+    @pytest.mark.parametrize(
+        ("child_is_async", "parent_state"),
+        [
+            (False, states.Cancelling(message="cancel")),
+            (True, states.Cancelled(message="cancel")),
+        ],
+    )
+    async def test_child_cancelled_when_parent_cancelled(
+        self,
+        prefect_client: PrefectClient,
+        tmp_path: Path,
+        child_is_async: bool,
+        parent_state: states.State[Any],
+    ):
+        parent_info_file = tmp_path / "parent.info"
+        child_info_file = tmp_path / "child.info"
+        hook_file = tmp_path / "hook.txt"
+        parent = run_flow_in_subprocess(
+            _watchdog_parent_spawning_child,
+            parameters={
+                "parent_info_file": str(parent_info_file),
+                "child_info_file": str(child_info_file),
+                "hook_file": str(hook_file),
+                "child_is_async": child_is_async,
+            },
+        )
+        child_pid: int | None = None
+        try:
+            _, parent_id_str = _wait_for_text_file(parent_info_file).split("|")
+            child_pid_str, child_id_str = _wait_for_text_file(child_info_file).split(
+                "|"
+            )
+            child_pid = int(child_pid_str)
+            assert _is_subprocess_alive(child_pid)
+            await prefect_client.set_flow_run_state(
+                UUID(parent_id_str), parent_state, force=True
+            )
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            child_flow_run = await prefect_client.read_flow_run(UUID(child_id_str))
+            assert child_flow_run.state is not None
+            assert child_flow_run.state.is_cancelled()
+            assert not hook_file.exists()
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows SIGTERM invokes TerminateProcess before signal handler runs",
+    )
+    async def test_child_crashed_when_parent_exits_while_running(
+        self,
+        prefect_client: PrefectClient,
+        tmp_path: Path,
+    ):
+        parent_info_file = tmp_path / "parent.info"
+        child_info_file = tmp_path / "child.info"
+        hook_file = tmp_path / "hook.txt"
+        parent = run_flow_in_subprocess(
+            _watchdog_parent_spawning_child,
+            parameters={
+                "parent_info_file": str(parent_info_file),
+                "child_info_file": str(child_info_file),
+                "hook_file": str(hook_file),
+                "child_is_async": False,
+            },
+        )
+        child_pid: int | None = None
+        try:
+            _wait_for_text_file(parent_info_file)
+            child_pid_str, child_id_str = _wait_for_text_file(child_info_file).split(
+                "|"
+            )
+            child_pid = int(child_pid_str)
+            assert _is_subprocess_alive(child_pid)
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            child_flow_run = await prefect_client.read_flow_run(UUID(child_id_str))
+            assert child_flow_run.state is not None
+            assert child_flow_run.state.is_crashed()
+            assert hook_file.read_text() == "crashed"
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.parametrize("engine_cls", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_termination_adopts_server_cancelled_state(
+        self,
+        engine_cls: type[FlowRunEngine] | type[AsyncFlowRunEngine],
+    ):
+        child_run = SimpleNamespace(
+            id=uuid.uuid4(),
+            deployment_id=None,
+            parent_task_run_id=uuid.uuid4(),
+            state=states.Running(),
+        )
+        engine = engine_cls(flow=foo, flow_run=child_run)
+        engine._is_started = True
+        engine._telemetry = MagicMock()
+        server_cancelled = states.Cancelled(
+            message="The parent flow run was cancelled."
+        )
+        fake_client = MagicMock()
+        if engine_cls is AsyncFlowRunEngine:
+            fake_client.read_flow_run = AsyncMock(
+                return_value=SimpleNamespace(state=server_cancelled)
+            )
+            fake_client.read_task_run = AsyncMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = await engine._handle_parent_cancellation_on_termination(exc)
+        else:
+            fake_client.read_flow_run.return_value = SimpleNamespace(
+                state=server_cancelled
+            )
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = engine._handle_parent_cancellation_on_termination(exc)
+
+        assert handled is True
+        assert engine.flow_run.state is server_cancelled
+        assert exc._after_final_state is True
+        fake_client.read_task_run.assert_not_called()
+
+    @pytest.mark.parametrize("engine_cls", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_termination_cancels_paused_subflow_when_parent_cancelled(
+        self,
+        engine_cls: type[FlowRunEngine] | type[AsyncFlowRunEngine],
+    ):
+        parent_id = uuid.uuid4()
+        parent_task_id = uuid.uuid4()
+        child_run = SimpleNamespace(
+            id=uuid.uuid4(),
+            deployment_id=None,
+            parent_task_run_id=parent_task_id,
+            state=states.Paused(),
+        )
+        engine = engine_cls(flow=foo, flow_run=child_run)
+        engine._is_started = True
+        engine._telemetry = MagicMock()
+        fake_client = MagicMock()
+        if engine_cls is AsyncFlowRunEngine:
+            fake_client.read_flow_run = AsyncMock(
+                side_effect=[
+                    SimpleNamespace(state=states.Paused()),
+                    SimpleNamespace(state=states.Cancelling()),
+                ]
+            )
+            fake_client.read_task_run = AsyncMock(
+                return_value=SimpleNamespace(flow_run_id=parent_id)
+            )
+            engine.set_state = AsyncMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = await engine._handle_parent_cancellation_on_termination(exc)
+            assert engine.set_state.await_count == 1
+            proposed_state = engine.set_state.await_args.args[0]
+        else:
+            fake_client.read_flow_run.side_effect = [
+                SimpleNamespace(state=states.Paused()),
+                SimpleNamespace(state=states.Cancelling()),
+            ]
+            fake_client.read_task_run.return_value = SimpleNamespace(
+                flow_run_id=parent_id
+            )
+            engine.set_state = MagicMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = engine._handle_parent_cancellation_on_termination(exc)
+            assert engine.set_state.call_count == 1
+            proposed_state = engine.set_state.call_args.args[0]
+
+        assert handled is True
+        assert proposed_state.is_cancelled()
+        assert exc._after_final_state is True
 
 
 class TestLeaseRenewal:
