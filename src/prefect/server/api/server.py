@@ -410,20 +410,20 @@ def _is_local_ui_request(request: Request, local_ui_api_url: str) -> bool:
     if not _is_loopback_host(host) or (port or 80) != expected_port:
         return False
 
-    origins = request.headers.getlist("origin")
-    referers = request.headers.getlist("referer")
-    if not origins and not referers:
+    origin_headers = request.headers.getlist("origin")
+    referer_headers = request.headers.getlist("referer")
+    if not origin_headers and not referer_headers:
         return False
 
-    for origin in origins:
+    for origin in origin_headers:
         if _parse_loopback_http_url(origin, allow_path_or_query=False) is None:
             return False
 
-    for referer in referers:
+    for referer in referer_headers:
         parsed_referer = _parse_loopback_http_url(referer, allow_path_or_query=True)
         if parsed_referer is None:
             return False
-        if not origins and parsed_referer[1] != expected_port:
+        if not origin_headers and parsed_referer[1] != expected_port:
             return False
 
     return True
