@@ -756,6 +756,38 @@ async def test_workers_do_not_submit_flow_runs_awaiting_retry(
     assert submitted_flow_runs == []
 
 
+async def test_worker_submits_flow_run_created_with_retries(
+    prefect_client: PrefectClient,
+    work_queue_1: WorkQueue,
+    work_pool: WorkPool,
+):
+    @flow
+    def test_flow():
+        pass
+
+    flow_id = await prefect_client.create_flow(flow=test_flow)
+    deployment_id = await prefect_client.create_deployment(
+        flow_id=flow_id,
+        name="test-retries-deployment",
+        work_queue_name=work_queue_1.name,
+        work_pool_name=work_pool.name,
+    )
+    flow_run = await prefect_client.create_flow_run_from_deployment(
+        deployment_id,
+        state=Scheduled(scheduled_time=now_fn("UTC") - timedelta(seconds=5)),
+        retries=2,
+        retry_delay_seconds=30,
+    )
+    assert flow_run.empirical_policy.retries == 2
+    assert flow_run.empirical_policy.retry_delay == 30
+    assert flow_run.empirical_policy.retry_type is None
+
+    async with WorkerTestImpl(work_pool_name=work_pool.name) as worker:
+        submitted_flow_runs = await worker.get_and_submit_flow_runs()
+
+    assert [fr.id for fr in submitted_flow_runs] == [flow_run.id]
+
+
 async def test_priority_trumps_lateness(
     prefect_client: PrefectClient,
     worker_deployment_wq1: WorkQueue,

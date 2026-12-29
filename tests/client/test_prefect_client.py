@@ -1466,7 +1466,7 @@ async def test_create_flow_run_from_deployment_with_options(
     assert flow_run.job_variables == job_variables
 
 
-async def test_create_flow_run_from_deployment_with_empirical_policy(
+async def test_create_flow_run_from_deployment_with_retries(
     prefect_client: PrefectClient, deployment: DeploymentResponse
 ):
     default_flow_run = await prefect_client.create_flow_run_from_deployment(
@@ -1474,25 +1474,38 @@ async def test_create_flow_run_from_deployment_with_empirical_policy(
     )
     assert default_flow_run.empirical_policy.retries is None
     assert default_flow_run.empirical_policy.retry_delay is None
+    assert default_flow_run.empirical_policy.retry_type is None
 
-    policy = FlowRunPolicy(retries=3, retry_delay=10)
     flow_run = await prefect_client.create_flow_run_from_deployment(
         deployment.id,
-        empirical_policy=policy,
+        retries=3,
+        retry_delay_seconds=10,
     )
     assert flow_run.empirical_policy.retries == 3
     assert flow_run.empirical_policy.retry_delay == 10
+    assert flow_run.empirical_policy.retry_type is None
 
     read_back = await prefect_client.read_flow_run(flow_run.id)
     assert read_back.empirical_policy.retries == 3
     assert read_back.empirical_policy.retry_delay == 10
+    assert read_back.empirical_policy.retry_type is None
 
     zero_retries_run = await prefect_client.create_flow_run_from_deployment(
         deployment.id,
-        empirical_policy=FlowRunPolicy(retries=0),
+        retries=0,
+        retry_delay_seconds=0,
     )
     assert zero_retries_run.empirical_policy.retries == 0
-    assert zero_retries_run.empirical_policy.retry_delay is None
+    assert zero_retries_run.empirical_policy.retry_delay == 0
+    assert zero_retries_run.empirical_policy.retry_type is None
+
+    retries_only_run = await prefect_client.create_flow_run_from_deployment(
+        deployment.id,
+        retries=0,
+    )
+    assert retries_only_run.empirical_policy.retries == 0
+    assert retries_only_run.empirical_policy.retry_delay is None
+    assert retries_only_run.empirical_policy.retry_type is None
 
 
 async def test_update_flow_run(prefect_client: PrefectClient):
@@ -3754,12 +3767,12 @@ class TestSyncClient:
         with pytest.raises(prefect.exceptions.ObjectNotFound):
             sync_prefect_client.pause_deployment(fake_id)
 
-    def test_create_flow_run_from_deployment_with_empirical_policy(
+    def test_create_flow_run_from_deployment_with_retries(
         self, sync_prefect_client: SyncPrefectClient, flow: ORMFlow
     ):
         deployment_id = sync_prefect_client.create_deployment(
             flow_id=flow.id,
-            name="test-empirical-policy-deployment",
+            name="test-retries-deployment",
         )
 
         default_flow_run = sync_prefect_client.create_flow_run_from_deployment(
@@ -3767,17 +3780,30 @@ class TestSyncClient:
         )
         assert default_flow_run.empirical_policy.retries is None
         assert default_flow_run.empirical_policy.retry_delay is None
+        assert default_flow_run.empirical_policy.retry_type is None
 
         flow_run = sync_prefect_client.create_flow_run_from_deployment(
             deployment_id,
-            empirical_policy=FlowRunPolicy(retries=2, retry_delay=5),
+            retries=2,
+            retry_delay_seconds=5,
         )
         assert flow_run.empirical_policy.retries == 2
         assert flow_run.empirical_policy.retry_delay == 5
+        assert flow_run.empirical_policy.retry_type is None
 
         read_back = sync_prefect_client.read_flow_run(flow_run.id)
         assert read_back.empirical_policy.retries == 2
         assert read_back.empirical_policy.retry_delay == 5
+        assert read_back.empirical_policy.retry_type is None
+
+        zero_run = sync_prefect_client.create_flow_run_from_deployment(
+            deployment_id,
+            retries=0,
+            retry_delay_seconds=0,
+        )
+        assert zero_run.empirical_policy.retries == 0
+        assert zero_run.empirical_policy.retry_delay == 0
+        assert zero_run.empirical_policy.retry_type is None
 
 
 class TestSyncClientRaiseForAPIVersionMismatch:

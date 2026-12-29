@@ -33,7 +33,7 @@ def _is_instrumentation_enabled() -> bool:
 
 if TYPE_CHECKING:
     from prefect.client.orchestration import PrefectClient
-    from prefect.client.schemas.objects import FlowRun, FlowRunPolicy
+    from prefect.client.schemas.objects import FlowRun
 
 prefect.client.schemas.StateCreate.model_rebuild(
     _types_namespace={
@@ -61,7 +61,8 @@ async def arun_deployment(
     work_queue_name: Optional[str] = None,
     as_subflow: Optional[bool] = True,
     job_variables: Optional[dict[str, Any]] = None,
-    empirical_policy: Optional["FlowRunPolicy"] = None,
+    retries: Optional[int] = None,
+    retry_delay_seconds: Optional[int] = None,
 ) -> "FlowRun":
     """
     Asynchronously create a flow run for a deployment and return it after completion or a timeout.
@@ -103,9 +104,12 @@ async def arun_deployment(
         job_variables: A dictionary of dot delimited infrastructure overrides that
             will be applied at runtime; for example `env.CONFIG_KEY=config_value` or
             `namespace='prefect'`
-        empirical_policy: Optional flow run policy defining retry behavior. If
-            not provided, retries are left unset on creation and populated by
-            the flow engine when the run starts.
+        retries: Optional number of retries for the flow run. If not provided,
+            retries are left unset on creation and populated by the flow engine
+            when the run starts.
+        retry_delay_seconds: Optional delay in seconds between retries for the
+            flow run. If not provided, retry delay is left unset on creation and
+            populated by the flow engine when the run starts.
 
     Example:
         ```python
@@ -226,7 +230,8 @@ async def arun_deployment(
         work_queue_name=work_queue_name,
         job_variables=job_variables,
         labels=trace_labels,
-        empirical_policy=empirical_policy,
+        retries=retries,
+        retry_delay_seconds=retry_delay_seconds,
     )
 
     flow_run_id = flow_run.id
@@ -259,7 +264,8 @@ def run_deployment(
     work_queue_name: Optional[str] = None,
     as_subflow: Optional[bool] = True,
     job_variables: Optional[dict[str, Any]] = None,
-    empirical_policy: Optional["FlowRunPolicy"] = None,
+    retries: Optional[int] = None,
+    retry_delay_seconds: Optional[int] = None,
 ) -> "FlowRun":
     """
     Create a flow run for a deployment and return it after completion or a timeout.
@@ -304,9 +310,12 @@ def run_deployment(
         job_variables: A dictionary of dot delimited infrastructure overrides that
             will be applied at runtime; for example `env.CONFIG_KEY=config_value` or
             `namespace='prefect'`
-        empirical_policy: Optional flow run policy defining retry behavior. If
-            not provided, retries are left unset on creation and populated by
-            the flow engine when the run starts.
+        retries: Optional number of retries for the flow run. If not provided,
+            retries are left unset on creation and populated by the flow engine
+            when the run starts.
+        retry_delay_seconds: Optional delay in seconds between retries for the
+            flow run. If not provided, retry delay is left unset on creation and
+            populated by the flow engine when the run starts.
 
     Example:
         ```python
@@ -430,7 +439,8 @@ def run_deployment(
             work_queue_name=work_queue_name,
             job_variables=job_variables,
             labels=trace_labels,
-            empirical_policy=empirical_policy,
+            retries=retries,
+            retry_delay_seconds=retry_delay_seconds,
         )
 
         flow_run_id = flow_run.id

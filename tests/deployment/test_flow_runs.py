@@ -13,7 +13,6 @@ from opentelemetry import trace
 from prefect import flow
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient
 from prefect.client.schemas import TaskRunResult
-from prefect.client.schemas.objects import FlowRunPolicy
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.context import FlowRunContext
 from prefect.deployments import arun_deployment, run_deployment
@@ -764,28 +763,52 @@ class TestArunDeployment:
         )
         assert flow_run.job_variables == job_vars
 
-    async def test_arun_deployment_with_empirical_policy(
+    async def test_arun_deployment_with_retries(
         self,
         test_deployment: tuple[DeploymentResponse, str],
         prefect_client: PrefectClient,
     ):
-        """Test that arun_deployment sets the empirical policy on creation."""
+        """Test that arun_deployment configures retries and retry_delay_seconds."""
         deployment, _ = test_deployment
 
-        policy = FlowRunPolicy(retries=2, retry_delay=5)
+        default_flow_run = await arun_deployment(
+            deployment.id,
+            timeout=0,
+            poll_interval=0,
+            client=prefect_client,
+        )
+        assert default_flow_run.empirical_policy.retries is None
+        assert default_flow_run.empirical_policy.retry_delay is None
+        assert default_flow_run.empirical_policy.retry_type is None
+
         flow_run = await arun_deployment(
             deployment.id,
-            empirical_policy=policy,
+            retries=2,
+            retry_delay_seconds=5,
             timeout=0,
             poll_interval=0,
             client=prefect_client,
         )
         assert flow_run.empirical_policy.retries == 2
         assert flow_run.empirical_policy.retry_delay == 5
+        assert flow_run.empirical_policy.retry_type is None
 
         read_back = await prefect_client.read_flow_run(flow_run.id)
         assert read_back.empirical_policy.retries == 2
         assert read_back.empirical_policy.retry_delay == 5
+        assert read_back.empirical_policy.retry_type is None
+
+        zero_flow_run = await arun_deployment(
+            deployment.id,
+            retries=0,
+            retry_delay_seconds=0,
+            timeout=0,
+            poll_interval=0,
+            client=prefect_client,
+        )
+        assert zero_flow_run.empirical_policy.retries == 0
+        assert zero_flow_run.empirical_policy.retry_delay == 0
+        assert zero_flow_run.empirical_policy.retry_type is None
 
     async def test_arun_deployment_negative_timeout_raises(
         self,
@@ -921,27 +944,52 @@ class TestRunDeploymentSyncContext:
         )
         assert sorted(flow_run.tags) == ["sync", "test"]
 
-    def test_run_deployment_sync_with_empirical_policy(
+    def test_run_deployment_sync_with_retries(
         self,
         sync_prefect_client: SyncPrefectClient,
         test_deployment_sync: tuple[DeploymentResponse, str],
     ):
-        """Test that run_deployment in sync context sets the empirical policy."""
+        """Test that run_deployment in sync context configures retries and retry_delay_seconds."""
         deployment, _ = test_deployment_sync
+
+        default_flow_run = run_deployment(
+            deployment.id,
+            timeout=0,
+            poll_interval=0,
+            _sync=True,
+        )
+        assert default_flow_run.empirical_policy.retries is None
+        assert default_flow_run.empirical_policy.retry_delay is None
+        assert default_flow_run.empirical_policy.retry_type is None
 
         flow_run = run_deployment(
             deployment.id,
-            empirical_policy=FlowRunPolicy(retries=1, retry_delay=0),
+            retries=1,
+            retry_delay_seconds=5,
             timeout=0,
             poll_interval=0,
             _sync=True,
         )
         assert flow_run.empirical_policy.retries == 1
-        assert flow_run.empirical_policy.retry_delay == 0
+        assert flow_run.empirical_policy.retry_delay == 5
+        assert flow_run.empirical_policy.retry_type is None
 
         read_back = sync_prefect_client.read_flow_run(flow_run.id)
         assert read_back.empirical_policy.retries == 1
-        assert read_back.empirical_policy.retry_delay == 0
+        assert read_back.empirical_policy.retry_delay == 5
+        assert read_back.empirical_policy.retry_type is None
+
+        zero_flow_run = run_deployment(
+            deployment.id,
+            retries=0,
+            retry_delay_seconds=0,
+            timeout=0,
+            poll_interval=0,
+            _sync=True,
+        )
+        assert zero_flow_run.empirical_policy.retries == 0
+        assert zero_flow_run.empirical_policy.retry_delay == 0
+        assert zero_flow_run.empirical_policy.retry_type is None
 
     def test_run_deployment_sync_negative_timeout_raises(
         self,
