@@ -34,8 +34,9 @@ from prefect.exceptions import (
 from prefect.logging.loggers import disable_logger, get_logger
 from prefect.utilities.annotations import allow_failure, quote, unmapped
 from prefect.utilities.collections import isiterable
-from prefect.utilities.importtools import _safe_load_namespace  # pyright: ignore[reportPrivateUsage]
-from prefect.utilities.importtools import safe_load_namespace
+from prefect.utilities.importtools import (  # pyright: ignore[reportPrivateUsage]
+    _safe_load_namespace,
+)
 
 logger: Logger = get_logger(__name__)
 
@@ -704,6 +705,10 @@ def _generate_signature_from_source(
     Returns:
         The signature of the function.
     """
+    # Load the namespace from the source code. Missing imports and exceptions while
+    # loading local class definitions are ignored. Keep the pre-existing namespace
+    # filter so signature extraction behavior stays unchanged.
+    namespace = _safe_load_namespace(source_code, filepath=filepath)
     # Parse the source code into an AST
     parsed_code = ast.parse(source_code)
 
@@ -724,33 +729,6 @@ def _generate_signature_from_source(
     )
     if func_def is None:
         raise ValueError(f"Function {func_name} not found in source code")
-
-    # Evaluate the signature in the async definition pass, without executing
-    # its decorator or consuming defaults after later async definitions.
-    if isinstance(func_def, ast.AsyncFunctionDef):
-        signature: inspect.Signature | None = None
-
-        def capture_signature(namespace: dict[str, Any]) -> None:
-            nonlocal signature
-            signature = _signature_from_definition(func_def, namespace)
-
-        namespace = _safe_load_namespace(
-            source_code,
-            filepath=filepath,
-            async_entrypoint=func_def,
-            handle_entrypoint=capture_signature,
-        )
-        if signature is not None:
-            return signature
-    else:
-        namespace = safe_load_namespace(source_code, filepath=filepath)
-    return _signature_from_definition(func_def, namespace)
-
-
-def _signature_from_definition(
-    func_def: ast.FunctionDef | ast.AsyncFunctionDef, namespace: dict[str, Any]
-) -> inspect.Signature:
-    """Build a signature using the supplied namespace without loading code again."""
     parameters: list[inspect.Parameter] = []
 
     # Handle annotations for positional only args e.g. def func(a, /, b, c)

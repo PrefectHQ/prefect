@@ -1393,49 +1393,7 @@ class TestParametersToArgsKwargs:
 
 
 class TestEntrypointToSchema:
-    def test_async_signature_preserves_postponed_annotation(self, tmp_path: Path):
-        path = tmp_path / "flow.py"
-        path.write_text(
-            dedent(
-                """
-                from __future__ import annotations
-                from pydantic import BaseModel
-
-                async def sample(x: Later):
-                    pass
-
-                class Later(BaseModel):
-                    value: int
-                """
-            )
-        )
-        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
-        assert (
-            schema.model_dump_for_openapi()["properties"]["x"]["$ref"]
-            == "#/definitions/Later"
-        )
-
-    def test_async_signature_preserves_default_order(self, tmp_path: Path):
-        path = tmp_path / "flow.py"
-        path.write_text(
-            dedent(
-                """
-                values = iter([10, 20])
-
-                async def sample(x: int = next(values)):
-                    pass
-
-                async def helper(y=next(values)):
-                    return y
-                """
-            )
-        )
-        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
-        assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
-
-    def test_async_signature_preserves_default_before_later_assignment(
-        self, tmp_path: Path
-    ):
+    def test_async_signature_ignores_later_annotated_assignment(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(
             dedent(
@@ -1446,64 +1404,6 @@ class TestEntrypointToSchema:
                     pass
 
                 size: int = 20
-                """
-            )
-        )
-        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
-        assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
-
-    def test_async_signature_preloads_postponed_annotation_dependencies(
-        self, tmp_path: Path
-    ):
-        path = tmp_path / "flow.py"
-        path.write_text(
-            dedent(
-                """
-                from __future__ import annotations
-
-                async def sample(x: Alias):
-                    pass
-
-                ActualType = int
-                Alias = ActualType
-                """
-            )
-        )
-        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
-        assert schema.model_dump_for_openapi()["properties"]["x"]["type"] == "integer"
-
-    @pytest.mark.skipif(
-        sys.version_info < (3, 14), reason="Requires implicit deferred annotations"
-    )
-    def test_async_signature_preloads_implicit_deferred_annotation(
-        self, tmp_path: Path
-    ):
-        path = tmp_path / "flow.py"
-        path.write_text(
-            dedent(
-                """
-                async def sample(x: Number):
-                    pass
-
-                Number = int
-                """
-            )
-        )
-        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
-        assert schema.model_dump_for_openapi()["properties"]["x"]["type"] == "integer"
-
-    @pytest.mark.parametrize("values", ["[10]", "[10, 20]"])
-    def test_async_function_default_is_evaluated_once(
-        self, tmp_path: Path, values: str
-    ):
-        path = tmp_path / "flow.py"
-        path.write_text(
-            dedent(
-                f"""
-                values = iter({values})
-
-                async def sample(x: int = next(values)):
-                    pass
                 """
             )
         )

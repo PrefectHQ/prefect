@@ -100,11 +100,7 @@ from prefect.utilities.callables import (
 from prefect.utilities.collections import listrepr, visit_collection
 from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.hashing import file_hash
-from prefect.utilities.importtools import (
-    _safe_load_namespace,
-    import_object,
-    safe_load_namespace,
-)
+from prefect.utilities.importtools import _safe_load_namespace, import_object
 from prefect.utilities.processutils import command_to_string
 
 from ._internal.compatibility.async_dispatch import async_dispatch, is_in_async_context
@@ -3452,27 +3448,7 @@ def safe_load_flow_from_entrypoint(entrypoint: str) -> Optional[Flow[P, Any]]:
     func_or_cls_def, source_code, parts = _entrypoint_definition_and_source(entrypoint)
 
     path = entrypoint.rsplit(":", maxsplit=1)[0] if ":" in entrypoint else None
-    if isinstance(func_or_cls_def, ast.AsyncFunctionDef):
-        # Let the sanitizer define the entrypoint in the async definition pass,
-        # so later async definitions cannot consume its defaults or decorators first.
-        loaded: Optional[Flow[P, Any]] = None
-        captured = False
-
-        def load_entrypoint(namespace: dict[str, Any]) -> None:
-            nonlocal loaded, captured
-            loaded = _sanitize_and_load_flow(func_or_cls_def, namespace)
-            captured = True
-
-        namespace = _safe_load_namespace(
-            source_code,
-            filepath=path,
-            async_entrypoint=func_or_cls_def,
-            handle_entrypoint=load_entrypoint,
-        )
-        if captured:
-            return loaded
-    else:
-        namespace = safe_load_namespace(source_code, filepath=path)
+    namespace = _safe_load_namespace(source_code, filepath=path)
 
     if parts[0] not in namespace:
         # If the object is not in the namespace, it may be due to missing dependencies
@@ -3650,7 +3626,8 @@ def load_flow_arguments_from_entrypoint(
         }
 
     result: dict[str, Any] = {}
-    selected_keywords: list[ast.keyword] = []
+    namespace: dict[str, Any] | None = None
+
     for decorator in func_def.decorator_list:
         if (
             isinstance(decorator, ast.Call)
@@ -3659,51 +3636,33 @@ def load_flow_arguments_from_entrypoint(
             for keyword in decorator.keywords:
                 if keyword.arg not in arguments:
                     continue
-                selected_keywords.append(keyword)
 
-    def capture_arguments(namespace: dict[str, Any]) -> None:
-        for keyword in selected_keywords:
-            if isinstance(keyword.value, ast.Constant):
-                result[cast(str, keyword.arg)] = str(keyword.value.value)
-                continue
-            literal_arg_value = ast.get_source_segment(source_code, keyword.value)
-            cleaned_value = (
-                literal_arg_value.replace("\n", "") if literal_arg_value else ""
-            )
-            try:
-                evaluated_value = eval(cleaned_value, namespace)  # type: ignore
-                result[cast(str, keyword.arg)] = str(evaluated_value)
-            except Exception as e:
-                logger.info(
-                    "Failed to parse @flow argument: `%s=%s` due to the following error. Ignoring and falling back to default behavior.",
-                    keyword.arg,
-                    literal_arg_value,
-                    exc_info=e,
+                if isinstance(keyword.value, ast.Constant):
+                    # Use the string value of the argument
+                    result[cast(str, keyword.arg)] = str(keyword.value.value)
+                    continue
+
+                # if the arg value is not a raw str (i.e. a variable or expression),
+                # then attempt to evaluate it
+                if namespace is None:
+                    namespace = _safe_load_namespace(source_code, filepath=path)
+                literal_arg_value = ast.get_source_segment(source_code, keyword.value)
+                cleaned_value = (
+                    literal_arg_value.replace("\n", "") if literal_arg_value else ""
                 )
 
-    if any(
-        not isinstance(keyword.value, ast.Constant) for keyword in selected_keywords
-    ):
-        if isinstance(func_def, ast.AsyncFunctionDef):
-            captured = False
-
-            def capture_entrypoint(namespace: dict[str, Any]) -> None:
-                nonlocal captured
-                capture_arguments(namespace)
-                captured = True
-
-            namespace = _safe_load_namespace(
-                source_code,
-                filepath=path,
-                async_entrypoint=func_def,
-                handle_entrypoint=capture_entrypoint,
-            )
-            if not captured:
-                capture_arguments(namespace)
-        else:
-            capture_arguments(safe_load_namespace(source_code, filepath=path))
-    else:
-        capture_arguments({})
+                try:
+                    evaluated_value = eval(cleaned_value, namespace)  # type: ignore
+                    result[cast(str, keyword.arg)] = str(evaluated_value)
+                except Exception as e:
+                    logger.info(
+                        "Failed to parse @flow argument: `%s=%s` due to the following error. Ignoring and falling back to default behavior.",
+                        keyword.arg,
+                        literal_arg_value,
+                        exc_info=e,
+                    )
+                    # ignore the decorator arg and fallback to default behavior
+                    continue
 
     if "name" in arguments and "name" not in result:
         # If no matching decorator or keyword argument for `name' is found
