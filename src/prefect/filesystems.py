@@ -94,7 +94,7 @@ def _copy_directory(
     """Check each included destination before copytree merges a directory."""
     included = None
     if ignore_file:
-        with open(os.fspath(ignore_file)) as f:
+        with open(os.fspath(ignore_file), encoding="utf-8") as f:
             included = filter_files(
                 root=str(source), ignore_patterns=f.readlines(), as_posix=True
             )
@@ -579,7 +579,7 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(os.fspath(ignore_file)) as f:
+            with open(os.fspath(ignore_file), encoding="utf-8") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(
@@ -638,7 +638,7 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
 
         included_files = None
         if ignore_file:
-            with open(os.fspath(ignore_file)) as f:
+            with open(os.fspath(ignore_file), encoding="utf-8") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(

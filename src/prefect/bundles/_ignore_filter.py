@@ -83,7 +83,7 @@ def _read_ignore_file(path: Path) -> list[str]:
     Returns:
         List of pattern strings (no comments, no blanks).
     """
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     return [line for line in lines if line.strip() and not line.startswith("#")]
 
 
