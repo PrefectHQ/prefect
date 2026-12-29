@@ -390,7 +390,11 @@ def _convert_until_to_target_tz(
     plain_until: datetime.datetime,
     target_tz: Optional[datetime.tzinfo],
 ) -> datetime.datetime:
-    """Convert *plain_until* into *target_tz*, clamping at datetime horizon."""
+    """Convert *plain_until* into *target_tz*, rejecting gap times and clamping."""
+    if not dateutil.tz.datetime_exists(plain_until):
+        raise ValueError(
+            "Cannot serialize rrule with a nonexistent gap-time UNTIL bound"
+        )
     try:
         return plain_until.astimezone(target_tz)
     except OverflowError:
@@ -540,7 +544,9 @@ def _normalize_rrule_dtstart(
                 and not getattr(r, "_bysetpos", None)
                 and (end_source_year - plain_dtstart.year) // interval <= 100
             )
-            if is_bare_yearly:
+            if end_utc < start_utc:
+                offset_changes = False
+            elif is_bare_yearly:
                 for year in range(plain_dtstart.year, end_source_year + 1, interval):
                     try:
                         occ = plain_dtstart.replace(year=year)
@@ -1108,6 +1114,27 @@ class RRuleSchedule(PrefectBaseModel):
                     and shared_wall_key is None
                     and ex_source_tz is not None
                 ):
+                    plain_ex_dt = datetime.datetime(
+                        ex_dt.year,
+                        ex_dt.month,
+                        ex_dt.day,
+                        ex_dt.hour,
+                        ex_dt.minute,
+                        ex_dt.second,
+                        ex_dt.microsecond,
+                        tzinfo=ex_dt.tzinfo,
+                        fold=ex_dt.fold,
+                    )
+                    if not dateutil.tz.datetime_exists(plain_ex_dt):
+                        raise ValueError(
+                            "Cannot serialize EXRULE with a nonexistent "
+                            f"gap-time DTSTART in timezone {ex_source_tz!r}"
+                        )
+                    if dateutil.tz.datetime_ambiguous(plain_ex_dt):
+                        raise ValueError(
+                            "Cannot adopt timezone from an EXRULE with an "
+                            f"ambiguous repeated-hour DTSTART: {ex_source_tz!r}"
+                        )
                     timezone = ex_source_tz
                     shared_wall_key = ex_wall_key
                 needs_normalization = ex_source_tz is None or (
