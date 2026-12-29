@@ -1,7 +1,7 @@
 """Tests for the prefect transfer CLI command."""
 
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -17,7 +17,10 @@ from prefect.cli._transfer_utils import (
 from prefect.cli.transfer._exceptions import TransferSkipped
 from prefect.cli.transfer._migratable_resources.base import MigratableProtocol
 from prefect.client.orchestration import PrefectClient
-from prefect.client.schemas.actions import GlobalConcurrencyLimitCreate
+from prefect.client.schemas.actions import (
+    GlobalConcurrencyLimitCreate,
+    VariableCreate,
+)
 from prefect.settings import Profile, ProfilesCollection
 from prefect.testing.cli import invoke_and_assert
 from prefect.utilities.asyncutils import run_sync_in_worker_thread
@@ -242,6 +245,62 @@ class TestResourceCollection:
         assert (
             sorted(r.source_global_concurrency_limit.name for r in resources) == names
         )
+
+    async def test_collect_resources_reads_every_variable(
+        self, prefect_client: PrefectClient
+    ):
+        """Test that more than one default page (200) of variables is collected."""
+        names = [f"transfer-var-{i:03d}" for i in range(205)]
+        for name in names:
+            await prefect_client.create_variable(VariableCreate(name=name, value=name))
+
+        resources = await _collect_resources(prefect_client)
+
+        collected_names = sorted(
+            r.source_variable.name for r in resources if hasattr(r, "source_variable")
+        )
+        assert collected_names == names
+
+    async def test_collect_resources_paginates_all_resource_types(self):
+        """Test that collect_resources paginates every resource reader until empty."""
+        reader_names = [
+            "read_work_pools",
+            "read_work_queues",
+            "read_deployments",
+            "read_block_documents",
+            "read_variables",
+            "read_automations",
+            "read_global_concurrency_limits",
+        ]
+        client = AsyncMock()
+        expected_items: list[str] = []
+        for reader_name in reader_names:
+            page_1 = [f"{reader_name}_0", f"{reader_name}_1"]
+            page_2 = [f"{reader_name}_2"]
+            expected_items.extend(page_1 + page_2)
+            setattr(
+                client,
+                reader_name,
+                AsyncMock(side_effect=[page_1, page_2, []]),
+            )
+
+        async def fake_construct(item: str) -> str:
+            return f"migratable:{item}"
+
+        with patch(
+            "prefect.cli.transfer._migratable_resources.construct_migratable_resource",
+            side_effect=fake_construct,
+        ):
+            resources = await _collect_resources(client)
+
+        assert list(resources) == [f"migratable:{item}" for item in expected_items]
+        for reader_name in reader_names:
+            reader = getattr(client, reader_name)
+            assert reader.await_args_list == [
+                call(offset=0),
+                call(offset=2),
+                call(offset=3),
+            ]
 
 
 class TestIntegrationScenarios:
