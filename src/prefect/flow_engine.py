@@ -174,6 +174,65 @@ _CONTROL_CHANNEL_ENV_KEYS = frozenset(
 )
 
 
+_PARENT_EXIT_GRACE_SECONDS = 30.0
+_PARENT_EXIT_POLL_SECONDS = 1.0
+
+
+def _start_parent_exit_watchdog() -> threading.Thread | None:
+    """Terminate this subprocess if its spawning parent process exits.
+
+    `run_flow_in_subprocess` keeps `daemon=False` so nested subflows can spawn
+    children, and avoids `PR_SET_PDEATHSIG` because it tracks thread exit rather
+    than process exit on Linux. Waiting on `multiprocessing.parent_process()`
+    watches the parent process sentinel across POSIX and Windows; on POSIX a
+    bounded wait paired with `os.getppid()` also catches reparenting when a
+    forked sibling inherits the sentinel pipe write end.
+
+    Because this watchdog runs as a Python thread inside the child process, a
+    native call that holds the GIL indefinitely on GIL-enabled CPython will
+    prevent it from firing.
+    """
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return None
+    parent_pid = parent.pid
+
+    def _watch_parent() -> None:
+        try:
+            while parent.is_alive():
+                if (
+                    sys.platform != "win32"
+                    and parent_pid is not None
+                    and os.getppid() != parent_pid
+                ):
+                    break
+                if sys.platform != "win32":
+                    parent.join(timeout=_PARENT_EXIT_POLL_SECONDS)
+                else:
+                    parent.join()
+        except OSError:
+            return
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+        except OSError:
+            return
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if sys.platform != "win32" and hard_kill_signal is not None:
+            time.sleep(_PARENT_EXIT_GRACE_SECONDS)
+            try:
+                os.kill(os.getpid(), hard_kill_signal)
+            except OSError:
+                pass
+
+    thread = threading.Thread(
+        target=_watch_parent,
+        name="prefect-parent-exit-watchdog",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
 def _run_serialized_call_with_control_bootstrap(
     payload: bytes,
     startup_env: dict[str, str] | None = None,
@@ -182,6 +241,7 @@ def _run_serialized_call_with_control_bootstrap(
     if startup_env:
         os.environ.update(startup_env)
 
+    _start_parent_exit_watchdog()
     configure_from_env()
     return _run_serialized_call(payload)
 
@@ -1021,6 +1081,63 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
             return True
         return False
 
+    def _handle_parent_cancellation_on_termination(self, exc: BaseException) -> bool:
+        """Preserve Cancelled state when a non-deployment subflow exits after parent cancellation."""
+        if (
+            not self.flow_run
+            or self.flow_run.deployment_id
+            or not isinstance(self.flow_run.parent_task_run_id, UUID)
+        ):
+            return False
+
+        try:
+            server_state = self.client.read_flow_run(self.flow_run.id).state
+            if server_state and server_state.is_final():
+                self.flow_run.state = server_state
+                self._capture_state_report(server_state)
+                self._telemetry.update_state(server_state)
+                if server_state.is_completed():
+                    self._telemetry.end_span_on_success()
+                else:
+                    self._telemetry.end_span_on_failure(server_state.message)
+                if (
+                    isinstance(exc, TerminationSignal)
+                    and not self._started_with_in_process_parent_flow_run_context
+                ):
+                    exc._after_final_state = True
+                return True
+
+            parent_task_run = self.client.read_task_run(
+                self.flow_run.parent_task_run_id
+            )
+            if not parent_task_run.flow_run_id:
+                return False
+            parent_state = self.client.read_flow_run(parent_task_run.flow_run_id).state
+        except Exception:
+            self.logger.debug(
+                "Unable to check parent flow run state on termination",
+                exc_info=True,
+            )
+            return False
+
+        if parent_state is None or not (
+            parent_state.is_cancelling() or parent_state.is_cancelled()
+        ):
+            return False
+
+        msg = "The parent flow run was cancelled."
+        self.logger.info(msg)
+        self.set_state(Cancelled(message=msg), force=True)
+        self._raised = exc
+        self._telemetry.record_exception(exc)
+        self._telemetry.end_span_on_failure(msg)
+        if (
+            isinstance(exc, TerminationSignal)
+            and not self._started_with_in_process_parent_flow_run_context
+        ):
+            exc._after_final_state = True
+        return True
+
     def handle_crash(self, exc: BaseException) -> None:
         self._set_crashed_state(exc, force=True)
 
@@ -1388,7 +1505,7 @@ class FlowRunEngine(BaseFlowRunEngine[P, R]):
                                 " run reached a final state",
                                 exc_info=exc,
                             )
-                        else:
+                        elif not self._handle_parent_cancellation_on_termination(exc):
                             self.handle_crash(exc)
                         raise
                     except Exception as exc:
@@ -1799,6 +1916,68 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
             return True
         return False
 
+    async def _handle_parent_cancellation_on_termination(
+        self, exc: BaseException
+    ) -> bool:
+        """Preserve Cancelled state when a non-deployment subflow exits after parent cancellation."""
+        if (
+            not self.flow_run
+            or self.flow_run.deployment_id
+            or not isinstance(self.flow_run.parent_task_run_id, UUID)
+        ):
+            return False
+
+        with CancelScope(shield=True):
+            try:
+                server_state = (await self.client.read_flow_run(self.flow_run.id)).state
+                if server_state and server_state.is_final():
+                    self.flow_run.state = server_state
+                    self._capture_state_report(server_state)
+                    self._telemetry.update_state(server_state)
+                    if server_state.is_completed():
+                        self._telemetry.end_span_on_success()
+                    else:
+                        self._telemetry.end_span_on_failure(server_state.message)
+                    if (
+                        isinstance(exc, TerminationSignal)
+                        and not self._started_with_in_process_parent_flow_run_context
+                    ):
+                        exc._after_final_state = True
+                    return True
+
+                parent_task_run = await self.client.read_task_run(
+                    self.flow_run.parent_task_run_id
+                )
+                if not parent_task_run.flow_run_id:
+                    return False
+                parent_state = (
+                    await self.client.read_flow_run(parent_task_run.flow_run_id)
+                ).state
+            except Exception:
+                self.logger.debug(
+                    "Unable to check parent flow run state on termination",
+                    exc_info=True,
+                )
+                return False
+
+            if parent_state is None or not (
+                parent_state.is_cancelling() or parent_state.is_cancelled()
+            ):
+                return False
+
+            msg = "The parent flow run was cancelled."
+            self.logger.info(msg)
+            await self.set_state(Cancelled(message=msg), force=True)
+            self._raised = exc
+            self._telemetry.record_exception(exc)
+            self._telemetry.end_span_on_failure(msg)
+            if (
+                isinstance(exc, TerminationSignal)
+                and not self._started_with_in_process_parent_flow_run_context
+            ):
+                exc._after_final_state = True
+            return True
+
     async def handle_crash(self, exc: BaseException) -> None:
         await self._set_crashed_state(exc, force=True)
 
@@ -2164,7 +2343,9 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                                 " run reached a final state",
                                 exc_info=exc,
                             )
-                        else:
+                        elif not await self._handle_parent_cancellation_on_termination(
+                            exc
+                        ):
                             await self.handle_crash(exc)
                         raise
                     except Exception as exc:
@@ -2213,6 +2394,15 @@ class AsyncFlowRunEngine(BaseFlowRunEngine[P, R]):
                             # A supervisor-driven SIGTERM can surface here as a cancellation
                             # rather than a TerminationSignal.
                             raise TerminationSignal(signal.SIGTERM) from exc
+                        if (
+                            _is_async_runtime_cancellation(exc)
+                            and self.flow_run.state
+                            and not self.flow_run.state.is_final()
+                            and await self._handle_parent_cancellation_on_termination(
+                                exc
+                            )
+                        ):
+                            raise
                         # We don't want to crash a flow run if the user code finished executing
                         if self.flow_run.state and not self.flow_run.state.is_final():
                             # BaseExceptions are caught and handled as crashes
