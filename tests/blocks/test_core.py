@@ -17,6 +17,7 @@ from pydantic import (
     SecretBytes,
     SecretStr,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic import Secret as PydanticSecret
@@ -3541,6 +3542,24 @@ class TestUnexpectedFields:
             parent = ParentConfig()
 
         assert parent.child.timeout == 30
+
+    def test_validation_keeps_removed_fields_in_manually_built_children(self):
+        class Child(Block):
+            x: int
+
+        class Parent(Block):
+            child: Child
+
+            @field_validator("child", mode="before")
+            @classmethod
+            def build_child(cls, data: dict[str, Any]) -> Child:
+                return Child(**data)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            loaded = Parent.model_validate({"child": {"x": 1, "old": 2}})
+
+        assert loaded.child.model_extra == {"old": 2}
 
     def test_local_block_can_be_pickled(self):
         class LocalBlock(Block):

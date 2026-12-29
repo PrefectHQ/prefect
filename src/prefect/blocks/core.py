@@ -116,6 +116,9 @@ _validating_block: ContextVar[type[Block] | None] = ContextVar(
 @contextmanager
 def _block_validation(block_type: type[Block]) -> collections.abc.Iterator[None]:
     """Keep the unpicklable ContextVar out of local blocks' validation schemas."""
+    if _validating_block.get() is Block:
+        yield
+        return
     token = _validating_block.set(block_type)
     try:
         yield
@@ -2139,12 +2142,14 @@ class Block(BaseModel, ABC):
             for field in extra_serializer_fields:
                 obj.pop(field, None)
 
-        return super().model_validate(
-            obj,
-            strict=strict,
-            from_attributes=from_attributes,
-            context=context,
-        )
+        # Validators can construct children directly from saved data.
+        with _block_validation(Block):
+            return super().model_validate(
+                obj,
+                strict=strict,
+                from_attributes=from_attributes,
+                context=context,
+            )
 
     def model_dump(
         self,
