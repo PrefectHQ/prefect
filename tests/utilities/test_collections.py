@@ -1088,6 +1088,20 @@ class TestDeepMerge:
         assert isinstance(merged["outer"]["inner"], Counter)
         assert merged["outer"]["inner"]["missing"] == 0
 
+    def test_deep_merge_keeps_the_type_of_dct(self):
+        merged = deep_merge(Counter({"a": 1}), {"b": 2})
+
+        assert isinstance(merged, Counter)
+        assert merged["missing"] == 0
+        assert merged == Counter({"a": 1, "b": 2})
+
+    def test_deep_merge_keeps_the_factory_of_dct(self):
+        merged = deep_merge(defaultdict(list, {"a": []}), {"b": []})
+
+        assert isinstance(merged, defaultdict)
+        assert merged.default_factory is list
+        assert merged["missing"] == []
+
 
 class TestDeepMergeDicts:
     @pytest.mark.parametrize(
