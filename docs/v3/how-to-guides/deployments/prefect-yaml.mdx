@@ -938,6 +938,12 @@ Copy the settings you want to keep into the existing `production` entry under
 `work_pool.work_queue_name`. For each cron schedule, move the fields inside
 `schedule` up one level alongside `active`. Keep the `slug` if the schedule has one.
 
+<Warning>
+Include every schedule you want to keep in `schedules`, and copy each schedule's
+`parameters` alongside `active`. For schedules without slugs, redeploying can
+remove omitted schedules and clear parameter overrides you leave out.
+</Warning>
+
 The following example runs at 9 AM on weekdays in New York. It uses the
 `priority` queue in the `reports` work pool.
 
