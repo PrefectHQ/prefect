@@ -497,6 +497,13 @@ class EngineContext(RunContext):
     # tasks and materialization
     task_run_assets: dict[UUID, set[Asset]] = Field(default_factory=dict)
 
+    # Subflow runs created or reused on this parent attempt. Sibling calls
+    # must not adopt a child that another call on this attempt already used.
+    reused_subflow_run_ids: set[UUID] = Field(
+        default_factory=set,
+        exclude=True,
+    )
+
     # Events worker to emit events
     events: Optional[EventsWorker] = None
 
