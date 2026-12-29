@@ -740,6 +740,31 @@ class TestManualFlowRetries:
         )
         assert [row.flow_run.id for row in polled] == [run.id]
 
+    async def test_workers_cannot_pick_up_a_local_retry_without_a_deployment(
+        self, session: AsyncSession, flow: orm.Flow, work_pool: orm.WorkPool
+    ):
+        run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                work_queue_id=work_pool.default_queue_id,
+                empirical_policy=schemas.core.FlowRunPolicy(
+                    retry_type="in_process", pause_keys={"approval"}
+                ),
+                state=states.Crashed(),
+            ),
+        )
+
+        result = await flow_runs.set_flow_run_state(
+            session, run.id, states.Scheduled(), force=True, flow_policy=CoreFlowPolicy
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        assert run.empirical_policy.retry_type == "in_process"
+        assert run.empirical_policy.pause_keys == set()
+
     async def test_workers_cannot_pick_up_an_aborted_forced_retry(
         self,
         session: AsyncSession,

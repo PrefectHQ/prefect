@@ -1884,7 +1884,11 @@ class RescheduleManualRetries(FlowRunUniversalTransform):
             updated_policy = context.run.empirical_policy.model_dump()
             updated_policy["resuming"] = False
             updated_policy["pause_keys"] = set()
-            if updated_policy["retry_type"] == "in_process":
+            # A retry via --entrypoint can run locally even if it has a work queue.
+            if (
+                context.run.deployment_id is not None
+                and updated_policy["retry_type"] == "in_process"
+            ):
                 updated_policy["retry_type"] = "reschedule"
             context.run.empirical_policy = core.FlowRunPolicy(**updated_policy)
 
