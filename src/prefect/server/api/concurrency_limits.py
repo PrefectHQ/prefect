@@ -154,7 +154,7 @@ async def read_concurrency_limit(
     return model
 
 
-@router.get("/tag/{tag}")
+@router.get("/tag/{tag:path}")
 async def read_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name", alias="tag"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
@@ -247,7 +247,7 @@ async def read_concurrency_limits(
     return combined[offset : offset + limit]
 
 
-@router.post("/tag/{tag}/reset")
+@router.post("/tag/{tag:path}/reset")
 async def reset_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name"),
     slot_override: Optional[List[UUID]] = Body(
@@ -380,7 +380,7 @@ async def delete_concurrency_limit(
             )
 
 
-@router.delete("/tag/{tag}")
+@router.delete("/tag/{tag:path}")
 async def delete_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),

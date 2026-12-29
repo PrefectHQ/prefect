@@ -55,6 +55,32 @@ class TestConcurrencyLimits:
         assert read_response.json()["tag"] == "team/etl"
         assert read_response.json()["concurrency_limit"] == 4242
 
+    async def test_addressing_migrated_concurrency_limit_with_slash_by_tag(
+        self, db: PrefectDBInterface, session: AsyncSession, client: AsyncClient
+    ):
+        # The V1 to V2 migration copied tags without validating them
+        session.add(db.ConcurrencyLimitV2(name="tag:team/etl", limit=1))
+        await session.commit()
+        task_run_id = str(uuid4())
+        await client.post(
+            "/concurrency_limits/increment",
+            json={"names": ["team/etl"], "task_run_id": task_run_id},
+        )
+
+        url = "/concurrency_limits/tag/team%2Fetl"
+        response = await client.get(url)
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["tag"] == "team/etl"
+        assert response.json()["active_slots"] == [task_run_id]
+
+        response = await client.post(f"{url}/reset")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert (await client.get(url)).json()["active_slots"] == []
+
+        response = await client.delete(url)
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert (await client.get(url)).status_code == status.HTTP_404_NOT_FOUND
+
     async def test_upserting_concurrency_limits(self, session, client):
         insert_data = ConcurrencyLimitCreate(
             tag="upsert tag",
