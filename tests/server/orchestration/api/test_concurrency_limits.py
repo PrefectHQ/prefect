@@ -14,7 +14,7 @@ from prefect.server.concurrency.lease_storage import get_concurrency_lease_stora
 from prefect.server.concurrency.lease_storage.filesystem import (
     ConcurrencyLeaseStorage as FileSystemConcurrencyLeaseStorage,
 )
-from prefect.server.database import provide_database_interface
+from prefect.server.database import orm_models, provide_database_interface
 from prefect.server.schemas.actions import ConcurrencyLimitCreate
 from prefect.server.services.repossessor import revoke_expired_lease
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
@@ -722,6 +722,127 @@ class TestV1ToV2Adapter:
         await client.post("/concurrency_limits/tag/both-one/reset")
         await client.post("/concurrency_limits/tag/both-two/reset")
         assert await lease_storage.read_lease(lease_id) is None
+
+    @pytest.mark.parametrize(
+        "path, body",
+        [
+            (
+                "/v2/concurrency_limits/increment-with-lease",
+                {"names": ["tag:failed-commit"], "slots": 1},
+            ),
+            (
+                "/concurrency_limits/increment",
+                {"names": ["failed-commit"], "task_run_id": str(uuid4())},
+            ),
+            (
+                "/concurrency_limits/tag/failed-commit/reset",
+                {"slot_override": [str(uuid4())]},
+            ),
+        ],
+        ids=["v2", "v1", "reset-override"],
+    )
+    async def test_failed_commit_leaves_no_lease(
+        self,
+        client_without_exceptions: AsyncClient,
+        fail_commit_after_lease: None,
+        path: str,
+        body: dict[str, Any],
+    ):
+        """Test that a lease is revoked if the slots it holds are rolled back."""
+        client = client_without_exceptions
+        await self._create_limits(client, "failed-commit")
+
+        response = await client.post(path, json=body)
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+        assert await self._active_slots(client, "failed-commit") == 0
+        assert await get_concurrency_lease_storage().read_active_lease_ids() == []
+
+    async def test_failed_commit_leaves_no_deployment_lease(
+        self,
+        client_without_exceptions: AsyncClient,
+        flow: orm_models.Flow,
+        fail_commit_after_lease: None,
+    ):
+        """Test the same for a flow run acquiring its deployment's slot."""
+        client = client_without_exceptions
+        deployment = await client.post(
+            "/deployments/",
+            json={"name": "limited", "flow_id": str(flow.id), "concurrency_limit": 1},
+        )
+        flow_run = await client.post(
+            f"/deployments/{deployment.json()['id']}/create_flow_run", json={}
+        )
+
+        response = await client.post(
+            f"/flow_runs/{flow_run.json()['id']}/set_state",
+            json={"state": {"type": "PENDING"}},
+        )
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+
+        assert await get_concurrency_lease_storage().read_active_lease_ids() == []
+
+    async def test_reset_only_removes_the_task_run_from_that_limit(
+        self, client: AsyncClient
+    ):
+        """Test that a task run is listed only under the limits it still holds."""
+        await self._create_limits(client, "listed-reset", "listed-kept")
+        task_run_id = str(uuid4())
+        await client.post(
+            "/concurrency_limits/increment",
+            json={"names": ["listed-reset", "listed-kept"], "task_run_id": task_run_id},
+        )
+        await client.post("/concurrency_limits/tag/listed-reset/reset")
+
+        expected = {"listed-reset": [], "listed-kept": [task_run_id]}
+        limits = (await client.post("/concurrency_limits/filter", json={})).json()
+        assert {limit["tag"]: limit["active_slots"] for limit in limits} == expected
+        for limit in limits:
+            for path in (f"tag/{limit['tag']}", limit["id"]):
+                response = await client.get(f"/concurrency_limits/{path}")
+                assert response.json()["active_slots"] == expected[limit["tag"]]
+
+    async def test_reset_keeps_slots_without_a_lease(self, client: AsyncClient):
+        """Test that a slot without a lease is only freed by its own release."""
+        await self._create_limits(client, "unleased", limit=2)
+        slot = {"names": ["tag:unleased"], "slots": 1}
+        await client.post("/v2/concurrency_limits/increment", json=slot)
+        await self._acquire_with_lease(client, "unleased")
+
+        await client.post("/concurrency_limits/tag/unleased/reset")
+        assert await self._active_slots(client, "unleased") == 1
+
+        await self._acquire_with_lease(client, "unleased")
+        await client.post("/v2/concurrency_limits/decrement", json=slot)
+        assert await self._active_slots(client, "unleased") == 1
+
+    async def test_slot_override_cannot_exceed_the_limit(self, client: AsyncClient):
+        """Test that an override gets no lease when kept slots fill the limit."""
+        await self._create_limits(client, "override-full")
+        slot = {"names": ["tag:override-full"], "slots": 1}
+        await client.post("/v2/concurrency_limits/increment", json=slot)
+
+        await client.post(
+            "/concurrency_limits/tag/override-full/reset",
+            json={"slot_override": [str(uuid4())]},
+        )
+        assert await self._active_slots(client, "override-full") == 1
+        assert await get_concurrency_lease_storage().read_active_lease_ids() == []
+
+    async def test_reset_ignores_unleased_slots_that_were_cleared(
+        self, client: AsyncClient
+    ):
+        """Test that setting `active_slots` to 0 also clears slots without a lease."""
+        await self._create_limits(client, "cleared")
+        slot = {"names": ["tag:cleared"], "slots": 1}
+        await client.post("/v2/concurrency_limits/increment", json=slot)
+        await client.patch(
+            "/v2/concurrency_limits/tag:cleared", json={"active_slots": 0}
+        )
+        await self._acquire_with_lease(client, "cleared")
+
+        await client.post("/concurrency_limits/tag/cleared/reset")
+        assert await self._active_slots(client, "cleared") == 0
 
     async def test_delete_cleans_up_v2_leases(self, session, client):
         """Test that delete properly cleans up V2 limits and leases."""

@@ -228,6 +228,27 @@ class TestSecureTaskConcurrencySlotsV2Integration:
         await session.refresh(zero_limit)
         assert zero_limit.active_slots == 0
 
+    async def test_v2_failed_commit_leaves_no_lease(
+        self,
+        session: AsyncSession,
+        initialize_orchestration: Callable[..., Any],
+        fail_commit_after_lease: None,
+    ) -> None:
+        """Test that a lease is revoked if the slots it holds are rolled back."""
+        v2_limit = await self.create_v2_concurrency_limit(session, "failed-commit", 1)
+        running_transition = (states.StateType.PENDING, states.StateType.RUNNING)
+        ctx = await initialize_orchestration(
+            session, "task", *running_transition, run_tags=["failed-commit"]
+        )
+
+        async with SecureTaskConcurrencySlots(ctx, *running_transition) as ctx:
+            await ctx.validate_proposed_state()
+
+        assert ctx.response_status == SetStateStatus.ABORT
+        await session.refresh(v2_limit)
+        assert v2_limit.active_slots == 0
+        assert await get_concurrency_lease_storage().read_active_lease_ids() == []
+
     async def test_v1_limits_processed_when_no_v2_overlap(
         self,
         session: AsyncSession,

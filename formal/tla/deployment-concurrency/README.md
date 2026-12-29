@@ -145,6 +145,12 @@ and keeps its existing release mapping. The mapping is covered by
 `test_leaving_blocking_pause_after_lease_expiry_keeps_other_slots`, and
 `test_rolled_back_exit_from_blocking_pause_can_be_retried`.
 
+An acquisition whose transaction rolls back after `create_lease` returns now
+revokes that lease, covered by
+`tests/server/orchestration/api/test_concurrency_limits.py::TestV1ToV2Adapter::test_failed_commit_leaves_no_deployment_lease`.
+`AbortAcquireAfterCreateLease` still applies when the process stops first or the
+storage response is lost, since the lease ID is then unknown.
+
 `runState` is the concurrency-relevant phase rather than a one-to-one flow-run
 state projection; `stateLease` and `dbSlots` correspond to
 `deployment_concurrency_lease_id` and `ConcurrencyLimitV2.active_slots`. The

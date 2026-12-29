@@ -15,6 +15,7 @@ from prefect.server.concurrency.lease_storage import (
     get_concurrency_lease_storage,
 )
 from prefect.server.database import PrefectDBInterface, aprovide_database_interface
+from prefect.server.orchestration.core_policy import create_lease_in_transaction
 from prefect.server.schemas import actions
 from prefect.server.utilities.schemas import PrefectBaseModel
 from prefect.server.utilities.server import PrefectRouter
@@ -192,6 +193,7 @@ async def _acquire_concurrency_slots(
     names: List[str],
     slots: int,
     mode: Literal["concurrency", "rate_limit"],
+    unleased: bool = False,
 ) -> tuple[list[schemas.core.ConcurrencyLimitV2], bool]:
     limits = [
         schemas.core.ConcurrencyLimitV2.model_validate(limit)
@@ -227,6 +229,7 @@ async def _acquire_concurrency_slots(
         session=session,
         concurrency_limit_ids=[limit.id for limit in active_limits],
         slots=slots,
+        unleased=unleased,
     )
 
     if not acquired:
@@ -319,6 +322,7 @@ async def bulk_increment_active_slots(
             names=names,
             slots=slots,
             mode=mode,
+            unleased=True,
         )
 
     if acquired:
@@ -369,8 +373,8 @@ async def bulk_increment_active_slots_with_lease(
 
         # Create the lease before committing, so a reset sees both or neither
         if acquired:
-            lease_storage = get_concurrency_lease_storage()
-            lease = await lease_storage.create_lease(
+            lease = await create_lease_in_transaction(
+                session,
                 # Only active limits were incremented. Releasing the lease decrements
                 # its `resource_ids`, so an inactive limit enabled later must not be
                 # among them or the release would free another holder's slot.
@@ -431,6 +435,7 @@ async def bulk_decrement_active_slots(
             concurrency_limit_ids=[limit.id for limit in limits if bool(limit.active)],
             slots=slots,
             occupancy_seconds=occupancy_seconds,
+            unleased=True,
         )
 
     return [

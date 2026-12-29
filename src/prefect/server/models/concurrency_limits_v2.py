@@ -257,7 +257,13 @@ async def bulk_increment_active_slots(
     session: AsyncSession,
     concurrency_limit_ids: List[UUID],
     slots: int,
+    unleased: bool = False,
 ) -> bool:
+    """
+    Acquire slots on each of the given limits.
+
+    Pass `unleased` when no lease will hold the slots, so a reset keeps them.
+    """
     active_slots = active_slots_after_decay(db)
     denied_slots = denied_slots_after_decay(db)
 
@@ -272,6 +278,8 @@ async def bulk_increment_active_slots(
         )
         .values(
             active_slots=active_slots + slots,
+            unleased_slots=least(db.ConcurrencyLimitV2.unleased_slots, active_slots)
+            + (slots if unleased else 0),
             denied_slots=denied_slots,
         )
     ).execution_options(synchronize_session=False)
@@ -288,12 +296,14 @@ async def bulk_decrement_active_slots(
     slots: int,
     occupancy_seconds: Optional[float] = None,
     acquired_at: Optional[datetime] = None,
+    unleased: bool = False,
 ) -> bool:
     """
     Release slots on each of the given limits.
 
     Pass `acquired_at` when releasing a lease, so limits reset since then do not
-    release slots the lease no longer holds.
+    release slots the lease no longer holds. Pass `unleased` when releasing slots
+    that were acquired without a lease.
     """
     active_slots = active_slots_after_decay(db)
     released_slots = greatest(0, active_slots - slots)
@@ -316,6 +326,11 @@ async def bulk_decrement_active_slots(
             denied_slots=denied_slots_after_decay(db),
         )
     )
+
+    if unleased:
+        query = query.values(
+            unleased_slots=greatest(0, db.ConcurrencyLimitV2.unleased_slots - slots)
+        )
 
     if occupancy_seconds:
         occupancy_seconds_per_slot = max(
@@ -344,7 +359,12 @@ async def bulk_decrement_active_slots(
 async def reset_active_slots(
     db: PrefectDBInterface, session: AsyncSession, concurrency_limit_id: UUID
 ) -> None:
-    """Free all of a limit's slots and stop counting the leases that held them."""
+    """
+    Free a limit's leased slots and stop counting the leases that held them.
+
+    Slots acquired without a lease are kept, since their release can't be told
+    apart from the release of a slot acquired after the reset.
+    """
     where = db.ConcurrencyLimitV2.id == concurrency_limit_id
     # Lock first, so the reset time is later than every lease acquired before it
     await session.execute(
@@ -353,7 +373,12 @@ async def reset_active_slots(
     await session.execute(
         sa.update(db.ConcurrencyLimitV2)
         .where(where)
-        .values(active_slots=0, slots_reset_at=now("UTC"))
+        .values(
+            active_slots=least(
+                db.ConcurrencyLimitV2.unleased_slots, active_slots_after_decay(db)
+            ),
+            slots_reset_at=now("UTC"),
+        )
     )
 
 

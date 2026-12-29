@@ -984,6 +984,8 @@ class ConcurrencyLimitV2(Base):
 
     # Leases created before this no longer count toward `active_slots`
     slots_reset_at: Mapped[Optional[DateTime]]
+    # The part of `active_slots` acquired without a lease, which a reset keeps
+    unleased_slots: Mapped[int] = mapped_column(server_default="0", default=0)
 
     __table_args__: Any = (sa.UniqueConstraint("name"),)
 
