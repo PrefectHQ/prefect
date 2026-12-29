@@ -3,6 +3,7 @@ from typing import Optional
 
 from prefect._internal.concurrency.cancellation import (
     CancelledError,
+    CancelScope,
     cancel_async_after,
     cancel_sync_after,
 )
@@ -25,10 +26,13 @@ def timeout_async(
         yield
         return
 
+    scope: CancelScope | None = None
     try:
-        with cancel_async_after(timeout=seconds):
+        with cancel_async_after(timeout=seconds) as scope:
             yield
     except CancelledError:
+        if scope is None or not scope.cancelled():
+            raise
         raise timeout_exc_type(f"Scope timed out after {seconds} second(s).")
 
 
@@ -42,8 +46,11 @@ def timeout(
         yield
         return
 
+    scope: CancelScope | None = None
     try:
-        with cancel_sync_after(timeout=seconds):
+        with cancel_sync_after(timeout=seconds) as scope:
             yield
     except CancelledError:
+        if scope is None or not scope.cancelled():
+            raise
         raise timeout_exc_type(f"Scope timed out after {seconds} second(s).")
