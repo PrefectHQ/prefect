@@ -245,7 +245,7 @@ class GitRepository:
         self._commit_sha = commit_sha
         self._credentials = credentials
         self._include_submodules = include_submodules
-        repo_name = urlparse(url).path.split("/")[-1].replace(".git", "")
+        repo_name = urlparse(url).path.split("/")[-1].removesuffix(".git")
         safe_branch = branch.replace("/", "-") if branch else None
         default_name = f"{repo_name}-{safe_branch}" if safe_branch else repo_name
         self._name = name or default_name
@@ -715,7 +715,7 @@ class GitRepository:
         }
 
         # Include clone_directory_name if it differs from auto-generated default
-        repo_name = urlparse(self._url).path.split("/")[-1].replace(".git", "")
+        repo_name = urlparse(self._url).path.split("/")[-1].removesuffix(".git")
         safe_branch = self._branch.replace("/", "-") if self._branch else None
         default_name = f"{repo_name}-{safe_branch}" if safe_branch else repo_name
         if self._name != default_name:
