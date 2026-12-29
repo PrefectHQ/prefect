@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Optional, Union, overload
+from urllib.parse import quote
 from uuid import UUID
 
 import certifi
@@ -551,7 +552,7 @@ class PrefectClient(
         try:
             if work_pool_name is not None:
                 response = await self._client.post(
-                    f"/work_pools/{work_pool_name}/queues", json=data
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues", json=data
                 )
             else:
                 response = await self._client.post("/work_queues/", json=data)
@@ -587,10 +588,12 @@ class PrefectClient(
         try:
             if work_pool_name is not None:
                 response = await self._client.get(
-                    f"/work_pools/{work_pool_name}/queues/{name}"
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues/{quote(name, safe='')}"
                 )
             else:
-                response = await self._client.get(f"/work_queues/name/{name}")
+                response = await self._client.get(
+                    f"/work_queues/name/{quote(name, safe='')}"
+                )
         except httpx.HTTPStatusError as e:
             if e.response.status_code == status.HTTP_404_NOT_FOUND:
                 raise prefect.exceptions.ObjectNotFound(http_exc=e) from e
@@ -1059,7 +1062,7 @@ class PrefectClient(
         if work_pool_name:
             try:
                 response = await self._client.post(
-                    f"/work_pools/{work_pool_name}/queues/filter",
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues/filter",
                     json=json,
                 )
             except httpx.HTTPStatusError as e:
@@ -1804,7 +1807,7 @@ class SyncPrefectClient(
         try:
             if work_pool_name is not None:
                 response = self._client.post(
-                    f"/work_pools/{work_pool_name}/queues", json=data
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues", json=data
                 )
             else:
                 response = self._client.post("/work_queues/", json=data)
@@ -1840,10 +1843,10 @@ class SyncPrefectClient(
         try:
             if work_pool_name is not None:
                 response = self._client.get(
-                    f"/work_pools/{work_pool_name}/queues/{name}"
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues/{quote(name, safe='')}"
                 )
             else:
-                response = self._client.get(f"/work_queues/name/{name}")
+                response = self._client.get(f"/work_queues/name/{quote(name, safe='')}")
         except httpx.HTTPStatusError as e:
             if e.response.status_code == status.HTTP_404_NOT_FOUND:
                 raise prefect.exceptions.ObjectNotFound(http_exc=e) from e
@@ -2101,7 +2104,7 @@ class SyncPrefectClient(
         if work_pool_name:
             try:
                 response = self._client.post(
-                    f"/work_pools/{work_pool_name}/queues/filter",
+                    f"/work_pools/{quote(work_pool_name, safe='')}/queues/filter",
                     json=json,
                 )
             except httpx.HTTPStatusError as e:

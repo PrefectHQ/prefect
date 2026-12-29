@@ -2239,6 +2239,45 @@ async def test_pause_and_resume_deployment(prefect_client, flow_run):
         await prefect_client.pause_deployment(fake_id)
 
 
+@pytest.mark.parametrize("name", ["pool#1", "pool?1"])
+class TestReservedURLCharactersInNames:
+    """`#` and `?` are allowed in names and must not cut off the path of a request."""
+
+    async def test_async_client(self, prefect_client: PrefectClient, name: str):
+        await prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        await prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = await prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = await prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = await prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        await prefect_client.delete_work_pool(name)
+        assert (await prefect_client.read_work_pool("pool")).name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            await prefect_client.read_work_pool(name)
+
+    def test_sync_client(self, sync_prefect_client: SyncPrefectClient, name: str):
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = sync_prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = sync_prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = sync_prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        sync_prefect_client.delete_work_pool(name)
+        assert sync_prefect_client.read_work_pool("pool").name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            sync_prefect_client.read_work_pool(name)
+
+
 class TestWorkPools:
     async def test_read_work_pools(self, prefect_client):
         # default pool shows up when running the test class or individuals, but not when running
