@@ -465,6 +465,15 @@ class EventRelatedFilter(EventDataFilter):
             roles = labels.pop("prefect.resource.role", None)
             if roles and related.role not in roles:
                 return False
+            # Empty id/role lists are dropped by the query path
+            # (`if resource_ids := ...`), so they must not reject here
+            # either; a non-empty id list matches as LIKE, as in the query.
+            resource_ids = labels.pop("prefect.resource.id", None)
+            if resource_ids and not any(
+                _matches_like_expression(candidate, related.id)
+                for candidate in resource_ids
+            ):
+                return False
             if labels and not all(
                 any(
                     _matches_like_expression(candidate, related.get(label))
