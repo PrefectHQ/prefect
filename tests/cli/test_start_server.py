@@ -1083,48 +1083,119 @@ class TestUIApiUrlSettings:
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
         assert server_settings["PREFECT__SERVER_LOCAL_UI_API_URL"] == expected_local_url
 
-        # Configured API URL stays intact, while direct loopback requests use the local server
+        # Configured API URL stays intact; direct local browser requests use the local server,
+        # while requests without local origin/referer evidence fail closed to api_url
         monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", expected_local_url)
         with temporary_settings({PREFECT_API_URL: api_url}):
             assert PREFECT_UI_API_URL.value() == api_url
             ui_app = create_ui_app(ephemeral=True)
             client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
-            response = client.get("/ui-settings")
+            response = client.get(
+                "/ui-settings",
+                headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+            )
             response.raise_for_status()
             assert response.json()["api_url"] == expected_local_url
 
     @pytest.mark.parametrize(
         ("base_url_template", "headers"),
         [
-            # Split-origin dashboard with standard Host forwarding
-            ("http://dashboard.example.com", {}),
-            ("https://dashboard.example.com", {}),
-            # Mismatched loopback Host port (e.g. proxy or wrong port)
-            ("http://localhost:{other_port}", {}),
-            ("http://localhost", {}),
-            # Any proxy forwarding header is rejected (including same-machine loopback proxies)
+            # Unknown provenance (e.g. bare reverse proxy rewriting Host to 127.0.0.1 with
+            # Referrer-Policy: no-referrer and no forwarding headers) must fail closed
+            ("http://127.0.0.1:{port}", {}),
+            ("http://localhost:{port}", {}),
+            # Split-origin dashboard with standard Host forwarding (even with a loopback Referer)
             (
-                "http://127.0.0.1:{port}",
-                {"X-Forwarded-Host": "dashboard.example.com"},
+                "http://dashboard.example.com",
+                {"Referer": "http://127.0.0.1:{port}/"},
             ),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Host": "localhost:{port}"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Host": ""}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Proto": "https"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Proto": "http"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Scheme": "https"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-Port": "443"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-For": "203.0.113.10"}),
-            ("http://127.0.0.1:{port}", {"X-Forwarded-For": "127.0.0.1"}),
-            ("http://127.0.0.1:{port}", {"X-Real-IP": "203.0.113.10"}),
-            ("http://127.0.0.1:{port}", {"X-Real-IP": "127.0.0.1"}),
             (
-                "http://127.0.0.1:{port}",
-                {"Forwarded": "proto=https;host=dashboard.example.com"},
+                "https://dashboard.example.com",
+                {"Referer": "http://127.0.0.1:{port}/"},
             ),
-            ("http://127.0.0.1:{port}", {"Forwarded": "by=_hidden"}),
+            # Mismatched loopback Host port (e.g. proxy or SSH tunnel; matching Referer isolates Host guard)
+            (
+                "http://localhost:{other_port}",
+                {"Referer": "http://127.0.0.1:{port}/"},
+            ),
+            ("http://localhost", {"Referer": "http://127.0.0.1:{port}/"}),
+            # Bare local/SSH-tunneled proxy rewriting Host to 127.0.0.1:{port} while same-origin Referer has proxy port
             (
                 "http://127.0.0.1:{port}",
-                {"Forwarded": "for=127.0.0.1;proto=http;host=localhost:{port}"},
+                {"Referer": "http://127.0.0.1:{other_port}/"},
+            ),
+            ("http://127.0.0.1:{port}", {"Referer": "http://localhost/"}),
+            # Any proxy forwarding header is rejected (even with a matching loopback Referer)
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Referer": "http://127.0.0.1:{port}/",
+                    "X-Forwarded-Host": "dashboard.example.com",
+                },
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Referer": "http://127.0.0.1:{port}/",
+                    "X-Forwarded-Host": "localhost:{port}",
+                },
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-Host": ""},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-Proto": "https"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-Proto": "http"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-Scheme": "https"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-Port": "443"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Referer": "http://127.0.0.1:{port}/",
+                    "X-Forwarded-For": "203.0.113.10",
+                },
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Forwarded-For": "127.0.0.1"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Real-IP": "203.0.113.10"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "X-Real-IP": "127.0.0.1"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Referer": "http://127.0.0.1:{port}/",
+                    "Forwarded": "proto=https;host=dashboard.example.com",
+                },
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://127.0.0.1:{port}/", "Forwarded": "by=_hidden"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Referer": "http://127.0.0.1:{port}/",
+                    "Forwarded": "for=127.0.0.1;proto=http;host=localhost:{port}",
+                },
             ),
             # Bare reverse proxy (e.g. Nginx without proxy_set_header Host) where browser sends Referer
             (
@@ -1147,9 +1218,24 @@ class TestUIApiUrlSettings:
             ("http://127.0.0.1:{port}", {"Origin": "null"}),
             ("http://127.0.0.1:{port}", {"Origin": "https://localhost:{port}"}),
             # HTTPS directly or malformed Host headers fail closed
-            ("https://localhost:{port}", {}),
-            ("http://127.0.0.1:{port}", {"Host": "localhost/health?"}),
-            ("http://127.0.0.1:{port}", {"Host": "user@localhost:{port}"}),
+            (
+                "https://localhost:{port}",
+                {"Referer": "http://localhost:{port}/"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Host": "localhost/health?",
+                    "Referer": "http://127.0.0.1:{port}/",
+                },
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Host": "user@localhost:{port}",
+                    "Referer": "http://127.0.0.1:{port}/",
+                },
+            ),
         ],
     )
     def test_preserves_profile_api_url_for_split_origin_dashboard(
@@ -1200,9 +1286,13 @@ class TestUIApiUrlSettings:
     @pytest.mark.parametrize(
         ("base_url_template", "headers"),
         [
-            ("http://127.0.0.1:{port}", {}),
-            ("http://localhost:{port}", {}),
-            ("http://[::1]:{port}", {}),
+            ("http://127.0.0.1:{port}", {"Referer": "http://127.0.0.1:{port}/"}),
+            (
+                "http://localhost:{port}",
+                {"Referer": "http://localhost:{port}/dashboard"},
+            ),
+            ("http://[::1]:{port}", {"Referer": "http://[::1]:{port}/"}),
+            ("http://127.0.0.1:{port}", {"Origin": "http://localhost:5173"}),
             (
                 "http://127.0.0.1:{port}",
                 {
@@ -1221,13 +1311,16 @@ class TestUIApiUrlSettings:
     ):
         api_url = "https://api.example.com/api"
         local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        formatted_headers = {
+            k: v.format(port=unused_tcp_port) for k, v in headers.items()
+        }
         monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", local_url)
         with temporary_settings({PREFECT_API_URL: api_url}):
             ui_app = create_ui_app(ephemeral=True)
             client = TestClient(
                 ui_app, base_url=base_url_template.format(port=unused_tcp_port)
             )
-            response = client.get("/ui-settings", headers=headers)
+            response = client.get("/ui-settings", headers=formatted_headers)
             response.raise_for_status()
             assert response.json()["api_url"] == local_url
 
@@ -1243,7 +1336,7 @@ class TestUIApiUrlSettings:
         with temporary_settings({PREFECT_API_URL: api_url}):
             ui_app = create_ui_app(ephemeral=True)
             client = TestClient(ui_app, base_url=base_url)
-            response = client.get("/ui-settings")
+            response = client.get("/ui-settings", headers={"Referer": f"{base_url}/"})
             response.raise_for_status()
             assert response.json()["api_url"] == local_url
 
@@ -1261,7 +1354,10 @@ class TestUIApiUrlSettings:
             async with httpx.AsyncClient(
                 transport=transport, base_url=f"http://127.0.0.1:{unused_tcp_port}"
             ) as client:
-                response = await client.get("/ui-settings")
+                response = await client.get(
+                    "/ui-settings",
+                    headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+                )
                 response.raise_for_status()
                 assert response.json()["api_url"] == api_url
 
@@ -1285,7 +1381,10 @@ class TestUIApiUrlSettings:
         ):
             ui_app = create_ui_app(ephemeral=True)
             client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
-            response = client.get("/ui-settings")
+            response = client.get(
+                "/ui-settings",
+                headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+            )
             response.raise_for_status()
             assert response.json()["api_url"] == explicit_url
 
@@ -1406,7 +1505,10 @@ class TestUIApiUrlSettings:
         with temporary_settings({PREFECT_API_URL: api_url}):
             ui_app = create_ui_app(ephemeral=True)
             client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
-            response = client.get("/ui-settings")
+            response = client.get(
+                "/ui-settings",
+                headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+            )
             response.raise_for_status()
             assert response.json()["api_url"] == expected_local_url
 
@@ -1489,15 +1591,20 @@ class TestUIApiUrlSettings:
             local_client = TestClient(
                 app, base_url=f"http://127.0.0.1:{unused_tcp_port}"
             )
-            captured["loopback"] = local_client.get("/ui-settings").json()["api_url"]
+            captured["loopback"] = local_client.get(
+                "/ui-settings",
+                headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+            ).json()["api_url"]
+            captured["no_referrer"] = local_client.get("/ui-settings").json()["api_url"]
             captured["bare_proxy"] = local_client.get(
                 "/ui-settings",
                 headers={"Referer": "https://dashboard.example.com/v2/"},
             ).json()["api_url"]
             dashboard_client = TestClient(app, base_url="https://dashboard.example.com")
-            captured["split_origin"] = dashboard_client.get("/ui-settings").json()[
-                "api_url"
-            ]
+            captured["split_origin"] = dashboard_client.get(
+                "/ui-settings",
+                headers={"Referer": f"http://127.0.0.1:{unused_tcp_port}/"},
+            ).json()["api_url"]
 
         monkeypatch.setattr("prefect.cli._server_utils.uvicorn.run", fake_uvicorn_run)
 
@@ -1518,6 +1625,7 @@ class TestUIApiUrlSettings:
         expected_local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
         assert captured["env_value"] == expected_local_url
         assert captured["loopback"] == expected_local_url
+        assert captured["no_referrer"] == api_url
         assert captured["bare_proxy"] == api_url
         assert captured["split_origin"] == api_url
         assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in os.environ
@@ -1567,11 +1675,13 @@ class TestUIApiUrlSettings:
             "    async with httpx.AsyncClient("
             "transport=httpx.ASGITransport(app=app), base_url=f'http://127.0.0.1:{port}'"
             ") as client:\n"
-            "        local_res = await client.get('/ui-settings')\n"
+            "        local_res = await client.get('/ui-settings', headers={'referer': f'http://127.0.0.1:{port}/'})\n"
             "        local_res.raise_for_status()\n"
-            "        proxy_res = await client.get('/ui-settings', headers={'host': 'dashboard.example.com'})\n"
+            "        no_ref_res = await client.get('/ui-settings')\n"
+            "        no_ref_res.raise_for_status()\n"
+            "        proxy_res = await client.get('/ui-settings', headers={'host': 'dashboard.example.com', 'referer': f'http://127.0.0.1:{port}/'})\n"
             "        proxy_res.raise_for_status()\n"
-            "        print(json.dumps({'local': local_res.json()['api_url'], 'proxy': proxy_res.json()['api_url']}))\n"
+            "        print(json.dumps({'local': local_res.json()['api_url'], 'no_ref': no_ref_res.json()['api_url'], 'proxy': proxy_res.json()['api_url']}))\n"
             "asyncio.run(main())\n"
         )
         captured: dict[str, object] = {}
@@ -1620,6 +1730,7 @@ class TestUIApiUrlSettings:
 
         assert captured["result"] == {
             "local": f"http://127.0.0.1:{unused_tcp_port}/api",
+            "no_ref": api_url,
             "proxy": api_url,
         }
         assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in os.environ

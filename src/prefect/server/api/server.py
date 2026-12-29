@@ -347,18 +347,20 @@ def _parse_host_port(value: str) -> tuple[str, int | None] | None:
     return host, port
 
 
-def _is_loopback_http_url(value: str, *, allow_path_or_query: bool) -> bool:
+def _parse_loopback_http_url(
+    value: str, *, allow_path_or_query: bool
+) -> tuple[str, int] | None:
     stripped = value.strip()
     if not stripped:
-        return False
+        return None
     if not allow_path_or_query and any(ch.isspace() for ch in stripped):
-        return False
+        return None
     try:
         parsed = urlsplit(stripped)
     except ValueError:
-        return False
+        return None
     if parsed.scheme.lower() != "http":
-        return False
+        return None
     if not allow_path_or_query and (
         parsed.path
         or parsed.query
@@ -366,13 +368,15 @@ def _is_loopback_http_url(value: str, *, allow_path_or_query: bool) -> bool:
         or "?" in stripped
         or "#" in stripped
     ):
-        return False
+        return None
     parsed_host = _parse_host_port(parsed.netloc)
-    return parsed_host is not None and _is_loopback_host(parsed_host[0])
+    if parsed_host is None or not _is_loopback_host(parsed_host[0]):
+        return None
+    return parsed_host[0], parsed_host[1] or 80
 
 
 def _is_local_ui_request(request: Request, local_ui_api_url: str) -> bool:
-    """Return True only for direct local HTTP loopback requests to `/ui-settings`."""
+    """Return True only for direct local HTTP loopback UI requests with local origin evidence."""
     try:
         parsed_local = urlsplit(local_ui_api_url)
         expected_port = parsed_local.port or 80
@@ -406,12 +410,20 @@ def _is_local_ui_request(request: Request, local_ui_api_url: str) -> bool:
     if not _is_loopback_host(host) or (port or 80) != expected_port:
         return False
 
-    for origin in request.headers.getlist("origin"):
-        if not _is_loopback_http_url(origin, allow_path_or_query=False):
+    origins = request.headers.getlist("origin")
+    referers = request.headers.getlist("referer")
+    if not origins and not referers:
+        return False
+
+    for origin in origins:
+        if _parse_loopback_http_url(origin, allow_path_or_query=False) is None:
             return False
 
-    for referer in request.headers.getlist("referer"):
-        if not _is_loopback_http_url(referer, allow_path_or_query=True):
+    for referer in referers:
+        parsed_referer = _parse_loopback_http_url(referer, allow_path_or_query=True)
+        if parsed_referer is None:
+            return False
+        if not origins and parsed_referer[1] != expected_port:
             return False
 
     return True
