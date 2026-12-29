@@ -3520,6 +3520,28 @@ class TestDefineMetadataOnNestedBlocksRecursionBound:
 
 
 class TestUnexpectedFields:
+    def test_validation_dispatches_to_subclass_without_warning(self):
+        class DispatchTarget(Block):
+            x: int
+
+        block = Block.model_validate(
+            {"block_type_slug": DispatchTarget.get_block_type_slug(), "x": 2, "old": 3}
+        )
+        assert isinstance(block, DispatchTarget)
+        assert block.x == 2
+
+    def test_warns_for_direct_construction_in_default_factory(self):
+        class ChildConfig(Block):
+            timeout: int = 30
+
+        class ParentConfig(Block):
+            child: ChildConfig = Field(default_factory=lambda: ChildConfig(time_out=10))
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            parent = ParentConfig()
+
+        assert parent.child.timeout == 30
+
     def test_local_block_can_be_pickled(self):
         class LocalBlock(Block):
             x: int

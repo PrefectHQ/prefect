@@ -108,13 +108,15 @@ def _nested_type_args(annotation: Any) -> tuple[Any, ...]:
     return ()
 
 
-_validating_block: ContextVar[bool] = ContextVar("validating_block", default=False)
+_validating_block: ContextVar[type[Block] | None] = ContextVar(
+    "validating_block", default=None
+)
 
 
 @contextmanager
-def _block_validation() -> collections.abc.Iterator[None]:
+def _block_validation(block_type: type[Block]) -> collections.abc.Iterator[None]:
     """Keep the unpicklable ContextVar out of local blocks' validation schemas."""
-    token = _validating_block.set(True)
+    token = _validating_block.set(block_type)
     try:
         yield
     finally:
@@ -381,7 +383,8 @@ class Block(BaseModel, ABC):
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        if self.model_extra and not _validating_block.get():
+        validating = _validating_block.get()
+        if self.model_extra and not (validating and isinstance(self, validating)):
             # Only report supplied keywords left over after aliases and validators.
             unexpected = kwargs.keys() & self.model_extra.keys() - {
                 "block_type_slug",
@@ -406,7 +409,7 @@ class Block(BaseModel, ABC):
         """Distinguish Pydantic validation from direct construction."""
         # For saved documents and union candidates, Pydantic calls __init__
         # inside this validator. Direct construction finishes validation first.
-        with _block_validation():
+        with _block_validation(cls):
             return handler(data)
 
     def __str__(self) -> str:
