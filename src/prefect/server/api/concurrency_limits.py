@@ -16,7 +16,10 @@ from uuid import UUID
 from fastapi import Body, Depends, HTTPException, Path, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
-from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.convertors import (  # codespell:ignore convertors
+    PathConvertor,
+    register_url_convertor,
+)
 
 import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
@@ -37,7 +40,7 @@ from prefect.types._concurrency import ConcurrencyLeaseHolder
 
 class TagConvertor(PathConvertor):
     """
-    Match a whole tag. Unlike the `path` convertor, this includes newlines, so that
+    Match a whole tag. Unlike the `path` converter, this includes newlines, so that
     a tag with a trailing newline does not address the limit of the tag without it.
     """
 
