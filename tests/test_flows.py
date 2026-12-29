@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import warnings
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from textwrap import dedent
@@ -65,6 +66,7 @@ from prefect.flows import (
     load_function_and_convert_to_flow,
     safe_load_flow_from_entrypoint,
 )
+from prefect.futures import PrefectConcurrentFuture, wait
 from prefect.logging import get_run_logger
 from prefect.results import ResultRecord
 from prefect.runtime import flow_run as flow_run_ctx
@@ -1661,6 +1663,63 @@ class TestFlowTimeouts:
 
         # Validate the sleep tasks have ran
         assert completed
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+    )
+    @pytest.mark.timeout(method="thread")
+    def test_flow_timeout_not_swallowed_by_task_with_longer_timeout(self):
+        attempts = 0
+        flow_completed = False
+
+        @task(timeout_seconds=10, retries=1)
+        def slow_task():
+            nonlocal attempts
+            attempts += 1
+            time.sleep(5)
+
+        @flow(timeout_seconds=2)
+        def timed_flow():
+            nonlocal flow_completed
+            slow_task(return_state=True)
+            flow_completed = True
+
+        state = timed_flow(return_state=True)
+
+        assert state.is_failed()
+        assert state.name == "TimedOut"
+        assert state.message is not None
+        assert "exceeded timeout of 2.0 second(s)" in state.message
+        assert attempts == 1
+        assert not flow_completed
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+    )
+    @pytest.mark.timeout(method="thread")
+    def test_flow_timeout_not_swallowed_by_wait_with_longer_timeout(self):
+        wait_entered = False
+        flow_completed = False
+        future: PrefectConcurrentFuture[Any] = PrefectConcurrentFuture(
+            uuid.uuid4(), Future()
+        )
+
+        @flow(timeout_seconds=2)
+        def timed_flow():
+            nonlocal wait_entered, flow_completed
+            wait_entered = True
+            wait([future], timeout=10)
+            flow_completed = True
+
+        state = timed_flow(return_state=True)
+
+        assert wait_entered
+        assert state.is_failed()
+        assert state.name == "TimedOut"
+        assert state.message is not None
+        assert "exceeded timeout of 2.0 second(s)" in state.message
+        assert not flow_completed
+        assert future._prefect_done_callbacks == []
 
 
 class ParameterTestModel(pydantic.BaseModel):
