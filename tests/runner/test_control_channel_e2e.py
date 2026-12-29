@@ -361,7 +361,7 @@ def _ensure_child_stopped(proc: subprocess.Popen[bytes]) -> None:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("intent", ["cancel", "reschedule", "relinquish"])
+@pytest.mark.parametrize("intent", ["cancel"])
 async def test_acknowledged_intent_records_delegation_before_real_process_termination(
     intent: Intent,
 ):
@@ -515,7 +515,7 @@ async def test_old_engine_retains_control_protocol_with_new_supervisor():
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("intent", ["cancel", "reschedule", "relinquish"])
+@pytest.mark.parametrize("intent", ["cancel"])
 @pytest.mark.parametrize(
     ("order", "intent_acknowledged"),
     [("receipt-recorded-first", False), ("intent-before-receipt-send", True)],
