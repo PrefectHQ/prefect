@@ -411,15 +411,19 @@ def _normalize_rrule_dtstart(
             )
             freq = getattr(r, "_freq", None)
             interval = int(getattr(r, "_interval", 1) or 1)
+            try:
+                end_source_year = end_utc.astimezone(plain_dtstart.tzinfo).year
+            except OverflowError:
+                end_source_year = datetime.MAXYEAR
             is_bare_yearly = (
                 freq == dateutil.rrule.YEARLY
                 and not has_calendar_selector
                 and not has_explicit_clock
                 and not getattr(r, "_bysetpos", None)
-                and (end_utc.year - plain_dtstart.year) // interval <= 100
+                and (end_source_year - plain_dtstart.year) // interval <= 100
             )
             if is_bare_yearly:
-                for year in range(plain_dtstart.year, end_utc.year + 1, interval):
+                for year in range(plain_dtstart.year, end_source_year + 1, interval):
                     try:
                         occ = plain_dtstart.replace(year=year)
                     except ValueError:

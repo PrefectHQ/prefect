@@ -2139,3 +2139,29 @@ class TestRRuleScheduleFromRRule:
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "Asia/Kolkata"
         assert list(schedule.to_rrule()) == []
+
+    def test_exrule_yearly_until_boundary_in_source_year_fails_closed(self):
+        istanbul = ZoneInfo("Europe/Istanbul")
+        plus_2 = datetime.timezone(datetime.timedelta(hours=2))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2016, 1, 1, 0, 30, tzinfo=istanbul),
+                count=1,
+            )
+        )
+        rset.rdate(
+            datetime.datetime(2016, 12, 31, 21, 30, tzinfo=datetime.timezone.utc)
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2016, 1, 1, 0, 30, tzinfo=plus_2),
+                until=datetime.datetime(
+                    2016, 12, 31, 22, 30, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
