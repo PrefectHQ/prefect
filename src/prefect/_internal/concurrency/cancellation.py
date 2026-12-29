@@ -566,7 +566,7 @@ def cancel_sync_at(deadline: Optional[float], name: Optional[str] = None):
         yield ctx
 
 
-def _create_sync_cancel_scope(
+def create_sync_cancel_scope(
     timeout: Optional[float], name: Optional[str] = None
 ) -> CancelScope:
     if sys.platform.startswith("win"):
@@ -599,7 +599,7 @@ def cancel_sync_after(timeout: Optional[float], name: Optional[str] = None):
 
     Yields a `CancelContext`.
     """
-    scope = _create_sync_cancel_scope(timeout=timeout, name=name)
+    scope = create_sync_cancel_scope(timeout=timeout, name=name)
     if isinstance(scope, NullCancelScope):
         yield scope
         return

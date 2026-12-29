@@ -5,7 +5,7 @@ from prefect._internal.concurrency.cancellation import (
     AsyncCancelScope,
     CancelledError,
     NullCancelScope,
-    _create_sync_cancel_scope,
+    create_sync_cancel_scope,
 )
 
 
@@ -46,7 +46,7 @@ def timeout(
         yield
         return
 
-    scope = _create_sync_cancel_scope(timeout=seconds)
+    scope = create_sync_cancel_scope(timeout=seconds)
     if isinstance(scope, NullCancelScope):
         yield
         return
