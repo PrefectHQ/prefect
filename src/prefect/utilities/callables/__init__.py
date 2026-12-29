@@ -34,9 +34,10 @@ from prefect.exceptions import (
 from prefect.logging.loggers import disable_logger, get_logger
 from prefect.utilities.annotations import allow_failure, quote, unmapped
 from prefect.utilities.collections import isiterable
-from prefect.utilities.importtools import (  # pyright: ignore[reportPrivateUsage]
-    _safe_load_namespace,
+from prefect.utilities.importtools import (
+    _safe_load_namespace,  # pyright: ignore[reportPrivateUsage]
 )
+from prefect.utilities.importtools import safe_load_namespace as safe_load_namespace
 
 logger: Logger = get_logger(__name__)
 

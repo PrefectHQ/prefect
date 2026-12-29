@@ -100,7 +100,11 @@ from prefect.utilities.callables import (
 from prefect.utilities.collections import listrepr, visit_collection
 from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.hashing import file_hash
-from prefect.utilities.importtools import _safe_load_namespace, import_object
+from prefect.utilities.importtools import (
+    _safe_load_namespace,  # pyright: ignore[reportPrivateUsage]
+    import_object,
+)
+from prefect.utilities.importtools import safe_load_namespace as safe_load_namespace
 from prefect.utilities.processutils import command_to_string
 
 from ._internal.compatibility.async_dispatch import async_dispatch, is_in_async_context
