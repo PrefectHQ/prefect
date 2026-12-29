@@ -441,8 +441,16 @@ class EventRelatedFilter(EventDataFilter):
         ):
             return False
 
-        if self.labels is not None and not self.labels.matches(related):
-            return False
+        if self.labels is not None:
+            labels = self.labels.deepcopy()
+            # The query path matches the role label exactly
+            # (resource_role.in_(roles)), not as a glob/negation like other
+            # labels, so the stream path must do the same.
+            roles = labels.pop("prefect.resource.role", None)
+            if roles and related.role not in roles:
+                return False
+            if labels and not labels.matches(related):
+                return False
 
         return True
 

@@ -45,10 +45,18 @@ class TestEventRelatedFilterIncludes:
             ({"id": ["prefect.deployment.other"]}, False),
             ({"role": ["deployment"]}, True),
             ({"role": ["work-pool"]}, False),
-            ({"resources_in_roles": [("prefect.deployment.456", "deployment")]}, True),
+            (
+                {"resources_in_roles": [("prefect.deployment.456", "deployment")]},
+                True,
+            ),
             ({"resources_in_roles": [("prefect.deployment.456", "flow")]}, False),
             ({"labels": {"hello": "world"}}, True),
             ({"labels": {"hello": "moon"}}, False),
+            # The role label matches exactly, as in the query path
+            # (resource_role.in_(roles)) -- no glob or negation.
+            ({"labels": {"prefect.resource.role": "deployment"}}, True),
+            ({"labels": {"prefect.resource.role": "deploy*"}}, False),
+            ({"labels": {"prefect.resource.role": "!deployment"}}, False),
             # All criteria must hold on the same related resource, as in the
             # query path where they constrain a single event_resources row.
             ({"id": ["prefect.deployment.456"], "role": ["flow"]}, False),
