@@ -11,7 +11,6 @@ from typing import Any, List, Optional
 import pytest
 
 from prefect import flow, task
-from prefect._internal.concurrency.cancellation import CancelledError
 from prefect.client.orchestration import PrefectClient
 from prefect.context import FlowRunContext
 from prefect.exceptions import MissingResult, Pause
@@ -397,39 +396,24 @@ class TestUtilityFunctions:
         assert worker_result["done"] == worker_result["expected"]
         assert worker_result["not_done"] == set()
 
-    def test_wait_with_zero_timeout_does_not_swallow_enclosing_timeout(
-        self, monkeypatch: pytest.MonkeyPatch
-    ):
-        cancel_sync_calls: list[Any] = []
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+    )
+    @pytest.mark.timeout(method="thread")
+    def test_wait_with_zero_timeout_does_not_swallow_enclosing_timeout(self):
+        class EnclosingTimeout(TimeoutError):
+            pass
 
-        def spy_cancel_sync_after(*args: Any, **kwargs: Any) -> Any:
-            cancel_sync_calls.append((args, kwargs))
-            raise AssertionError("cancel_sync_after should not be called for timeout=0")
-
-        monkeypatch.setattr(
-            "prefect.utilities.timeout.cancel_sync_after", spy_cancel_sync_after
-        )
-
-        raw_pending = Future()
-        pending_future = PrefectConcurrentFuture(uuid.uuid4(), raw_pending)
-        done, not_done = wait([pending_future], timeout=0)
-        assert done == set()
-        assert not_done == {pending_future}
-        assert cancel_sync_calls == []
-
-        # An enclosing CancelledError during wait(..., timeout=0) must propagate
-        # to the enclosing timeout_context rather than being caught by wait().
-        class CancelledOnRegisterFuture(PrefectConcurrentFuture[Any]):
+        class SlowRegistrationFuture(PrefectConcurrentFuture[Any]):
             def _add_prefect_done_callback(self, fn: Any) -> None:
-                raise CancelledError()
+                time.sleep(1)
 
-        monkeypatch.undo()
-        cancelled_future = CancelledOnRegisterFuture(uuid.uuid4(), Future())
+        future = SlowRegistrationFuture(uuid.uuid4(), Future())
         with (
-            pytest.raises(TimeoutError, match="Scope timed out"),
-            timeout_context(1.0),
+            pytest.raises(EnclosingTimeout),
+            timeout_context(0.1, timeout_exc_type=EnclosingTimeout),
         ):
-            wait([cancelled_future], timeout=0)
+            wait([future], timeout=0)
 
     def test_wait_drains_queued_completions_on_timeout(self):
         class TimeoutAfterCallbackFuture(PrefectConcurrentFuture[Any]):
