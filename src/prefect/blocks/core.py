@@ -9,6 +9,7 @@ import types
 import uuid
 import warnings
 from abc import ABC
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from textwrap import dedent
@@ -108,6 +109,16 @@ def _nested_type_args(annotation: Any) -> tuple[Any, ...]:
 
 
 _validating_block: ContextVar[bool] = ContextVar("validating_block", default=False)
+
+
+@contextmanager
+def _block_validation() -> collections.abc.Iterator[None]:
+    """Keep the unpicklable ContextVar out of local blocks' validation schemas."""
+    token = _validating_block.set(True)
+    try:
+        yield
+    finally:
+        _validating_block.reset(token)
 
 
 def block_schema_to_key(schema: BlockSchema) -> str:
@@ -395,11 +406,8 @@ class Block(BaseModel, ABC):
         """Distinguish Pydantic validation from direct construction."""
         # For saved documents and union candidates, Pydantic calls __init__
         # inside this validator. Direct construction finishes validation first.
-        token = _validating_block.set(True)
-        try:
+        with _block_validation():
             return handler(data)
-        finally:
-            _validating_block.reset(token)
 
     def __str__(self) -> str:
         return self.__repr__()

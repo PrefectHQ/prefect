@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Literal, Tuple, Type, Union
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import cloudpickle
 import pytest
 from packaging.version import Version
 from pydantic import (
@@ -3519,6 +3520,13 @@ class TestDefineMetadataOnNestedBlocksRecursionBound:
 
 
 class TestUnexpectedFields:
+    def test_local_block_can_be_pickled(self):
+        class LocalBlock(Block):
+            x: int
+
+        restored = cloudpickle.loads(cloudpickle.dumps(LocalBlock(x=3)))
+        assert restored.x == 3
+
     def test_does_not_warn_for_input_consumed_by_validator(self):
         class RenamedField(Block):
             current: str
