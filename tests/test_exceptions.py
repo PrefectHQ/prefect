@@ -88,18 +88,17 @@ class TestParameterBindError:
         assert pbe.args == ParameterBindError(expected_str).args
 
     def test_pickle_roundtrip(self):
-        def test_construction_from_bind_error(self):
-            def fn(a: int, b: str):
-                pass
+        def fn(a: int, b: str):
+            pass
 
-            type_error = TypeError("Demo TypeError")
-            pbe = ParameterBindError.from_bind_failure(
-                fn, type_error, (), {"c": 3, "d": "test"}
-            )
-            pickled = cloudpickle.dumps(pbe)
-            unpickled = cloudpickle.loads(pickled)
-            assert str(pbe) == str(unpickled)
-            assert pbe.args == unpickled.args
+        type_error = TypeError("Demo TypeError")
+        pbe = ParameterBindError.from_bind_failure(
+            fn, type_error, (), {"c": 3, "d": "test"}
+        )
+        pickled = cloudpickle.dumps(pbe)
+        unpickled = cloudpickle.loads(pickled)
+        assert str(pbe) == str(unpickled)
+        assert pbe.args == unpickled.args
 
 
 class TestSignatureMismatchError:

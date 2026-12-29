@@ -98,6 +98,18 @@ def _prepare_scheduling_start_and_end(
     return start, end
 
 
+def _make_start_aware(
+    start: datetime.datetime, schedule: SCHEDULE_TYPES
+) -> datetime.datetime:
+    """Convert a naive `start` to UTC, interpreting it in the same timezone as the
+    schedule's `_get_dates_generator`."""
+    if start.tzinfo is not None:
+        return start
+    if isinstance(schedule, IntervalSchedule) and sys.version_info >= (3, 13):
+        start = start.replace(tzinfo=ZoneInfo(schedule.timezone or "UTC"))
+    return _prepare_scheduling_start_and_end(start, None, "UTC")[0]
+
+
 _SeekDateTime = TypeVar("_SeekDateTime", datetime.datetime, ZonedDateTime)
 
 

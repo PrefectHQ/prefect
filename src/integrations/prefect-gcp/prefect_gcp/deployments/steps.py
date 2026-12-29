@@ -244,7 +244,8 @@ def pull_from_gcs(
 
     storage_client = StorageClient(credentials=gcp_creds, project=project)
 
-    blobs = storage_client.list_blobs(bucket, prefix=folder)
+    prefix = f"{folder}/" if folder and not folder.endswith("/") else folder
+    blobs = storage_client.list_blobs(bucket, prefix=prefix)
 
     for blob in blobs:
         if blob.name.endswith("/"):
@@ -252,7 +253,7 @@ def pull_from_gcs(
             continue
         local_blob_download_path = PurePosixPath(
             local_path
-            / relative_path_to_current_platform(blob.name).relative_to(folder)
+            / relative_path_to_current_platform(blob.name).relative_to(prefix)
         )
         Path.mkdir(Path(local_blob_download_path.parent), parents=True, exist_ok=True)
 

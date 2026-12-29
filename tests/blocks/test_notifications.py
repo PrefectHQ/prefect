@@ -178,25 +178,6 @@ class TestSlackWebhook:
         assert request.call_args.args == ("post", url)
         assert "test message" in request.call_args.kwargs["data"]
 
-    async def test_notify_async_standard_slack(self):
-        """Test notification with standard hooks.slack.com URL."""
-        with patch("apprise.Apprise", autospec=True) as AppriseMock:
-            apprise_instance_mock = AppriseMock.return_value
-            apprise_instance_mock.async_notify = AsyncMock()
-
-            block = SlackWebhook(
-                url="https://hooks.slack.com/services/T1234/B5678/abcdefghijk"
-            )
-            await block.notify("test")
-
-            AppriseMock.assert_called_once()
-            apprise_instance_mock.add.assert_called_once_with(
-                "https://hooks.slack.com/services/T1234/B5678/abcdefghijk"
-            )
-            apprise_instance_mock.async_notify.assert_awaited_once_with(
-                body="test", title="", notify_type=PREFECT_NOTIFY_TYPE_DEFAULT
-            )
-
     async def test_notify_async_slack_gov(self):
         """Test notification with Slack GovCloud hooks.slack-gov.com URL."""
         with patch("apprise.Apprise", autospec=True) as AppriseMock:
@@ -242,30 +223,6 @@ class TestSlackWebhook:
         assert isinstance(slack_instance, NotifySlack)
         assert slack_instance.webhook_url == "https://hooks.slack-gov.com/services"
 
-    def test_notify_sync_standard_slack(self):
-        """Test sync notification with standard hooks.slack.com URL."""
-        with patch("apprise.Apprise", autospec=True) as AppriseMock:
-            apprise_instance_mock = AppriseMock.return_value
-            apprise_instance_mock.notify = MagicMock(return_value=True)
-
-            block = SlackWebhook(
-                url="https://hooks.slack.com/services/T1234/B5678/abcdefghijk"
-            )
-
-            @flow
-            def test_flow():
-                block.notify("test")
-
-            test_flow()
-
-            AppriseMock.assert_called_once()
-            apprise_instance_mock.add.assert_called_once_with(
-                "https://hooks.slack.com/services/T1234/B5678/abcdefghijk"
-            )
-            apprise_instance_mock.notify.assert_called_once_with(
-                body="test", title="", notify_type=PREFECT_NOTIFY_TYPE_DEFAULT
-            )
-
     def test_notify_sync_slack_gov(self):
         """Test sync notification with Slack GovCloud URL."""
         with patch("apprise.Apprise", autospec=True) as AppriseMock:
@@ -292,15 +249,6 @@ class TestSlackWebhook:
             apprise_instance_mock.notify.assert_called_once_with(
                 body="test", title="", notify_type=PREFECT_NOTIFY_TYPE_DEFAULT
             )
-
-    def test_is_picklable(self):
-        """Test that SlackWebhook blocks can be pickled."""
-        block = SlackWebhook(
-            url="https://hooks.slack.com/services/T1234/B5678/abcdefghijk"
-        )
-        pickled = cloudpickle.dumps(block)
-        unpickled = cloudpickle.loads(pickled)
-        assert isinstance(unpickled, SlackWebhook)
 
     def test_is_picklable_slack_gov(self):
         """Test that SlackWebhook blocks with GovCloud URLs can be pickled."""

@@ -255,6 +255,27 @@ def test_pull_from_gcs(gcs_setup, tmp_path, mock_credentials):
         assert target.read_text() == content
 
 
+def test_pull_from_gcs_ignores_sibling_prefix(gcs_setup, tmp_path, monkeypatch):
+    mocked_storage_client, _, _ = gcs_setup
+
+    def make_blob(name):
+        blob = MagicMock()
+        blob.name = name
+        blob.download_to_filename.side_effect = lambda path: Path(path).write_text(name)
+        return blob
+
+    blobs = [make_blob("my-project/flow.py"), make_blob("my-project-old/flow.py")]
+    mocked_storage_client.list_blobs.side_effect = lambda bucket, prefix: [
+        blob for blob in blobs if blob.name.startswith(prefix)
+    ]
+
+    monkeypatch.chdir(tmp_path)
+    pull_from_gcs("my-bucket", "my-project")
+
+    assert (tmp_path / "flow.py").read_text() == "my-project/flow.py"
+    blobs[1].download_to_filename.assert_not_called()
+
+
 def test_pull_from_gcs_with_service_account_info(
     gcs_setup, tmp_path, dummy_service_account_info, mock_credentials
 ):

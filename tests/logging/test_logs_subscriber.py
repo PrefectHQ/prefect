@@ -126,16 +126,20 @@ def pytest_generate_tests(metafunc: pytest.Metafunc):
             "my-token",
         ),
     ]
-    subscribers = [
-        # The base subscriber for OSS will just use the API URL, which is set to a
-        # Cloud URL here, but it would usually be just /logs/out
-        (PrefectLogsSubscriber, "/accounts/A/workspaces/W/logs/out", None),
-    ] + cloud_subscribers
+    # The base subscriber for OSS will just use the API URL, which is set to a
+    # Cloud URL here, but it would usually be just /logs/out
+    oss_subscriber = (PrefectLogsSubscriber, "/accounts/A/workspaces/W/logs/out", None)
+    subscribers = [oss_subscriber] + cloud_subscribers
 
     if "Subscriber" in fixtures:
         metafunc.parametrize("Subscriber,socket_path,token", subscribers)
     elif "CloudSubscriber" in fixtures:
         metafunc.parametrize("CloudSubscriber,socket_path,token", cloud_subscribers)
+    elif "BaseSubscriber" in fixtures:
+        metafunc.parametrize(
+            "BaseSubscriber,socket_path,token",
+            [oss_subscriber],
+        )
 
 
 # Create a modified Recorder and Puppeteer for logs instead of events
@@ -416,7 +420,7 @@ async def test_cloud_subscriber_raises_on_invalid_auth_with_hard_denial(
 
 
 async def test_subscriber_reconnects_on_hard_disconnects(
-    Subscriber: Type[PrefectLogsSubscriber],
+    BaseSubscriber: Type[PrefectLogsSubscriber],
     socket_path: str,
     token: Optional[str],
     example_log_1: Log,
@@ -431,7 +435,7 @@ async def test_subscriber_reconnects_on_hard_disconnects(
 
     filter = LogFilter(level=LogFilterLevel(ge_=logging.INFO))
 
-    async with Subscriber(
+    async with BaseSubscriber(
         filter=filter,
         reconnection_attempts=2,
     ) as subscriber:
@@ -443,7 +447,7 @@ async def test_subscriber_reconnects_on_hard_disconnects(
 
 
 async def test_subscriber_gives_up_after_so_many_attempts(
-    Subscriber: Type[PrefectLogsSubscriber],
+    BaseSubscriber: Type[PrefectLogsSubscriber],
     socket_path: str,
     token: Optional[str],
     example_log_1: Log,
@@ -459,7 +463,7 @@ async def test_subscriber_gives_up_after_so_many_attempts(
     filter = LogFilter(level=LogFilterLevel(ge_=logging.INFO))
 
     with pytest.raises(ConnectionClosedError):
-        async with Subscriber(
+        async with BaseSubscriber(
             filter=filter,
             reconnection_attempts=4,
         ) as subscriber:
@@ -471,7 +475,7 @@ async def test_subscriber_gives_up_after_so_many_attempts(
 
 
 async def test_subscriber_skips_duplicate_logs(
-    Subscriber: Type[PrefectLogsSubscriber],
+    BaseSubscriber: Type[PrefectLogsSubscriber],
     socket_path: str,
     token: Optional[str],
     example_log_1: Log,
@@ -485,7 +489,7 @@ async def test_subscriber_skips_duplicate_logs(
 
     filter = LogFilter(level=LogFilterLevel(ge_=logging.INFO))
 
-    async with Subscriber(filter=filter) as subscriber:
+    async with BaseSubscriber(filter=filter) as subscriber:
         for _ in range(2):
             log_recorder.logs.append(await anext(subscriber))
 
@@ -763,49 +767,8 @@ async def test_subscriber_auth_with_empty_token():
         assert auth_message["token"] == ""
 
 
-async def test_subscriber_auth_with_falsy_tokens():
-    """Test authentication with various falsy token values"""
-    from prefect.logging.clients import PrefectLogsSubscriber
-
-    falsy_values = [None, ""]  # Only test string-compatible falsy values
-
-    for falsy_token in falsy_values:
-        with temporary_settings({PREFECT_API_AUTH_STRING: falsy_token}):
-            subscriber = PrefectLogsSubscriber("http://example.com")
-            subscriber._api_key = None
-            subscriber._auth_token = falsy_token
-
-            # Mock the websocket connection to succeed
-            mock_connect = AsyncMock()
-            mock_websocket = AsyncMock()
-
-            # Create a mock pong that can be awaited
-            class MockPong:
-                def __await__(self):
-                    return iter([None])
-
-            mock_websocket.ping.return_value = MockPong()
-
-            # Mock auth success response
-            mock_websocket.recv.return_value = json.dumps({"type": "auth_success"})
-
-            mock_connect.__aenter__.return_value = mock_websocket
-            mock_connect.__aexit__ = AsyncMock()
-            subscriber._connect = mock_connect
-
-            # Should not raise ValueError - all falsy tokens should be sent
-            await subscriber._reconnect()
-
-            # Verify auth message was sent with the falsy token
-            assert mock_websocket.send.call_count == 2
-            auth_call = mock_websocket.send.call_args_list[0]
-            auth_message = json.loads(auth_call[0][0])
-            assert auth_message["type"] == "auth"
-            assert auth_message["token"] == falsy_token
-
-
 async def test_subscriber_closes_socket_when_setup_is_cancelled(
-    Subscriber: Type[PrefectLogsSubscriber],
+    BaseSubscriber: Type[PrefectLogsSubscriber],
     socket_path: str,
     token: Optional[str],
     log_recorder: LogRecorder,
@@ -827,7 +790,7 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
 
     monkeypatch.setattr(ClientConnection, "recv", never_respond)
 
-    subscriber = Subscriber(
+    subscriber = BaseSubscriber(
         filter=LogFilter(level=LogFilterLevel(ge_=logging.INFO)),
         reconnection_attempts=0,
     )

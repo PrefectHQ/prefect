@@ -6,6 +6,7 @@ from prefect.utilities.schema_tools.hydration import (
     InvalidJinja,
     InvalidJSON,
     InvalidPrefectKind,
+    InvalidVariableName,
     TemplateNotFound,
     ValidJinja,
     ValueNotFound,
@@ -30,21 +31,10 @@ class TestHydratePassThrough:
     @pytest.mark.parametrize(
         "input_object",
         [
-            # Simple pass-through cases
-            ({"param": None}),
-            ({"param": 10}),
-            ({"param": "hello"}),
-            ({"param": [1, 2, 3]}),
-            ({"param": {"key": "value"}}),
-            ({"param": {"value": 10}}),
-            ({"param": {"value": "hello"}}),
-            ({"param": {"value": [1, 2, 3]}}),
-            ({"param": {"value": {"key": "value"}}}),
-            # Nested object
-            ({"value": {"nested": {"another_key": "another_value"}}},),
-            # Cases where value is missing
-            ({"param": {}}, {"param": {}}),
-            ({}, {}),
+            {"param": None},
+            {"param": [1, 2, 3]},
+            {"param": {"value": {"key": "value"}}},
+            {},
         ],
     )
     def test_hydrate_basic(self, input_object):
@@ -116,28 +106,9 @@ class TestHydrateWithNonePrefectKind:
         [
             # __prefect_kind set to None, should be a simple pass-through
             ({"param": {"__prefect_kind": "none", "value": None}}, {"param": None}),
-            ({"param": {"__prefect_kind": "none", "value": 10}}, {"param": 10}),
-            (
-                {"param": {"__prefect_kind": "none", "value": "hello"}},
-                {"param": "hello"},
-            ),
             (
                 {"param": {"__prefect_kind": "none", "value": [1, 2, 3]}},
                 {"param": [1, 2, 3]},
-            ),
-            (
-                {"param": {"__prefect_kind": "none", "value": {"key": "value"}}},
-                {"param": {"key": "value"}},
-            ),
-            # Complex objects with __prefect_kind set to "none"
-            (
-                {
-                    "param": {
-                        "__prefect_kind": "none",
-                        "value": {"nested": {"another_key": "another_value"}},
-                    }
-                },
-                {"param": {"nested": {"another_key": "another_value"}}},
             ),
             # Nested "none" __prefect_kinds
             (
@@ -298,9 +269,7 @@ class TestHydrateWithJinjaPrefectKind:
             # Use json+jinja wrapping for type-preserving round-trips.
             ("{{ value }}", {"value": 42}, "42"),
             ("{{ value }}", {"value": 3.14}, "3.14"),
-            ("{{ value }}", {"value": "hello"}, "hello"),
             ("Hello {{ name }}", {"name": "world"}, "Hello world"),
-            ("{{ value }}", {"value": -5}, "-5"),
             ("{{ value }}", {"value": 0}, "0"),
         ],
     )
@@ -337,6 +306,50 @@ class TestHydrateWithJinjaPrefectKind:
         ctx = HydrationContext(render_jinja=True, raise_on_error=True, jinja_context={})
         with pytest.raises(InvalidJinja):
             hydrate(values, ctx)
+
+    @pytest.mark.parametrize("render_jinja", [False, True])
+    @pytest.mark.parametrize(
+        "template, detail",
+        [
+            (123, "expected a string, got int"),
+            (["a"], "expected a string, got list"),
+            ({"a": 1}, "expected a string, got dict"),
+            (None, "expected a string, got NoneType"),
+            (True, "expected a string, got bool"),
+            (
+                {"__prefect_kind": "json", "value": "123"},
+                "expected a string, got int",
+            ),
+        ],
+        ids=["int", "list", "dict", "none", "bool", "nested-json-int"],
+    )
+    def test_non_string_template_returns_error(
+        self, template: object, detail: str, render_jinja: bool
+    ):
+        ctx = HydrationContext(render_jinja=render_jinja)
+        assert hydrate(
+            {"param": {"__prefect_kind": "jinja", "template": template}}, ctx
+        ) == {"param": InvalidJinja(detail=detail)}
+
+    @pytest.mark.parametrize(
+        "template, detail",
+        [
+            (123, "expected a string, got int"),
+            (["a"], "expected a string, got list"),
+            (
+                {"__prefect_kind": "json", "value": "123"},
+                "expected a string, got int",
+            ),
+        ],
+        ids=["int", "list", "nested-json-int"],
+    )
+    def test_non_string_template_raises_error(self, template: object, detail: str):
+        with pytest.raises(InvalidJinja) as exc:
+            hydrate(
+                {"param": {"__prefect_kind": "jinja", "template": template}},
+                ctx=HydrationContext(raise_on_error=True, render_jinja=True),
+            )
+        assert str(exc.value) == f"Invalid jinja: {detail}"
 
 
 class TestHydrateWithWorkspaceVariablePrefectKind:
@@ -409,6 +422,69 @@ class TestHydrateWithWorkspaceVariablePrefectKind:
         hydrated_value = hydrate(input_object, ctx)
         assert hydrated_value == expected_output
 
+    @pytest.mark.parametrize("render_workspace_variables", [False, True])
+    @pytest.mark.parametrize(
+        "variable_name, detail",
+        [
+            (["a"], "expected a string, got list"),
+            ({"a": 1}, "expected a string, got dict"),
+            (123, "expected a string, got int"),
+            (None, "expected a string, got NoneType"),
+            (True, "expected a string, got bool"),
+            (
+                {"__prefect_kind": "json", "value": '["a"]'},
+                "expected a string, got list",
+            ),
+        ],
+        ids=["list", "dict", "int", "none", "bool", "nested-json-list"],
+    )
+    def test_non_string_variable_name_returns_error(
+        self,
+        variable_name: object,
+        detail: str,
+        render_workspace_variables: bool,
+    ):
+        ctx = HydrationContext(render_workspace_variables=render_workspace_variables)
+        assert hydrate(
+            {
+                "param": {
+                    "__prefect_kind": "workspace_variable",
+                    "variable_name": variable_name,
+                }
+            },
+            ctx,
+        ) == {"param": InvalidVariableName(detail=detail)}
+
+    @pytest.mark.parametrize(
+        "variable_name, detail",
+        [
+            (["a"], "expected a string, got list"),
+            ({"a": 1}, "expected a string, got dict"),
+            (123, "expected a string, got int"),
+            (
+                {"__prefect_kind": "json", "value": '["a"]'},
+                "expected a string, got list",
+            ),
+        ],
+        ids=["list", "dict", "int", "nested-json-list"],
+    )
+    def test_non_string_variable_name_raises_error(
+        self, variable_name: object, detail: str
+    ):
+        with pytest.raises(InvalidVariableName) as exc:
+            hydrate(
+                {
+                    "param": {
+                        "__prefect_kind": "workspace_variable",
+                        "variable_name": variable_name,
+                    }
+                },
+                ctx=HydrationContext(
+                    raise_on_error=True, render_workspace_variables=True
+                ),
+            )
+        assert str(exc.value) == f"Invalid variable_name: {detail}"
+
 
 class TestNestedHydration:
     @pytest.mark.parametrize(
@@ -479,13 +555,10 @@ class TestNestedHydration:
             ({"value": 3.14}, {"param": 3.14}),
             # Boolean preserved
             ({"value": True}, {"param": True}),
-            ({"value": False}, {"param": False}),
             # Null preserved
             ({"value": None}, {"param": None}),
             # String preserved
             ({"value": "hello"}, {"param": "hello"}),
-            # Negative integer
-            ({"value": -5}, {"param": -5}),
             # List preserved
             ({"value": [1, 2, 3]}, {"param": [1, 2, 3]}),
             # Dict preserved

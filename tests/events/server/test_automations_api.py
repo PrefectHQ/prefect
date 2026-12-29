@@ -16,7 +16,7 @@ from prefect.server import models as server_models
 from prefect.server import schemas as server_schemas
 from prefect.server.api.validation import ValidationError
 from prefect.server.database import PrefectDBInterface
-from prefect.server.events import actions, filters
+from prefect.server.events import actions, filters, triggers
 from prefect.server.events.models.automations import (
     create_automation,
     read_automations_related_to_resource,
@@ -32,6 +32,7 @@ from prefect.server.events.schemas.automations import (
     CompoundTrigger,
     EventTrigger,
     Posture,
+    TriggeredAction,
 )
 from prefect.server.models import deployments
 from prefect.settings import (
@@ -1696,3 +1697,170 @@ async def test_patch_automation_does_not_affect_tags_when_not_specified(
     updated_automation = Automation.model_validate_json(response.content)
     assert updated_automation.tags == ["original", "tags"]
     assert updated_automation.enabled is False
+
+
+@pytest.mark.parametrize(
+    "parameters, expected_error",
+    [
+        (
+            {"x": {"__prefect_kind": "workspace_variable", "variable_name": ["a"]}},
+            "Invalid variable_name: expected a string, got list",
+        ),
+        (
+            {"x": {"__prefect_kind": "jinja", "template": 123}},
+            "Invalid jinja: expected a string, got int",
+        ),
+    ],
+    ids=["workspace-variable-list", "jinja-int"],
+)
+async def test_upgrade_reads_existing_automation_with_non_string_hydration_fields(
+    client: AsyncClient,
+    automations_url: str,
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    parameters: dict[str, Any],
+    expected_error: str,
+):
+    """Existing stored automations created before stricter hydration validation
+    must remain readable via API and trigger loading while new writes are rejected."""
+    deployment_id = uuid4()
+    trigger_payload = {
+        "type": "event",
+        "posture": "Reactive",
+        "expect": ["prefect.flow-run.Failed"],
+        "threshold": 1,
+        "within": 0,
+    }
+
+    # Create a healthy enabled automation alongside the legacy one.
+    healthy_res = await client.post(
+        f"{automations_url}/",
+        json={
+            "name": "Healthy automation",
+            "enabled": True,
+            "trigger": trigger_payload,
+            "actions": [{"type": "do-nothing"}],
+        },
+    )
+    assert healthy_res.status_code == 201, healthy_res.text
+    healthy_id = UUID(healthy_res.json()["id"])
+
+    # Create a disabled automation and overwrite its stored actions JSON directly
+    # to simulate a row persisted on an earlier Prefect version.
+    legacy_res = await client.post(
+        f"{automations_url}/",
+        json={
+            "name": "Legacy disabled automation",
+            "enabled": False,
+            "trigger": trigger_payload,
+            "actions": [
+                {
+                    "type": "run-deployment",
+                    "source": "selected",
+                    "deployment_id": str(deployment_id),
+                    "parameters": {},
+                }
+            ],
+        },
+    )
+    assert legacy_res.status_code == 201, legacy_res.text
+    legacy_id = UUID(legacy_res.json()["id"])
+
+    stored_actions = [
+        {
+            "type": "run-deployment",
+            "source": "selected",
+            "deployment_id": str(deployment_id),
+            "parameters": parameters,
+            "job_variables": None,
+            "schedule_after": 0.0,
+        }
+    ]
+    raw_automation_table = sa.table(
+        db.Automation.__tablename__,
+        sa.column("id", db.Automation.id.type),
+        sa.column("actions", sa.JSON()),
+    )
+    await session.execute(
+        sa.update(raw_automation_table)
+        .where(raw_automation_table.c.id == legacy_id)
+        .values(actions=stored_actions)
+    )
+    await session.commit()
+
+    # Listing and reading existing automations succeeds without 500.
+    list_res = await client.post(f"{automations_url}/filter")
+    assert list_res.status_code == 200, list_res.text
+    listed_by_id = {item["id"]: item for item in list_res.json()}
+    assert str(legacy_id) in listed_by_id
+    assert str(healthy_id) in listed_by_id
+    assert listed_by_id[str(legacy_id)]["actions"][0]["parameters"] == parameters
+
+    get_res = await client.get(f"{automations_url}/{legacy_id}")
+    assert get_res.status_code == 200, get_res.text
+    assert get_res.json()["actions"][0]["parameters"] == parameters
+
+    # Partial updates (PATCH) on existing legacy automations succeed.
+    patch_res = await client.patch(
+        f"{automations_url}/{legacy_id}", json={"enabled": True}
+    )
+    assert patch_res.status_code == 204, patch_res.text
+
+    patch_disable_res = await client.patch(
+        f"{automations_url}/{legacy_id}", json={"enabled": False}
+    )
+    assert patch_disable_res.status_code == 204, patch_disable_res.text
+
+    # TriggeredAction consumer deserialization succeeds with from_db context.
+    legacy_automation = Automation.model_validate(
+        get_res.json(), context={"from_db": True}
+    )
+    assert legacy_automation.trigger.automation is legacy_automation
+    triggered_action_json = TriggeredAction(
+        automation=legacy_automation,
+        triggered=now_fn("UTC"),
+        triggering_labels={},
+        triggering_event=None,
+        action=legacy_automation.actions[0],
+    ).model_dump_json()
+    deserialized_action = TriggeredAction.model_validate_json(
+        triggered_action_json, context={"from_db": True}
+    )
+    assert deserialized_action.automation.id == legacy_id
+    assert (
+        deserialized_action.automation.trigger.automation
+        is deserialized_action.automation
+    )
+    assert isinstance(deserialized_action.action, actions.RunDeployment)
+    assert deserialized_action.action.parameters == parameters
+
+    # Trigger loader succeeds and loads the other enabled automations.
+    try:
+        await triggers.load_automations(session)
+        assert healthy_id in triggers.automations_by_id
+    finally:
+        triggers.clear_loaded_automations()
+
+    # New create and update inputs with invalid parameters are still rejected.
+    invalid_payload = {
+        "name": "Invalid automation",
+        "enabled": False,
+        "trigger": trigger_payload,
+        "actions": [
+            {
+                "type": "run-deployment",
+                "source": "selected",
+                "deployment_id": str(deployment_id),
+                "parameters": parameters,
+            }
+        ],
+    }
+    create_res = await client.post(f"{automations_url}/", json=invalid_payload)
+    assert create_res.status_code == 422, create_res.text
+    assert expected_error in create_res.text
+
+    update_res = await client.put(
+        f"{automations_url}/{legacy_id}", json=invalid_payload
+    )
+    assert update_res.status_code == 422, update_res.text
+    assert expected_error in update_res.text

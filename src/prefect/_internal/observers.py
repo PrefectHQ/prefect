@@ -435,6 +435,12 @@ class FlowRunSuspendingObserver:
         self._is_shutting_down = False
         self._client: PrefectClient | None = None
         self._watches: dict[uuid.UUID, _SuspensionWatch] = {}
+        self._cancelling_confirmation_tasks: set[asyncio.Task[None]] = set()
+        self._delivery: ObservationDelivery | None = None
+
+    @property
+    def is_failed(self) -> bool:
+        return self._delivery is not None and self._delivery.is_failed
 
     @property
     def _in_flight_flow_run_ids(self) -> set[uuid.UUID]:
@@ -462,10 +468,18 @@ class FlowRunSuspendingObserver:
             logger=self.logger,
         )
 
+    def _track_cancelling_confirmation_tasks(
+        self, tasks: tuple[asyncio.Task[None], ...]
+    ) -> None:
+        for task in tasks:
+            if not task.done():
+                self._cancelling_confirmation_tasks.add(task)
+                task.add_done_callback(self._cancelling_confirmation_tasks.discard)
+
     def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Removing in-flight flow run ID: %s", flow_run_id)
         if watch := self._watches.pop(flow_run_id, None):
-            watch.cancel()
+            self._track_cancelling_confirmation_tasks(watch.cancel())
 
     async def watch_flow_run_id(self, flow_run_id: uuid.UUID) -> None:
         if self._client is None:
@@ -473,7 +487,10 @@ class FlowRunSuspendingObserver:
                 "Client not initialized. Please use `async with` to initialize the observer."
             )
         self.logger.debug("Adding in-flight flow run ID: %s", flow_run_id)
-        if flow_run_id not in self._watches:
+        existing = self._watches.get(flow_run_id)
+        if existing is None or existing.is_suspended:
+            if existing is not None:
+                self._track_cancelling_confirmation_tasks(existing.cancel())
             self._watches[flow_run_id] = self._create_watch(flow_run_id)
         retry_interval = max(min(self.polling_interval, 1.0), 0.01)
         attempts = 0
@@ -556,30 +573,43 @@ class FlowRunSuspendingObserver:
         if not watches:
             return
 
+        watch_ids = list(watches)
         self.logger.debug("Checking for suspended flow runs")
-        suspended_flow_runs = await self._client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                state=FlowRunFilterState(
-                    type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
-                    name=FlowRunFilterStateName(any_=["Suspended"]),
-                ),
-                id=FlowRunFilterId(any_=list(watches)),
-            ),
-        )
-
-        if suspended_flow_runs:
-            self.logger.info(
-                "Found %s flow runs awaiting suspension.", len(suspended_flow_runs)
-            )
-
-        for flow_run in suspended_flow_runs:
-            watch = watches.get(flow_run.id)
-            if (
-                flow_run.state
-                and watch is not None
-                and self._watches.get(flow_run.id) is watch
-            ):
-                watch.notify_if_suspended(flow_run.state)
+        batch_size = 200
+        for start in range(0, len(watch_ids), batch_size):
+            remaining = watch_ids[start : start + batch_size]
+            while remaining:
+                if self._is_shutting_down:
+                    return
+                page = await self._client.read_flow_runs(
+                    flow_run_filter=FlowRunFilter(
+                        state=FlowRunFilterState(
+                            type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
+                            name=FlowRunFilterStateName(any_=["Suspended"]),
+                        ),
+                        id=FlowRunFilterId(any_=remaining),
+                    ),
+                )
+                if not page:
+                    break
+                self.logger.info("Found %s flow runs awaiting suspension.", len(page))
+                for flow_run in page:
+                    watch = watches.get(flow_run.id)
+                    if (
+                        flow_run.state
+                        and watch is not None
+                        and self._watches.get(flow_run.id) is watch
+                    ):
+                        watch.notify_if_suspended(flow_run.state)
+                returned_ids = {flow_run.id for flow_run in page}
+                next_remaining = [
+                    flow_run_id
+                    for flow_run_id in remaining
+                    if flow_run_id not in returned_ids
+                ]
+                if len(next_remaining) == len(remaining):
+                    break
+                remaining = next_remaining
 
     async def __aenter__(self):
         try:
@@ -595,6 +625,7 @@ class FlowRunSuspendingObserver:
                 on_unavailable=self._handle_unavailable,
                 polling_interval=self.polling_interval,
             )
+            self._delivery = delivery
             self._exit_stack.push_async_callback(delivery.stop)
             await delivery.start()
         except BaseException:
@@ -609,6 +640,8 @@ class FlowRunSuspendingObserver:
         self._is_shutting_down = True
         tasks = [task for watch in self._watches.values() for task in watch.cancel()]
         self._watches.clear()
+        tasks.extend(self._cancelling_confirmation_tasks)
+        self._cancelling_confirmation_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._exit_stack.__aexit__(*exc_info)

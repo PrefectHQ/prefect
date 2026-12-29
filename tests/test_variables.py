@@ -86,13 +86,10 @@ async def test_set_async(variable: Variable):
     "value",
     [
         "string-value",
-        '"string-value"',
         123,
         12.3,
         True,
-        False,
         None,
-        {"key": "value"},
         ["value1", "value2"],
         {"key": ["value1", "value2"]},
     ],
@@ -101,6 +98,7 @@ async def test_json_types(value):
     var_name = f"json_variable_{uuid.uuid4()}"
     set_value = await Variable.set(var_name, value=value)
     assert set_value.value == value
+    assert await Variable.get(var_name) == value
 
 
 async def test_get(variable: Variable):

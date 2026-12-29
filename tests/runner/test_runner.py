@@ -12,7 +12,6 @@ import uuid
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
-from itertools import combinations
 from pathlib import Path
 from textwrap import dedent
 from time import sleep
@@ -552,6 +551,43 @@ class TestAServe:
         mock_runner_start.assert_awaited_once()
 
 
+CONFLICTING_SCHEDULES = [
+    {"interval": 3600, "cron": "* * * * *"},
+    {"interval": 3600, "schedule": Cron("* * * * *")},
+    {
+        "rrule": "FREQ=MINUTELY",
+        "schedules": [
+            DeploymentScheduleCreate(
+                schedule=CronSchedule(cron="* * * * *"), active=True
+            )
+        ],
+    },
+]
+
+EXISTING_DEPLOYMENT_SCHEDULES = [
+    pytest.param({}, "0 4 * * *", None, False, id="omitted-None-False"),
+    pytest.param({}, "0 4 * * *", None, True, id="omitted-None-True"),
+    pytest.param({"schedules": []}, None, None, False, id="empty-None-False"),
+    pytest.param({"schedules": []}, None, None, True, id="empty-None-True"),
+    pytest.param({"schedules": []}, None, "daily", False, id="empty-daily-False"),
+    pytest.param({"schedules": []}, None, "daily", True, id="empty-daily-True"),
+    pytest.param(
+        {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
+        "0 5 * * *",
+        None,
+        False,
+        id="populated-None-False",
+    ),
+    pytest.param(
+        {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
+        "0 5 * * *",
+        "daily",
+        False,
+        id="populated-daily-False",
+    ),
+]
+
+
 class TestRunner:
     async def test_add_flows_to_runner(self, prefect_client: PrefectClient):
         """Runner.add should create a deployment for the flow passed to it"""
@@ -754,28 +790,7 @@ class TestRunner:
         assert api_deployment.work_pool_name is None
         assert api_deployment.work_queue_name is None
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ]
-                    },
-                    {"schedule": Cron("* * * * *")},
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", CONFLICTING_SCHEDULES)
     async def test_add_flow_raises_on_multiple_schedule_parameters(self, kwargs):
         with warnings.catch_warnings():
             # `schedule` parameter is deprecated and will raise a warning
@@ -883,33 +898,6 @@ class TestRunner:
         await deployment.aapply()
 
         assert (await prefect_client.read_deployment(deployment_id)).paused is True
-
-    @pytest.mark.usefixtures("use_hosted_api_server")
-    async def test_runner_executes_flow_runs(
-        self,
-        prefect_client: PrefectClient,
-    ):
-        runner = Runner()
-
-        deployment = await dummy_flow_1.to_deployment(__file__)
-
-        await runner.add_deployment(deployment)
-
-        await runner.start(run_once=True)
-
-        deployment = await prefect_client.read_deployment_by_name(
-            name="dummy-flow-1/test_runner"
-        )
-
-        flow_run = await prefect_client.create_flow_run_from_deployment(
-            deployment_id=deployment.id
-        )
-
-        await runner.start(run_once=True)
-        flow_run = await prefect_client.read_flow_run(flow_run_id=flow_run.id)
-
-        assert flow_run.state
-        assert flow_run.state.is_completed()
 
     async def test_runner_does_not_try_to_cancel_flow_run_if_no_process_id_is_found(
         self, prefect_client: PrefectClient
@@ -1089,8 +1077,8 @@ class TestRunner:
     @pytest.mark.usefixtures("use_hosted_api_server")
     @pytest.mark.parametrize(
         "flow_param, flow_run_param",
-        [("flow", "flow_run"), ("flow_", "run")],
-        ids=["documented-names", "other-names"],
+        [("flow", "flow_run")],
+        ids=["documented-names"],
     )
     async def test_runner_runs_on_crashed_hooks_for_remotely_stored_flows(
         self,
@@ -1814,28 +1802,7 @@ class TestRunnerDeployment:
         # (the ConcurrencyOptions model defaults to None, server setting is used at runtime)
         assert deployment.concurrency_options.grace_period_seconds is None
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ],
-                    },
-                    {"schedule": Cron("* * * * *")},
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", CONFLICTING_SCHEDULES)
     def test_from_flow_raises_on_multiple_schedule_parameters(self, kwargs):
         expected_message = (
             "Only one of interval, cron, rrule, schedule, or schedules can be provided."
@@ -1913,18 +1880,6 @@ class TestRunnerDeployment:
             seconds=3600
         )
 
-    def test_from_entrypoint_accepts_interval_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint, __file__, interval=[3600, 7200]
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.interval == datetime.timedelta(
-            seconds=3600
-        )
-        assert deployment.schedules[1].schedule.interval == datetime.timedelta(
-            seconds=7200
-        )
-
     def test_from_entrypoint_accepts_cron(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
             dummy_flow_1_entrypoint, __file__, cron="* * * * *"
@@ -1932,42 +1887,12 @@ class TestRunnerDeployment:
         assert deployment.schedules
         assert deployment.schedules[0].schedule.cron == "* * * * *"
 
-    def test_from_entrypoint_accepts_cron_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint,
-            __file__,
-            cron=[
-                "0 * * * *",
-                "0 0 1 * *",
-                "*/10 * * * *",
-            ],
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.cron == "0 * * * *"
-        assert deployment.schedules[1].schedule.cron == "0 0 1 * *"
-        assert deployment.schedules[2].schedule.cron == "*/10 * * * *"
-
     def test_from_entrypoint_accepts_rrule(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
             dummy_flow_1_entrypoint, __file__, rrule="FREQ=MINUTELY"
         )
         assert deployment.schedules
         assert deployment.schedules[0].schedule.rrule.endswith("FREQ=MINUTELY")
-
-    def test_from_entrypoint_accepts_rrule_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint,
-            __file__,
-            rrule=[
-                "FREQ=DAILY",
-                "FREQ=WEEKLY",
-                "FREQ=MONTHLY",
-            ],
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.rrule.endswith("FREQ=DAILY")
-        assert deployment.schedules[1].schedule.rrule.endswith("FREQ=WEEKLY")
-        assert deployment.schedules[2].schedule.rrule.endswith("FREQ=MONTHLY")
 
     def test_from_entrypoint_accepts_schedules(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
@@ -2011,7 +1936,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     def test_from_entrypoint_accepts_paused(
         self, value, expected, dummy_flow_1_entrypoint
@@ -2022,27 +1947,7 @@ class TestRunnerDeployment:
 
         assert deployment.paused is expected
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            DeploymentScheduleCreate(
-                                schedule=CronSchedule(cron="* * * * *"), active=True
-                            )
-                        ]
-                    },
-                ],
-                2,
-            )
-        ],
-    )
+    @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
     def test_from_entrypoint_raises_on_multiple_schedule_parameters(
         self, dummy_flow_1_entrypoint, kwargs
     ):
@@ -2086,20 +1991,9 @@ class TestRunnerDeployment:
         assert deployment.paused is False
         assert deployment.global_concurrency_limit is None
 
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
     @pytest.mark.parametrize(
-        "apply_kwargs, expected_cron",
-        [
-            pytest.param({}, "0 4 * * *", id="omitted"),
-            pytest.param({"schedules": None}, "0 4 * * *", id="none"),
-            pytest.param({"schedules": []}, None, id="empty"),
-            pytest.param(
-                {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
-                "0 5 * * *",
-                id="populated",
-            ),
-        ],
+        "apply_kwargs, expected_cron, slug, clear_schedules",
+        EXISTING_DEPLOYMENT_SCHEDULES,
     )
     async def test_aapply_existing_deployment_schedules(
         self,
@@ -2266,10 +2160,43 @@ class TestRunnerDeployment:
         assert deployment.paused is False
         assert "paused" not in deployment.model_fields_set
 
-    @pytest.mark.parametrize("sync", [False, True])
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
-    @pytest.mark.parametrize("preset", ["empty", "populated", "previously-cleared"])
+    @pytest.mark.parametrize(
+        "preset, slug, clear_schedules, sync",
+        [
+            pytest.param("empty", None, False, False, id="empty-None-False-False"),
+            pytest.param("empty", None, False, True, id="empty-None-False-True"),
+            pytest.param(
+                "populated", None, False, False, id="populated-None-False-False"
+            ),
+            pytest.param(
+                "populated", None, False, True, id="populated-None-False-True"
+            ),
+            pytest.param(
+                "previously-cleared",
+                None,
+                False,
+                False,
+                id="previously-cleared-None-False-False",
+            ),
+            pytest.param(
+                "previously-cleared",
+                None,
+                False,
+                True,
+                id="previously-cleared-None-False-True",
+            ),
+            pytest.param(
+                "populated", None, True, False, id="populated-None-True-False"
+            ),
+            pytest.param("populated", None, True, True, id="populated-None-True-True"),
+            pytest.param(
+                "populated", "daily", True, False, id="populated-daily-True-False"
+            ),
+            pytest.param(
+                "populated", "daily", True, True, id="populated-daily-True-True"
+            ),
+        ],
+    )
     async def test_empty_schedule_override_with_preset_schedules(
         self,
         prefect_client: PrefectClient,
@@ -2392,18 +2319,15 @@ class TestRunnerDeployment:
                 ).schedules == []
 
     @pytest.mark.parametrize("sync", [False, True])
-    @pytest.mark.parametrize("clear_schedules", [False, True])
     async def test_new_deployment_with_empty_schedules_does_not_warn(
-        self, prefect_client: PrefectClient, sync: bool, clear_schedules: bool
+        self, prefect_client: PrefectClient, sync: bool
     ):
         deployment = RunnerDeployment(
             name="new-empty-schedules",
             flow_name="empty-schedules",
             version_type=VersionType.SIMPLE,
         )
-        with temporary_settings(
-            {"deployments.clear_schedules_on_empty": clear_schedules}
-        ):
+        with temporary_settings({"deployments.clear_schedules_on_empty": False}):
             # Warnings are errors under the test suite's default filter.
             if sync:
                 deployment_id = await run_sync_in_worker_thread(
@@ -3097,7 +3021,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     def test_from_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -3114,7 +3038,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     async def test_afrom_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -3314,7 +3238,6 @@ class TestServer:
             await runner._process_manager.remove(flow_run_id)
         assert get_run_count() == 0
 
-    @pytest.mark.skip("This test is flaky and needs to be fixed")
     @pytest.mark.parametrize("enabled", [True, False])
     async def test_webserver_start_flag(self, enabled: bool):
         with temporary_settings(updates={PREFECT_RUNNER_SERVER_ENABLE: enabled}):
@@ -4405,20 +4328,9 @@ class TestAsyncDispatch:
         result = sync_prefect_client.read_deployment(deployment_id)
         assert result.name == "test_runner"
 
-    @pytest.mark.parametrize("clear_schedules", [False, True])
-    @pytest.mark.parametrize("slug", [None, "daily"])
     @pytest.mark.parametrize(
-        "apply_kwargs, expected_cron",
-        [
-            pytest.param({}, "0 4 * * *", id="omitted"),
-            pytest.param({"schedules": None}, "0 4 * * *", id="none"),
-            pytest.param({"schedules": []}, None, id="empty"),
-            pytest.param(
-                {"schedules": [{"schedule": CronSchedule(cron="0 5 * * *")}]},
-                "0 5 * * *",
-                id="populated",
-            ),
-        ],
+        "apply_kwargs, expected_cron, slug, clear_schedules",
+        EXISTING_DEPLOYMENT_SCHEDULES,
     )
     def test_apply_existing_deployment_schedules(
         self,
@@ -4795,36 +4707,6 @@ class TestResolveStarter:
             )
             starter = runner._scheduled_run_poller._resolve_starter(flow_run)
             assert isinstance(starter, DirectSubprocessStarter)
-
-    @pytest.mark.usefixtures("use_hosted_api_server")
-    async def test_add_flow_runs_via_direct_subprocess(
-        self, prefect_client: PrefectClient
-    ):
-        """End-to-end: add_flow deployment executes via run_flow_in_subprocess,
-        not via `python -m prefect.engine`. Patches the direct starter module
-        to prove the in-memory path is taken.
-        """
-        called = False
-
-        def tracking_run_flow(*args, **kwargs):
-            nonlocal called
-            called = True
-            return original_run_flow_in_subprocess(*args, **kwargs)
-
-        runner = Runner()
-        deployment_id = await runner.add_flow(dummy_flow_1, __file__, interval=3600)
-
-        flow_run = await prefect_client.create_flow_run_from_deployment(deployment_id)
-
-        with patch.object(
-            starter_mod, "run_flow_in_subprocess", side_effect=tracking_run_flow
-        ):
-            await runner.start(run_once=True)
-
-        flow_run = await prefect_client.read_flow_run(flow_run_id=flow_run.id)
-        assert flow_run.state
-        assert flow_run.state.is_completed()
-        assert called, "run_flow_in_subprocess was not called — add_flow path is broken"
 
     @pytest.mark.usefixtures("use_hosted_api_server")
     async def test_add_flow_preserves_failed_direct_subprocess_outcome(

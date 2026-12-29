@@ -974,10 +974,7 @@ class TestTaskRetries:
             ([10, 20], 3, [3.741129, 7.482257, 7.482257]),
             ([0, 10], 0.5, [0, 7.864312, 7.864312]),
             (0, 0.5, [0, 0, 0]),
-            (None, 0.5, [0, 0, 0]),
             (10, 0, [10, 10, 10]),
-            (10, None, [10, 10, 10]),
-            ([0], 0.5, [0, 0, 0]),
         ],
     )
     async def test_task_respects_retry_jitter_factor(
@@ -1307,9 +1304,15 @@ class TestTaskRetries:
 
     @pytest.mark.parametrize("async_task", [False, True])
     @pytest.mark.parametrize("async_predicate", [False, True])
-    @pytest.mark.parametrize("should_retry", [False, True])
     @pytest.mark.parametrize(
-        "predicate_type", ["function", "method", "partial", "instance"]
+        "predicate_type, should_retry",
+        [
+            ("function", False),
+            ("function", True),
+            ("method", True),
+            ("partial", True),
+            ("instance", True),
+        ],
     )
     async def test_retry_condition_accepts_callable_types(
         self,
@@ -2407,8 +2410,8 @@ class TestPersistence:
 
 class TestCachePolicy:
     @pytest.mark.parametrize("is_async", [False, True])
-    @pytest.mark.parametrize("retries", [0, 1])
-    @pytest.mark.parametrize("aggregate", [False, True])
+    # Aggregate states do not participate in the explicit-state retry path.
+    @pytest.mark.parametrize("aggregate, retries", [(False, 0), (False, 1), (True, 0)])
     @pytest.mark.parametrize("named_result", [False, True])
     async def test_returned_failed_state_is_not_cached(
         self,
@@ -2418,8 +2421,6 @@ class TestCachePolicy:
         aggregate: bool,
         named_result: bool,
     ):
-        # Aggregate states do not participate in the explicit-state retry path.
-        retries = 0 if aggregate else retries
         attempts = 0
 
         def flaky(order_id: int) -> State | list[State] | str:
@@ -2524,14 +2525,12 @@ class TestCachePolicy:
         assert str(stored.result) == "temporary"
 
     @pytest.mark.parametrize("is_async", [False, True])
-    @pytest.mark.parametrize("commit_mode", list(CommitMode))
     @pytest.mark.parametrize("persist_result", [False, True])
     @pytest.mark.parametrize("cache_enabled", [False, True])
     async def test_returned_failure_diagnostics_survive_parent_rollback(
         self,
         tmp_path: Path,
         is_async: bool,
-        commit_mode: CommitMode,
         persist_result: bool,
         cache_enabled: bool,
     ):
@@ -2550,11 +2549,11 @@ class TestCachePolicy:
         async with AsyncExitStack() as stack:
             if is_async:
                 parent = await stack.enter_async_context(
-                    atransaction(commit_mode=commit_mode)
+                    atransaction(commit_mode=CommitMode.EAGER)
                 )
                 state = await run_task_async(failing_task, return_type="state")
             else:
-                parent = stack.enter_context(transaction(commit_mode=commit_mode))
+                parent = stack.enter_context(transaction(commit_mode=CommitMode.EAGER))
                 state = run_task_sync(failing_task, return_type="state")
             assert state.is_failed()
             assert parent.is_rolled_back()

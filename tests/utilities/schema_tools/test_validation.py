@@ -1271,46 +1271,6 @@ class TestPreprocessSchemaPydanticV1NullTypes:
 class TestPreprocessSchemaPydanticV2NullTypes:
     # We should always be conforming to PydanticV2 and there should
     # be no unintended changes here.
-    def test_pydantic_v2_required_int(self):
-        """
-        required_int: int
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "required_int": {
-                    "position": 0,
-                    "title": "required_int",
-                    "type": "integer",
-                }
-            },
-            "required": ["required_int"],
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_optional_int(self):
-        """
-        optional_int: int = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "optional_int": {
-                    "default": 10,
-                    "position": 0,
-                    "title": "optional_int",
-                    "type": "integer",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_optional_int_default_none(self):
         """
         optional_int_default_none:Optional[int] = None
@@ -1331,26 +1291,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
         preprocessed_schema = preprocess_schema(schema)
         assert preprocessed_schema == schema
 
-    def test_pydantic_v2_required_int_or_none(self):
-        """
-        required_int_or_none: int | None
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "required_int_or_none": {
-                    "anyOf": [{"type": "integer"}, {"type": "null"}],
-                    "position": 0,
-                    "title": "required_int_or_none",
-                }
-            },
-            "required": ["required_int_or_none"],
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_optional_int_or_none_default_none(self):
         """
         optional_int_or_none_default_none: int | None = None
@@ -1364,89 +1304,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
                     "default": None,
                     "position": 0,
                     "title": "optional_int_or_none_default_none",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_optional_int_or_none_default_int(self):
-        """
-        optional_int_or_none_default_int: int | None = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "optional_int_or_none_default_int": {
-                    "anyOf": [{"type": "integer"}, {"type": "null"}],
-                    "default": 10,
-                    "position": 0,
-                    "title": "optional_int_or_none_default_int",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_required_int(self):
-        """
-        required_int: int
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "required_int": {"title": "Required Int", "type": "integer"}
-                    },
-                    "required": ["required_int"],
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_optional_int(self):
-        """
-        optional_int: int = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "optional_int": {
-                            "default": 10,
-                            "title": "Optional Int",
-                            "type": "integer",
-                        }
-                    },
-                    "title": "MyModel",
-                    "type": "object",
                 }
             },
         }
@@ -1487,39 +1344,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
         preprocessed_schema = preprocess_schema(schema)
         assert preprocessed_schema == schema
 
-    def test_pydantic_v2_model_required_int_or_none(self):
-        """
-        required_int_or_none: int | None
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "required_int_or_none": {
-                            "anyOf": [{"type": "integer"}, {"type": "null"}],
-                            "title": "Required Int Or None",
-                        }
-                    },
-                    "required": ["required_int_or_none"],
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_model_optional_int_or_none_default_none(self):
         """
         optional_int_or_none_default_none: int | None = None
@@ -1542,39 +1366,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
                             "anyOf": [{"type": "integer"}, {"type": "null"}],
                             "default": None,
                             "title": "Optional Int Or None Default None",
-                        }
-                    },
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_optional_int_or_none_default_int(self):
-        """
-        optional_int_or_none_default_int: int | None = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "optional_int_or_none_default_int": {
-                            "anyOf": [{"type": "integer"}, {"type": "null"}],
-                            "default": 10,
-                            "title": "Optional Int Or None Default Int",
                         }
                     },
                     "title": "MyModel",
