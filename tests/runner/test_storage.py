@@ -130,6 +130,7 @@ async def _failing_git_clone(cmd: list[str], **kwargs: Any) -> None:
 
 class MockCredentials(Block):
     token: Optional[SecretStr] = None
+    access_token: Optional[SecretStr] = None
     username: Optional[str] = None
     password: Optional[SecretStr] = None
 

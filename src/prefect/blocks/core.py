@@ -9,6 +9,8 @@ import types
 import uuid
 import warnings
 from abc import ABC
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from textwrap import dedent
 from typing import (
@@ -31,6 +33,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     HttpUrl,
+    ModelWrapValidatorHandler,
     PrivateAttr,
     SecretBytes,
     SecretStr,
@@ -103,6 +106,41 @@ def _nested_type_args(annotation: Any) -> tuple[Any, ...]:
             return args[:1]
         return args
     return ()
+
+
+_validating_block: ContextVar[tuple[type[Block] | None, Any]] = ContextVar(
+    "validating_block", default=(None, None)
+)
+
+
+@contextmanager
+def _block_validation(
+    block_type: type[Block], data: Any
+) -> collections.abc.Iterator[None]:
+    """Keep the unpicklable ContextVar out of local blocks' validation schemas."""
+    token = _validating_block.set((block_type, data))
+    try:
+        yield
+    finally:
+        _validating_block.reset(token)
+
+
+def _forwarded_block_input(
+    parent: type[Block] | None, data: Any, kwargs: dict[str, Any]
+) -> bool:
+    """A field validator may build a child from saved data with Child(**value)."""
+    if parent is None or not isinstance(data, dict):
+        return False
+    for name, field in parent.model_fields.items():
+        value = data.get(field.alias or name)
+        # Match the original objects without calling equality on user values.
+        if (
+            isinstance(value, dict)
+            and Block.annotation_refers_to_block_class(field.annotation)
+            and all(key in value and value[key] is arg for key, arg in kwargs.items())
+        ):
+            return True
+    return False
 
 
 def block_schema_to_key(schema: BlockSchema) -> str:
@@ -365,7 +403,34 @@ class Block(BaseModel, ABC):
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
+        validating, data = _validating_block.get()
+        if self.model_extra and not (validating and isinstance(self, validating)):
+            # Only report supplied keywords left over after aliases and validators.
+            unexpected = kwargs.keys() & self.model_extra.keys() - {
+                "block_type_slug",
+                "_block_document_id",
+                "_block_document_name",
+                "_is_anonymous",
+            }
+            if unexpected and not _forwarded_block_input(validating, data, kwargs):
+                warnings.warn(
+                    f"{type(self).__name__} received unexpected field(s): "
+                    f"{listrepr(sorted(unexpected))}. Check for typos in field names.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         self.block_initialization()
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _validate_block(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """Distinguish Pydantic validation from direct construction."""
+        # For saved documents and union candidates, Pydantic calls __init__
+        # inside this validator. Direct construction finishes validation first.
+        with _block_validation(cls, data):
+            return handler(data)
 
     def __str__(self) -> str:
         return self.__repr__()
