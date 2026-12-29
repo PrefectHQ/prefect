@@ -166,6 +166,7 @@ def server_orchestrated_task_run_event() -> ReceivedEvent:
     )
 
 
+@pytest.mark.db
 async def test_handle_client_orchestrated_task_run_event(
     task_run_recorder_handler: MessageHandler,
     client_orchestrated_task_run_event: ReceivedEvent,

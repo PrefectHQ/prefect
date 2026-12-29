@@ -145,8 +145,16 @@ def test_database_jobs_exclude_tests_for_the_other_dialect(jobs: dict[str, Any])
     sqlite_step = get_step(jobs["run-tests"], step_id="group_tests")
     postgres_step = get_step(jobs["run-canonical-tests"], step_id="group_tests")
 
-    assert '-m "not windows and not postgres_only"' in sqlite_step["run"]
+    assert "not postgres_only" in sqlite_step["run"]
     assert '-m "not windows and not sqlite_only"' in postgres_step["run"]
+
+
+def test_only_the_sqlite_job_deselects_no_db_tests(jobs: dict[str, Any]):
+    sqlite_step = get_step(jobs["run-tests"], step_id="group_tests")
+    canonical_step = get_step(jobs["run-canonical-tests"], step_id="group_tests")
+
+    assert '-m "not windows and not postgres_only and not no_db"' in sqlite_step["run"]
+    assert "no_db" not in canonical_step["run"]
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])

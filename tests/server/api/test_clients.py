@@ -96,6 +96,7 @@ async def suspended_flow_run(session: AsyncSession) -> FlowRun:
     return FlowRun.model_validate(flow_run, from_attributes=True)
 
 
+@pytest.mark.db
 async def test_get_client_includes_auth_string_from_context():
     with temporary_settings(updates={PREFECT_API_AUTH_STRING: "admin:test"}):
         async with OrchestrationClient() as client:
@@ -133,11 +134,13 @@ async def test_read_deployment(
     assert from_api.name == deployment.name
 
 
+@pytest.mark.db
 async def test_read_deployment_not_found(orchestration_client: OrchestrationClient):
     from_api = await orchestration_client.read_deployment(uuid4())
     assert from_api is None
 
 
+@pytest.mark.db
 async def test_read_deployment_raises_errors(orchestration_client: OrchestrationClient):
     with mock.patch(
         "prefect.server.api.deployments.models.deployments.read_deployment",
@@ -147,6 +150,7 @@ async def test_read_deployment_raises_errors(orchestration_client: Orchestration
             await orchestration_client.read_deployment(uuid4())
 
 
+@pytest.mark.db
 async def test_resume_flow_run_raises_errors(orchestration_client: OrchestrationClient):
     with mock.patch(
         "prefect.server.api.flow_runs.models.flow_runs.read_flow_run",
@@ -230,6 +234,7 @@ async def test_read_variables_subset(
     }
 
 
+@pytest.mark.db
 async def test_read_variables_empty(
     orchestration_client: OrchestrationClient,
 ):
@@ -245,6 +250,7 @@ async def test_read_variables_subset_none_requested(
     assert from_api == {}
 
 
+@pytest.mark.db
 async def test_read_variables_empty_nonsensical_maximum(
     orchestration_client: OrchestrationClient,
 ):
@@ -253,6 +259,7 @@ async def test_read_variables_empty_nonsensical_maximum(
     assert from_api == {}
 
 
+@pytest.mark.db
 async def test_read_variables_with_error(orchestration_client: OrchestrationClient):
     with mock.patch(
         "prefect.server.api.variables.models.variables.read_variables",
@@ -262,6 +269,7 @@ async def test_read_variables_with_error(orchestration_client: OrchestrationClie
             await orchestration_client.read_workspace_variables()
 
 
+@pytest.mark.db
 async def test_get_orchestration_client_after_create_app_final():
     """
     Regression test for https://github.com/PrefectHQ/prefect/issues/17451

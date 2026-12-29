@@ -76,6 +76,7 @@ class TestAlembicCommands:
         assert mocked.call_count == 1
         assert kwargs["revision"] == "abcdef"
 
+    @pytest.mark.db
     async def test_concurrent_upgrade(self):
         jobs = [run_sync_in_worker_thread(alembic_upgrade) for _ in range(0, 10)]
         await asyncio.gather(*jobs)

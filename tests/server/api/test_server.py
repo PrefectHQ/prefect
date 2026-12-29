@@ -153,6 +153,7 @@ async def test_422_responses_match_openapi_schema(
     )
 
 
+@pytest.mark.db
 def test_create_app_openapi_documents_prefect_422_responses():
     app = create_app(ephemeral=True)
     schema = app.openapi()
@@ -184,7 +185,7 @@ def test_create_app_openapi_documents_prefect_422_responses():
 @pytest.mark.parametrize(
     "path, body",
     [
-        ("/flows/", {}),
+        pytest.param("/flows/", {}, marks=pytest.mark.db),
         ("/templates/validate", 5),
         ("/automations/templates/validate", 5),
     ],
@@ -205,6 +206,7 @@ async def test_api_app_keeps_fastapi_validation_handler(
     )
 
 
+@pytest.mark.db
 async def test_api_app_keeps_custom_validation_handler():
     async def custom_validation_handler(
         request: Request, exc: RequestValidationError
@@ -445,6 +447,7 @@ def test_non_data_database_errors_remain_retryable():
         assert not is_client_retryable_exception(exc)
 
 
+@pytest.mark.db
 async def test_internal_exception_handler_maps_database_errors_to_status_codes():
     """Check the HTTP responses for retryable, invalid data and unexpected errors."""
     with temporary_settings(
@@ -1296,6 +1299,7 @@ class TestMemoizeBlockAutoRegistration:
         test_func.assert_called_once()
         assert await self.read_memo_hash(db) == current_block_registry_hash
 
+    @pytest.mark.db
     async def test_runs_wrapped_function_when_memo_read_fails(
         self, current_block_registry_hash
     ):
@@ -1313,6 +1317,7 @@ class TestMemoizeBlockAutoRegistration:
 
         test_func.assert_called_once()
 
+    @pytest.mark.db
     async def test_runs_wrapped_function_when_memo_write_fails(
         self, current_block_registry_hash
     ):

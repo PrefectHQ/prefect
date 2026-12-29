@@ -157,7 +157,7 @@ jobs:
             test-durations.json > "$duration_path"
           set +e
           uv run pytest $PYTEST_SELECTION \
-          -m "not windows and not postgres_only" \
+          -m "not windows and not postgres_only and not no_db" \
           --numprocesses auto \
           --maxprocesses 6 \
           --dist worksteal \

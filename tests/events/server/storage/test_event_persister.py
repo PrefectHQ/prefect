@@ -136,6 +136,7 @@ def message_with_many_related_resources(
     )
 
 
+@pytest.mark.db
 async def test_start_and_stop_service():
     service = event_persister.EventPersister()
     service_task = asyncio.create_task(service.start())
@@ -520,6 +521,7 @@ async def test_inline_flush_propagates_task_cancellation(
     assert await get_event(event.id)
 
 
+@pytest.mark.db
 async def test_drops_events_when_queue_is_full(
     event: ReceivedEvent,
     caplog: pytest.LogCaptureFixture,
@@ -649,6 +651,7 @@ async def test_event_with_null_bytes_does_not_drop_its_batch(
     assert stored_event.payload == {"stdout": "binary\ufffdoutput"}
 
 
+@pytest.mark.db
 async def test_logs_warning_at_high_queue_capacity(
     event: ReceivedEvent,
     caplog: pytest.LogCaptureFixture,
