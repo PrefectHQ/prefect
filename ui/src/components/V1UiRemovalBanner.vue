@@ -2,7 +2,7 @@
   <div v-if="!dismissed" class="v1-ui-removal-banner" role="alert">
     <div class="v1-ui-removal-banner__copy">
       <p class="v1-ui-removal-banner__title">
-        The V1 UI will be removed in Prefect 3.10
+        The V1 UI will be removed in a future release
       </p>
       <p class="v1-ui-removal-banner__description">
         Switch to the V2 UI now so you're ready when you upgrade.

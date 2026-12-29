@@ -702,7 +702,7 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
     if configured_default_ui == "v1":
         logger.warning(
             "Setting `PREFECT_SERVER_UI_V2_ENABLED=false` is deprecated. The V1 UI"
-            " will be removed in Prefect 3.10, and this setting will no longer have"
+            " will be removed in a future release, and this setting will no longer have"
             " any effect. Unset `PREFECT_SERVER_UI_V2_ENABLED` to use the V2 UI."
         )
     v1_base_url, v2_base_url = _resolve_ui_base_urls(PREFECT_UI_SERVE_BASE.value())

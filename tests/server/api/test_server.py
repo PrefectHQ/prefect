@@ -840,7 +840,7 @@ def test_create_ui_app_warns_that_v2_enabled_setting_is_deprecated(
     else:
         assert len(deprecation_messages) == 1
         assert "deprecated" in deprecation_messages[0]
-        assert "V1 UI will be removed in Prefect 3.10" in deprecation_messages[0]
+        assert "V1 UI will be removed in a future release" in deprecation_messages[0]
 
 
 def test_create_ui_app_respects_v1_cookie_at_neutral_root(

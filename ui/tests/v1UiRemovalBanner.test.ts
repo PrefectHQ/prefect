@@ -62,10 +62,10 @@ beforeEach(() => {
 })
 
 describe('V1UiRemovalBanner', () => {
-  it('announces the V1 UI removal version', async () => {
+  it('announces V1 UI removal without a deadline', async () => {
     const page = await render()
 
-    expect(page).toContain('The V1 UI will be removed in Prefect 3.10')
+    expect(page).toContain('The V1 UI will be removed in a future release')
     expect(page).toContain('Dismiss')
   })
 
@@ -82,7 +82,7 @@ describe('V1UiRemovalBanner', () => {
 
     const page = await render()
 
-    expect(page).toContain('The V1 UI will be removed in Prefect 3.10')
+    expect(page).toContain('The V1 UI will be removed in a future release')
     expect(page).not.toContain('Switch to V2 UI')
   })
 
