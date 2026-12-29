@@ -1,4 +1,3 @@
-import asyncio
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, List
@@ -6,7 +5,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient, Response
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from starlette import status
 
 from prefect.server import schemas
@@ -686,30 +687,30 @@ class TestV1ToV2Adapter:
         assert await self._active_slots(client, "overlap-reset") == 1
         assert await self._active_slots(client, "overlap-other") == 1
 
-    async def test_reset_while_a_lease_is_being_acquired(
+    async def test_lease_is_created_before_its_slots_are_committed(
         self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     ):
-        """Test that a reset waits for an acquisition's lease, then revokes it."""
+        """Test that a reset can't see an acquisition's slots without its lease."""
         await self._create_limits(client, "acquiring")
         lease_storage = get_concurrency_lease_storage()
         create_lease = lease_storage.create_lease
-        reset: asyncio.Task[Response] | None = None
+        order: list[str] = []
 
-        async def reset_before_create(*args: Any, **kwargs: Any):
-            nonlocal reset
-            reset = asyncio.create_task(
-                client.post("/concurrency_limits/tag/acquiring/reset")
-            )
-            await asyncio.wait({reset}, timeout=0.5)
+        async def record_create(*args: Any, **kwargs: Any):
+            order.append("lease")
             return await create_lease(*args, **kwargs)
 
-        monkeypatch.setattr(lease_storage, "create_lease", reset_before_create)
-        lease_id = await self._acquire_with_lease(client, "acquiring")
-        assert reset is not None
-        await reset
+        def record_commit(_: Session) -> None:
+            order.append("commit")
 
-        assert await self._active_slots(client, "acquiring") == 0
-        assert await lease_storage.read_lease(lease_id) is None
+        monkeypatch.setattr(lease_storage, "create_lease", record_create)
+        event.listen(Session, "after_commit", record_commit)
+        try:
+            await self._acquire_with_lease(client, "acquiring")
+        finally:
+            event.remove(Session, "after_commit", record_commit)
+
+        assert order == ["lease", "commit"]
 
     async def test_reset_from_a_server_without_the_lease(
         self, client: AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

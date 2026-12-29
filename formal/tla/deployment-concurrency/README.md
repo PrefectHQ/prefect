@@ -52,10 +52,11 @@ scope.
 `Limit` maps to `ConcurrencyLimitV2.limit`, is selected before `Init`, and stays
 fixed for one modeled behavior. The target assumes a dedicated, unshared limit
 whose occupied slots all have modeled claims. It excludes limit-definition
-changes, `global_concurrency_limit_id` reassignment, and public v2 API writes to
-that limit's `active_slots` through direct updates or leased and unleased
-increments and decrements. Production does not enforce this isolation:
-deployments can share a global limit, and public v2 callers can mutate it.
+changes, `global_concurrency_limit_id` reassignment, v1 API resets of `tag:`
+limits (`reset_active_slots`), and public v2 API writes to that limit's
+`active_slots` through direct updates or leased and unleased increments and
+decrements. Production does not enforce this isolation: deployments can share a
+global limit, and public API callers can mutate it.
 
 Implementing the target therefore requires routing every slot writer for a
 claim-managed limit through the same claim authority, or isolating deployment
