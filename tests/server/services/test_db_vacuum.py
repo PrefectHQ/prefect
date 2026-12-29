@@ -699,6 +699,7 @@ def maintenance_work(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return work
 
 
+@pytest.mark.db
 async def test_vacuum_tasks_run_one_at_a_time_on_the_maintenance_pool(
     maintenance_work: SimpleNamespace,
 ):
@@ -719,6 +720,7 @@ async def test_vacuum_tasks_run_one_at_a_time_on_the_maintenance_pool(
     assert maintenance_work.ran == {task.__name__ for task in VACUUM_TASKS}
 
 
+@pytest.mark.db
 async def test_vacuum_tasks_all_run_once_after_a_hold_across_scheduler_cycles(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -824,6 +826,7 @@ async def test_released_worker_runs_calls_from_the_vacuum_schedulers():
     assert ran == {task.__name__ for task in VACUUM_TASKS}
 
 
+@pytest.mark.db
 async def test_upgraded_worker_runs_calls_from_a_released_server_one_at_a_time(
     maintenance_work: SimpleNamespace,
 ):
@@ -1127,6 +1130,7 @@ class TestVacuumArtifactCollections:
             assert await _count(new_session, db, db.ArtifactCollection) == 1
 
 
+@pytest.mark.db
 class TestVacuumHeartbeatEvents:
     async def test_deletes_old_heartbeat_events(self):
         """Old heartbeat events and their resources should be deleted."""
@@ -1246,6 +1250,7 @@ class TestVacuumHeartbeatEvents:
             assert result.scalar_one() == 0
 
 
+@pytest.mark.db
 class TestVacuumOldEvents:
     async def test_deletes_old_events(self, monkeypatch):
         """Events and resources past the events retention period should be deleted."""
@@ -1391,6 +1396,7 @@ class TestVacuumIdempotency:
 
 
 class TestNoOp:
+    @pytest.mark.db
     async def test_empty_database_does_not_error(self):
         """Running vacuum tasks on an empty database should complete without error."""
         db = provide_database_interface()
@@ -1446,6 +1452,7 @@ class TestMaintenanceSession:
 
         assert _maintenance_database_config(db) is None
 
+    @pytest.mark.db
     async def test_maintenance_session_is_usable(self):
         """The maintenance session yields a working transactional session
         regardless of backend (falls back to the default on non-Postgres)."""

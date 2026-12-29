@@ -97,6 +97,7 @@ from prefect.utilities.dispatch import get_registry_for_type
 from prefect.testing.cli import *
 from prefect.testing.fixtures import *
 
+from . import database_guard
 from .fixtures.api import *
 from .fixtures.client import *
 from .fixtures.collections_registry import *
@@ -108,6 +109,11 @@ from .fixtures.logging import *
 from .fixtures.storage import *
 from .fixtures.telemetry import *
 from .fixtures.time import *
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    database_guard.install()
+    config.pluginmanager.register(database_guard, "prefect-database-guard")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

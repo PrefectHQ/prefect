@@ -56,6 +56,12 @@ If it passes, delete the `pytestmark` (or per-test marker) and commit.
 
 `clear_db` clears the database and the in-memory lease storage only. Other process-global in-memory server singletons (e.g. `task_worker_tracker`, the in-memory worker cleanup queue) persist across tests on the same xdist worker, so tests asserting on their full contents must reset them in a fixture.
 
+### Server tests without a database
+
+Pytest automatically marks tests in `tests/server/` and `tests/events/server/` as `no_db` when their fixtures don't require the database. The SQLite job skips these tests. The canonical job runs them with a guard that fails on SQL, dialect resolution, `create_app()`, or requests to the hosted API.
+
+If a test uses the database without a database fixture, add `@pytest.mark.db` to the test, class, or module. Dialect-specific markers already imply database use. Don't apply `no_db` by hand. Use `clear_db` separately when a test needs an empty database.
+
 ### PREFECT_HOME cleanup
 
 `PREFECT_HOME` is a single temp directory created once per test session (`pytest_sessionstart`), not reset between tests. A test that writes a file directly into it (e.g. a PID file) must delete it in fixture teardown, or later tests in the same session can see it as real state.

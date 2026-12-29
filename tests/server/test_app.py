@@ -15,7 +15,7 @@ from prefect.settings import (
     temporary_settings,
 )
 
-pytestmark = pytest.mark.clear_db
+pytestmark = [pytest.mark.clear_db, pytest.mark.db]
 
 
 def test_app_generates_correct_api_openapi_schema():
