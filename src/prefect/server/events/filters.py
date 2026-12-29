@@ -462,17 +462,17 @@ class EventRelatedFilter(EventDataFilter):
             # labels, so the stream path must do the same. Other labels go
             # through SQL LIKE in the query path, where * and ? are
             # wildcards anywhere in the expression.
-            roles = labels.pop("prefect.resource.role", None)
-            if roles and related.role not in roles:
-                return False
             # Empty id/role lists are dropped by the query path
-            # (`if resource_ids := ...`), so they must not reject here
-            # either; a non-empty id list matches as LIKE, as in the query.
+            # (`if resource_ids := labels.pop(...)`), so they must not
+            # reject every related resource here either.
             resource_ids = labels.pop("prefect.resource.id", None)
             if resource_ids and not any(
                 _matches_like_expression(candidate, related.id)
                 for candidate in resource_ids
             ):
+                return False
+            roles = labels.pop("prefect.resource.role", None)
+            if roles and related.role not in roles:
                 return False
             if labels and not all(
                 any(
