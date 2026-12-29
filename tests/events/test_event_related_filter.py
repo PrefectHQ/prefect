@@ -2,6 +2,8 @@
 so it must apply the same related-resource criteria as the query path.
 """
 
+from typing import Any
+
 import pytest
 
 from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
@@ -12,7 +14,9 @@ from prefect.server.events.filters import (
 from prefect.server.events.schemas.events import Event as ServerEvent
 
 
-def make_event(event_class):
+def make_event(
+    event_class: type[ClientEvent | ServerEvent],
+) -> ClientEvent | ServerEvent:
     return event_class(
         event="prefect.flow-run.completed",
         resource={"prefect.resource.id": "prefect.flow-run.123"},
@@ -35,7 +39,11 @@ def make_event(event_class):
     [(ClientEventRelatedFilter, ClientEvent), (ServerEventRelatedFilter, ServerEvent)],
 )
 class TestEventRelatedFilterIncludes:
-    def test_no_criteria_includes_everything(self, filter_class, event_class):
+    def test_no_criteria_includes_everything(
+        self,
+        filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
+        event_class: type[ClientEvent | ServerEvent],
+    ) -> None:
         assert filter_class().includes(make_event(event_class))
 
     @pytest.mark.parametrize(
@@ -57,22 +65,54 @@ class TestEventRelatedFilterIncludes:
             ({"labels": {"prefect.resource.role": "deployment"}}, True),
             ({"labels": {"prefect.resource.role": "deploy*"}}, False),
             ({"labels": {"prefect.resource.role": "!deployment"}}, False),
+            # Other labels match as SQL LIKE in the query path: * and ? are
+            # wildcards anywhere, and a leading ! negates.
+            ({"labels": {"hello": "*orl*"}}, True),
+            ({"labels": {"hello": "w?rld"}}, True),
+            ({"labels": {"hello": "!*orl*"}}, False),
+            # An empty labels specification is absent in the query path.
+            ({"labels": {}}, True),
             # All criteria must hold on the same related resource, as in the
             # query path where they constrain a single event_resources row.
             ({"id": ["prefect.deployment.456"], "role": ["flow"]}, False),
             ({"id": ["prefect.deployment.456"], "role": ["deployment"]}, True),
         ],
     )
-    def test_related_criteria(self, filter_class, event_class, criteria, expected):
+    def test_related_criteria(
+        self,
+        filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
+        event_class: type[ClientEvent | ServerEvent],
+        criteria: dict[str, Any],
+        expected: bool,
+    ) -> None:
         assert filter_class(**criteria).includes(make_event(event_class)) is expected
 
-    def test_primary_resource_does_not_match(self, filter_class, event_class):
+    def test_primary_resource_does_not_match(
+        self,
+        filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
+        event_class: type[ClientEvent | ServerEvent],
+    ) -> None:
         event = make_event(event_class)
         assert not filter_class(id=["prefect.flow-run.123"]).includes(event)
 
-    def test_no_match_without_related_resources(self, filter_class, event_class):
+    def test_no_match_without_related_resources(
+        self,
+        filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
+        event_class: type[ClientEvent | ServerEvent],
+    ) -> None:
         event = event_class(
             event="prefect.flow-run.completed",
             resource={"prefect.resource.id": "prefect.flow-run.123"},
         )
         assert not filter_class(role=["deployment"]).includes(event)
+
+    def test_empty_labels_includes_event_without_related_resources(
+        self,
+        filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
+        event_class: type[ClientEvent | ServerEvent],
+    ) -> None:
+        event = event_class(
+            event="prefect.flow-run.completed",
+            resource={"prefect.resource.id": "prefect.flow-run.123"},
+        )
+        assert filter_class(labels={}).includes(event)
