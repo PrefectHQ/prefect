@@ -1584,6 +1584,7 @@ class TestResumeFlowrun:
         )
         assert resumed_run.state.type == "RUNNING"
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_resuming_blocking_pause_despite_concurrent_sqlite_write(
         self,
         blocking_paused_flow_run: FlowRun,

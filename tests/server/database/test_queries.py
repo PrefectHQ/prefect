@@ -204,11 +204,11 @@ class TestGetRunsInQueueQuery:
 
         assert [r[0].id for r in runs] == [fr_3.id]
 
+    @pytest.mark.postgres_only(
+        reason="FOR UPDATE SKIP LOCKED is not supported on SQLite"
+    )
     async def test_query_skips_locked(self, db):
         """Concurrent queries should not both receive runs"""
-        if db.database_config.connection_url.startswith("sqlite"):
-            pytest.skip("FOR UPDATE SKIP LOCKED is not supported on SQLite")
-
         query = db.queries.get_scheduled_flow_runs_from_work_queues()
 
         session1 = await db.session()
@@ -661,15 +661,15 @@ class TestGetRunsFromWorkQueueQuery:
         # runs are not in time order
         assert sorted(runs, key=lambda r: r.flow_run.next_scheduled_start_time) != runs
 
+    @pytest.mark.postgres_only(
+        reason="FOR UPDATE SKIP LOCKED is not supported on SQLite"
+    )
     async def test_concurrent_reads(self, db: PrefectDBInterface):
         """
         Concurrent queries should not both receive runs. In this case one query
         receives some runs and the other receives none because the lock is taken
         before the limit is applied.
         """
-        if db.database_config.connection_url.startswith("sqlite"):
-            pytest.skip("FOR UPDATE SKIP LOCKED is not supported on SQLite")
-
         db.queries.get_scheduled_flow_runs_from_work_queues()
 
         async with db.session_context(begin_transaction=True) as session1:
@@ -684,15 +684,15 @@ class TestGetRunsFromWorkQueueQuery:
         assert len(runs1) == 35
         assert len(runs2) == 0
 
+    @pytest.mark.postgres_only(
+        reason="FOR UPDATE SKIP LOCKED is not supported on SQLite"
+    )
     async def test_concurrent_reads_with_overlap(self, db):
         """
         Concurrent queries should not both receive runs. In this case, the limit
         is applied at the same time that the lock is taken, so the first query
         sees 18 runs and the second query sees the others.
         """
-        if db.database_config.connection_url.startswith("sqlite"):
-            pytest.skip("FOR UPDATE SKIP LOCKED is not supported on SQLite")
-
         db.queries.get_scheduled_flow_runs_from_work_queues()
 
         async with db.session_context(begin_transaction=True) as session1:

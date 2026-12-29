@@ -1150,6 +1150,7 @@ async def test_cancel_subflow_run_keeps_state_set_after_first_read(
     assert subflow_run.state.type == concurrent_state().type
 
 
+@pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
 async def test_cancel_child_task_runs_despite_concurrent_sqlite_write(
     session: AsyncSession,
     cancelled_flow_run: FlowRun,
@@ -1166,6 +1167,7 @@ async def test_cancel_child_task_runs_despite_concurrent_sqlite_write(
     assert task_run.state.type == states.StateType.CANCELLED
 
 
+@pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
 async def test_cancel_subflow_run_despite_concurrent_sqlite_write(
     session: AsyncSession,
     cancelled_flow_run: FlowRun,
@@ -1182,6 +1184,7 @@ async def test_cancel_subflow_run_despite_concurrent_sqlite_write(
     assert subflow_run.state.type == states.StateType.CANCELLED
 
 
+@pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
 async def test_handle_cancelling_timeout_despite_concurrent_sqlite_write(
     cleanup_queue: WorkerCleanupQueue,
     cancelling_flow_run_maker: Callable[..., Awaitable[Any]],

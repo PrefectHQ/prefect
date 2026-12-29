@@ -119,8 +119,9 @@ def commit_after_work_pool_read(
     writer wait until it commits instead.
     """
     db = provide_database_interface()
-    if db.dialect.name != "sqlite":
-        pytest.skip("Covers SQLite write-lock upgrade behavior")
+    assert db.dialect.name == "sqlite", (
+        "Tests that request this fixture need @pytest.mark.sqlite_only"
+    )
 
     database = sa.engine.make_url(db.database_config.connection_url).database
     assert database is not None
@@ -620,6 +621,7 @@ class TestDeleteWorkPool:
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.text
         assert "reserved for internal use" in response.json()["detail"]
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_delete_work_pool_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,
@@ -661,6 +663,7 @@ class TestUpdateWorkPool:
         assert "prefect.work-pool.paused" in event_types
         assert "prefect.work-pool.updated" in event_types
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_update_work_pool_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,
@@ -3094,6 +3097,7 @@ class TestWorkerChannelConnect:
             == WorkerChannelCloseReason.AUTHORIZATION_FAILED.value
         )
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_setup_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         test_client: TestClient,
@@ -3114,6 +3118,7 @@ class TestWorkerChannelConnect:
         )
         assert worker is not None
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_channel_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         test_client: TestClient,
@@ -3245,6 +3250,7 @@ class TestWorkerProcess:
 
         assert_status_events(work_pool.name, ["prefect.work-pool.ready"])
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,

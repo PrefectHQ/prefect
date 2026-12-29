@@ -287,6 +287,8 @@ markers = [
     "clear_db: opt-in marker; clears all tables before the test runs. Apply when a test depends on a clean database (counts rows, lists 'all X', or asserts on absence). Run with --no-clear-db to audit whether a marked test still needs it.",
     "windows: tests that specifically test Windows-only behavior",
     "unix: tests that specifically test Unix-only behavior",
+    "postgres_only(reason): the test runs only on PostgreSQL. Other dialects skip it at collection.",
+    "sqlite_only(reason): the test runs only on SQLite. Other dialects skip it at collection.",
 ]
 env = [
     "PREFECT_TESTING_TEST_MODE=1",

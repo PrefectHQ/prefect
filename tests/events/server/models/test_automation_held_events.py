@@ -333,6 +333,7 @@ async def test_held_events_outlast_the_retention_while_their_bucket_is_open(
     assert bool(await held_occurrences(db, automations_session)) is kept
 
 
+@pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
 async def test_sweep_skips_held_events_locked_by_another_transaction(
     db: PrefectDBInterface,
     automations_session: AsyncSession,
@@ -340,9 +341,6 @@ async def test_sweep_skips_held_events_locked_by_another_transaction(
 ):
     """The sweep skips a held event another transaction has locked instead of
     waiting on it, and a later sweep deletes it."""
-    if db.dialect.name != "postgresql":
-        pytest.skip("Row-level locking is PostgreSQL-only")
-
     locked, unlocked = walked(now("UTC")), walked(now("UTC"))
     await automation_held_events.hold_event(automations_session, trigger, KEY, locked)
     await automation_held_events.hold_event(
