@@ -91,7 +91,11 @@ def validate(
     if raise_on_error:
         try:
             jsonschema.validate(
-                obj, schema, _VALIDATOR, registry=non_fetching_registry()
+                obj,
+                schema,
+                _VALIDATOR,
+                format_checker=_VALIDATOR.FORMAT_CHECKER,
+                registry=non_fetching_registry(),
             )
         except RecursionError:
             raise CircularSchemaRefError
