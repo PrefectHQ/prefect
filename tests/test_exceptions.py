@@ -87,6 +87,17 @@ class TestParameterBindError:
         assert str(pbe) == expected_str
         assert pbe.args == ParameterBindError(expected_str).args
 
+    def test_signature_with_parenthesized_default_and_return_annotation(self):
+        def fn(a: int, b: tuple = (1, 2)) -> None:
+            pass
+
+        pbe = ParameterBindError.from_bind_failure(fn, TypeError("Demo"), (), {})
+        assert str(pbe) == (
+            "Error binding parameters for function 'fn': Demo.\nFunction 'fn'"
+            " has signature 'a: int, b: tuple = (1, 2)' but received args: ()"
+            " and kwargs: []."
+        )
+
     def test_pickle_roundtrip(self):
         def fn(a: int, b: str):
             pass

@@ -184,7 +184,8 @@ class ParameterBindError(TypeError, PrefectException):
         call_args: tuple[Any, ...],
         call_kwargs: dict[str, Any],
     ) -> Self:
-        fn_signature = str(inspect.signature(fn)).strip("()")
+        sig = inspect.signature(fn).replace(return_annotation=inspect.Signature.empty)
+        fn_signature = str(sig)[1:-1]
 
         base = f"Error binding parameters for function '{fn.__name__}': {exc}"
         signature = f"Function '{fn.__name__}' has signature '{fn_signature}'"
