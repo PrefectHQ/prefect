@@ -193,7 +193,7 @@ class _CrashReconciler:
     Coordinates one-shot crash reconciliation for a submitted Dask future.
     """
 
-    _OBJECT_NOT_FOUND_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8)
+    _OBJECT_NOT_FOUND_RETRY_DELAYS = (0.1, 0.2, 0.4, 0.8, 1.0, 1.5, 1.5, 1.5)
     _FINAL_STATE_SETTLE_DELAYS = (0.1, 0.2, 0.4)
 
     def __init__(
@@ -233,6 +233,7 @@ class _CrashReconciler:
         self._attempted = False
         self._pending_event_retry = False
         self._settled = False
+        self._last_error: BaseException | None = None
         self._cancel_event = threading.Event()
         self._done_event = threading.Event()
 
@@ -245,6 +246,7 @@ class _CrashReconciler:
         self.runner_logger = None
         self._runner_ref = None
         self._upstream_futures = ()
+        self._last_error = None
 
     def has_errored_upstream(self) -> bool:
         """Return True when any upstream Dask dependency failed or was cancelled."""
@@ -279,6 +281,23 @@ class _CrashReconciler:
             self._claimed = True
             self._done_event.clear()
             return True
+
+    def retry_if_pending(self, grace_timeout: float = 0.0) -> bool:
+        """Retry reconciliation once if deferred for retry and not yet settled."""
+        with self._lock:
+            if (
+                not self._pending_event_retry
+                or self._last_error is None
+                or self._claimed
+                or self._settled
+                or self._cancel_event.is_set()
+            ):
+                return False
+            self._claimed = True
+            self._done_event.clear()
+            exc = self._last_error
+        self.reconcile(exc, grace_timeout=grace_timeout)
+        return True
 
     def resolve(self, exc: BaseException, timeout: float | None = None) -> None:
         """
@@ -417,6 +436,11 @@ class _CrashReconciler:
             state.state_details.flow_run_id = self.flow_run_id
         return state
 
+    def _defer_for_retry(self) -> None:
+        """Leave reconciliation retryable unless cancelled."""
+        if not self._cancel_event.is_set():
+            self._pending_event_retry = True
+
     def _propose_crashed_state(
         self,
         client: SyncPrefectClient,
@@ -432,6 +456,7 @@ class _CrashReconciler:
             client=client, grace_timeout=grace_timeout
         )
         if task_run is None:
+            self._defer_for_retry()
             return None
 
         if task_run.state and task_run.state.is_final():
@@ -448,7 +473,10 @@ class _CrashReconciler:
             deadline=deadline,
             task_run=task_run,
         )
-        if cancelled or task_run is None:
+        if cancelled:
+            return None
+        if task_run is None:
+            self._defer_for_retry()
             return None
         if task_run.state and task_run.state.is_final():
             return task_run.state
@@ -461,34 +489,41 @@ class _CrashReconciler:
                 deadline=deadline,
                 task_run=task_run,
             )
-            if cancelled or task_run is None:
+            if cancelled:
+                return None
+            if task_run is None:
+                self._defer_for_retry()
                 return None
             if task_run.state and task_run.state.is_final():
                 return task_run.state
             event_state = self._state_from_terminal_event(terminal_event)
             if event_state is not None:
                 return event_state
-            self._pending_event_retry = True
+            self._defer_for_retry()
             return None
 
         initial_state = task_run.state
-        response = client.set_task_run_state(
-            task_run_id=self.task_run_id,
-            state=crashed_state,
-            force=False,
-        )
-        while (
-            not self._cancel_event.is_set()
-            and response.status == SetStateStatus.WAIT
-            and isinstance(response.details, StateWaitDetails)
-        ):
-            if self._cancel_event.wait(response.details.delay_seconds):
-                return None
+        try:
             response = client.set_task_run_state(
                 task_run_id=self.task_run_id,
                 state=crashed_state,
                 force=False,
             )
+            while (
+                not self._cancel_event.is_set()
+                and response.status == SetStateStatus.WAIT
+                and isinstance(response.details, StateWaitDetails)
+            ):
+                if self._cancel_event.wait(response.details.delay_seconds):
+                    return None
+                response = client.set_task_run_state(
+                    task_run_id=self.task_run_id,
+                    state=crashed_state,
+                    force=False,
+                )
+        except ObjectNotFound:
+            self._defer_for_retry()
+            return None
 
         if response.status == SetStateStatus.ACCEPT:
             if response.state is not None:
@@ -528,6 +563,7 @@ class _CrashReconciler:
         try:
             return client.read_task_run(task_run_id=self.task_run_id).state
         except ObjectNotFound:
+            self._defer_for_retry()
             return None
 
     def reconcile(
@@ -540,6 +576,7 @@ class _CrashReconciler:
         """
         self._pending_event_retry = False
         self._attempted = True
+        self._last_error = exc
         try:
             if self._cancel_event.is_set():
                 return
@@ -576,6 +613,8 @@ class _CrashReconciler:
                         if fut._final_state is None or fut._final_state_is_provisional:
                             fut._final_state = resolved_state
                             fut._final_state_is_provisional = False
+        except ObjectNotFound:
+            self._defer_for_retry()
         except Exception:
             if self.runner_logger is not None:
                 self.runner_logger.debug(
@@ -657,15 +696,18 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
                 )
                 self._final_state_is_provisional = True
 
+    def _is_wrapped_future_errored(self) -> bool:
+        """Return True when Dask marked the wrapped future as errored."""
+        return (
+            self._wrapped_future.done() is True
+            and self._wrapped_future.cancelled() is not True
+            and self._wrapped_future.status == "error"
+        )
+
     @property
     def state(self) -> State:
         """The current state of the task run associated with this future."""
-        if (
-            not self._has_settled_final_state()
-            and self._wrapped_future.done() is True
-            and self._wrapped_future.cancelled() is not True
-            and self._wrapped_future.status == "error"
-        ):
+        if not self._has_settled_final_state() and self._is_wrapped_future_errored():
             exc = _extract_error_for_reconciliation(self._wrapped_future)
             if exc is not None:
                 self._resolve_exception_state(exc)
@@ -679,11 +721,7 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         try:
             result = self._wrapped_future.result(timeout=timeout)
         except distributed.TimeoutError:
-            if (
-                self._wrapped_future.done() is True
-                and self._wrapped_future.cancelled() is not True
-                and self._wrapped_future.status == "error"
-            ):
+            if self._is_wrapped_future_errored():
                 remaining = (
                     max(0.0, deadline - time.monotonic())
                     if deadline is not None
@@ -705,10 +743,13 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
         except distributed.CancelledError:
             return
         except Exception as exc:
-            remaining = (
-                max(0.0, deadline - time.monotonic()) if deadline is not None else None
-            )
-            self._resolve_exception_state(exc, timeout=remaining)
+            if self._is_wrapped_future_errored():
+                remaining = (
+                    max(0.0, deadline - time.monotonic())
+                    if deadline is not None
+                    else None
+                )
+                self._resolve_exception_state(exc, timeout=remaining)
             return
         if self._reconciler is not None:
             self._reconciler.cancel()
@@ -733,6 +774,8 @@ class PrefectDaskFuture(PrefectWrappedFuture[R, distributed.Future]):
             except distributed.CancelledError:
                 raise
             except Exception as exc:
+                if not self._is_wrapped_future_errored():
+                    raise
                 remaining = (
                     max(0.0, deadline - time.monotonic())
                     if deadline is not None
@@ -1207,6 +1250,9 @@ class DaskTaskRunner(TaskRunner):
             # Catch any error queued on Dask's callback thread as shutdown started
             self._reconcile_pending_errors()
         self._crash_executor = None
+        if not self._cancel_all_called:
+            for reconciler in list(self._pending_reconcilers.values()):
+                reconciler.retry_if_pending(grace_timeout=0.0)
         for reconciler in list(self._pending_reconcilers.values()):
             reconciler.cancel()
         self._pending_reconcilers.clear()

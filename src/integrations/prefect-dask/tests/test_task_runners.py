@@ -1217,6 +1217,8 @@ class TestDaskWorkerCrashHandling:
         flow_run_id = uuid4()
         broken_wrapped = MagicMock()
         broken_wrapped.cancelled.return_value = False
+        broken_wrapped.done.return_value = True
+        broken_wrapped.status = "error"
         broken_wrapped.result.side_effect = RuntimeError("worker lost")
 
         deserialized_future = cloudpickle.loads(
@@ -1940,3 +1942,273 @@ class TestDaskWorkerCrashHandling:
         assert cancel_elapsed < 1.5
         assert all(reconciler._cancel_event.is_set() for reconciler in reconcilers)
         assert runner._pending_reconcilers == {}
+
+    def test_reconcile_stays_retryable_across_404s_until_task_run_is_visible(
+        self, monkeypatch
+    ):
+        @flow
+        def parent_flow() -> UUID:
+            return get_run_context().flow_run.id
+
+        flow_run_id = parent_flow()
+
+        @task
+        def sample_task() -> str:
+            return "ok"
+
+        monkeypatch.setattr(_CrashReconciler, "_OBJECT_NOT_FOUND_RETRY_DELAYS", (0.01,))
+        monkeypatch.setattr(_CrashReconciler, "_FINAL_STATE_SETTLE_DELAYS", (0.01,))
+
+        with get_client(sync_client=True) as client:
+            state_retry_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="recorder-flush-retry-via-state",
+                state=Running(),
+            )
+            teardown_retry_run = client.create_task_run(
+                task=sample_task,
+                flow_run_id=flow_run_id,
+                dynamic_key="recorder-flush-retry-via-teardown",
+                state=Running(),
+            )
+        assert state_retry_run.id is not None
+        assert teardown_retry_run.id is not None
+
+        hidden_ids = {state_retry_run.id, teardown_retry_run.id}
+        real_read_task_run = SyncPrefectClient.read_task_run
+
+        def gated_read_task_run(client_self, task_run_id: UUID):
+            if task_run_id in hidden_ids:
+                raise ObjectNotFound(http_exc=Exception("recorder not flushed yet"))
+            return real_read_task_run(client_self, task_run_id=task_run_id)
+
+        monkeypatch.setattr(SyncPrefectClient, "read_task_run", gated_read_task_run)
+
+        def _make_errored_dask_future(exc: BaseException) -> distributed.Future:
+            fut = MagicMock(spec=distributed.Future)
+            fut.cancelled.return_value = False
+            fut.done.return_value = True
+            fut.status = "error"
+            fut.exception.return_value = exc
+            fut.result.side_effect = exc
+            fut._state = MagicMock(exception=exc)
+            return fut
+
+        boom_state = RuntimeError("worker died before recorder flush")
+        boom_teardown = RuntimeError("worker died before recorder flush")
+        state_dask_future = _make_errored_dask_future(boom_state)
+        teardown_dask_future = _make_errored_dask_future(boom_teardown)
+
+        with DaskTaskRunner(
+            cluster_kwargs={"processes": False, "dashboard_address": None}
+        ) as runner:
+            state_fut = PrefectDaskFuture(
+                task_run_id=state_retry_run.id,
+                wrapped_future=state_dask_future,
+                _flow_run_id=flow_run_id,
+            )
+            state_reconciler = _CrashReconciler(
+                task_run_id=state_retry_run.id,
+                dask_future=state_dask_future,
+                future_ref=weakref.ref(state_fut),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+                runner_ref=weakref.ref(runner),
+            )
+            state_fut._reconciler = state_reconciler
+            runner._pending_reconcilers[state_retry_run.id] = state_reconciler
+
+            teardown_fut = PrefectDaskFuture(
+                task_run_id=teardown_retry_run.id,
+                wrapped_future=teardown_dask_future,
+                _flow_run_id=flow_run_id,
+            )
+            teardown_reconciler = _CrashReconciler(
+                task_run_id=teardown_retry_run.id,
+                dask_future=teardown_dask_future,
+                future_ref=weakref.ref(teardown_fut),
+                pending_reconcilers=runner._pending_reconcilers,
+                task=sample_task,
+                settings_context=SettingsContext.get(),
+                flow_run_context=None,
+                runner_logger=runner.logger,
+                runner_ref=weakref.ref(runner),
+            )
+            teardown_fut._reconciler = teardown_reconciler
+            runner._pending_reconcilers[teardown_retry_run.id] = teardown_reconciler
+
+            state_fut.wait(timeout=0)
+            teardown_fut.wait(timeout=0)
+            assert state_reconciler._done_event.wait(timeout=5.0)
+            assert teardown_reconciler._done_event.wait(timeout=5.0)
+
+            assert state_reconciler._settled is False
+            assert state_reconciler._claimed is False
+            assert teardown_reconciler._settled is False
+            assert teardown_reconciler._claimed is False
+            assert state_retry_run.id in runner._pending_reconcilers
+            assert teardown_retry_run.id in runner._pending_reconcilers
+            assert state_fut._final_state is not None
+            assert state_fut._final_state.type == StateType.CRASHED
+            assert state_fut._final_state_is_provisional is True
+
+            # Simulate the batched task run recorder flushing after worker death
+            hidden_ids.clear()
+
+            resolved = state_fut.state
+            assert resolved.type == StateType.CRASHED
+            assert state_fut._final_state_is_provisional is False
+            assert state_reconciler._settled is True
+            assert state_retry_run.id not in runner._pending_reconcilers
+
+        # Teardown retry should have settled teardown_retry_run as well
+        assert teardown_reconciler._settled is True
+        assert teardown_fut._final_state_is_provisional is False
+        assert runner._pending_reconcilers == {}
+
+        with get_client(sync_client=True) as client:
+            for run_id in (state_retry_run.id, teardown_retry_run.id):
+                persisted_run = client.read_task_run(task_run_id=run_id)
+                assert persisted_run.state is not None
+                assert persisted_run.state.type == StateType.CRASHED
+
+    def test_unconsumed_future_recovers_when_recorder_flushes_after_worker_death(
+        self, monkeypatch
+    ):
+        real_read_task_run = SyncPrefectClient.read_task_run
+        first_404_at: dict[UUID, float] = {}
+        seen_404_ids: set[UUID] = set()
+        lock = threading.Lock()
+
+        def delayed_visibility_read(client_self, task_run_id: UUID):
+            with lock:
+                start = first_404_at.get(task_run_id)
+                if start is None:
+                    first_404_at[task_run_id] = time.monotonic()
+                    seen_404_ids.add(task_run_id)
+                    raise ObjectNotFound(http_exc=Exception("recorder batch pending"))
+                if time.monotonic() - start < 2.0:
+                    seen_404_ids.add(task_run_id)
+                    raise ObjectNotFound(http_exc=Exception("recorder batch pending"))
+            return real_read_task_run(client_self, task_run_id=task_run_id)
+
+        with (
+            dask.config.set({"distributed.scheduler.allowed-failures": 0}),
+            LocalCluster(
+                n_workers=1,
+                processes=True,
+                threads_per_worker=1,
+                dashboard_address=None,
+            ) as cluster,
+        ):
+            # Gate client reads only after patching so worker task reaches Running
+            monkeypatch.setattr(
+                SyncPrefectClient, "read_task_run", delayed_visibility_read
+            )
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def unconsumed_flow() -> UUID:
+                future = _kill_worker_after_running.submit()
+                deadline = time.monotonic() + 15.0
+                while not future.wrapped_future.done() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert future.wrapped_future.status == "error"
+                return future.task_run_id
+
+            task_run_id = unconsumed_flow()
+
+        assert task_run_id in seen_404_ids
+        with get_client(sync_client=True) as client:
+            persisted_run = client.read_task_run(task_run_id=task_run_id)
+        assert persisted_run.state is not None
+        assert persisted_run.state.type == StateType.CRASHED
+
+    def test_temporary_gather_error_on_finished_dask_future_does_not_record_crash(
+        self, monkeypatch
+    ):
+        task_run_id = uuid4()
+        dask_future = MagicMock(spec=distributed.Future)
+        dask_future.done.return_value = True
+        dask_future.cancelled.return_value = False
+        dask_future.status = "finished"
+
+        reconciler = MagicMock(spec=_CrashReconciler)
+        future: PrefectDaskFuture[str] = PrefectDaskFuture(
+            task_run_id=task_run_id,
+            wrapped_future=dask_future,
+            _reconciler=reconciler,
+        )
+
+        gather_error = RuntimeError("temporary gather failure")
+        completed_state = Completed(data="recovered-value")
+        dask_future.result.side_effect = [gather_error, gather_error, completed_state]
+
+        future.wait()
+        assert future._final_state is None
+        reconciler.resolve.assert_not_called()
+        reconciler.cancel.assert_not_called()
+
+        with pytest.raises(RuntimeError, match="temporary gather failure"):
+            future.result()
+        assert future._final_state is None
+        reconciler.resolve.assert_not_called()
+        reconciler.cancel.assert_not_called()
+
+        assert future.result() == "recovered-value"
+        reconciler.cancel.assert_called_once_with()
+        assert future._final_state is completed_state
+        assert future.result() == "recovered-value"
+
+        @task
+        def succeed() -> str:
+            return "live-ok"
+
+        real_future_result = distributed.Future.result
+        injected_errors = 0
+
+        def flaky_gather(fut_self, timeout=None):
+            nonlocal injected_errors
+            if fut_self.status == "finished" and injected_errors < 2:
+                injected_errors += 1
+                raise RuntimeError("transient gather timeout")
+            return real_future_result(fut_self, timeout=timeout)
+
+        with LocalCluster(
+            n_workers=1,
+            processes=False,
+            threads_per_worker=1,
+            dashboard_address=None,
+        ) as cluster:
+            monkeypatch.setattr(distributed.Future, "result", flaky_gather)
+
+            @flow(task_runner=DaskTaskRunner(address=cluster.scheduler_address))
+            def retry_gather_flow() -> tuple[UUID, str]:
+                submitted = succeed.submit()
+                deadline = time.monotonic() + 10.0
+                while (
+                    not submitted.wrapped_future.done() and time.monotonic() < deadline
+                ):
+                    time.sleep(0.05)
+                assert submitted.wrapped_future.status == "finished"
+
+                submitted.wait()
+                assert submitted._final_state is None
+
+                with pytest.raises(RuntimeError, match="transient gather timeout"):
+                    submitted.result()
+                assert submitted._final_state is None
+
+                return submitted.task_run_id, submitted.result()
+
+            finished_id, resolved_value = retry_gather_flow()
+
+        assert injected_errors == 2
+        assert resolved_value == "live-ok"
+        with get_client(sync_client=True) as client:
+            persisted_run = client.read_task_run(task_run_id=finished_id)
+        assert persisted_run.state is not None
+        assert persisted_run.state.type == StateType.COMPLETED
