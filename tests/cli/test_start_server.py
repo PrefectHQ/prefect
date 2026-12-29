@@ -18,14 +18,17 @@ import httpx
 import pytest
 import readchar
 from anyio.abc import Process
+from fastapi.testclient import TestClient
 
 from prefect.cli._server_utils import (
     SERVER_PID_FILE_NAME,
     _format_host_for_url,
+    _resolve_ui_api_settings,
     _run_in_background,
     _run_in_foreground,
 )
 from prefect.context import SettingsContext, get_settings_context
+from prefect.server.api.server import create_ui_app
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_URL,
@@ -38,6 +41,7 @@ from prefect.settings import (
     PREFECT_SERVER_EVENTS_CAUSAL_ORDERING,
     PREFECT_SERVER_UI_API_URL,
     PREFECT_UI_API_URL,
+    PREFECT_UI_STATIC_DIRECTORY,
     Profile,
     ProfilesCollection,
     Settings,
@@ -1051,7 +1055,7 @@ class TestUIApiUrlSettings:
         ):
             assert PREFECT_UI_API_URL.value() == expected_url
 
-    def test_uses_relative_api_path_for_local_server_with_non_cloud_profile(
+    def test_sets_local_ui_api_url_for_non_cloud_profile(
         self,
         tmp_path: Path,
         unused_tcp_port: int,
@@ -1075,19 +1079,234 @@ class TestUIApiUrlSettings:
         mock_fg = server_runners["foreground"]
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
-        assert server_settings["PREFECT_SERVER_UI_API_URL"] == "/api"
+        expected_local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert server_settings["PREFECT__SERVER_LOCAL_UI_API_URL"] == expected_local_url
 
-        with (
-            temporary_settings({PREFECT_API_URL: api_url}),
-            temporary_settings(
-                {
-                    PREFECT_SERVER_UI_API_URL: server_settings[
-                        "PREFECT_SERVER_UI_API_URL"
-                    ]
-                }
+        # Configured API URL stays intact, while direct loopback requests use the local server
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", expected_local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            assert PREFECT_UI_API_URL.value() == api_url
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
+            response = client.get("/ui-settings")
+            response.raise_for_status()
+            assert response.json()["api_url"] == expected_local_url
+
+    @pytest.mark.parametrize(
+        ("base_url_template", "headers"),
+        [
+            # Split-origin dashboard with standard Host forwarding
+            ("http://dashboard.example.com", {}),
+            ("https://dashboard.example.com", {}),
+            # Mismatched loopback Host port (e.g. proxy or wrong port)
+            ("http://localhost:{other_port}", {}),
+            ("http://localhost", {}),
+            # Any proxy forwarding header is rejected (including same-machine loopback proxies)
+            (
+                "http://127.0.0.1:{port}",
+                {"X-Forwarded-Host": "dashboard.example.com"},
+            ),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Host": "localhost:{port}"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Host": ""}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Proto": "https"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Proto": "http"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Scheme": "https"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-Port": "443"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-For": "203.0.113.10"}),
+            ("http://127.0.0.1:{port}", {"X-Forwarded-For": "127.0.0.1"}),
+            ("http://127.0.0.1:{port}", {"X-Real-IP": "203.0.113.10"}),
+            ("http://127.0.0.1:{port}", {"X-Real-IP": "127.0.0.1"}),
+            (
+                "http://127.0.0.1:{port}",
+                {"Forwarded": "proto=https;host=dashboard.example.com"},
+            ),
+            ("http://127.0.0.1:{port}", {"Forwarded": "by=_hidden"}),
+            (
+                "http://127.0.0.1:{port}",
+                {"Forwarded": "for=127.0.0.1;proto=http;host=localhost:{port}"},
+            ),
+            # Bare reverse proxy (e.g. Nginx without proxy_set_header Host) where browser sends Referer
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "https://dashboard.example.com/v2/"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Referer": "http://dashboard.example.com/v2/"},
+            ),
+            # Cross-origin or opaque Origin headers
+            (
+                "http://127.0.0.1:{port}",
+                {"Origin": "https://dashboard.example.com"},
+            ),
+            (
+                "http://127.0.0.1:{port}",
+                {"Origin": "http://dashboard.example.com"},
+            ),
+            ("http://127.0.0.1:{port}", {"Origin": "null"}),
+            ("http://127.0.0.1:{port}", {"Origin": "https://localhost:{port}"}),
+            # HTTPS directly or malformed Host headers fail closed
+            ("https://localhost:{port}", {}),
+            ("http://127.0.0.1:{port}", {"Host": "localhost/health?"}),
+            ("http://127.0.0.1:{port}", {"Host": "user@localhost:{port}"}),
+        ],
+    )
+    def test_preserves_profile_api_url_for_split_origin_dashboard(
+        self,
+        base_url_template: str,
+        headers: dict[str, str],
+        tmp_path: Path,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Serving the UI at https://dashboard.example.com with https://api.example.com/api
+        in the active profile must keep pointing the UI at https://api.example.com/api."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        api_url = "https://api.example.com/api"
+        with SettingsContext(
+            profile=Profile(name="split-origin", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={PREFECT_API_URL: api_url}
             ),
         ):
-            assert PREFECT_UI_API_URL.value() == "/api"
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        server_settings = server_runners["foreground"].call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        local_url = server_settings["PREFECT__SERVER_LOCAL_UI_API_URL"]
+        assert local_url == f"http://127.0.0.1:{unused_tcp_port}/api"
+
+        other_port = (
+            unused_tcp_port + 1 if unused_tcp_port < 65535 else unused_tcp_port - 1
+        )
+        fmt = {"port": unused_tcp_port, "other_port": other_port}
+        base_url = base_url_template.format(**fmt)
+        formatted_headers = {k: v.format(**fmt) for k, v in headers.items()}
+
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(ui_app, base_url=base_url)
+            response = client.get("/ui-settings", headers=formatted_headers)
+            response.raise_for_status()
+            assert response.json()["api_url"] == api_url
+
+    @pytest.mark.parametrize(
+        ("base_url_template", "headers"),
+        [
+            ("http://127.0.0.1:{port}", {}),
+            ("http://localhost:{port}", {}),
+            ("http://[::1]:{port}", {}),
+            (
+                "http://127.0.0.1:{port}",
+                {
+                    "Origin": "http://localhost:5173",
+                    "Referer": "http://localhost:5173/runs",
+                },
+            ),
+        ],
+    )
+    def test_uses_local_api_url_for_direct_loopback_requests(
+        self,
+        base_url_template: str,
+        headers: dict[str, str],
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        api_url = "https://api.example.com/api"
+        local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(
+                ui_app, base_url=base_url_template.format(port=unused_tcp_port)
+            )
+            response = client.get("/ui-settings", headers=headers)
+            response.raise_for_status()
+            assert response.json()["api_url"] == local_url
+
+    @pytest.mark.parametrize("base_url", ["http://localhost", "http://127.0.0.1:80"])
+    def test_uses_local_api_url_for_implicit_port_80_loopback_request(
+        self,
+        base_url: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        api_url = "https://api.example.com/api"
+        local_url = "http://127.0.0.1/api"
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(ui_app, base_url=base_url)
+            response = client.get("/ui-settings")
+            response.raise_for_status()
+            assert response.json()["api_url"] == local_url
+
+    async def test_remote_peer_client_ip_preserves_configured_api_url(
+        self,
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        api_url = "https://api.example.com/api"
+        local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            ui_app = create_ui_app(ephemeral=True)
+            transport = httpx.ASGITransport(app=ui_app, client=("203.0.113.10", 54321))
+            async with httpx.AsyncClient(
+                transport=transport, base_url=f"http://127.0.0.1:{unused_tcp_port}"
+            ) as client:
+                response = await client.get("/ui-settings")
+                response.raise_for_status()
+                assert response.json()["api_url"] == api_url
+
+    @pytest.mark.parametrize("setting", [PREFECT_SERVER_UI_API_URL, PREFECT_UI_API_URL])
+    def test_explicit_ui_api_url_wins_over_local_ui_api_url_env(
+        self,
+        setting: object,
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        explicit_url = "https://explicit.example.com/api"
+        monkeypatch.setenv(
+            "PREFECT__SERVER_LOCAL_UI_API_URL",
+            f"http://127.0.0.1:{unused_tcp_port}/api",
+        )
+        with temporary_settings(
+            {
+                PREFECT_API_URL: "https://api.example.com/api",
+                setting: explicit_url,
+            }
+        ):
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
+            response = client.get("/ui-settings")
+            response.raise_for_status()
+            assert response.json()["api_url"] == explicit_url
+
+    def test_non_loopback_non_wildcard_host_preserves_profile_api_url(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        api_url = "https://api.example.com/api"
+        with SettingsContext(
+            profile=Profile(name="split-origin", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={PREFECT_API_URL: api_url}
+            ),
+        ):
+            assert (
+                _resolve_ui_api_settings("192.168.1.50", "http://192.168.1.50:4200")
+                == {}
+            )
 
     @pytest.mark.parametrize(
         "api_url",
@@ -1121,6 +1340,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     @pytest.mark.parametrize("profile_host", ["127.0.0.1", "localhost"])
     def test_preserves_already_local_profile_url_for_v2_dev_ui(
@@ -1149,6 +1369,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     def test_overrides_local_profile_targeting_different_port(
         self,
@@ -1177,7 +1398,17 @@ class TestUIApiUrlSettings:
         mock_fg = server_runners["foreground"]
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
-        assert server_settings["PREFECT_SERVER_UI_API_URL"] == "/api"
+        expected_local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert server_settings["PREFECT__SERVER_LOCAL_UI_API_URL"] == expected_local_url
+
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", expected_local_url)
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            ui_app = create_ui_app(ephemeral=True)
+            client = TestClient(ui_app, base_url=f"http://127.0.0.1:{unused_tcp_port}")
+            response = client.get("/ui-settings")
+            response.raise_for_status()
+            assert response.json()["api_url"] == expected_local_url
 
     @pytest.mark.parametrize(
         ("filename", "content", "api_url"),
@@ -1232,6 +1463,243 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
+
+    def test_foreground_single_worker_serves_split_origin_and_loopback(
+        self,
+        tmp_path: Path,
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_LOCAL_UI_API_URL", raising=False)
+        monkeypatch.setattr("prefect.cli._server_utils.prestart_check", MagicMock())
+        monkeypatch.setattr("prefect.cli._app.is_interactive", lambda: False)
+        monkeypatch.setattr("prefect.logging.configuration.setup_logging", MagicMock())
+
+        api_url = "https://api.example.com/api"
+        captured: dict[str, object] = {}
+
+        def fake_uvicorn_run(**kwargs: object) -> None:
+            app = kwargs["app"]
+            captured["env_value"] = os.environ.get("PREFECT__SERVER_LOCAL_UI_API_URL")
+            local_client = TestClient(
+                app, base_url=f"http://127.0.0.1:{unused_tcp_port}"
+            )
+            captured["loopback"] = local_client.get("/ui-settings").json()["api_url"]
+            captured["bare_proxy"] = local_client.get(
+                "/ui-settings",
+                headers={"Referer": "https://dashboard.example.com/v2/"},
+            ).json()["api_url"]
+            dashboard_client = TestClient(app, base_url="https://dashboard.example.com")
+            captured["split_origin"] = dashboard_client.get("/ui-settings").json()[
+                "api_url"
+            ]
+
+        monkeypatch.setattr("prefect.cli._server_utils.uvicorn.run", fake_uvicorn_run)
+
+        with SettingsContext(
+            profile=Profile(name="split-origin", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={
+                    PREFECT_API_URL: api_url,
+                    PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
+                }
+            ),
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        expected_local_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        assert captured["env_value"] == expected_local_url
+        assert captured["loopback"] == expected_local_url
+        assert captured["bare_proxy"] == api_url
+        assert captured["split_origin"] == api_url
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in os.environ
+
+    def test_foreground_multi_worker_serves_split_origin_and_loopback(
+        self,
+        tmp_path: Path,
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        api_url = "https://api.example.com/api"
+        profiles_path = tmp_path / "profiles.toml"
+        with temporary_settings({PREFECT_PROFILES_PATH: profiles_path}):
+            save_profiles(
+                ProfilesCollection(
+                    profiles=[
+                        Profile(
+                            name="split-origin", settings={PREFECT_API_URL: api_url}
+                        )
+                    ],
+                    active="split-origin",
+                )
+            )
+        monkeypatch.setattr(
+            "prefect.cli._server_utils._validate_multi_worker", MagicMock()
+        )
+        monkeypatch.setattr("prefect.cli._server_utils.prestart_check", MagicMock())
+        monkeypatch.setattr("prefect.cli._app.is_interactive", lambda: False)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_LOCAL_UI_API_URL", raising=False)
+        monkeypatch.setenv("PREFECT_PROFILES_PATH", str(profiles_path))
+        monkeypatch.setenv("PREFECT_PROFILE", "split-origin")
+        monkeypatch.setenv("PREFECT_API_DATABASE_MIGRATE_ON_START", "false")
+        monkeypatch.setenv("PREFECT_API_BLOCKS_REGISTER_ON_START", "false")
+
+        child_script = (
+            "import asyncio, json, os, httpx\n"
+            "from prefect.server.api.server import create_app\n"
+            "assert os.environ['PREFECT__SERVER_FINAL'] == '1'\n"
+            "assert os.environ['PREFECT__SERVER_WEBSERVER_ONLY'] == '1'\n"
+            f"port = {unused_tcp_port}\n"
+            "async def main():\n"
+            "    app = create_app()\n"
+            "    async with httpx.AsyncClient("
+            "transport=httpx.ASGITransport(app=app), base_url=f'http://127.0.0.1:{port}'"
+            ") as client:\n"
+            "        local_res = await client.get('/ui-settings')\n"
+            "        local_res.raise_for_status()\n"
+            "        proxy_res = await client.get('/ui-settings', headers={'host': 'dashboard.example.com'})\n"
+            "        proxy_res.raise_for_status()\n"
+            "        print(json.dumps({'local': local_res.json()['api_url'], 'proxy': proxy_res.json()['api_url']}))\n"
+            "asyncio.run(main())\n"
+        )
+        captured: dict[str, object] = {}
+
+        def fake_uvicorn_run(**kwargs: object) -> None:
+            child_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k
+                not in {
+                    "PREFECT_TEST_MODE",
+                    "PREFECT_UNIT_TEST_MODE",
+                    "PREFECT_TESTING_TEST_MODE",
+                    "PREFECT_TESTING_UNIT_TEST_MODE",
+                }
+            }
+            output = subprocess.check_output(
+                [sys.executable, "-c", child_script],
+                env=child_env,
+                text=True,
+            )
+            captured["result"] = json.loads(output.strip().splitlines()[-1])
+
+        monkeypatch.setattr("prefect.cli._server_utils.uvicorn.run", fake_uvicorn_run)
+
+        with SettingsContext(
+            profile=Profile(name="split-origin", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={
+                    PREFECT_API_URL: api_url,
+                    PREFECT_PROFILES_PATH: profiles_path,
+                }
+            ),
+        ):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--port",
+                    str(unused_tcp_port),
+                    "--workers",
+                    "2",
+                ],
+                expected_code=0,
+            )
+
+        assert captured["result"] == {
+            "local": f"http://127.0.0.1:{unused_tcp_port}/api",
+            "proxy": api_url,
+        }
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in os.environ
+        assert "PREFECT__SERVER_FINAL" not in os.environ
+        assert "PREFECT__SERVER_WEBSERVER_ONLY" not in os.environ
+
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_foreground_clears_stale_local_ui_api_url_env(
+        self,
+        workers: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        stale_url = "http://127.0.0.1:9999/api"
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", stale_url)
+        seen_in_uvicorn: dict[str, str | None] = {}
+
+        def fake_uvicorn_run(**kwargs: object) -> None:
+            seen_in_uvicorn["value"] = os.environ.get(
+                "PREFECT__SERVER_LOCAL_UI_API_URL"
+            )
+
+        monkeypatch.setattr("prefect.cli._server_utils.uvicorn.run", fake_uvicorn_run)
+        monkeypatch.setattr("prefect.server.api.server.create_app", MagicMock())
+
+        _run_in_foreground(
+            MagicMock(),
+            {"PREFECT_SERVER_LOGGING_LEVEL": "INFO"},
+            "127.0.0.1",
+            4200,
+            5,
+            workers > 1,
+            workers,
+        )
+
+        assert seen_in_uvicorn["value"] is None
+        assert os.environ["PREFECT__SERVER_LOCAL_UI_API_URL"] == stale_url
+
+    def test_background_propagates_and_clears_stale_local_ui_api_url_env(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        mock_popen = MagicMock()
+        monkeypatch.setattr("prefect.cli._server_utils.subprocess.Popen", mock_popen)
+        stale_url = "http://127.0.0.1:9999/api"
+        monkeypatch.setenv("PREFECT__SERVER_LOCAL_UI_API_URL", stale_url)
+
+        pid_file = tmp_path / "server.pid"
+        _run_in_background(
+            MagicMock(),
+            pid_file,
+            {"PREFECT_SERVER_LOGGING_LEVEL": "INFO"},
+            "127.0.0.1",
+            4200,
+            5,
+            False,
+            1,
+        )
+        env_without_override = mock_popen.call_args.kwargs["env"]
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in env_without_override
+        assert os.environ["PREFECT__SERVER_LOCAL_UI_API_URL"] == stale_url
+
+        expected_local_url = "http://127.0.0.1:4200/api"
+        _run_in_background(
+            MagicMock(),
+            pid_file,
+            {
+                "PREFECT_SERVER_LOGGING_LEVEL": "INFO",
+                "PREFECT__SERVER_LOCAL_UI_API_URL": expected_local_url,
+            },
+            "127.0.0.1",
+            4200,
+            5,
+            False,
+            1,
+        )
+        env_with_override = mock_popen.call_args.kwargs["env"]
+        assert (
+            env_with_override["PREFECT__SERVER_LOCAL_UI_API_URL"] == expected_local_url
+        )
 
     def test_foreground_workers_serve_local_ui_api_url_from_ui_settings(
         self,
@@ -1302,19 +1770,23 @@ class TestUIApiUrlSettings:
         assert "PREFECT__SERVER_FINAL" not in os.environ
         assert "PREFECT__SERVER_WEBSERVER_ONLY" not in os.environ
 
-    def test_foreground_multi_worker_restores_env_on_error(
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_foreground_restores_env_on_error(
         self,
+        workers: int,
         monkeypatch: pytest.MonkeyPatch,
     ):
         monkeypatch.setenv("PREFECT_SERVER_LOGGING_LEVEL", "WARNING")
         monkeypatch.setenv("PREFECT_TEST_UNRELATED_VAR", "keep")
         monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_LOCAL_UI_API_URL", raising=False)
         monkeypatch.delenv("PREFECT__SERVER_FINAL", raising=False)
         monkeypatch.delenv("PREFECT__SERVER_WEBSERVER_ONLY", raising=False)
         monkeypatch.setattr(
             "prefect.cli._server_utils.uvicorn.run",
             MagicMock(side_effect=RuntimeError("boom")),
         )
+        monkeypatch.setattr("prefect.server.api.server.create_app", MagicMock())
 
         with pytest.raises(RuntimeError, match="boom"):
             _run_in_foreground(
@@ -1322,17 +1794,19 @@ class TestUIApiUrlSettings:
                 {
                     "PREFECT_SERVER_LOGGING_LEVEL": "INFO",
                     "PREFECT_SERVER_UI_API_URL": "http://127.0.0.1:4200/api",
+                    "PREFECT__SERVER_LOCAL_UI_API_URL": "http://127.0.0.1:4200/api",
                 },
                 "127.0.0.1",
                 4200,
                 5,
-                True,
-                2,
+                workers > 1,
+                workers,
             )
 
         assert os.environ["PREFECT_SERVER_LOGGING_LEVEL"] == "WARNING"
         assert os.environ["PREFECT_TEST_UNRELATED_VAR"] == "keep"
         assert "PREFECT_SERVER_UI_API_URL" not in os.environ
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in os.environ
         assert "PREFECT__SERVER_FINAL" not in os.environ
         assert "PREFECT__SERVER_WEBSERVER_ONLY" not in os.environ
 
@@ -1359,6 +1833,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     def test_preserves_non_cloud_non_profile_api_url_for_loopback_reverse_proxy(
         self,
@@ -1384,6 +1859,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     def test_sets_ui_api_url_in_background_mode(
         self,
@@ -1438,6 +1914,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     @pytest.mark.parametrize("host", ["0.0.0.0", "::", "0:0:0:0:0:0:0:0"])
     def test_wildcard_host_with_cloud_api_url_uses_relative_api_path(
@@ -1488,6 +1965,7 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+        assert "PREFECT__SERVER_LOCAL_UI_API_URL" not in server_settings
 
     @pytest.mark.parametrize("base_path", ["/custom-api", "/custom-api/"])
     def test_respects_custom_api_base_path(

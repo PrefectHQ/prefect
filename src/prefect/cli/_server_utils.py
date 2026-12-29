@@ -46,6 +46,7 @@ logger = get_logger(__name__)
 
 SERVER_PID_FILE_NAME = "server.pid"
 SERVICES_PID_FILE = Path(PREFECT_HOME.value()) / "services.pid"
+_LOCAL_UI_API_URL_ENV_VAR = "PREFECT__SERVER_LOCAL_UI_API_URL"
 
 
 def _format_host_for_url(host: str) -> str:
@@ -109,12 +110,17 @@ def _normalize_api_path(path: str) -> str:
 
 def _is_loopback_host(host: str) -> bool:
     """Return True if host refers to the local loopback interface."""
-    if host.lower() == "localhost":
+    if host.isascii() and host.removesuffix(".").lower() == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+    return ip.is_loopback or (
+        isinstance(ip, ipaddress.IPv6Address)
+        and ip.ipv4_mapped is not None
+        and ip.ipv4_mapped.is_loopback
+    )
 
 
 def _targets_local_server(
@@ -146,45 +152,58 @@ def _is_api_url_from_profile(api_url: str) -> bool:
     return not _NonProfileAPISettings().url
 
 
-def _resolve_ui_api_url(host: str, base_url: str) -> str | None:
-    """Resolve the UI API URL for a locally started server unless explicitly set.
+def _resolve_ui_api_settings(host: str, base_url: str) -> dict[str, str]:
+    """Resolve UI API URL overrides for a locally started server unless explicitly set.
 
-    A non-Cloud `api.url` can represent either an unrelated remote profile or a
-    reverse proxy in front of this server, which cannot always be distinguished
-    from the URL alone. We preserve the documented `api.url` fallback whenever
-    the URL is set outside profiles (env, `.env`, `prefect.toml`,
-    `pyproject.toml`, secrets), uses a proxy path prefix or query parameters,
-    already targets this local server (keeping absolute URLs for the V2 dev UI),
-    or binds to a wildcard host.
+    A non-Cloud `api.url` configured in a profile can represent either an
+    unrelated remote profile or a reverse-proxied deployment where the UI and
+    API live on different hosts (e.g. `https://dashboard.example.com` and
+    `https://api.example.com/api`). Rather than overwriting `server.ui.api_url`
+    with `/api` — which breaks split-origin proxies — we preserve the
+    configured `api.url` and provide this server's local URL via
+    `PREFECT__SERVER_LOCAL_UI_API_URL` so `/ui-settings` uses it only for
+    direct local loopback requests.
+
+    We preserve the documented `api.url` fallback unconditionally whenever
+    `server.ui.api_url` is explicitly set, `api.url` is set outside profiles
+    (env, `.env`, `prefect.toml`, `pyproject.toml`, secrets), `api.url` uses a
+    proxy path prefix or query parameters, `api.url` already targets this local
+    server (keeping absolute URLs for the V2 dev UI), or the server does not
+    bind to a loopback host.
     """
     settings = get_current_settings()
     if "api_url" in settings.server.ui.model_fields_set:
-        return None
+        return {}
 
     api_base_path = _normalize_api_path(settings.server.api.base_path or "/api")
     wildcard = _is_unspecified_host(host)
+    local_api_url = f"{base_url}{api_base_path}"
 
     api_url = settings.api.url
     if not isinstance(api_url, str) or not api_url:
-        return None if wildcard else f"{base_url}{api_base_path}"
+        if wildcard:
+            return {}
+        return {"PREFECT_SERVER_UI_API_URL": local_api_url}
 
     if _is_cloud_api_url(api_url, settings.cloud.api_url):
-        return api_base_path if wildcard else f"{base_url}{api_base_path}"
+        return {
+            "PREFECT_SERVER_UI_API_URL": api_base_path if wildcard else local_api_url
+        }
 
-    if wildcard:
-        return None
+    if wildcard or not _is_loopback_host(host):
+        return {}
 
     parsed_api = urlsplit(api_url)
     if parsed_api.query or _normalize_api_path(parsed_api.path) != api_base_path:
-        return None
+        return {}
 
     if _targets_local_server(parsed_api, host, base_url, api_base_path):
-        return None
+        return {}
 
     if not _is_api_url_from_profile(api_url):
-        return None
+        return {}
 
-    return api_base_path
+    return {_LOCAL_UI_API_URL_ENV_VAR: local_api_url}
 
 
 def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
@@ -435,6 +454,8 @@ def _run_in_background(
     logger.debug("Opening server process with command: %s", shlex.join(command))
 
     env = {**os.environ, **server_settings, "PREFECT__SERVER_FINAL": "1"}
+    if _LOCAL_UI_API_URL_ENV_VAR not in server_settings:
+        env.pop(_LOCAL_UI_API_URL_ENV_VAR, None)
     if no_services:
         env["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
 
@@ -467,11 +488,19 @@ def _run_in_background(
 
 
 @contextmanager
-def _temporary_environment(overrides: dict[str, str]) -> Iterator[None]:
-    """Temporarily apply environment variable overrides and restore them on exit."""
+def _temporary_environment(overrides: dict[str, str | None]) -> Iterator[None]:
+    """Temporarily apply environment variable overrides and restore them on exit.
+
+    Passing `None` for a key temporarily unsets it in `os.environ` and restores
+    any previous value on exit.
+    """
     previous = {key: os.environ.get(key) for key in overrides}
     try:
-        os.environ.update(overrides)
+        for key, value in overrides.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         yield
     finally:
         for key, value in previous.items():
@@ -495,26 +524,36 @@ def _run_in_foreground(
 ) -> None:
     from prefect.server.api.server import create_app
 
+    prefect_settings = {
+        getattr(prefect.settings, k): v
+        for k, v in server_settings.items()
+        if not k.startswith("PREFECT__")
+    }
+    internal_env_overrides: dict[str, str | None] = {
+        _LOCAL_UI_API_URL_ENV_VAR: server_settings.get(_LOCAL_UI_API_URL_ENV_VAR),
+        **{k: v for k, v in server_settings.items() if k.startswith("PREFECT__")},
+    }
+
     try:
-        with temporary_settings(
-            {getattr(prefect.settings, k): v for k, v in server_settings.items()}
-        ):
+        with temporary_settings(prefect_settings):
             if workers == 1:
-                uvicorn.run(
-                    app=create_app(final=True, webserver_only=no_services),
-                    app_dir=str(prefect.__module_path__.parent),
-                    host=host,
-                    port=port,
-                    timeout_keep_alive=keep_alive_timeout,
-                    ws_ping_interval=ws_ping_interval,
-                    ws_ping_timeout=ws_ping_timeout,
-                    log_level=server_settings.get(
-                        "PREFECT_SERVER_LOGGING_LEVEL", "info"
-                    ).lower(),
-                )
+                with _temporary_environment(internal_env_overrides):
+                    uvicorn.run(
+                        app=create_app(final=True, webserver_only=no_services),
+                        app_dir=str(prefect.__module_path__.parent),
+                        host=host,
+                        port=port,
+                        timeout_keep_alive=keep_alive_timeout,
+                        ws_ping_interval=ws_ping_interval,
+                        ws_ping_timeout=ws_ping_timeout,
+                        log_level=server_settings.get(
+                            "PREFECT_SERVER_LOGGING_LEVEL", "info"
+                        ).lower(),
+                    )
 
             else:
-                env_overrides = {
+                env_overrides: dict[str, str | None] = {
+                    **internal_env_overrides,
                     **server_settings,
                     "PREFECT__SERVER_FINAL": "1",
                     "PREFECT__SERVER_WEBSERVER_ONLY": "1",
