@@ -611,6 +611,41 @@ class TestPrioritizePlaceholderErrors:
         assert prioritized_errors[1].validator == "type"
         assert prioritized_errors[1].instance == 1
 
+    def test_prioritize_placeholder_errors_does_not_conflate_paths(self):
+        errors = [
+            MockValidationError(
+                message="Invalid JSON",
+                relative_path=["a->b"],
+                instance=InvalidJSON(),
+                validator="_placeholders",
+            ),
+            MockValidationError(
+                message="1 is not of type 'string'",
+                relative_path=["a", "b"],
+                instance=1,
+                validator="type",
+            ),
+            MockValidationError(
+                message="Invalid JSON",
+                relative_path=[0],
+                instance=InvalidJSON(),
+                validator="_placeholders",
+            ),
+            MockValidationError(
+                message="2 is not of type 'string'",
+                relative_path=["0"],
+                instance=2,
+                validator="type",
+            ),
+        ]
+        prioritized_errors = prioritize_placeholder_errors(errors)
+        assert [list(error.relative_path) for error in prioritized_errors] == [
+            ["a->b"],
+            ["a", "b"],
+            [0],
+            ["0"],
+        ]
+
 
 class TestBuildErrorObject:
     def test_field_missing(self):
@@ -835,6 +870,141 @@ class TestBuildErrorObject:
                         },
                     ],
                 }
+            ],
+        }
+
+    def test_multiple_errors_on_same_property_are_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 5,
+                    "pattern": "^[0-9]+$",
+                }
+            },
+        }
+        errors = validate({"code": "ab"}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "code",
+                    "errors": [
+                        "'ab' is too short",
+                        "'ab' does not match '^[0-9]+$'",
+                    ],
+                }
+            ],
+        }
+
+    def test_multiple_errors_on_same_index_are_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 5,
+                        "pattern": "^[0-9]+$",
+                    },
+                }
+            },
+        }
+        errors = validate({"codes": ["ab"]}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "codes",
+                    "errors": [
+                        {
+                            "index": 0,
+                            "errors": [
+                                "'ab' is too short",
+                                "'ab' does not match '^[0-9]+$'",
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def test_parent_error_after_nested_error_is_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "param": {
+                    "type": "object",
+                    "properties": {
+                        "nested": {
+                            "type": "object",
+                            "properties": {"x": {"type": "integer"}},
+                            "required": ["x"],
+                        }
+                    },
+                    "additionalProperties": False,
+                }
+            },
+        }
+        errors = validate(
+            {"param": {"unexpected": 1, "nested": {}}}, schema, preprocess=False
+        )
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "param",
+                    "errors": [
+                        {
+                            "property": "nested",
+                            "errors": [
+                                {
+                                    "property": "x",
+                                    "errors": ["'x' is a required property"],
+                                }
+                            ],
+                        },
+                        "Additional properties are not allowed ('unexpected' was unexpected)",
+                    ],
+                }
+            ],
+        }
+
+    def test_required_property_with_spaces_or_quotes(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "first name": {"type": "string"},
+                "user's name": {"type": "string"},
+            },
+            "required": ["first name", "user's name"],
+        }
+        errors = validate({}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "first name",
+                    "errors": ["'first name' is a required property"],
+                },
+                {
+                    "property": "user's name",
+                    "errors": ['"user\'s name" is a required property'],
+                },
             ],
         }
 
