@@ -43,11 +43,9 @@ async def test_sync_subflow_timeout_in_async_flow():
         await subflow_state.result()
 
 
-# Unlike tests/AGENTS.md, intentionally omit @pytest.mark.timeout(method="thread")
-# throughout this module. pytest-timeout's default signal mode handles SIGALRM,
-# so cancel_sync_after uses WatcherThreadCancelScope and PyThreadState_SetAsyncExc
-# to raise the timeout in the thread. This is the only top-level sync flow test
-# on that path. The thread marker would switch it to AlarmCancelScope.
+# Signal mode makes cancel_sync_after use WatcherThreadCancelScope. Thread mode would
+# make it use AlarmCancelScope.
+@pytest.mark.timeout(method="signal")
 async def test_sync_flow_timeout_with_retries():
     run_count = 0
 
