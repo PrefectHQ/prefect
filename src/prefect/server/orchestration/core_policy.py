@@ -1873,13 +1873,13 @@ class RescheduleManualRetries(FlowRunUniversalTransform):
     run may still be waiting to retry in its original process.
     """
 
-    async def before_transition(
+    async def after_transition(
         self,
         context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
     ) -> None:
         if (
             context.initial_state_type in TERMINAL_STATES
-            and context.proposed_state_type == StateType.SCHEDULED
+            and context.validated_state_type == StateType.SCHEDULED
         ):
             updated_policy = context.run.empirical_policy.model_dump()
             updated_policy["resuming"] = False

@@ -740,6 +740,33 @@ class TestManualFlowRetries:
         )
         assert [row.flow_run.id for row in polled] == [run.id]
 
+    async def test_workers_cannot_pick_up_an_aborted_forced_retry(
+        self,
+        session: AsyncSession,
+        in_process_retry: orm.FlowRun,
+        work_pool: orm.WorkPool,
+    ):
+        run = in_process_retry
+        for state in (states.Running(), states.Crashed()):
+            result = await flow_runs.set_flow_run_state(
+                session, run.id, state, flow_policy=CoreFlowPolicy
+            )
+            assert result.status == SetStateStatus.ACCEPT
+
+        # A non-string artifact key fails validation when the state is written.
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.Scheduled(data={"artifact_key": ["invalid"]}),
+            force=True,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ABORT
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        assert run.empirical_policy.retry_type == "in_process"
+
     @pytest.mark.parametrize("force", [True, False])
     @pytest.mark.parametrize("retry_type", ["in_process", None])
     async def test_keyed_pause_can_fire_again_after_manual_retry(
