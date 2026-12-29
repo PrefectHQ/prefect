@@ -111,11 +111,7 @@ class TestControlChannel:
             flow_run_id = uuid4()
             port, token = channel.register(flow_run_id)
             sock = await _connect_client(port, token)
-            for _ in range(20):
-                if channel._registrations[flow_run_id].connected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert channel._registrations[flow_run_id].connected.is_set()
+            await channel._registrations[flow_run_id].connected.wait()
 
             async def disconnecting_child() -> None:
                 loop = asyncio.get_event_loop()
@@ -134,11 +130,8 @@ class TestControlChannel:
             flow_run_id = uuid4()
             port, token = channel.register(flow_run_id)
             sock = await _connect_client(port, token)
-            for _ in range(20):
-                if channel._registrations[flow_run_id].connected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert channel._registrations[flow_run_id].connected.is_set()
+            reg = channel._registrations[flow_run_id]
+            await reg.connected.wait()
 
             async def ack_then_disconnect() -> None:
                 loop = asyncio.get_event_loop()
@@ -154,13 +147,7 @@ class TestControlChannel:
             )
             await child_task
 
-            reg = channel._registrations[flow_run_id]
-            for _ in range(20):
-                if reg.disconnected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-
-            assert reg.disconnected.is_set()
+            await reg.disconnected.wait()
             assert not reg.connected.is_set()
 
             result = await asyncio.wait_for(channel.signal(flow_run_id, "cancel"), 0.2)
@@ -177,7 +164,9 @@ class TestControlChannel:
         flow_run_id = uuid4()
         port, token = channel.register(flow_run_id)
         sock = await _connect_client(port, token)
-        await asyncio.sleep(0.05)
+        # Wait for the server to finish authenticating the connection before
+        # signaling; a fixed sleep can lose the race under CI load.
+        await channel._registrations[flow_run_id].connected.wait()
 
         async def fake_child() -> None:
             loop = asyncio.get_event_loop()
