@@ -306,6 +306,15 @@ class TestGitRepository:
         repo = GitRepository(url="https://github.com/org/repo.git", name="custom-name")
         assert repo._name == "custom-name"
 
+    def test_init_default_name_keeps_dots_in_repo_name(self):
+        repo = GitRepository(url="https://github.com/org/org.github.io.git")
+        assert repo._name == "org.github.io"
+        assert repo.destination.name == "org.github.io"
+
+    def test_init_default_name_without_git_suffix_keeps_dots(self):
+        repo = GitRepository(url="https://github.com/org/my.github.io")
+        assert repo._name == "my.github.io"
+
     def test_init_with_slashed_branch_name(self):
         """Test that branch names with forward slashes are correctly sanitized in the destination path."""
         repo = GitRepository(
