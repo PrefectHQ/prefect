@@ -1,6 +1,9 @@
+import functools
 import itertools
+import os
 import subprocess
 import sys
+import tracemalloc
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -588,6 +591,296 @@ class TestTaskSourcePolicy:
         assert key_a is not None
         assert key_b is not None
         assert key_a != key_b
+
+    def test_distinguishes_identical_source_with_different_closures(self):
+        policy = TaskSource()
+
+        def make_scaler(factor: int):
+            @task(cache_policy=policy)
+            def scale(x: int) -> int:
+                return x * factor
+
+            return scale
+
+        double_a = make_scaler(2)
+        double_b = make_scaler(2)
+        triple = make_scaler(3)
+
+        key_double_a = policy.compute_key(
+            TaskRunContext.model_construct(task=double_a),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_double_b = policy.compute_key(
+            TaskRunContext.model_construct(task=double_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_triple = policy.compute_key(
+            TaskRunContext.model_construct(task=triple),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_double_a is not None
+        assert key_double_a == key_double_b
+        assert key_double_a != key_triple
+
+    def test_distinguishes_identical_source_with_different_globals(self):
+        policy = TaskSource()
+        src = "def compute(x):\n    return x + FACTOR\n"
+
+        ns_a1: dict[str, Any] = {"FACTOR": 2}
+        ns_a2: dict[str, Any] = {"FACTOR": 2}
+        ns_b: dict[str, Any] = {"FACTOR": 1001}
+
+        exec(src, ns_a1)  # noqa: S102
+        exec(src, ns_a2)  # noqa: S102
+        exec(src, ns_b)  # noqa: S102
+
+        task_a1 = task(ns_a1["compute"])
+        task_a2 = task(ns_a2["compute"])
+        task_b = task(ns_b["compute"])
+
+        # Simulate stored source_code as in file-backed modules
+        task_a1.source_code = src
+        task_a2.source_code = src
+        task_b.source_code = src
+
+        key_a1 = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a1),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_a2 = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a2),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_b = policy.compute_key(
+            TaskRunContext.model_construct(task=task_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_a1 is not None
+        assert key_a1 == key_a2
+        assert key_a1 != key_b
+
+    def test_closure_snapshot_is_taken_at_definition_time(self):
+        policy = TaskSource()
+        captured = [1, 2]
+
+        @task(cache_policy=policy)
+        def read_captured() -> list[int]:
+            return list(captured)
+
+        copied_before = read_captured.with_options(name="copy_before")
+
+        key_before = policy.compute_key(
+            TaskRunContext.model_construct(task=read_captured),
+            inputs=None,
+            flow_parameters=None,
+        )
+        captured.append(3)
+        copied_after = read_captured.with_options(name="copy_after")
+        key_after = policy.compute_key(
+            TaskRunContext.model_construct(task=read_captured),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_with_options_before = policy.compute_key(
+            TaskRunContext.model_construct(task=copied_before),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_with_options_after = policy.compute_key(
+            TaskRunContext.model_construct(task=copied_after),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_before is not None
+        assert key_before == key_after
+        assert key_before == key_with_options_before
+        assert key_before == key_with_options_after
+
+    def test_closure_snapshot_skips_non_plain_objects_and_eq_metaclasses(self):
+        policy = TaskSource()
+
+        class ExplodingRepr:
+            def __repr__(self) -> str:
+                raise AssertionError("should not be called")
+
+        class ExplodingEqMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                raise AssertionError("metaclass __eq__ should not be called")
+
+        class ExplodingEq(metaclass=ExplodingEqMeta):
+            pass
+
+        sentinel = ExplodingRepr()
+        meta_obj = ExplodingEq()
+
+        @task(cache_policy=policy)
+        def uses_sentinel() -> tuple[str, str]:
+            return type(sentinel).__name__, type(meta_obj).__name__
+
+        key = policy.compute_key(
+            TaskRunContext.model_construct(task=uses_sentinel),
+            inputs=None,
+            flow_parameters=None,
+        )
+        assert key is not None
+
+    def test_closure_snapshot_bounds_shared_container_dag(self):
+        policy = TaskSource()
+        node: list[Any] = [1]
+        for _ in range(14):
+            node = [node, node, node, node]
+
+        @task(cache_policy=policy)
+        def uses_dag() -> int:
+            return len(node)
+
+        assert uses_dag._source_context is not None
+        assert len(repr(uses_dag._source_context)) < 512
+
+        tracemalloc.start()
+        try:
+            key = policy.compute_key(
+                TaskRunContext.model_construct(task=uses_dag),
+                inputs=None,
+                flow_parameters=None,
+            )
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert key is not None
+        assert peak < 1_000_000
+
+    def test_wrapped_function_closure_is_captured(self):
+        policy = TaskSource()
+
+        def make_wrapped(factor: int):
+            def inner(x: int) -> int:
+                return x * factor
+
+            @functools.wraps(inner)
+            def wrapper(x: int) -> int:
+                return inner(x)
+
+            return task(wrapper, cache_policy=policy)
+
+        t1 = make_wrapped(2)
+        t2 = make_wrapped(5)
+
+        key_1 = policy.compute_key(
+            TaskRunContext.model_construct(task=t1),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_2 = policy.compute_key(
+            TaskRunContext.model_construct(task=t2),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_1 is not None
+        assert key_1 != key_2
+
+    def test_closure_snapshot_supports_surrogate_strings_in_containers(self):
+        policy = TaskSource()
+        src = "def read_path():\n    return PATHS['path']\n"
+        ns_a = {"PATHS": {"path": "/tmp/\udcfe"}}
+        ns_b = {"PATHS": {"path": "/tmp/\udcff"}}
+
+        exec(src, ns_a)  # noqa: S102
+        exec(src, ns_b)  # noqa: S102
+
+        task_a = task(ns_a["read_path"], cache_policy=policy)
+        task_b = task(ns_b["read_path"], cache_policy=policy)
+        task_a.source_code = src
+        task_b.source_code = src
+
+        key_a = policy.compute_key(
+            TaskRunContext.model_construct(task=task_a),
+            inputs=None,
+            flow_parameters=None,
+        )
+        key_b = policy.compute_key(
+            TaskRunContext.model_construct(task=task_b),
+            inputs=None,
+            flow_parameters=None,
+        )
+
+        assert key_a is not None
+        assert key_b is not None
+        assert key_a != key_b
+
+    def test_closure_snapshot_supports_large_integers_in_containers(self):
+        policy = TaskSource()
+        src = "def read_big():\n    return VALUES\n"
+        ns_a = {"VALUES": [10**5000]}
+        ns_b = {"VALUES": [10**5000 + 1]}
+        ns_neg = {"VALUES": [-(10**5000)]}
+        ns_set = {"VALUES": {10**5000, -(10**5000)}}
+
+        for ns in (ns_a, ns_b, ns_neg, ns_set):
+            exec(src, ns)  # noqa: S102
+
+        tasks = [
+            task(ns["read_big"], cache_policy=policy)
+            for ns in (ns_a, ns_b, ns_neg, ns_set)
+        ]
+        for t in tasks:
+            t.source_code = src
+
+        keys = [
+            policy.compute_key(
+                TaskRunContext.model_construct(task=t),
+                inputs=None,
+                flow_parameters=None,
+            )
+            for t in tasks
+        ]
+
+        assert all(key is not None for key in keys)
+        assert len(set(keys)) == len(keys)
+
+    @pytest.mark.parametrize("container_expr", ["set", "frozenset"])
+    def test_closure_snapshot_bounded_sets_are_stable_across_hash_seeds(
+        self, container_expr: str
+    ):
+        script = (
+            "from prefect import task\n"
+            "from prefect.cache_policies import TaskSource\n"
+            "from prefect.context import TaskRunContext\n"
+            "policy = TaskSource()\n"
+            f"items = {container_expr}((str(i),) for i in range(1024))\n"
+            "shared = (1, 2)\n"
+            "items_with_shared = items | {shared}\n"
+            "@task(cache_policy=policy)\n"
+            "def f():\n"
+            "    return items_with_shared, shared\n"
+            "print(policy.compute_key(TaskRunContext.model_construct(task=f), inputs=None, flow_parameters=None))"
+        )
+        digests = []
+        for seed in ("1", "2"):
+            env = os.environ.copy()
+            env["PYTHONHASHSEED"] = seed
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            digests.append(result.stdout.strip())
+
+        assert digests[0]
+        assert digests[0] == digests[1]
 
 
 class TestDefaultPolicy:

@@ -46,7 +46,12 @@ from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect._internal.compatibility.deprecated import deprecated_parameter
 from prefect._internal.uuid7 import uuid7
 from prefect.assets import Asset
-from prefect.cache_policies import DEFAULT, NO_CACHE, CachePolicy
+from prefect.cache_policies import (
+    DEFAULT,
+    NO_CACHE,
+    CachePolicy,
+    snapshot_source_context,
+)
 from prefect.client.orchestration import get_client
 from prefect.client.schemas import TaskRun
 from prefect.client.schemas.objects import (
@@ -481,6 +486,8 @@ class Task(Generic[P, R]):
         except (TypeError, OSError):
             self.source_code = None
 
+        self._source_context: tuple[Any, ...] | None = snapshot_source_context(fn)
+
         # the task is considered async if its function is async or an async
         # generator
         self.isasync: bool = inspect.iscoroutinefunction(
@@ -798,7 +805,7 @@ class Task(Generic[P, R]):
             ```
 
         """
-        return Task(
+        copied = Task(
             fn=self.fn,
             name=name or self.name,
             description=description or self.description,
@@ -870,6 +877,8 @@ class Task(Generic[P, R]):
             viz_return_value=viz_return_value or self.viz_return_value,
             asset_deps=asset_deps or self.asset_deps,
         )
+        copied._source_context = self._source_context
+        return copied
 
     def on_completion(self, fn: StateHookCallable) -> StateHookCallable:
         self.on_completion_hooks.append(fn)
