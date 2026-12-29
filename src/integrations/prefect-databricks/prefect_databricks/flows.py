@@ -393,14 +393,13 @@ async def jobs_runs_wait_for_completion(
     """
     logger = get_run_logger()
 
-    start_time = time.monotonic()
-    seconds_waited_for_run_completion = 0
+    deadline = time.monotonic() + max_wait_seconds
     wait_for = []
     last_error: Optional[Exception] = None
 
     jobs_status = {}
     tasks_status = {}
-    while seconds_waited_for_run_completion <= max_wait_seconds:
+    while True:
         jobs_runs_metadata_future = jobs_runs_get.submit(
             run_id=multi_task_jobs_runs_id,
             databricks_credentials=databricks_credentials,
@@ -414,38 +413,37 @@ async def jobs_runs_wait_for_completion(
                 raise
             last_error = exc
             logger.warning(
-                "Failed to check the status of job run (%s ID %s): %r. "
-                "Checking again in %s seconds.",
+                "Failed to check the status of job run (%s ID %s): %r",
                 run_name,
                 multi_task_jobs_runs_id,
                 exc,
-                poll_frequency_seconds,
             )
-            await asyncio.sleep(poll_frequency_seconds)
-            seconds_waited_for_run_completion = time.monotonic() - start_time
-            continue
+        else:
+            # only wait for successful checks; a failed one would block the next check
+            wait_for = [jobs_runs_metadata_future]
+            last_error = None
 
-        # only wait for successful checks; a failed one would block the next check
-        wait_for = [jobs_runs_metadata_future]
-        last_error = None
-
-        jobs_status = _update_and_log_state_changes(
-            jobs_status, jobs_runs_metadata, logger, "Job"
-        )
-        jobs_runs_metadata_tasks = jobs_runs_metadata.get("tasks", [])
-        for task_metadata in jobs_runs_metadata_tasks:
-            tasks_status = _update_and_log_state_changes(
-                tasks_status, task_metadata, logger, "Task"
+            jobs_status = _update_and_log_state_changes(
+                jobs_status, jobs_runs_metadata, logger, "Job"
             )
+            jobs_runs_metadata_tasks = jobs_runs_metadata.get("tasks", [])
+            for task_metadata in jobs_runs_metadata_tasks:
+                tasks_status = _update_and_log_state_changes(
+                    tasks_status, task_metadata, logger, "Task"
+                )
 
-        jobs_runs_state = jobs_runs_metadata.get("state", {})
-        jobs_runs_life_cycle_state = jobs_runs_state["life_cycle_state"]
-        if jobs_runs_life_cycle_state in TERMINAL_STATUS_CODES:
-            return jobs_runs_state, jobs_runs_metadata
+            jobs_runs_state = jobs_runs_metadata.get("state", {})
+            jobs_runs_life_cycle_state = jobs_runs_state["life_cycle_state"]
+            if jobs_runs_life_cycle_state in TERMINAL_STATUS_CODES:
+                return jobs_runs_state, jobs_runs_metadata
 
-        logger.info("Waiting for %s seconds.", poll_frequency_seconds)
-        await asyncio.sleep(poll_frequency_seconds)
-        seconds_waited_for_run_completion = time.monotonic() - start_time
+        # do not sleep past the deadline
+        seconds_to_wait = min(poll_frequency_seconds, deadline - time.monotonic())
+        if seconds_to_wait > 0:
+            logger.info("Waiting for %g seconds.", seconds_to_wait)
+        await asyncio.sleep(max(seconds_to_wait, 0))
+        if time.monotonic() >= deadline:
+            break
 
     raise DatabricksJobRunTimedOut(
         f"Max wait time of {max_wait_seconds} seconds exceeded while waiting "

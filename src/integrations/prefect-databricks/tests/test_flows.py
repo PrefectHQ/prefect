@@ -1,6 +1,6 @@
-import asyncio
 import re
 from functools import partial
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -790,43 +790,62 @@ class TestJobsRunsWaitForCompletion:
 
         assert route.call_count == 1
 
-    async def test_transient_errors_stop_at_max_wait_seconds(
-        self, respx_mock_with_pass_through, databricks_credentials
+    @pytest.mark.parametrize(
+        "error, check_seconds, max_wait, poll_frequency, expected_checks, expected_end",
+        [
+            pytest.param(True, 3, 2, 60, 1, 3, id="slow-error-past-deadline"),
+            pytest.param(True, 0.25, 2, 60, 1, 2, id="error-poll-longer-than-limit"),
+            pytest.param(False, 0.25, 2, 60, 1, 2, id="running-poll-longer-than-limit"),
+            pytest.param(True, 5, 40, 10, 3, 40, id="slow-errors-count-towards-limit"),
+            pytest.param(True, 0.25, 1, 0, 4, 1, id="no-wait-between-checks"),
+        ],
+    )
+    async def test_stops_at_max_wait_seconds(
+        self,
+        error,
+        check_seconds,
+        max_wait,
+        poll_frequency,
+        expected_checks,
+        expected_end,
+        respx_mock_with_pass_through,
+        databricks_credentials,
+        monkeypatch,
     ):
-        respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
-            side_effect=httpx.ConnectError("connection failed")
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        async def sleep(seconds):
+            advance(seconds)
+
+        def check_status(request):
+            advance(check_seconds)
+            if error:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return self.run_response("RUNNING")
+
+        # only replaces the clock used by the polling loop
+        monkeypatch.setattr(
+            "prefect_databricks.flows.time", SimpleNamespace(monotonic=lambda: now)
         )
-
-        with pytest.raises(
-            DatabricksJobRunTimedOut, match="Max wait time of 1 seconds"
-        ) as exc_info:
-            await jobs_runs_wait_for_completion(
-                multi_task_jobs_runs_id=36108,
-                databricks_credentials=databricks_credentials,
-                max_wait_seconds=1,
-                poll_frequency_seconds=0,
-            )
-
-        assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
-
-    async def test_slow_failed_checks_count_towards_max_wait_seconds(
-        self, respx_mock_with_pass_through, databricks_credentials
-    ):
-        async def slow_timeout(request):
-            await asyncio.sleep(1.5)
-            raise httpx.ReadTimeout("timed out", request=request)
-
+        monkeypatch.setattr(
+            "prefect_databricks.flows.asyncio", SimpleNamespace(sleep=sleep)
+        )
         route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
-            side_effect=slow_timeout
+            side_effect=check_status
         )
 
-        with pytest.raises(DatabricksJobRunTimedOut):
+        with pytest.raises(DatabricksJobRunTimedOut) as exc_info:
             await jobs_runs_wait_for_completion(
                 multi_task_jobs_runs_id=36108,
                 databricks_credentials=databricks_credentials,
-                max_wait_seconds=2,
-                poll_frequency_seconds=1,
+                max_wait_seconds=max_wait,
+                poll_frequency_seconds=poll_frequency,
             )
 
-        # one check (1.5s) and one wait (1s) already exceed the limit
-        assert route.call_count == 1
+        assert route.call_count == expected_checks
+        assert now == expected_end
+        assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout) is error
