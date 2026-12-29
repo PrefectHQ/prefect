@@ -34,6 +34,7 @@ from prefect.client.orchestration import PrefectClient, ServerType
 from prefect.client.schemas.actions import (
     DeploymentScheduleCreate,
     DeploymentScheduleUpdate,
+    GlobalConcurrencyLimitCreate,
     WorkPoolCreate,
 )
 from prefect.client.schemas.objects import (
@@ -5587,6 +5588,86 @@ class TestDeployPattern:
         saved_limit = saved_config["deployments"][0]["concurrency_limit"]
         assert "grace_period_seconds" in saved_limit
         assert saved_limit["grace_period_seconds"] == 720
+
+    @pytest.mark.usefixtures("project_dir")
+    async def test_deployments_share_a_global_concurrency_limit(
+        self, work_pool: WorkPool, prefect_client: PrefectClient
+    ):
+        limit_id = await prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name="two-at-most", limit=2)
+        )
+        deploy_config = {
+            "deployments": [
+                {
+                    "name": name,
+                    "entrypoint": "./flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                    "concurrency_limit": {
+                        "name": "two-at-most",
+                        "collision_strategy": "CANCEL_NEW",
+                    },
+                }
+                for name in ("first", "second")
+            ]
+        }
+        prefect_yaml = Path("prefect.yaml")
+
+        async def deploy_and_read():
+            prefect_yaml.write_text(yaml.safe_dump(deploy_config))
+            await run_sync_in_worker_thread(
+                invoke_and_assert, command="deploy --all", expected_code=0
+            )
+            return [
+                await prefect_client.read_deployment_by_name(
+                    f"An important name/{name}"
+                )
+                for name in ("first", "second")
+            ]
+
+        # deploying again must not remove the limit or its link
+        for _ in range(2):
+            for deployment in await deploy_and_read():
+                assert deployment.global_concurrency_limit is not None
+                assert deployment.global_concurrency_limit.id == limit_id
+                assert deployment.concurrency_options is not None
+                assert deployment.concurrency_options.collision_strategy == "CANCEL_NEW"
+
+        # taking the limit off one deployment leaves the other one limited
+        del deploy_config["deployments"][0]["concurrency_limit"]
+        first, second = await deploy_and_read()
+        assert first.global_concurrency_limit is None
+        assert second.global_concurrency_limit is not None
+        assert second.global_concurrency_limit.id == limit_id
+
+    @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        "concurrency_limit,message",
+        [
+            ({"name": "missing"}, "Global concurrency limit 'missing' not found"),
+            ({"name": "two-at-most", "limit": 2}, "Set either `limit` or `name`"),
+            ({"name": ""}, "at least 1 character"),
+            ({"name": "{{ missing.name }}"}, "Could not resolve the concurrency limit"),
+        ],
+    )
+    async def test_invalid_global_concurrency_limit_fails(
+        self, work_pool: WorkPool, concurrency_limit: dict[str, Any], message: str
+    ):
+        deploy_config = {
+            "deployments": [
+                {
+                    "name": "first",
+                    "entrypoint": "./flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                    "concurrency_limit": concurrency_limit,
+                }
+            ]
+        }
+        Path("prefect.yaml").write_text(yaml.safe_dump(deploy_config))
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=1
+        )
+        assert message in " ".join(result.output.split())
 
     @pytest.mark.usefixtures("project_dir")
     async def test_concurrency_limit_without_grace_period_not_serialized(

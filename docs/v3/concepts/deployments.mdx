@@ -409,6 +409,40 @@ my_flow.serve(
 
 </CodeGroup>
 
+#### Share a limit between deployments
+
+To limit how many runs several deployments can have together, create a
+[global concurrency limit](/v3/concepts/global-concurrency-limits) and set its `name` instead of a `limit`:
+
+```sh
+prefect gcl create two-at-most --limit 2
+```
+
+<CodeGroup>
+
+```yaml prefect.yaml
+deployments:
+  - name: first
+    concurrency_limit:
+      name: two-at-most
+    ...
+  - name: second
+    concurrency_limit:
+      name: two-at-most
+    ...
+```
+
+```python flow.deploy()
+from prefect.client.schemas.objects import ConcurrencyLimitConfig
+
+first_flow.deploy(..., concurrency_limit=ConcurrencyLimitConfig(name="two-at-most"))
+second_flow.deploy(..., concurrency_limit=ConcurrencyLimitConfig(name="two-at-most"))
+```
+
+</CodeGroup>
+
+The limit must exist before you deploy. Deleting a deployment keeps the limit, so the other deployments stay limited.
+
 ### Metadata for bookkeeping
 
 Important information for the versions, descriptions, and tags fields:

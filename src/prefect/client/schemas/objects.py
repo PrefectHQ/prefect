@@ -169,7 +169,15 @@ class ConcurrencyLimitConfig(PrefectBaseModel):
     Class for storing the concurrency limit config in database.
     """
 
-    limit: int
+    limit: Optional[int] = Field(
+        default=None,
+        description="The maximum number of concurrent runs of the deployment.",
+    )
+    name: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="The name of an existing global concurrency limit to use instead of `limit`. Deployments that use the same name share its slots.",
+    )
     collision_strategy: ConcurrencyLimitStrategy = ConcurrencyLimitStrategy.ENQUEUE
     grace_period_seconds: Optional[int] = Field(
         default=None,
@@ -177,6 +185,12 @@ class ConcurrencyLimitConfig(PrefectBaseModel):
         le=86400,
         description="Grace period in seconds for infrastructure to start before concurrency slots are revoked",
     )
+
+    @model_validator(mode="after")
+    def _validate_limit_or_name(self) -> Self:
+        if (self.limit is None) == (self.name is None):
+            raise ValueError("Provide either `limit` or `name`, but not both.")
+        return self
 
 
 class ConcurrencyLeaseHolder(PrefectBaseModel):

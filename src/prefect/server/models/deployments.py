@@ -332,6 +332,12 @@ async def create_deployment(
             ],
         )
 
+    # A client can send `concurrency_limit: null` together with a global limit
+    if requested_concurrency_limit is None and insert_values.get(
+        "concurrency_limit_id"
+    ):
+        requested_concurrency_limit = "unset"
+
     if requested_concurrency_limit != "unset":
         await _create_or_update_deployment_concurrency_limit(
             db, session, deployment_id, deployment.concurrency_limit
@@ -505,6 +511,12 @@ async def update_deployment(
             ],
         )
 
+    # A client can send `concurrency_limit: null` together with a global limit
+    if requested_concurrency_limit_update is None and update_data.get(
+        "concurrency_limit_id"
+    ):
+        requested_concurrency_limit_update = "unset"
+
     if requested_concurrency_limit_update != "unset":
         await _create_or_update_deployment_concurrency_limit(
             db, session, deployment_id, deployment.concurrency_limit
@@ -539,26 +551,40 @@ async def _create_or_update_deployment_concurrency_limit(
     deployment = await session.get(db.Deployment, deployment_id)
     assert deployment is not None
 
+    own_limit_name = _own_concurrency_limit_name(deployment_id)
+    linked_limit = deployment.global_concurrency_limit
     if (
-        deployment.global_concurrency_limit
-        and deployment.global_concurrency_limit.limit == limit
-    ) or (deployment.global_concurrency_limit is None and limit is None):
+        linked_limit
+        and linked_limit.name == own_limit_name
+        and linked_limit.limit == limit
+    ) or (linked_limit is None and limit is None):
         return
 
     deployment._concurrency_limit = limit
     if limit is None:
-        await _delete_related_concurrency_limit(
-            db, session=session, deployment_id=deployment_id
+        deployment.global_concurrency_limit = None
+        await session.flush()
+        await _delete_own_concurrency_limits(
+            db, session=session, deployment_ids=[deployment_id]
         )
         await session.refresh(deployment)
-    elif deployment.global_concurrency_limit:
-        deployment.global_concurrency_limit.limit = limit
     else:
-        limit_name = f"deployment:{deployment_id}"
-        new_limit = db.ConcurrencyLimitV2(name=limit_name, limit=limit)
-        deployment.global_concurrency_limit = new_limit
+        # Other deployments can use the linked limit, so only change the
+        # deployment's own one
+        result = await session.execute(
+            select(db.ConcurrencyLimitV2).where(
+                db.ConcurrencyLimitV2.name == own_limit_name
+            )
+        )
+        own_limit = result.scalar_one_or_none()
+        if own_limit is None:
+            own_limit = db.ConcurrencyLimitV2(name=own_limit_name, limit=limit)
+        else:
+            own_limit.limit = limit
+        deployment.global_concurrency_limit = own_limit
 
     session.add(deployment)
+    await session.flush()
 
 
 @db_injector
@@ -797,8 +823,8 @@ async def delete_deployment(
         session=session, deployment_id=deployment_id, auto_scheduled_only=False
     )
 
-    await _delete_related_concurrency_limit(
-        db, session=session, deployment_id=deployment_id
+    await _delete_own_concurrency_limits(
+        db, session=session, deployment_ids=[deployment_id]
     )
 
     result = await session.execute(
@@ -813,16 +839,33 @@ async def delete_deployment(
     return deleted
 
 
-async def _delete_related_concurrency_limit(
-    db: PrefectDBInterface, session: AsyncSession, deployment_id: UUID
-):
-    return await session.execute(
-        delete(db.ConcurrencyLimitV2).where(
-            db.ConcurrencyLimitV2.id
-            == sa.select(db.Deployment.concurrency_limit_id)
-            .where(db.Deployment.id == deployment_id)
-            .scalar_subquery()
+def _own_concurrency_limit_name(deployment_id: UUID) -> str:
+    """The name of the limit created for a deployment's `concurrency_limit`."""
+    return f"deployment:{deployment_id}"
+
+
+async def _delete_own_concurrency_limits(
+    db: PrefectDBInterface, session: AsyncSession, deployment_ids: list[UUID]
+) -> None:
+    """
+    Delete the limits that were created for the given deployments.
+
+    Global concurrency limits that a user created and linked to a deployment are
+    kept, and so are limits that other deployments use.
+    """
+    used_by_others = sa.exists().where(
+        db.Deployment.concurrency_limit_id == db.ConcurrencyLimitV2.id,
+        db.Deployment.id.not_in(deployment_ids),
+    )
+    await session.execute(
+        delete(db.ConcurrencyLimitV2)
+        .where(
+            db.ConcurrencyLimitV2.name.in_(
+                [_own_concurrency_limit_name(id_) for id_ in deployment_ids]
+            ),
+            ~used_by_others,
         )
+        .execution_options(synchronize_session=False)
     )
 
 
@@ -870,15 +913,8 @@ async def delete_deployments(
             session=session, deployment_id=deployment_id, auto_scheduled_only=False
         )
 
-    # Delete related concurrency limits
-    await session.execute(
-        delete(db.ConcurrencyLimitV2).where(
-            db.ConcurrencyLimitV2.id.in_(
-                select(db.Deployment.concurrency_limit_id).where(
-                    db.Deployment.id.in_(existing_ids)
-                )
-            )
-        )
+    await _delete_own_concurrency_limits(
+        db, session=session, deployment_ids=existing_ids
     )
 
     # Delete all deployments

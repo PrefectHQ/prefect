@@ -707,6 +707,223 @@ class TestDeleteDeployment:
         assert result is None
 
 
+class TestSharedConcurrencyLimit:
+    """Several deployments can use one global concurrency limit."""
+
+    @pytest.fixture
+    async def shared_limit(self, session: AsyncSession):
+        limit = await models.concurrency_limits_v2.create_concurrency_limit(
+            session=session,
+            concurrency_limit=schemas.core.ConcurrencyLimitV2(
+                name=f"shared-{uuid4()}", limit=2
+            ),
+        )
+        await session.commit()
+        return limit
+
+    @pytest.fixture
+    async def deployments(self, session: AsyncSession, flow, shared_limit):
+        deployments = [
+            await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=f"{name}-{uuid4()}",
+                    flow_id=flow.id,
+                    concurrency_limit_id=shared_limit.id,
+                ),
+            )
+            for name in ("a", "b")
+        ]
+        await session.commit()
+        return deployments
+
+    async def assert_linked(self, session, deployment_id, limit_id, slots=2):
+        await session.commit()
+        session.expire_all()
+        deployment = await models.deployments.read_deployment(session, deployment_id)
+        assert deployment.concurrency_limit_id == limit_id
+        assert deployment.global_concurrency_limit.limit == slots
+
+    async def test_deleting_a_deployment_keeps_the_limit(
+        self, session, deployments, shared_limit
+    ):
+        limit_id = shared_limit.id
+        a, b = [deployment.id for deployment in deployments]
+
+        assert await models.deployments.delete_deployment(session, a)
+        await self.assert_linked(session, b, limit_id)
+
+        # the user created the limit, so it's kept even if nothing uses it
+        assert await models.deployments.delete_deployment(session, b)
+        assert await models.concurrency_limits_v2.read_concurrency_limit(
+            session, limit_id
+        )
+
+    async def test_bulk_deleting_deployments_keeps_the_limit(
+        self, session, deployments, shared_limit
+    ):
+        limit_id = shared_limit.id
+        a, b = [deployment.id for deployment in deployments]
+
+        assert await models.deployments.delete_deployments(session, [a]) == [a]
+
+        await self.assert_linked(session, b, limit_id)
+
+    @pytest.mark.parametrize("method", ["create", "update"])
+    async def test_removing_the_limit_from_a_deployment_only_unlinks_it(
+        self, session, flow, deployments, shared_limit, method
+    ):
+        limit_id = shared_limit.id
+        a, b = [deployment.id for deployment in deployments]
+
+        # `prefect deploy` sends a null `concurrency_limit` if none is configured
+        if method == "create":
+            await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=deployments[0].name, flow_id=flow.id, concurrency_limit=None
+                ),
+            )
+        else:
+            await models.deployments.update_deployment(
+                session, a, schemas.actions.DeploymentUpdate(concurrency_limit=None)
+            )
+
+        await self.assert_linked(session, b, limit_id)
+        unlinked = await models.deployments.read_deployment(session, a)
+        assert unlinked.concurrency_limit_id is None
+        assert unlinked.global_concurrency_limit is None
+
+    # 2 is also the number of slots of the shared limit
+    @pytest.mark.parametrize("slots", [2, 7])
+    async def test_setting_a_number_gives_the_deployment_its_own_limit(
+        self, session, deployments, shared_limit, slots
+    ):
+        limit_id = shared_limit.id
+        a, b = [deployment.id for deployment in deployments]
+
+        await models.deployments.update_deployment(
+            session, a, schemas.actions.DeploymentUpdate(concurrency_limit=slots)
+        )
+
+        await self.assert_linked(session, b, limit_id)
+        own = await models.concurrency_limits_v2.read_concurrency_limit(
+            session, name=f"deployment:{a}"
+        )
+        await self.assert_linked(session, a, own.id, slots=slots)
+
+    async def test_moving_to_an_own_limit_is_in_the_updated_event(
+        self, session, deployments
+    ):
+        deployment_id = deployments[0].id
+        AssertingEventsClient.reset()
+
+        await models.deployments.update_deployment(
+            session,
+            deployment_id,
+            schemas.actions.DeploymentUpdate(concurrency_limit=7),
+        )
+
+        events = [
+            event
+            for client in AssertingEventsClient.all
+            for event in client.events
+            if event.event == "prefect.deployment.updated"
+        ]
+        assert len(events) == 1
+        assert "concurrency_limit_id" in events[0].payload["updated_fields"]
+
+    async def test_bulk_deleting_all_deployments_keeps_the_limit(
+        self, session, deployments, shared_limit
+    ):
+        limit_id = shared_limit.id
+        ids = [deployment.id for deployment in deployments]
+
+        deleted = await models.deployments.delete_deployments(session, ids)
+
+        assert set(deleted) == set(ids)
+        session.expire_all()
+        assert await models.concurrency_limits_v2.read_concurrency_limit(
+            session, limit_id
+        )
+
+    async def test_switching_between_own_and_shared_limit(
+        self, session, deployments, shared_limit
+    ):
+        limit_id = shared_limit.id
+        a = deployments[0].id
+
+        for slots in (7, 8):
+            await models.deployments.update_deployment(
+                session, a, schemas.actions.DeploymentUpdate(concurrency_limit=slots)
+            )
+            own = await models.concurrency_limits_v2.read_concurrency_limit(
+                session, name=f"deployment:{a}"
+            )
+            own_id = own.id
+            await self.assert_linked(session, a, own_id, slots=slots)
+            await models.deployments.update_deployment(
+                session,
+                a,
+                schemas.actions.DeploymentUpdate(global_concurrency_limit_id=limit_id),
+            )
+            await self.assert_linked(session, a, limit_id)
+
+        # the unused limit of the deployment is removed together with it
+        await models.deployments.delete_deployment(session, a)
+        assert not await models.concurrency_limits_v2.read_concurrency_limit(
+            session, own_id
+        )
+
+    @pytest.mark.parametrize("method", ["create", "update"])
+    async def test_null_concurrency_limit_does_not_undo_the_link(
+        self, session, flow, shared_limit, method
+    ):
+        limit_id = shared_limit.id
+        name = f"c-{uuid4()}"
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=name,
+                flow_id=flow.id,
+                concurrency_limit=None,
+                concurrency_limit_id=limit_id if method == "create" else None,
+            ),
+        )
+        deployment_id = deployment.id
+        if method == "update":
+            await models.deployments.update_deployment(
+                session,
+                deployment_id,
+                schemas.actions.DeploymentUpdate(
+                    concurrency_limit=None, global_concurrency_limit_id=limit_id
+                ),
+            )
+
+        await self.assert_linked(session, deployment_id, limit_id)
+
+    async def test_own_limit_that_another_deployment_uses_is_kept(
+        self, session, deployments
+    ):
+        a, b = [deployment.id for deployment in deployments]
+        await models.deployments.update_deployment(
+            session, a, schemas.actions.DeploymentUpdate(concurrency_limit=7)
+        )
+        own = await models.concurrency_limits_v2.read_concurrency_limit(
+            session, name=f"deployment:{a}"
+        )
+        own_id = own.id
+        await models.deployments.update_deployment(
+            session,
+            b,
+            schemas.actions.DeploymentUpdate(global_concurrency_limit_id=own_id),
+        )
+
+        await models.deployments.delete_deployment(session, a)
+
+        await self.assert_linked(session, b, own_id, slots=7)
+
+
 class TestScheduledRuns:
     async def test_schedule_runs_inserts_in_db(self, deployment, session):
         scheduled_runs = await models.deployments.schedule_runs(

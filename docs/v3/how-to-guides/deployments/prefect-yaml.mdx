@@ -876,6 +876,12 @@ deployments:
       collision_strategy: CANCEL_NEW
       grace_period_seconds: 120
     ...
+
+  # Global concurrency limit that several deployments can share:
+  - name: my-limited-deployment
+    concurrency_limit:
+      name: my-global-limit
+    ...
 ```
 
 When using the detailed form, these are the available fields:
@@ -883,6 +889,7 @@ When using the detailed form, these are the available fields:
 | Property                                   | Description                                                                                                                                                                                                            |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `limit`                                    | The maximum number of concurrent flow runs for the deployment.                                                                                                                                                 |
+| `name`                                     | The name of an existing [global concurrency limit](/v3/concepts/global-concurrency-limits) to use instead of `limit`. Deployments with the same `name` share its slots.                                        |
 | `collision_strategy`                       | Configure the behavior for runs once the [concurrency limit](/v3/concepts/deployments#concurrency-limiting) is reached. Options are `ENQUEUE` and `CANCEL_NEW`. Defaults to `ENQUEUE`.                               |
 | `grace_period_seconds`                     | The time in seconds to allow infrastructure to start before the concurrency slot is released. Must be between 60 and 86400 seconds. If not set, falls back to the server setting (default 300 seconds / 5 minutes). |
 

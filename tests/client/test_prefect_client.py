@@ -3065,6 +3065,40 @@ async def test_global_concurrency_limit_update_with_integer(prefect_client):
             )
 
 
+async def test_create_deployment_with_global_limit_leaves_out_concurrency_limit(
+    prefect_client, monkeypatch
+):
+    limit_id, flow_id, deployment_id = uuid4(), uuid4(), uuid4()
+    request = AsyncMock(
+        return_value=httpx.Response(201, json={"id": str(deployment_id)})
+    )
+    monkeypatch.setattr(prefect_client, "request", request)
+
+    await prefect_client.create_deployment(
+        flow_id=flow_id, name="test", global_concurrency_limit_id=limit_id
+    )
+
+    payload = request.call_args.kwargs["json"]
+    assert payload["global_concurrency_limit_id"] == str(limit_id)
+    assert "concurrency_limit" not in payload
+
+
+@pytest.mark.parametrize("suffix", ["#2", "?x", " 2"])
+async def test_global_concurrency_limit_read_by_name_with_special_characters(
+    prefect_client, suffix
+):
+    for name in ("jobs", f"jobs{suffix}"):
+        await prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name=name, limit=1)
+        )
+
+    response = await prefect_client.read_global_concurrency_limit_by_name(
+        f"jobs{suffix}"
+    )
+
+    assert response.name == f"jobs{suffix}"
+
+
 async def test_global_concurrency_limit_read_nonexistent_by_name(prefect_client):
     with pytest.raises(prefect.exceptions.ObjectNotFound):
         await prefect_client.read_global_concurrency_limit_by_name(name="not-here")

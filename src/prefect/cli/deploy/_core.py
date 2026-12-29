@@ -372,6 +372,16 @@ async def _run_single_deploy(
         if grace_period_seconds is not None:
             concurrency_options["grace_period_seconds"] = grace_period_seconds
         deploy_config["concurrency_options"] = concurrency_options
+        limit_name = get_from_dict(deploy_config, "concurrency_limit.name")
+        limit_name_template = get_from_dict(
+            deploy_config_before_templating, "concurrency_limit.name"
+        )
+        if limit_name is None and limit_name_template is not None:
+            # Deploying without the name would remove the limit
+            raise ValueError(
+                f"Could not resolve the concurrency limit name {limit_name_template!r}."
+            )
+        deploy_config["global_concurrency_limit"] = limit_name
         deploy_config["concurrency_limit"] = get_from_dict(
             deploy_config, "concurrency_limit.limit"
         )
@@ -390,6 +400,7 @@ async def _run_single_deploy(
         version_type=deploy_config.get("version_type") or options.get("version_type"),
         tags=deploy_config.get("tags"),
         concurrency_limit=deploy_config.get("concurrency_limit"),
+        global_concurrency_limit=deploy_config.get("global_concurrency_limit"),
         concurrency_options=deploy_config.get("concurrency_options"),
         paused=deploy_config.get("paused"),
         storage=_PullStepStorage(pull_steps),

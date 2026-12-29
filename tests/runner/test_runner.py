@@ -24,7 +24,7 @@ import httpx
 import pytest
 import respx
 from packaging.version import Version
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic.version import VERSION as PYDANTIC_VERSION
 from starlette import status
 
@@ -39,7 +39,10 @@ from prefect.blocks.core import BlockNotSavedError
 from prefect.blocks.system import Secret
 from prefect.cli.deploy._storage import _PullStepStorage
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient
-from prefect.client.schemas.actions import DeploymentScheduleCreate
+from prefect.client.schemas.actions import (
+    DeploymentScheduleCreate,
+    GlobalConcurrencyLimitCreate,
+)
 from prefect.client.schemas.objects import (
     ConcurrencyLimitConfig,
     FlowRun,
@@ -1791,6 +1794,68 @@ class TestRunnerDeployment:
             deployment.concurrency_options.collision_strategy
             == concurrency_limit_config.collision_strategy
         )
+
+    @pytest.mark.parametrize("config", [{}, {"limit": 1, "name": "shared"}])
+    def test_concurrency_limit_config_needs_either_limit_or_name(self, config):
+        with pytest.raises(ValidationError, match="either `limit` or `name`"):
+            ConcurrencyLimitConfig(**config)
+
+    def test_concurrency_limit_config_rejects_an_empty_name(self):
+        with pytest.raises(ValidationError, match="at least 1 character"):
+            ConcurrencyLimitConfig(name="")
+
+    async def test_apply_and_update_with_global_concurrency_limit(
+        self, prefect_client: PrefectClient
+    ):
+        limit_id = await prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name="shared-async", limit=2)
+        )
+        plain = RunnerDeployment.from_flow(dummy_flow_1, "test", concurrency_limit=5)
+        deployment_id = await plain.apply()
+        shared = RunnerDeployment.from_flow(
+            dummy_flow_1,
+            "test",
+            concurrency_limit=ConcurrencyLimitConfig(name="shared-async"),
+        )
+
+        await shared._update(deployment_id, prefect_client, None)
+        response = await prefect_client.read_deployment(deployment_id)
+        assert response.global_concurrency_limit.id == limit_id
+
+        await shared.apply()
+        response = await prefect_client.read_deployment(deployment_id)
+        assert response.global_concurrency_limit.id == limit_id
+        assert response.global_concurrency_limit.limit == 2
+
+    def test_sync_apply_and_update_with_global_concurrency_limit(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        limit_id = sync_prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name="shared-sync", limit=2)
+        )
+        shared = RunnerDeployment.from_flow(
+            dummy_flow_1,
+            "test",
+            concurrency_limit=ConcurrencyLimitConfig(name="shared-sync"),
+        )
+
+        deployment_id = shared._create_sync()
+        response = sync_prefect_client.read_deployment(deployment_id)
+        assert response.global_concurrency_limit.id == limit_id
+
+        shared._update_sync(deployment_id, sync_prefect_client, None)
+        response = sync_prefect_client.read_deployment(deployment_id)
+        assert response.global_concurrency_limit.id == limit_id
+
+    async def test_apply_with_missing_global_concurrency_limit_fails(self):
+        deployment = RunnerDeployment.from_flow(
+            dummy_flow_1,
+            "test",
+            concurrency_limit=ConcurrencyLimitConfig(name="missing"),
+        )
+
+        with pytest.raises(DeploymentApplyError, match="'missing' not found"):
+            await deployment.apply()
 
     async def test_from_flow_accepts_concurrency_limit_config_with_grace_period(self):
         """Test that grace_period_seconds is properly extracted from ConcurrencyLimitConfig."""

@@ -132,6 +132,7 @@ class ConcurrencyLimitSpec(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     limit: Optional[int] = None
+    name: Optional[str] = None
     collision_strategy: Optional[str] = None
     grace_period_seconds: Optional[int] = None
 
