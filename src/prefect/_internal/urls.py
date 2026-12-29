@@ -21,6 +21,8 @@ def strip_auth_from_url(url: str) -> str:
             return url
 
         netloc = parsed.hostname
+        if ":" in netloc:
+            netloc = f"[{netloc}]"
         if parsed.port:
             netloc = f"{netloc}:{parsed.port}"
 
