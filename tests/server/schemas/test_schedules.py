@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import dateutil
+import dateutil.tz
 import jsonschema
 import pytest
 from dateutil import rrule
@@ -2137,3 +2138,19 @@ async def test_rrule_schedules_can_have_embedded_anchors(
     ]
     for date_obj in first_set:
         assert date_obj.weekday() == 4
+
+
+async def test_rrule_get_dates_falls_back_to_zoneinfo_when_dateutil_gettz_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(dateutil.tz, "gettz", lambda _: None)
+
+    schedule = RRuleSchedule(
+        rrule="DTSTART:20260101T090000\nRRULE:FREQ=DAILY;COUNT=3",
+        timezone="America/New_York",
+    )
+    start = datetime(2026, 1, 1, 0, 0, tzinfo=ZoneInfo("America/New_York"))
+    dates = await schedule.get_dates(n=3, start=start)
+
+    assert len(dates) == 3
+    assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [9, 9, 9]

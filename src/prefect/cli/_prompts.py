@@ -340,11 +340,9 @@ class RRuleTimezonePrompt(PromptBase[str]):
     validate_error_message = "[prompt.invalid]Please enter a valid timezone."
 
     def process_response(self, value: str) -> str:
-        try:
-            is_valid_timezone(value)
-            return value
-        except ValueError:
+        if not is_valid_timezone(value):
             raise InvalidResponse(self.validate_error_message)
+        return value
 
 
 def prompt_rrule_schedule(console: Console) -> RRuleSchedule:
