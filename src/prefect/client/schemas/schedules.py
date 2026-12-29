@@ -16,6 +16,7 @@ from prefect._internal.schemas.bases import PrefectBaseModel
 from prefect._internal.schemas.validators import (
     default_anchor_date,
     default_timezone,
+    parse_rrule_with_anchor,
     validate_cron_string,
     validate_rrule_string,
 )
@@ -316,11 +317,7 @@ class RRuleSchedule(PrefectBaseModel):
         Since rrule doesn't properly serialize/deserialize timezones, we localize dates
         here
         """
-        rrule = dateutil.rrule.rrulestr(
-            self.rrule,
-            dtstart=DEFAULT_ANCHOR_DATE,
-            cache=True,
-        )
+        rrule = parse_rrule_with_anchor(self.rrule, DEFAULT_ANCHOR_DATE)
         timezone = dateutil.tz.gettz(self.timezone)
         if isinstance(rrule, dateutil.rrule.rrule):
             dtstart = _rrule_dt(rrule)

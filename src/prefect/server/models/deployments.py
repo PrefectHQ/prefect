@@ -119,7 +119,9 @@ def _without_generated_dtstart(rrule: str, timezone: str | None) -> str:
     """
     dtstart, _, rule = rrule.partition("\n")
     try:
-        anchor = datetime.datetime.strptime(dtstart, "DTSTART:%Y%m%dT%H%M%S")
+        anchor = datetime.datetime.strptime(
+            dtstart.removesuffix("Z"), "DTSTART:%Y%m%dT%H%M%S"
+        )
     except ValueError:
         return rrule
     if timezone and timezone not in get_timezones():
@@ -127,8 +129,15 @@ def _without_generated_dtstart(rrule: str, timezone: str | None) -> str:
         # `ZoneInfo` can't load, e.g. "UTC+2"
         return rrule
     tz = ZoneInfo(timezone) if timezone else datetime.timezone.utc
-    now = datetime.datetime.now(tz).replace(tzinfo=None)
-    if anchor > now + datetime.timedelta(minutes=5):
+    now = datetime.datetime.now(tz)
+    tolerance = datetime.timedelta(minutes=5)
+    # A first-fold anchor can be in the past even when its wall time is ahead
+    # of the current wall time.
+    if (
+        anchor > now.replace(tzinfo=None) + tolerance
+        and anchor.replace(tzinfo=tz).astimezone(datetime.UTC)
+        > now.astimezone(datetime.UTC) + tolerance
+    ):
         return rrule
     return rule if normalize_rrule_string(rule, now=anchor) == rrule else rrule
 
