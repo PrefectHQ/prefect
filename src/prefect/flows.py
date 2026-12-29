@@ -91,6 +91,7 @@ from prefect.utilities.asyncutils import (
 )
 from prefect.utilities.callables import (
     ParameterSchema,
+    _evaluate_default,
     get_call_parameters,
     parameter_schema,
     parameters_to_args_kwargs,
@@ -121,13 +122,20 @@ F = TypeVar("F", bound="Flow[Any, Any]")  # The type of the flow
 class FlowStateHook(Protocol, Generic[P, R]):
     """
     A callable that is invoked when a flow enters a given state.
+
+    It receives the flow, the flow run, and the state as its first three
+    parameters, whatever their names. A hook whose parameters are named `flow`,
+    `flow_run` (or `run`), and `state` receives them by name instead.
     """
 
     __name__: str
 
     def __call__(
-        self, flow: Flow[P, R], flow_run: FlowRun, state: State
+        self, flow: Flow[P, R], flow_run: FlowRun, state: State, /
     ) -> Awaitable[None] | None: ...
+
+
+_FlowStateHookT = TypeVar("_FlowStateHookT", bound="FlowStateHook[..., Any]")
 
 
 if TYPE_CHECKING:
@@ -210,9 +218,7 @@ class Flow(Generic[P, R]):
         flow_run_name: Optional[Union[Callable[[], str], str]] = None,
         retries: Optional[int] = None,
         retry_delay_seconds: Optional[Union[int, float]] = None,
-        task_runner: Union[
-            Type[TaskRunner[PrefectFuture[Any]]], TaskRunner[PrefectFuture[Any]], None
-        ] = None,
+        task_runner: Union[Type[TaskRunner[Any]], TaskRunner[Any], None] = None,
         description: Optional[str] = None,
         timeout_seconds: Union[int, float, None] = None,
         validate_parameters: bool = True,
@@ -459,9 +465,7 @@ class Flow(Generic[P, R]):
         retry_delay_seconds: Optional[Union[int, float]] = None,
         description: Optional[str] = None,
         flow_run_name: Optional[Union[Callable[[], str], str]] = None,
-        task_runner: Union[
-            Type[TaskRunner[PrefectFuture[Any]]], TaskRunner[PrefectFuture[Any]], None
-        ] = None,
+        task_runner: Union[Type[TaskRunner[Any]], TaskRunner[Any], None] = None,
         timeout_seconds: Union[int, float, None] = None,
         validate_parameters: Optional[bool] = None,
         persist_result: Optional[bool] = NotSet,  # type: ignore
@@ -578,11 +582,25 @@ class Flow(Generic[P, R]):
                 else self.cache_result_in_memory
             ),
             log_prints=log_prints if log_prints is not NotSet else self.log_prints,
-            on_completion=on_completion or self.on_completion_hooks,
-            on_failure=on_failure or self.on_failure_hooks,
-            on_cancellation=on_cancellation or self.on_cancellation_hooks,
-            on_crashed=on_crashed or self.on_crashed_hooks,
-            on_running=on_running or self.on_running_hooks,
+            on_completion=(
+                on_completion
+                if on_completion is not None
+                else copy(self.on_completion_hooks)
+            ),
+            on_failure=(
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
+            ),
+            on_cancellation=(
+                on_cancellation
+                if on_cancellation is not None
+                else copy(self.on_cancellation_hooks)
+            ),
+            on_crashed=(
+                on_crashed if on_crashed is not None else copy(self.on_crashed_hooks)
+            ),
+            on_running=(
+                on_running if on_running is not None else copy(self.on_running_hooks)
+            ),
         )
         new_flow._storage = self._storage
         new_flow._entrypoint = self._entrypoint
@@ -593,6 +611,11 @@ class Flow(Generic[P, R]):
         Validate parameters for compatibility with the flow by attempting to cast the inputs to the
         associated types specified by the function's type annotations.
 
+        Resolve saved block references by UUID or by a dictionary containing
+        `block_document_id` or `block_document_slug`. UUID strings, including UUID
+        URNs, retain their block-reference meaning. Other `$ref` values, such as
+        JSON Schema paths and URLs, are preserved as parameter data.
+
         Returns:
             A new dict of parameters that have been cast to the appropriate types
 
@@ -601,11 +624,24 @@ class Flow(Generic[P, R]):
         """
 
         def resolve_block_reference(data: Any | dict[str, Any]) -> Any:
-            if isinstance(data, dict) and "$ref" in data:
-                from prefect.blocks.core import Block
+            if not isinstance(data, dict) or "$ref" not in data:
+                return data
 
-                return Block.load_from_ref(data["$ref"], _sync=True)
-            return data
+            ref = data["$ref"]
+            if isinstance(ref, str):
+                try:
+                    UUID(ref)
+                except ValueError:
+                    return data
+            elif not isinstance(ref, UUID) and not (
+                isinstance(ref, dict)
+                and ("block_document_id" in ref or "block_document_slug" in ref)
+            ):
+                return data
+
+            from prefect.blocks.core import Block
+
+            return Block.load_from_ref(ref, _sync=True)
 
         try:
             parameters = visit_collection(
@@ -706,11 +742,11 @@ class Flow(Generic[P, R]):
                 from fastapi.encoders import jsonable_encoder
 
                 serialized_parameters[key] = jsonable_encoder(value)
-            except (TypeError, ValueError, RecursionError):
-                # `jsonable_encoder` recurses into unknown objects with no cycle
-                # or depth limit, so a deeply-nested or self-referential value
-                # raises `RecursionError`. Treat it like any other unserializable
-                # value and fall back to the placeholder below.
+            except Exception:
+                # `jsonable_encoder` can raise arbitrary errors for values it
+                # cannot encode (e.g. `RecursionError` for self-referential
+                # objects, or any error from `__reduce__` while deep-copying a
+                # dataclass). Fall back to the placeholder below.
                 logger.debug(
                     f"Parameter {key!r} for flow {self.name!r} is unserializable. "
                     f"Type {type(value).__name__!r} and will not be stored "
@@ -1004,23 +1040,23 @@ class Flow(Generic[P, R]):
                 _sla=_sla,
             )
 
-    def on_completion(self, fn: FlowStateHook[P, R]) -> FlowStateHook[P, R]:
+    def on_completion(self, fn: _FlowStateHookT) -> _FlowStateHookT:
         self.on_completion_hooks.append(fn)
         return fn
 
-    def on_cancellation(self, fn: FlowStateHook[P, R]) -> FlowStateHook[P, R]:
+    def on_cancellation(self, fn: _FlowStateHookT) -> _FlowStateHookT:
         self.on_cancellation_hooks.append(fn)
         return fn
 
-    def on_crashed(self, fn: FlowStateHook[P, R]) -> FlowStateHook[P, R]:
+    def on_crashed(self, fn: _FlowStateHookT) -> _FlowStateHookT:
         self.on_crashed_hooks.append(fn)
         return fn
 
-    def on_running(self, fn: FlowStateHook[P, R]) -> FlowStateHook[P, R]:
+    def on_running(self, fn: _FlowStateHookT) -> _FlowStateHookT:
         self.on_running_hooks.append(fn)
         return fn
 
-    def on_failure(self, fn: FlowStateHook[P, R]) -> FlowStateHook[P, R]:
+    def on_failure(self, fn: _FlowStateHookT) -> _FlowStateHookT:
         self.on_failure_hooks.append(fn)
         return fn
 
@@ -2162,7 +2198,7 @@ class FlowDecorator:
         flow_run_name: Optional[Union[Callable[[], str], str]] = None,
         retries: Optional[int] = None,
         retry_delay_seconds: Optional[Union[int, float]] = None,
-        task_runner: Optional[TaskRunner[PrefectFuture[Any]]] = None,
+        task_runner: Union[Type[TaskRunner[Any]], TaskRunner[Any], None] = None,
         description: Optional[str] = None,
         timeout_seconds: Union[int, float, None] = None,
         validate_parameters: bool = True,
@@ -2187,7 +2223,7 @@ class FlowDecorator:
         flow_run_name: Optional[Union[Callable[[], str], str]] = None,
         retries: Optional[int] = None,
         retry_delay_seconds: Union[int, float, None] = None,
-        task_runner: Optional[TaskRunner[PrefectFuture[Any]]] = None,
+        task_runner: Union[Type[TaskRunner[Any]], TaskRunner[Any], None] = None,
         description: Optional[str] = None,
         timeout_seconds: Union[int, float, None] = None,
         validate_parameters: bool = True,
@@ -2320,6 +2356,18 @@ class FlowDecorator:
                 pass
             ```
         """
+        if (
+            __fn is not None
+            and not callable(__fn)
+            and not isinstance(__fn, (classmethod, staticmethod))
+        ):
+            raise TypeError(
+                "Expected a function, classmethod, or staticmethod for the first "
+                "positional argument to '@flow'; got "
+                f"{type(__fn).__name__} instead. Use keyword arguments to "
+                'configure a flow, e.g. `@flow(name="Some name")`.'
+            )
+
         if __fn:
             return Flow(
                 fn=__fn,
@@ -2397,6 +2445,10 @@ class InfrastructureBoundFlow(Flow[P, R]):
         job_variables: Infrastructure configuration that will override the base job
             configuration of the work pool.
         launcher: Optional upload and execution launcher overrides.
+        include_files: Optional file patterns to include with the flow bundle.
+        include_files_base_dir: Optional base directory for `include_files`. Relative
+            paths are resolved from the working directory when the bundle is created.
+            Defaults to the flow file's directory.
         worker_cls: The class of the worker to use to spin up infrastructure and submit
             the flow to it.
     """
@@ -2409,6 +2461,7 @@ class InfrastructureBoundFlow(Flow[P, R]):
         worker_cls: type["BaseWorker[Any, Any, Any]"],
         launcher: BundleLauncher | None = None,
         include_files: Sequence[str] | None = None,
+        include_files_base_dir: Path | str | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -2418,6 +2471,9 @@ class InfrastructureBoundFlow(Flow[P, R]):
         self.launcher: BundleLauncherOverride | None = normalize_launcher(launcher)
         self.include_files: list[str] | None = (
             list(include_files) if include_files is not None else None
+        )
+        self.include_files_base_dir: str | None = (
+            str(include_files_base_dir) if include_files_base_dir is not None else None
         )
 
     @overload
@@ -2648,7 +2704,7 @@ class InfrastructureBoundFlow(Flow[P, R]):
             get_result_store,
             resolve_result_storage,
         )
-        from prefect.states import Pending, Scheduled
+        from prefect.states import Failed, Pending, Scheduled
         from prefect.tasks import Task
 
         # Get parameters to error early if they are invalid
@@ -2753,14 +2809,28 @@ class InfrastructureBoundFlow(Flow[P, R]):
                 parent_task_run_id=getattr(parent_task_run, "id", None),
             )
 
-            result = create_bundle_for_flow_run(flow=flow, flow_run=flow_run)
-            upload_bundle_to_storage(
-                result["bundle"],
-                bundle_key,
-                upload_command,
-                zip_path=result["zip_path"],
-                upload_step=upload_step,
-            )
+            try:
+                result = create_bundle_for_flow_run(flow=flow, flow_run=flow_run)
+                upload_bundle_to_storage(
+                    result["bundle"],
+                    bundle_key,
+                    upload_command,
+                    zip_path=result["zip_path"],
+                    upload_step=upload_step,
+                )
+            except Exception as exc:
+                try:
+                    client.set_flow_run_state(
+                        flow_run.id,
+                        state=Failed(message=f"Flow run submission failed: {exc}"),
+                        force=True,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to update flow run %s after submission failed",
+                        flow_run.id,
+                    )
+                raise
 
             # Set flow run to scheduled now that the bundle is uploaded and ready to be executed
             client.set_flow_run_state(flow_run.id, state=Scheduled())
@@ -2777,9 +2847,7 @@ class InfrastructureBoundFlow(Flow[P, R]):
         retry_delay_seconds: Optional[Union[int, float]] = None,
         description: Optional[str] = None,
         flow_run_name: Optional[Union[Callable[[], str], str]] = None,
-        task_runner: Union[
-            Type[TaskRunner[PrefectFuture[Any]]], TaskRunner[PrefectFuture[Any]], None
-        ] = None,
+        task_runner: Union[Type[TaskRunner[Any]], TaskRunner[Any], None] = None,
         timeout_seconds: Union[int, float, None] = None,
         validate_parameters: Optional[bool] = None,
         persist_result: Optional[bool] = NotSet,  # type: ignore
@@ -2795,6 +2863,7 @@ class InfrastructureBoundFlow(Flow[P, R]):
         job_variables: Optional[dict[str, Any]] = None,
         launcher: BundleLauncher | None = NotSet,  # type: ignore
         include_files: Optional[list[str]] = NotSet,  # type: ignore
+        include_files_base_dir: Path | str | None = NotSet,  # type: ignore
     ) -> "InfrastructureBoundFlow[P, R]":
         new_flow = super().with_options(
             name=name,
@@ -2828,6 +2897,9 @@ class InfrastructureBoundFlow(Flow[P, R]):
             include_files=include_files
             if include_files is not NotSet
             else self.include_files,
+            include_files_base_dir=include_files_base_dir
+            if include_files_base_dir is not NotSet
+            else self.include_files_base_dir,
         )
         return new_infrastructure_bound_flow
 
@@ -2839,7 +2911,25 @@ def bind_flow_to_infrastructure(
     job_variables: dict[str, Any] | None = None,
     launcher: BundleLauncher | None = None,
     include_files: Sequence[str] | None = None,
+    *,
+    include_files_base_dir: Path | str | None = None,
 ) -> InfrastructureBoundFlow[P, R]:
+    """Bind a flow to execution on a specific infrastructure work pool.
+
+    Args:
+        flow: The flow to bind.
+        work_pool: The name of the work pool to use.
+        worker_cls: The worker class that submits the flow.
+        job_variables: Infrastructure overrides for the work pool's base job template.
+        launcher: Optional upload and execution launcher overrides.
+        include_files: Optional file patterns to include with the flow bundle.
+        include_files_base_dir: Optional base directory for `include_files`. Relative
+            paths are resolved from the working directory when the bundle is created.
+            Defaults to the flow file's directory.
+
+    Returns:
+        An infrastructure-bound copy of the flow.
+    """
     new = InfrastructureBoundFlow[P, R](
         flow.fn,
         work_pool=work_pool,
@@ -2847,6 +2937,7 @@ def bind_flow_to_infrastructure(
         worker_cls=worker_cls,
         launcher=launcher,
         include_files=include_files,
+        include_files_base_dir=include_files_base_dir,
     )
     # Copy all attributes from the original flow
     for attr, value in flow.__dict__.items():
@@ -2856,6 +2947,9 @@ def bind_flow_to_infrastructure(
     new.worker_cls = worker_cls
     new.launcher = normalize_launcher(launcher)
     new.include_files = list(include_files) if include_files is not None else None
+    new.include_files_base_dir = (
+        str(include_files_base_dir) if include_files_base_dir is not None else None
+    )
     return new
 
 
@@ -2959,7 +3053,12 @@ def load_flow_from_entrypoint(
         # If the flow has dependencies that are not installed in the current
         # environment, fallback to loading the flow via AST parsing.
         if use_placeholder_flow:
-            flow: Optional[Flow[P, Any]] = safe_load_flow_from_entrypoint(entrypoint)
+            try:
+                flow: Optional[Flow[P, Any]] = safe_load_flow_from_entrypoint(
+                    entrypoint
+                )
+            except Exception:
+                flow = None
             if flow is None:
                 raise
         else:
@@ -3134,6 +3233,7 @@ async def aserve(
 
         if __name__ == "__main__":
             asyncio.run(main())
+        ```
     """
 
     from prefect.runner import Runner
@@ -3239,7 +3339,11 @@ async def load_flow_from_flow_run(
             else deployment.path
         )
         run_logger.info(f"Downloading flow code from storage at {from_path!r}")
-        await storage_block.get_directory(from_path=from_path, local_path=".")
+        from prefect.deployments.steps.core import _pull_deployment_code_from_storage
+
+        await _pull_deployment_code_from_storage(
+            storage_block, from_path, ".", run_logger
+        )
 
     if not ignore_storage and deployment.pull_steps:
         run_logger.info(f"Running {len(deployment.pull_steps)} deployment pull step(s)")
@@ -3418,58 +3522,26 @@ def _sanitize_and_load_flow(
                 )
                 arg.annotation = None
 
-    # Remove defaults that can't be compiled
-    new_defaults: list[Any] = []
-    for default in func_def.args.defaults:
-        try:
-            code = compile(ast.Expression(default), "<ast>", "eval")
-            exec(code, namespace)
-            new_defaults.append(default)
-        except Exception as e:
-            logger.debug(
-                "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                default,
-                exc_info=e,
-            )
-            new_defaults.append(
-                ast.Constant(
-                    value=None, lineno=default.lineno, col_offset=default.col_offset
-                )
-            )
-    func_def.args.defaults = new_defaults
+    # Evaluate each default once, after decorator expressions, as Python does.
+    # The temporary callables also handle unavailable defaults.
+    bindings: dict[str, Callable[..., Any]] = {}
 
-    # Remove kw_defaults that can't be compiled
-    new_kw_defaults: list[Any] = []
-    for default in func_def.args.kw_defaults:
-        if default is not None:
-            try:
-                code = compile(ast.Expression(default), "<ast>", "eval")
-                exec(code, namespace)
-                new_kw_defaults.append(default)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                    default,
-                    exc_info=e,
-                )
-                new_kw_defaults.append(
-                    ast.Constant(
-                        value=None,
-                        lineno=default.lineno,
-                        col_offset=default.col_offset,
-                    )
-                )
-        else:
-            new_kw_defaults.append(
-                ast.Constant(
-                    value=None,
-                    lineno=func_def.lineno,
-                    col_offset=func_def.col_offset,
-                )
-            )
-    func_def.args.kw_defaults = new_kw_defaults
+    def bind_default(default: ast.expr | None) -> ast.expr:
+        if default is None:
+            return ast.copy_location(ast.Constant(value=None), func_def)
+        if isinstance(default, ast.Constant):
+            return default
+        name = f"__prefect_default_{uuid.uuid4().hex}"
+        bindings[name] = partial(_evaluate_default, default, namespace)
+        factory = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), default)
+        return ast.copy_location(ast.Call(func=factory, args=[], keywords=[]), default)
 
-    if func_def.returns is not None:
+    func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
+    func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
+
+    def check_return_annotation(fn: Callable[..., Any]) -> Callable[..., Any]:
+        if func_def.returns is None:
+            return fn
         try:
             code = compile(
                 ast.Expression(func_def.returns), filename="<ast>", mode="eval"
@@ -3480,7 +3552,24 @@ def _sanitize_and_load_flow(
                 "Failed to evaluate return annotation due to the following error. Ignoring annotation.",
                 exc_info=e,
             )
-            func_def.returns = None
+            fn.__annotations__.pop("return", None)
+        return fn
+
+    # Deferred annotations cannot compile assignment expressions, even if
+    # the source module uses eager annotations.
+    if func_def.returns is not None and any(
+        isinstance(node, ast.NamedExpr) for node in ast.walk(func_def.returns)
+    ):
+        func_def.returns = None
+
+    # Defaults can define names used by the deferred return annotation.
+    # Check it after defaults run but before the flow decorator sees it.
+    if func_def.returns is not None:
+        name = f"__prefect_check_return_{uuid.uuid4().hex}"
+        bindings[name] = check_return_annotation
+        func_def.decorator_list.append(
+            ast.copy_location(ast.Name(id=name, ctx=ast.Load()), func_def)
+        )
 
     # Attempt to compile the function without annotations and defaults that
     # can't be compiled
@@ -3490,11 +3579,15 @@ def _sanitize_and_load_flow(
             filename="<ast>",
             mode="exec",
         )
+        namespace.update(bindings)
         exec(code, namespace)
     except Exception as e:
         logger.debug("Failed to compile: %s", e)
     else:
         return namespace.get(func_def.name)
+    finally:
+        for name in bindings:
+            namespace.pop(name, None)
 
 
 def load_flow_arguments_from_entrypoint(
@@ -3533,6 +3626,7 @@ def load_flow_arguments_from_entrypoint(
         }
 
     result: dict[str, Any] = {}
+    namespace: dict[str, Any] | None = None
 
     for decorator in func_def.decorator_list:
         if (
@@ -3550,7 +3644,8 @@ def load_flow_arguments_from_entrypoint(
 
                 # if the arg value is not a raw str (i.e. a variable or expression),
                 # then attempt to evaluate it
-                namespace = safe_load_namespace(source_code, filepath=path)
+                if namespace is None:
+                    namespace = safe_load_namespace(source_code, filepath=path)
                 literal_arg_value = ast.get_source_segment(source_code, keyword.value)
                 cleaned_value = (
                     literal_arg_value.replace("\n", "") if literal_arg_value else ""

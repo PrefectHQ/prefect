@@ -1,5 +1,7 @@
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import call as mock_call
 
 import pytest
 import watchfiles
@@ -73,6 +75,21 @@ def test_dev_build_ui_include_v2_builds_both_bundles_without_install(
     assert (ui_v2_static_path / "index.html").read_text(encoding="utf-8") == "ui-v2"
 
 
+@pytest.mark.windows
+def test_dev_ui_runs_npm_windows_shim(monkeypatch, tmp_path):
+    _setup_ui_build_paths(monkeypatch, tmp_path)
+    mock_run_process = AsyncMock()
+    monkeypatch.setattr(prefect.cli.dev, "run_process", mock_run_process)
+
+    invoke_and_assert(["dev", "ui"], expected_code=0)
+
+    npm = "npm.cmd" if sys.platform == "win32" else "npm"
+    assert mock_run_process.await_args_list == [
+        mock_call([npm, "install"], stream_output=True),
+        mock_call(command=[npm, "run", "serve"], stream_output=True),
+    ]
+
+
 def test_dev_start_runs_all_services(monkeypatch):
     """
     Test that `prefect dev start` runs all services. This test mocks out the
@@ -110,9 +127,8 @@ def test_dev_start_runs_all_services(monkeypatch):
     invoke_and_assert(["dev", "start"], expected_code=0)
 
     # ensure one of the calls to run_process was for the UI server
-    mock_run_process.assert_any_call(
-        command=["npm", "run", "serve"], stream_output=True
-    )
+    npm = "npm.cmd" if sys.platform == "win32" else "npm"
+    mock_run_process.assert_any_call(command=[npm, "run", "serve"], stream_output=True)
 
     # ensure run_process was called for the API server by checking that
     # the 'command' passed to one of the calls was an array with "uvicorn" included

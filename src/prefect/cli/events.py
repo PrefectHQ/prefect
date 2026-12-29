@@ -52,10 +52,10 @@ async def stream(
     """Subscribe to the event stream, printing each event as it is received."""
     import asyncio
 
-    import orjson
     import websockets
     from anyio import open_file
 
+    from prefect._internal.schemas.serializers import to_json_bytes
     from prefect.events import Event
     from prefect.events.clients import (
         PrefectCloudAccountEventSubscriber,
@@ -64,7 +64,7 @@ async def stream(
 
     async def handle_event(event: Event, fmt: str, out_file: Optional[str]) -> None:
         if fmt == "json":
-            event_data = orjson.dumps(event.model_dump(), default=str).decode()
+            event_data = to_json_bytes(event.model_dump(), default=str).decode()
         elif fmt == "text":
             event_data = (
                 f"{event.occurred.isoformat()} {event.event} {event.resource.id}"

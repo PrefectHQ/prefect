@@ -8,6 +8,8 @@ repos:
     hooks:
       - id: no-commit-to-branch
         args: [--branch, main]
+      - id: mixed-line-ending
+        args: [--fix=lf]
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.19
     hooks:
@@ -39,7 +41,7 @@ repos:
           )$
   - repo: https://github.com/astral-sh/uv-pre-commit
     # uv version.
-    rev: 0.6.17
+    rev: 0.13.4
     hooks:
       - id: uv-lock
 
@@ -59,7 +61,7 @@ repos:
             "run",
             "--isolated",
             "-p",
-            "3.10",
+            "3.11",
             "--with",
             "pydantic>=2.9.0",
             "scripts/generate_settings_types.py",

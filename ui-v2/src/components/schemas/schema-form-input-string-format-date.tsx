@@ -28,7 +28,9 @@ export function SchemaFormInputStringFormatDate({
 	const initialDate = value
 		? parse(value, dateFormat, startOfToday())
 		: undefined;
-	const [date, setDate] = useState<Date | undefined>(initialDate);
+	const [date, setDate] = useState<Date | undefined>(
+		initialDate && isValid(initialDate) ? initialDate : undefined,
+	);
 	const [inputValue, setInputValue] = useState(value ?? "");
 	const inputRef = useRef<HTMLInputElement>(null);
 
@@ -83,7 +85,7 @@ export function SchemaFormInputStringFormatDate({
 					{date ? format(date, "PPP") : <span>Pick a date</span>}
 				</Button>
 			</PopoverTrigger>
-			<PopoverContent className="w-auto p-0">
+			<PopoverContent className="w-auto p-0" align="start">
 				<div className="p-3 space-y-2">
 					<Input
 						ref={inputRef}

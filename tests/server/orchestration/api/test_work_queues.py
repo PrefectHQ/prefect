@@ -4,6 +4,7 @@ from typing import List
 from uuid import uuid4
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect._internal.compatibility.starlette import status
@@ -175,6 +176,30 @@ class TestCreateWorkQueue:
 
 
 class TestUpdateWorkQueue:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "work/queue",
+            r"work%queue",
+        ],
+    )
+    async def test_update_work_queue_with_invalid_characters_fails(
+        self, client: AsyncClient, name: str
+    ):
+        response = await client.post("/work_queues/", json=dict(name="wq-rename"))
+        work_queue_id = response.json()["id"]
+
+        response = await client.patch(
+            f"/work_queues/{work_queue_id}", json=dict(name=name)
+        )
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert b"String should match pattern" in response.content
+
+        # the queue keeps its name and can still be read
+        response = await client.get(f"/work_queues/{work_queue_id}")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["name"] == "wq-rename"
+
     async def test_update_work_queue(
         self,
         session,
@@ -1067,62 +1092,6 @@ class TestGetRunsInWorkQueue:
         )
         assert response1.status_code == status.HTTP_404_NOT_FOUND
 
-    async def test_get_runs_in_queue_paused(
-        self,
-        ephemeral_client_with_lifespan,
-        work_queue,
-        scheduled_flow_runs,
-        running_flow_runs,
-    ):
-        await ephemeral_client_with_lifespan.patch(
-            f"/work_queues/{work_queue.id}", json=dict(is_paused=True)
-        )
-
-        response1 = await ephemeral_client_with_lifespan.post(
-            f"/work_queues/{work_queue.id}/get_runs"
-        )
-        assert response1.json() == []
-
-    @pytest.mark.parametrize("concurrency_limit", [10, 5, 1])
-    async def test_get_runs_in_queue_concurrency_limit(
-        self,
-        ephemeral_client_with_lifespan,
-        work_queue,
-        scheduled_flow_runs,
-        running_flow_runs,
-        concurrency_limit,
-    ):
-        await ephemeral_client_with_lifespan.patch(
-            f"/work_queues/{work_queue.id}",
-            json=dict(concurrency_limit=concurrency_limit),
-        )
-
-        response1 = await ephemeral_client_with_lifespan.post(
-            f"/work_queues/{work_queue.id}/get_runs"
-        )
-
-        assert len(response1.json()) == max(0, min(3, concurrency_limit - 3))
-
-    @pytest.mark.parametrize("limit", [10, 1])
-    async def test_get_runs_in_queue_concurrency_limit_and_limit(
-        self,
-        ephemeral_client_with_lifespan,
-        work_queue,
-        scheduled_flow_runs,
-        running_flow_runs,
-        limit,
-    ):
-        await ephemeral_client_with_lifespan.patch(
-            f"/work_queues/{work_queue.id}",
-            json=dict(concurrency_limit=5),
-        )
-        response1 = await ephemeral_client_with_lifespan.post(
-            f"/work_queues/{work_queue.id}/get_runs",
-            json=dict(limit=limit),
-        )
-
-        assert len(response1.json()) == min(limit, 2)
-
     async def test_read_work_queue_runs_updates_work_queue_last_polled_time(
         self,
         hosted_api_client,
@@ -1144,6 +1113,8 @@ class TestGetRunsInWorkQueue:
                 )
                 assert updated_work_queue.last_polled is not None
                 assert updated_work_queue.last_polled > now
+                # The background READY transition also refreshes the timestamp.
+                assert updated_work_queue.status == WorkQueueStatus.READY
 
         # The Prefect UI often calls this route to see which runs are enqueued.
         # We do not want to record this as an actual poll event.

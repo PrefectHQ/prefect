@@ -5,12 +5,19 @@ description: "Migration from Apache Airflow to Prefect: A Comprehensive How-To G
 keywords: ["Airflow", "migration", "DAG", "migrate from Airflow", "comparison"]
 ---
 
-Migrating from Apache Airflow to Prefect simplifies orchestration, reduces overhead, and enables a more Pythonic workflow.
-Prefect's flexible **library-based approach** lets you write, test, and run workflows with regular code—without the complexity of schedulers, executors, or metadata databases.
+Start with one Airflow DAG. Convert each operator to a Prefect task, pass results between tasks in a flow, and move the schedule to a deployment.
 
-This guide will walk you through a **step-by-step migration**, helping you transition from Airflow DAGs to Prefect flows while mapping key concepts, adapting infrastructure, and optimizing deployments. By the end, you'll have a streamlined, scalable orchestration system that lets your team focus on engineering rather than maintaining workflow infrastructure.
+## Convert a DAG with an AI assistant
 
-**Airflow to Prefect Mapping**
+[Airflow Unfactor](https://github.com/prefectlabs/airflow-unfactor#convert-your-first-dag) is an optional MCP server that helps your coding assistant draft a Prefect flow.
+Follow the linked setup instructions, then try this prompt with the path to your DAG.
+
+> Convert `dags/etl_pipeline.py` to a Prefect 3 flow in `etl_flow.py`. Preserve dependencies and retries, validate the generated code, and list any settings I need to migrate separately.
+
+Your assistant receives the DAG source. Remove secrets before sharing it.
+The tool checks Python syntax. [Compare the results](#validate-functional-equivalence) with your original DAG before switching schedules.
+
+## Map Airflow concepts to Prefect
 
 This table provides a quick reference for migrating key Airflow concepts to their Prefect equivalents. Click on each concept to jump to a detailed explanation.
 
@@ -25,7 +32,7 @@ This table provides a quick reference for migrating key Airflow concepts to thei
 | [**Sensors**](#airflow-sensors) | [**Triggers & Event-Driven Flows**](#airflow-sensors) | Prefect uses external event triggers or lightweight polling flows. |
 | [**Airflow UI**](#observability) | [**Prefect UI**](#observability)             | Prefect provides real-time monitoring, task logs, and automation features. |
 
-There are also so key differences when it comes to task execution, resource control, data passing, and parallelism. We'll cover these in more detail below.
+Compare how each system runs tasks and passes data between them.
 
 | **Feature** | **Airflow** | **Prefect** |
 |---------|---------|---------|
@@ -53,7 +60,7 @@ Before jumping into code conversion, set the stage for a smooth migration. Prepa
 
 <Tip>Prefect Cloud provides a managed execution environment out of the box, so you can get started without configuring infrastructure.</Tip>
 
-Once you've validated basic functionality, you can explore configuring an [**execution environment**](/v3/deploy/infrastructure-concepts/work-pools) (e.g., Docker, Kubernetes) for production, which we cover later in this tutorial.
+Once you've validated basic functionality, you can explore configuring an [**execution environment**](/v3/concepts/work-pools) (e.g., Docker, Kubernetes) for production, which we cover later in this tutorial.
 
 For each Airflow DAG, you can outline its Prefect flow structure (tasks and control flow), where its schedule will live, and what execution infrastructure it needs. With preparation done, it's time to start converting code.
 
@@ -66,83 +73,81 @@ In this phase, you will **rewrite your Airflow DAGs as Prefect flows and tasks**
 Let's break down the conversion process step-by-step, and walk through a concrete example.
 
 ### Choose a DAG to convert
-Start with one of your simpler DAGs (perhaps one of those identified in the audit as an easy win). For illustration, suppose we have an Airflow DAG that runs a simple ETL: it **extracts data**, **transforms** it, and then **loads** the results. In Airflow, this might be defined as:
+This Airflow 2.10 DAG doubles three numbers and prints the result. Each downstream task reads the previous task’s return value from XCom.
 
 {/* pmd-metadata: notest */}
 ```python
-# Airflow DAG example (simplified ETL)
+from datetime import datetime, timezone
+
 from airflow import DAG
 from airflow.operators.python import PythonOperator
-from datetime import datetime
 
-# Airflow task functions (to be used by PythonOperator)
+
 def extract_fn():
-    # ... (extract data, e.g., query an API or database)
-    return data
+    return [1, 2, 3]
 
-def transform_fn(data):
-    # ... (transform the data)
-    return processed_data
 
-def load_fn(processed_data):
-    # ... (load data to target, e.g., save to DB or file)
+def transform_fn(ti):
+    return [value * 2 for value in ti.xcom_pull(task_ids="extract_data")]
 
-with DAG("etl_pipeline", start_date=datetime(2023,1,1), schedule_interval="@daily", catchup=False) as dag:
-    extract = PythonOperator(task_id='extract_data', python_callable=extract_fn)
-    transform = PythonOperator(task_id='transform_data', python_callable=transform_fn)
-    load = PythonOperator(task_id='load_data', python_callable=load_fn)
 
-    # Set task dependencies
+def load_fn(ti):
+    print(ti.xcom_pull(task_ids="transform_data"))
+
+
+with DAG(
+    "etl_pipeline",
+    start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    schedule="@daily",
+    catchup=False,
+) as dag:
+    extract = PythonOperator(task_id="extract_data", python_callable=extract_fn, retries=1)
+    transform = PythonOperator(task_id="transform_data", python_callable=transform_fn)
+    load = PythonOperator(task_id="load_data", python_callable=load_fn)
     extract >> transform >> load
 ```
 
-In this Airflow DAG, we define three tasks using `PythonOperator`, then specify that they run sequentially (`extract` then `transform` then `load`).
-
 ### Create equivalent Prefect tasks
-In Prefect, we'll take the core logic of `extract_fn`, `transform_fn`, `load_fn` and turn each into a `@task` decorated function. The code inside can remain largely the same (minus any Airflow-specific cruft). For example:
 
-{/* pmd-metadata: notest */}
+Decorate each Python callable with `@task`. Replace `ti.xcom_pull` with a function argument.
+Keep the retry on the extract task with `@task(retries=1)`.
+
+### Define a Prefect flow
+
+Save this as `etl_flow.py`. The flow passes each result to the next task and returns the transformed values for testing.
+
 ```python
-# Prefect tasks for ETL
-from prefect import task, flow
+from prefect import flow, task
 
-@task
+
+@task(retries=1)
 def extract_data():
-    # ... (extract data as before)
-    return data
+    return [1, 2, 3]
+
 
 @task
 def transform_data(data):
-    # ... (transform data as before)
-    return processed_data
+    return [value * 2 for value in data]
 
-@task
-def load_data(processed_data):
-    # ... (load data as before)
+
+@task(log_prints=True)
+def load_data(data):
+    print(data)
+
+
+@flow(name="etl_pipeline")
+def etl_pipeline_flow():
+    processed = transform_data(extract_data())
+    load_data(processed)
+    return processed
+
+
+if __name__ == "__main__":
+    assert etl_pipeline_flow() == [2, 4, 6]
 ```
 
-Notice we simply applied `@task` to each function. No need for a special operator class or task IDs - the function name serves as an identifier, and Prefect will handle the orchestration.
-
-### Define a Prefect flow
-Now we write a `@flow` function that calls these tasks in the required order:
-
-{/* pmd-metadata: notest */}
-```python
-@flow
-def etl_pipeline():
-    data = extract_data()         # calls extract_data task
-    processed = transform_data(data)  # uses output of extract_data
-    load_data(processed)          # calls load_data with result of transform_data
-```
-
-This Prefect flow function replaces the Airflow DAG. No need for `>>` dependencies or XComs. **Task results can be stored in variables that are passed directly to other tasks as arguments**. By default, tasks are automatically executed in the order they are called.
-
-Unlike Airflow, where testing often requires an Airflow context, Prefect flows run like standard Python code. You can execute `etl_pipeline()` in an interpreter, import it elsewhere, or test tasks individually (`transform_data.fn(sample_data)`).
-
-<Card title="Key Differences" icon="file-plus-minus">
-  - **Airflow:** Defines operators, sets dependencies (`>>`), and relies on XCom for data passing.
-- **Prefect:** Calls tasks like functions, with execution order determined by data flow, making workflows more intuitive and testable.
-</Card>
+Run `python etl_flow.py` in your Prefect environment. Check that the load task prints `[2, 4, 6]`.
+Configure the daily schedule on the [deployment](#prefect-deployment).
 
 ### Branching and conditional logic
 In Airflow, conditional branching is typically handled using BranchPythonOperator, ShortCircuitOperator, or trigger rules, requiring explicit DAG constructs to determine execution paths. Prefect simplifies branching by leveraging standard Python if/else logic directly within flows.
@@ -178,56 +183,18 @@ def my_flow():
 By using standard Python control flow, Prefect **eliminates complexity** and makes conditional execution more **readable, maintainable, and testable**.
 
 ### Retries and error handling
-Airflow DAGs often have retry settings either at the DAG level (`default_args`) or per task (e.g., `retries=3`). In Prefect, you can specify [retries](/v3/develop/write-flows#retries) for any task or flow.
+Airflow DAGs often have retry settings either at the DAG level (`default_args`) or per task (e.g., `retries=3`). In Prefect, you can specify [retries](/v3/how-to-guides/workflows/retries) for any task or flow.
 
 Use `@task(retries=2, retry_delay_seconds=60)` to retry a task twice on failure, or `@flow(retries=1)` to retry the entire flow once. Prefect **distinguishes flow and task retries**—flow retries rerun all tasks, while task retries rerun only the failed task. Replace Airflow-specific error handling (`on_failure_callback`, sensors) with Prefect's **Retry**, **State Handlers**, or built-in failure notifications.
 
 ### Remove Airflow-specific code
 Go through the DAG code and strip out anything that doesn't apply in Prefect.
 
-This includes: DAG declarations (`DAG(...)` blocks), default_args, Airflow imports (`from airflow...`), XCom push/pull calls (replace with return values), Jinja templating in operator arguments (you can often just compute those values in Python directly or use [Prefect parameters](/v3/deploy/index#workflow-scheduling-and-parametrization)).
+This includes: DAG declarations (`DAG(...)` blocks), default_args, Airflow imports (`from airflow...`), XCom push/pull calls (replace with return values), Jinja templating in operator arguments (you can often just compute those values in Python directly or use [Prefect parameters](/v3/concepts/deployments#workflow-scheduling-and-parametrization)).
 
-If your DAG used Airflow Variables or Connections (Airflow's way to store config in the Metastore), you'll need to supply those to Prefect tasks via another means - for example, as [environment variables](/v3/develop/settings-and-profiles#environment-variables) or using [Prefect Blocks](/integrations/integrations) (like a Block for a database connection string). Essentially, your Prefect flow code should look like a regular Python script with functions, not like an Airflow DAG file.
+If your DAG used Airflow Variables or Connections (Airflow's way to store config in the Metastore), you'll need to supply those to Prefect tasks via another means - for example, as [environment variables](/v3/concepts/settings-and-profiles#environment-variables) or using [Prefect Blocks](/integrations/integrations) (like a Block for a database connection string). Essentially, your Prefect flow code should look like a regular Python script with functions, not like an Airflow DAG file.
 
-As an illustration, here's how our example **ETL pipeline** looks after conversion:
-
-{/* pmd-metadata: notest */}
-```python
-from prefect import flow, task
-
-@task(retries=1, log_prints=True)
-def extract_data():
-    # fetch data from API (simulated)
-    data = get_data_from_api()
-    return data
-
-@task
-def transform_data(data):
-    # process the data
-    processed = transform(data)
-    return processed
-
-@task
-def load_data(data):
-    # load data to database
-    load_into_db(data)
-
-@flow(name="etl_pipeline")
-def etl_pipeline_flow():
-    raw = extract_data()
-    processed = transform_data(raw)
-    load_data(processed)
-
-if __name__ == "__main__":
-    # For local testing
-    etl_pipeline_flow()
-```
-
-Key improvements in this converted code:
-
-- **Direct execution for testing** - `if __name__ == "__main__": etl_pipeline_flow()` allows running the flow locally during development. In production, Prefect handles scheduling.
-- **Built-in retries and logging** - `retries=1` ensures one retry on failure, and `log_prints=True` sends `print()` output to Prefect's UI.
-- **Pure Python** - No Airflow imports or context, making the flow easy to test, debug, and run consistently across environments (IDE, CI, or production).
+Once you remove the Airflow imports, run the flow in an environment without Airflow to check for hidden dependencies.
 
 ### Validate functional equivalence
 Once a DAG has been rewritten as a Prefect flow, execute the flow and compare its results with the Airflow DAG to ensure expected outcomes. If discrepancies arise, modify the flow accordingly. Keep in mind the original DAG may have depended on XComs or global variables that you will need to account for.
@@ -295,7 +262,7 @@ If you require self-hosted execution, the next sections cover how to migrate Air
 For full details on Prefect Managed Execution, refer to the [Managed Execution documentation](/v3/how-to-guides/deployment_infra/serverless).
 
 ### Airflow Executors
-**Airflow Executors vs Prefect Work Pools/Workers:** Airflow's executor setting determines how tasks are distributed. Prefect's equivalent concept is the [**work pool**](/v3/deploy/infrastructure-concepts/work-pools) (with one or more [**workers**](/v3/deploy/infrastructure-concepts/workers) polling it).
+**Airflow Executors vs Prefect Work Pools/Workers:** Airflow's executor setting determines how tasks are distributed. Prefect's equivalent concept is the [**work pool**](/v3/concepts/work-pools) (with one or more [**workers**](/v3/concepts/workers) polling it).
 
 In Airflow, each task executes independently, regardless of the executor used. Whether running with LocalExecutor, CeleryExecutor, or KubernetesExecutor, every task runs as an isolated process or pod. Executors control how and where these tasks are executed, but the core execution model remains task-by-task.
 
@@ -475,7 +442,7 @@ This direct execution model eliminates the need to troubleshoot failures through
 In Airflow, monitoring is typically managed through the UI, email alerts on task failures, and external monitoring of the scheduler.
 Prefect provides similar capabilities through _Automations_, which can be configured to trigger alerts via Slack, email, or webhooks based on specific events.
 
-To replicate Airflow's alerting (e.g., failures or SLA misses), configure [**Prefect Automations**](/v3/automate/events/automations-triggers) to:
+To replicate Airflow's alerting (e.g., failures or SLA misses), configure [**Prefect Automations**](/v3/concepts/automations) to:
 - Notify on **flow or task failures**.
 - Alert when a **flow run exceeds a specified runtime**.
 - Trigger **custom actions** based on state changes.
@@ -485,7 +452,7 @@ Prefect Cloud supports Service Level Agreements (SLAs) to monitor and enforce pe
 
 SLAs can be defined via the Prefect UI, prefect.yaml, `.deploy()` method, or CLI. Violations generate `prefect.sla.violation` events, which can trigger Automations to send notifications or take corrective actions.
 
-For full configuration details, refer to the [Measure reliability with Service Level Agreements](/v3/automate/events/slas) documentation.
+For full configuration details, refer to the [Measure reliability with Service Level Agreements](/v3/concepts/slas) documentation.
 
 **Implementation Considerations**
 Prefect allows flexible logging and alerting adjustments to match existing monitoring workflows. Logging handlers can integrate with **third-party services** (e.g., ElasticSearch, Datadog), and **Prefect's API and UI provide real-time state visibility** for proactive monitoring.
@@ -495,7 +462,7 @@ Prefect allows flexible logging and alerting adjustments to match existing monit
 Deploying workflows in Prefect differs from Airflow's approach of “drop DAG files in a folder.” In Prefect, a **Deployment** is the unit of deployment: it associates a flow (Python function) with infrastructure (how/where to run) and optional schedule or triggers. Migrating to Prefect means adopting a new way to package and release your workflows, as well as updating any CI/CD pipelines that automated your Airflow deployments.
 
 ### Prefect Deployment
-**From Airflow DAG schedules to Prefect Deployment:** In Airflow, deployment usually meant placing your DAG code on the Airflow scheduler (e.g., by committing to a Git repo that the scheduler reads, or copying files to the DAGs directory). There isn't a formal deployment artifact beyond the Python files. Prefect, by contrast, treats deployments as first-class objects. You will create a deployment for each flow (or for each distinct configuration of a flow you want to run). This can be done via code (calling `flow.deploy()`), via CLI (`prefect deployment`), or by writing a YAML (`prefect.yaml`) that describes the deployment.
+**From Airflow DAG schedules to Prefect Deployment:** In Airflow, deployment usually meant placing your DAG code on the Airflow scheduler (e.g., by committing to a Git repo that the scheduler reads, or copying files to the DAGs directory). There isn't a formal deployment artifact beyond the Python files. Prefect, by contrast, treats deployments as first-class objects. You will create a deployment for each flow (or for each distinct configuration of a flow you want to run). This can be done via code (calling `flow.deploy()`), via CLI (`prefect deploy`), or by writing a YAML (`prefect.yaml`) that describes the deployment.
 
 Key things a **Prefect deployment** defines:
 - **Target flow** (which function, and which file or import path it comes from).
@@ -510,10 +477,11 @@ To migrate each Airflow DAG, you will create a Prefect deployment for its flow. 
 # prefect.yaml
 deployments:
   - name: etl-pipeline-prod
-    flow_name: etl_pipeline_flow
     entrypoint: etl_flow.py:etl_pipeline_flow # file and function where the flow is defined
     parameters: {}
-    schedule: "@daily"
+    schedules:
+      - cron: "0 0 * * *"
+        timezone: UTC
     work_pool:
       name: prod-k8s-pool
       # other infra settings like image, etc., if needed
@@ -537,12 +505,12 @@ This CI pipeline approach allows versioning and automating your flows deployment
 ### Prefect in Production
 Once deployed, Prefect schedules and orchestrates flows based on your **deployments**. Follow these best practices to ensure a reliable production setup:
 
-- **High Availability**: If self-hosting, use PostgreSQL and consider running **multiple API replicas** behind a load balancer. [**Prefect Cloud**](https://prefect.io/cloud) handles availability automatically.
+- **High Availability**: If self-hosting, use PostgreSQL and consider running **multiple API replicas** behind a load balancer. [**Prefect Cloud**](https://www.prefect.io/prefect/cloud) handles availability automatically.
 - **Keep Workers Active**: Ensure Prefect workers are always running, whether as systemd services, Docker containers, or Kubernetes deployments.
 - **Logging & Observability**: Use Prefect's UI for logs or configure external storage (e.g., S3, Elasticsearch) for **long-term retention**.
-- **Notifications & Alerts**: Set up failure alerts via Slack, email, or Twilio using [**Prefect Automations**](/v3/automate/events/automations-triggers) to ensure timely issue resolution.
+- **Notifications & Alerts**: Set up failure alerts via Slack, email, or Twilio using [**Prefect Automations**](/v3/concepts/automations) to ensure timely issue resolution.
 - **CI/CD & Testing**: Keep `prefect.yaml` in version control and apply it from CI with `prefect deploy`. Unit test tasks as regular Python functions.
-- **Configuration Management**: Replace Airflow Variables/Connections with [**Prefect Blocks**](/v3/develop/variables), storing secrets via CLI, UI, or version-controlled JSON.
+- **Configuration Management**: Replace Airflow Variables/Connections with [**Prefect Blocks**](/v3/how-to-guides/configuration/variables), storing secrets via CLI, UI, or version-controlled JSON.
 - **Security & Access Control**: Prefect Cloud includes built-in authentication & role-based access; self-hosted setups should secure API and workers accordingly.
 - **Decommissioning Airflow**: Once migration is complete, disable DAGs, archive the code, and shut down Airflow components to reduce operational overhead.
 
@@ -639,5 +607,5 @@ Prefect allows your team to focus on engineering—iterating faster, improving r
 - [See more Prefect examples](/v3/examples/index)
 - [Join the community](https://prefect.io/slack)
 - [Dig into Prefect's Integrations](/integrations/integrations)
-- [Learn more about Prefect Cloud](https://prefect.io/cloud)
+- [Learn more about Prefect Cloud](https://www.prefect.io/prefect/cloud)
 - [Visit Prefect's GitHub](https://github.com/PrefectHQ/prefect)

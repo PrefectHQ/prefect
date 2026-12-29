@@ -15,6 +15,12 @@ export type UiSettings = {
 	csrfEnabled: boolean;
 	auth: string | null;
 	flags: string[];
+	schedulerLookahead?: {
+		minRuns: number;
+		minScheduledTimeSeconds: number;
+		maxRuns: number;
+		maxScheduledTimeSeconds: number;
+	};
 	defaultUi?: UiVersion;
 	availableUis?: UiVersion[];
 	v1BaseUrl?: string | null;
@@ -120,6 +126,16 @@ class UiSettingsService {
 				csrfEnabled: data.csrf_enabled,
 				auth: data.auth,
 				flags: data.flags ?? [],
+				...(data.scheduler_lookahead && {
+					schedulerLookahead: {
+						minRuns: data.scheduler_lookahead.min_runs,
+						minScheduledTimeSeconds:
+							data.scheduler_lookahead.min_scheduled_time_seconds,
+						maxRuns: data.scheduler_lookahead.max_runs,
+						maxScheduledTimeSeconds:
+							data.scheduler_lookahead.max_scheduled_time_seconds,
+					},
+				}),
 				defaultUi: data.default_ui,
 				availableUis: data.available_uis ?? [],
 				v1BaseUrl: data.v1_base_url ?? null,

@@ -7,7 +7,7 @@ import importlib.util
 import inspect
 import warnings
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from functools import partial
 from logging import Logger
 from pathlib import Path
@@ -72,28 +72,61 @@ def get_call_parameters(
     except TypeError as exc:
         raise ParameterBindError.from_bind_failure(fn, exc, call_args, call_kwargs)
 
+    supplied = dict(bound_signature.arguments)
+
     if apply_defaults:
         bound_signature.apply_defaults()
 
     # We cast from `OrderedDict` to `dict` because Dask will not convert futures in an
-    # ordered dictionary to values during execution; this is the default behavior in
-    # Python 3.9 anyway.
-    return dict(bound_signature.arguments)
+    # ordered dictionary to values during execution.
+    arguments = dict(bound_signature.arguments)
+
+    # apply_defaults() fills in param.default directly from the signature, which is
+    # a FieldInfo object when the user writes `param: T = Field(default=..., ...)`.
+    # Resolve only the defaulted parameters (calling `default_factory` when set);
+    # anything the caller supplied is left untouched.
+    resolved: dict[str, Any] = {}
+    for key, value in arguments.items():
+        if key in supplied:
+            resolved[key] = value
+        else:
+            resolved[key] = _resolve_field_info_default(value)
+
+    return resolved
+
+
+def _resolve_field_info_default(value: Any) -> Any:
+    """
+    Resolve a `pydantic.Field(...)` used as a signature default to its actual
+    default value, calling a zero-argument `default_factory` when one is set.
+    Other values are returned unchanged.
+    """
+    if isinstance(value, pydantic.fields.FieldInfo):
+        if value.default_factory is None:
+            return value.default
+        return value.get_default(call_default_factory=True)
+    return value
 
 
 def get_parameter_defaults(
     fn: Callable[..., Any],
+    provided: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """
     Get default parameter values for a callable.
+
+    Parameters named in `provided` are skipped, so a `default_factory` is never
+    called for a value the caller already supplied.
     """
     signature = inspect.signature(fn)
+    provided = provided or {}
 
     parameter_defaults: dict[str, Any] = {}
 
     for name, param in signature.parameters.items():
-        if param.default is not signature.empty:
-            parameter_defaults[name] = param.default
+        if name in provided or param.default is signature.empty:
+            continue
+        parameter_defaults[name] = _resolve_field_info_default(param.default)
 
     return parameter_defaults
 
@@ -281,12 +314,51 @@ def parameters_to_args_kwargs(
     # Skip the rewrite entirely when the exposed signature contains a
     # VAR_POSITIONAL (*args) parameter because inserting KEYWORD_ONLY params
     # before *args would produce an invalid parameter ordering.
-    has_var_positional = any(
-        p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+    var_positional = next(
+        (
+            p
+            for p in sig.parameters.values()
+            if p.kind == inspect.Parameter.VAR_POSITIONAL
+        ),
+        None,
     )
 
-    if has_var_positional:
+    if var_positional is not None:
         modified_sig = sig
+        # Values for `*args` can only be passed positionally, so every positional
+        # parameter before it must be bound too, otherwise `*args` is passed as a
+        # keyword. Drop an empty `*args` and fill omitted parameters with their
+        # defaults otherwise. Other values, such as `None`, strings, or mappings,
+        # are left for validation to reject.
+        var_positional_value = parameters.get(var_positional.name)
+        if isiterable(var_positional_value) and not isinstance(
+            var_positional_value, Mapping
+        ):
+            var_positional_values = tuple(cast(Iterable[Any], var_positional_value))
+            if not var_positional_values:
+                parameters = {
+                    k: v for k, v in parameters.items() if k != var_positional.name
+                }
+            else:
+                parameters = (
+                    {
+                        p.name: (
+                            p.default.get_default(call_default_factory=True)
+                            if isinstance(p.default, pydantic.fields.FieldInfo)
+                            else p.default
+                        )
+                        for p in sig.parameters.values()
+                        if p.kind
+                        in (
+                            inspect.Parameter.POSITIONAL_ONLY,
+                            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        )
+                        and p.default is not p.empty
+                        and p.name not in parameters
+                    }
+                    | parameters
+                    | {var_positional.name: var_positional_values}
+                )
     elif hasattr(fn, "__wrapped__") or (
         isinstance(fn, partial) and hasattr(fn.func, "__wrapped__")
     ):
@@ -435,11 +507,20 @@ def process_v1_params(
 
     type_ = Any if param.annotation is inspect.Parameter.empty else param.annotation
 
+    default = ... if param.default is param.empty else param.default
+    # `*args` and `**kwargs` accept any number of values, including none
+    if param.kind is inspect.Parameter.VAR_POSITIONAL:
+        type_ = list[type_]
+        default = []
+    elif param.kind is inspect.Parameter.VAR_KEYWORD:
+        type_ = dict[str, type_]
+        default = {}
+
     with warnings.catch_warnings():
         # Note: pydantic.v1 doesn't have the warnings module, so we can't suppress them
         warnings.filterwarnings("ignore", category=DeprecationWarning)
         field: Any = pydantic_v1.Field(
-            default=... if param.default is param.empty else param.default,
+            default=default,
             title=param.name,
             description=docstrings.get(param.name, None),
             alias=aliases.get(name),
@@ -484,7 +565,7 @@ def parameter_schema(fn: Callable[..., Any]) -> ParameterSchema:
     try:
         signature = inspect.signature(fn, eval_str=True)  # novm
     except (NameError, TypeError):
-        # `eval_str` is not available in Python < 3.10
+        # Some annotations can't be resolved (e.g. defined under TYPE_CHECKING)
         signature = inspect.signature(fn)
 
     docstrings = parameter_docstrings(inspect.getdoc(fn))
@@ -596,6 +677,33 @@ def raise_for_reserved_arguments(
             )
 
 
+def _evaluate_annotation(arg: ast.arg, namespace: dict[str, Any]) -> Any:
+    """
+    Evaluate the annotation of a function argument parsed from source code.
+
+    Returns `inspect.Parameter.empty`, equivalent to no annotation, if the argument
+    is not annotated or the annotation can't be evaluated.
+    """
+    if arg.annotation is None:
+        return inspect.Parameter.empty
+    try:
+        ann_code = compile(ast.Expression(arg.annotation), "<string>", "eval")
+        return eval(ann_code, namespace)
+    except Exception as e:
+        logger.debug("Failed to evaluate annotation for %s: %s", arg.arg, e)
+        return inspect.Parameter.empty
+
+
+def _evaluate_default(default: ast.expr, namespace: dict[str, Any]) -> Any:
+    """Resolve a default from trusted source, substituting None if unavailable."""
+    try:
+        def_code = compile(ast.Expression(default), "<string>", "eval")
+        return eval(def_code, namespace)
+    except Exception as e:
+        logger.debug("Failed to evaluate default at line %s: %s", default.lineno, e)
+        return None
+
+
 def _generate_signature_from_source(
     source_code: str, func_name: str, filepath: Optional[str] = None
 ) -> inspect.Signature:
@@ -639,16 +747,7 @@ def _generate_signature_from_source(
     # Handle annotations for positional only args e.g. def func(a, /, b, c)
     for arg in func_def.args.posonlyargs:
         name = arg.arg
-        annotation = arg.annotation
-        if annotation is not None:
-            try:
-                ann_code = compile(ast.Expression(annotation), "<string>", "eval")
-                annotation = eval(ann_code, namespace)
-            except Exception as e:
-                logger.debug("Failed to evaluate annotation for %s: %s", name, e)
-                annotation = inspect.Parameter.empty
-        else:
-            annotation = inspect.Parameter.empty
+        annotation = _evaluate_annotation(arg, namespace)
 
         param = inspect.Parameter(
             name, inspect.Parameter.POSITIONAL_ONLY, annotation=annotation
@@ -658,55 +757,40 @@ def _generate_signature_from_source(
     # Determine the annotations for args e.g. def func(a: int, b: str, c: float)
     for arg in func_def.args.args:
         name = arg.arg
-        annotation = arg.annotation
-        if annotation is not None:
-            try:
-                # Compile and evaluate the annotation
-                ann_code = compile(ast.Expression(annotation), "<string>", "eval")
-                annotation = eval(ann_code, namespace)
-            except Exception as e:
-                # Don't raise an error if the annotation evaluation fails. Set the
-                # annotation to `inspect.Parameter.empty` instead which is equivalent to
-                # not having an annotation.
-                logger.debug("Failed to evaluate annotation for %s: %s", name, e)
-                annotation = inspect.Parameter.empty
-        else:
-            annotation = inspect.Parameter.empty
+        annotation = _evaluate_annotation(arg, namespace)
 
         param = inspect.Parameter(
             name, inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation
         )
         parameters.append(param)
 
-    # Handle default values for args e.g. def func(a=1, b="hello", c=3.14)
+    # Handle default values for positional args e.g. def func(a=1, b="hello", c=3.14)
+    # `args.defaults` applies to the trailing positional parameters, which include
+    # both positional-only and positional-or-keyword args, so align against both.
+    num_positional = len(func_def.args.posonlyargs) + len(func_def.args.args)
     defaults = [None] * (
-        len(func_def.args.args) - len(func_def.args.defaults)
+        num_positional - len(func_def.args.defaults)
     ) + func_def.args.defaults
-    for param, default in zip(parameters, defaults):
+    for param, default in zip(parameters[:num_positional], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None  # Set to None if evaluation fails
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
+
+    # Handle annotations for *args e.g. def func(*args: int)
+    # This must come before keyword-only parameters, as inspect.Signature requires.
+    if vararg := func_def.args.vararg:
+        parameters.append(
+            inspect.Parameter(
+                vararg.arg,
+                inspect.Parameter.VAR_POSITIONAL,
+                annotation=_evaluate_annotation(vararg, namespace),
+            )
+        )
 
     # Handle annotations for keyword only args e.g. def func(*, a: int, b: str)
     for kwarg in func_def.args.kwonlyargs:
         name = kwarg.arg
-        annotation = kwarg.annotation
-        if annotation is not None:
-            try:
-                ann_code = compile(ast.Expression(annotation), "<string>", "eval")
-                annotation = eval(ann_code, namespace)
-            except Exception as e:
-                logger.debug("Failed to evaluate annotation for %s: %s", name, e)
-                annotation = inspect.Parameter.empty
-        else:
-            annotation = inspect.Parameter.empty
+        annotation = _evaluate_annotation(kwarg, namespace)
 
         param = inspect.Parameter(
             name, inspect.Parameter.KEYWORD_ONLY, annotation=annotation
@@ -719,26 +803,17 @@ def _generate_signature_from_source(
     ) + func_def.args.kw_defaults
     for param, default in zip(parameters[-len(func_def.args.kwonlyargs) :], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
 
-    # Handle annotations for varargs and kwargs e.g. def func(*args: int, **kwargs: str)
-    if func_def.args.vararg:
+    # Handle annotations for **kwargs e.g. def func(**kwargs: str)
+    if varkw := func_def.args.kwarg:
         parameters.append(
             inspect.Parameter(
-                func_def.args.vararg.arg, inspect.Parameter.VAR_POSITIONAL
+                varkw.arg,
+                inspect.Parameter.VAR_KEYWORD,
+                annotation=_evaluate_annotation(varkw, namespace),
             )
-        )
-    if func_def.args.kwarg:
-        parameters.append(
-            inspect.Parameter(func_def.args.kwarg.arg, inspect.Parameter.VAR_KEYWORD)
         )
 
     # Handle return annotation e.g. def func() -> int
@@ -855,8 +930,7 @@ def expand_mapping_parameters(
 
         # Add default values for parameters; these are skipped earlier since they should
         # not be mapped over
-        for key, value in get_parameter_defaults(func).items():
-            call_parameters.setdefault(key, value)
+        call_parameters.update(get_parameter_defaults(func, provided=call_parameters))
 
         # Re-apply annotations to each key again
         for key, annotation in annotated_parameters.items():

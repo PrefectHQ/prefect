@@ -34,6 +34,7 @@ from sqlalchemy.dialects.postgresql.operators import (
     HAS_ALL,  # type: ignore
     HAS_ANY,  # type: ignore
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import functions, schema
@@ -48,6 +49,7 @@ from typing_extensions import (
     TypeVar,
 )
 
+from prefect.settings import PREFECT_API_DATABASE_CONNECTION_URL
 from prefect.types._datetime import DateTime
 
 P = ParamSpec("P")
@@ -189,7 +191,7 @@ class UUID(TypeDecorator[uuid.UUID]):
     hyphens.
     """
 
-    impl: type[TypeEngine[Any]] | TypeEngine[Any] = TypeEngine
+    impl: type[TypeEngine[Any]] | TypeEngine[Any] = sa.Uuid()
     cache_ok: bool | None = True
 
     def load_dialect_impl(self, dialect: sa.Dialect) -> TypeEngine[Any]:
@@ -321,7 +323,7 @@ class Pydantic(TypeDecorator[T]):
         self, value: Optional[Any], dialect: sa.Dialect
     ) -> Optional[T]:
         if value is not None:
-            return self._adapter.validate_python(value)
+            return self._adapter.validate_python(value, context={"from_db": True})
 
 
 def bindparams_from_clause(
@@ -767,3 +769,30 @@ def get_dialect(obj: Union[str, Session, sa.Engine]) -> type[sa.Dialect]:
         url = sa.engine.url.make_url(obj)
 
     return url.get_dialect()
+
+
+def get_max_query_parameters() -> int:
+    """The number of bind parameters a single statement may carry.
+
+    Both drivers reject a statement over the limit, so any query built from a
+    variable number of rows must batch itself under it.
+    """
+    dialect = get_dialect(PREFECT_API_DATABASE_CONNECTION_URL.value())
+    if dialect.name == "postgresql":
+        return 32_767
+    else:
+        return 999
+
+
+def is_unique_violation(exc: DBAPIError) -> bool:
+    """
+    Whether a database error is a unique constraint violation, on either
+    PostgreSQL (SQLSTATE 23505) or SQLite.
+    """
+    orig = exc.orig
+    if getattr(orig, "sqlstate", None) == "23505":
+        return True
+    return getattr(orig, "sqlite_errorname", None) in {
+        "SQLITE_CONSTRAINT_UNIQUE",
+        "SQLITE_CONSTRAINT_PRIMARYKEY",
+    }

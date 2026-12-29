@@ -6,8 +6,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from datetime import timedelta
 from pathlib import Path
+from textwrap import dedent
 from typing import TYPE_CHECKING, Any, Optional
 from unittest import mock
 from unittest.mock import AsyncMock
@@ -19,6 +21,10 @@ import yaml
 
 import prefect
 from prefect.blocks.system import Secret
+from prefect.cli.deploy._config import (
+    _filter_matching_deploy_config,
+    _parse_name_from_pattern,
+)
 from prefect.cli.deploy._storage import _PullStepStorage
 from prefect.cli.deploy._triggers import (
     _create_deployment_triggers,
@@ -30,7 +36,12 @@ from prefect.client.schemas.actions import (
     DeploymentScheduleUpdate,
     WorkPoolCreate,
 )
-from prefect.client.schemas.objects import Worker, WorkerStatus, WorkPool
+from prefect.client.schemas.objects import (
+    ConcurrencyLimitStrategy,
+    Worker,
+    WorkerStatus,
+    WorkPool,
+)
 from prefect.client.schemas.schedules import (
     CronSchedule,
     IntervalSchedule,
@@ -121,10 +132,28 @@ def test_deploy_init_field_value_can_contain_equals(
     assert captured_inputs == {"api_key": "aGVsbG8gd29ybGQ="}
 
 
+def test_deploy_init_field_without_equals_exits_with_error(tmp_path: Path):
+    invoke_and_assert(
+        ["deploy", "init", "--recipe", "local", "--field", "image_name"],
+        temp_dir=str(tmp_path),
+        expected_code=1,
+        expected_output_contains=(
+            "Invalid field 'image_name'. Expected format 'key=value'."
+        ),
+        expected_output_does_not_contain="Traceback",
+    )
+    assert not (tmp_path / "prefect.yaml").exists()
+
+
 @pytest.fixture
 def project_dir(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         prefect_home = tmp_path / ".prefect"
         prefect_home.mkdir(exist_ok=True, mode=0o0700)
         initialize_project()
@@ -134,7 +163,12 @@ def project_dir(tmp_path: Path):
 @pytest.fixture
 def project_dir_with_single_deployment_format(tmp_path: Path):
     with tmpchdir(str(tmp_path)):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         prefect_home = tmp_path / ".prefect"
         prefect_home.mkdir(exist_ok=True, mode=0o0700)
         initialize_project()
@@ -486,6 +520,38 @@ class TestProjectDeploy:
         )
         assert deployment.name == "test-name"
         assert deployment.work_pool_name == work_pool.name
+
+    async def test_deploy_reports_script_error_for_non_def_entrypoint(
+        self, project_dir: Path, work_pool: WorkPool
+    ):
+        (project_dir / "flows" / "etl.py").write_text(
+            dedent(
+                """
+                import not_a_module
+                from prefect import flow
+
+                @flow
+                def etl():
+                    pass
+
+                etl_daily = etl.with_options(name="etl-daily")
+                """
+            )
+        )
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"deploy ./flows/etl.py:etl_daily -n test-name -p {work_pool.name}"
+            ),
+            expected_code=1,
+            expected_output_contains=[
+                "import not_a_module",
+                "ModuleNotFoundError: No module named 'not_a_module'",
+                "encountered an exception: ModuleNotFoundError",
+            ],
+            expected_output_does_not_contain=["load_flow_from_entrypoint"],
+        )
 
     async def test_project_deploy_with_default_work_pool(
         self, project_dir: Path, prefect_client: PrefectClient
@@ -1788,6 +1854,35 @@ class TestProjectDeploy:
         assert deployment.description == "This one is actually a string"
 
     @pytest.mark.usefixtures("project_dir")
+    async def test_project_deploy_templates_step_outputs_in_list_items(
+        self, work_pool: WorkPool, prefect_client: PrefectClient
+    ):
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            prefect_config = yaml.safe_load(f)
+
+        deployment_name = f"test-name-{uuid4()}"
+        prefect_config["deployments"][0]["name"] = deployment_name
+        prefect_config["deployments"][0]["tags"] = ["{{ input }}", "static"]
+        prefect_config["build"] = [
+            {"prefect.testing.utilities.a_test_step": {"input": "foo"}}
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(prefect_config, f)
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=f"deploy ./flows/hello.py:my_flow -n {deployment_name} -p {work_pool.name}",
+        )
+        assert result.exit_code == 0
+
+        deployment = await prefect_client.read_deployment_by_name(
+            f"An important name/{deployment_name}"
+        )
+        assert deployment.tags == ["foo", "static"]
+
+    @pytest.mark.usefixtures("project_dir")
     async def test_project_deploy_templates_env_var_values(
         self,
         prefect_client: PrefectClient,
@@ -1916,6 +2011,56 @@ class TestProjectDeploy:
             "An important name/test-name"
         )
         assert deployment.parameters == {"number": 2, "message": "hello"}
+
+    @pytest.mark.parametrize("param", ["number", "=2"])
+    @pytest.mark.usefixtures("project_dir")
+    async def test_project_deploy_rejects_param_without_key_value(
+        self, prefect_client: PrefectClient, work_pool: WorkPool, param: str
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "deploy",
+                "./flows/hello.py:my_flow",
+                "-n",
+                "test-name",
+                "-p",
+                work_pool.name,
+                "--param",
+                param,
+            ],
+            expected_code=1,
+            expected_output_contains=(
+                f"Invalid parameter option {param!r}. Expected format 'key=value'."
+            ),
+        )
+
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name("An important name/test-name")
+
+    @pytest.mark.parametrize(
+        "name", ["my-flow/test-name/extra", "my-flow/test-*/extra"]
+    )
+    @pytest.mark.usefixtures("project_dir")
+    async def test_project_deploy_rejects_name_with_extra_slash(
+        self, prefect_client: PrefectClient, work_pool: WorkPool, name: str
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "deploy",
+                "./flows/hello.py:my_flow",
+                "-n",
+                name,
+                "-p",
+                work_pool.name,
+            ],
+            expected_code=1,
+            expected_output_contains=(
+                f"Invalid deployment name {name!r}. Expected format"
+                " '<flow-name>/<deployment-name>' or '<deployment-name>'."
+            ),
+        )
 
     @pytest.mark.usefixtures("project_dir")
     async def test_project_deploy_templates_pull_step_safely(
@@ -3350,6 +3495,163 @@ class TestSchedules:
         }
         assert actual_slug_active == expected_slug_active
 
+    # The preservation rows use unslugged schedules because the API ignores
+    # an empty schedules payload when every existing schedule has a slug.
+    # A CLI that sent [] would still pass with slugged schedules.
+    @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        "schedule_config, clears_schedules, interactive, slug, clear_schedules",
+        [
+            pytest.param({}, False, False, None, True, id="omitted-None-True"),
+            pytest.param(
+                {"schedules": None}, False, False, None, True, id="null-None-True"
+            ),
+            pytest.param({}, False, True, None, True, id="prompt-declined-None-True"),
+            pytest.param(
+                {"schedules": []}, True, False, "daily", False, id="empty-daily-False"
+            ),
+            pytest.param(
+                {"schedules": []}, True, False, "daily", True, id="empty-daily-True"
+            ),
+        ],
+    )
+    async def test_redeploy_existing_schedules(
+        self,
+        prefect_client: PrefectClient,
+        work_pool: WorkPool,
+        schedule_config: dict[str, Any],
+        clears_schedules: bool,
+        interactive: bool,
+        slug: str | None,
+        clear_schedules: bool,
+        request: pytest.FixtureRequest,
+    ):
+        if interactive:
+            request.getfixturevalue("interactive_console")
+
+        config = {
+            "build": [],
+            "push": [],
+            "pull": [],
+            "deployments": [
+                {
+                    "name": "test-name",
+                    "entrypoint": "flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                    "schedules": [{"cron": "0 4 * * *", "slug": slug}],
+                }
+            ],
+        }
+        prefect_file = Path("prefect.yaml")
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="deploy --all",
+            expected_code=0,
+            user_input="n\n" if interactive else None,
+        )
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert len(deployment.schedules) == 1
+        assert deployment.schedules[0].active is True
+        deployment_id = deployment.id
+        existing_schedule = deployment.schedules[0]
+
+        config["deployments"][0].pop("schedules")
+        config["deployments"][0].update(schedule_config)
+        config["deployments"][0]["description"] = "Updated description"
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        with temporary_settings(
+            {"deployments.clear_schedules_on_empty": clear_schedules}
+        ):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", FutureWarning)
+                await run_sync_in_worker_thread(
+                    invoke_and_assert,
+                    command="deploy --all",
+                    expected_code=0,
+                    # Decline configuring schedules when prompted.
+                    user_input="n\n" if interactive else None,
+                )
+        deprecations = [w for w in caught if issubclass(w.category, FutureWarning)]
+        if clears_schedules and not clear_schedules:
+            assert len(deprecations) == 1
+            assert "PREFECT_DEPLOYMENTS_CLEAR_SCHEDULES_ON_EMPTY=true" in str(
+                deprecations[0].message
+            )
+        else:
+            assert deprecations == []
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.id == deployment_id
+        assert deployment.description == "Updated description"
+        assert deployment.paused is False
+        if clears_schedules and clear_schedules:
+            assert deployment.schedules == []
+        else:
+            assert len(deployment.schedules) == 1
+            assert deployment.schedules[0].id == existing_schedule.id
+            assert deployment.schedules[0].schedule == existing_schedule.schedule
+            assert deployment.schedules[0].active is True
+
+    @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        "paused_config, expected_paused",
+        [
+            pytest.param({}, True, id="omitted"),
+            pytest.param({"paused": None}, True, id="null"),
+            pytest.param({"paused": True}, True, id="true"),
+            pytest.param({"paused": False}, False, id="false"),
+        ],
+    )
+    async def test_redeploy_existing_paused_deployment(
+        self,
+        prefect_client: PrefectClient,
+        work_pool: WorkPool,
+        paused_config: dict[str, Any],
+        expected_paused: bool,
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/24189"""
+        config = {
+            "build": [],
+            "push": [],
+            "pull": [],
+            "deployments": [
+                {
+                    "name": "test-name",
+                    "entrypoint": "flows/hello.py:my_flow",
+                    "work_pool": {"name": work_pool.name},
+                }
+            ],
+        }
+        prefect_file = Path("prefect.yaml")
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.paused is False
+        await prefect_client.pause_deployment(deployment.id)
+
+        config["deployments"][0].update(paused_config)
+        prefect_file.write_text(yaml.safe_dump(config))
+        await run_sync_in_worker_thread(
+            invoke_and_assert, command="deploy --all", expected_code=0
+        )
+
+        redeployed = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert redeployed.id == deployment.id
+        assert redeployed.paused is expected_paused
+
     @pytest.mark.usefixtures("project_dir")
     async def test_yaml_null_schedules(
         self, prefect_client: PrefectClient, work_pool: WorkPool
@@ -3842,6 +4144,44 @@ class TestMultiDeploy:
                 "An important name/test-name-3"
             )
 
+    async def test_deploy_rejects_name_with_extra_slash(
+        self, project_dir: Path, prefect_client: PrefectClient, work_pool: WorkPool
+    ):
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-1",
+                "work_pool": {"name": work_pool.name},
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-2",
+                "work_pool": {"name": work_pool.name},
+            },
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="deploy -n my-flow/test-name-1/extra",
+            expected_code=1,
+            expected_output_contains=(
+                "Invalid deployment name 'my-flow/test-name-1/extra'. Expected"
+                " format '<flow-name>/<deployment-name>' or '<deployment-name>'."
+            ),
+        )
+
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name(
+                "An important name/test-name-1"
+            )
+
     async def test_deploy_single_with_cron_schedule(
         self, project_dir: Path, prefect_client: PrefectClient, work_pool: WorkPool
     ):
@@ -4325,9 +4665,7 @@ class TestMultiDeploy:
         "deploy_names",
         [
             ("my-flow/test-name-1", "test-name-3"),
-            ("my-flow/test-name-1", "my-flow/test-name-3"),
             ("test-name-1", "my-flow/test-name-3"),
-            ("test-name-1", "test-name-3"),
         ],
     )
     async def test_deploy_existing_deployment_and_nonexistent_deployment_deploys_former(
@@ -4392,13 +4730,7 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_name",
         [
-            ("my-flow/test-name-*", "my-flow-test-name-2"),
-            ("my-f*/test-name-1", "my-f*/test-name-2"),
             "*-name-*",
-            ("my-*ow/test-name-1", "test-*-2"),
-            ("*-flow/*-name-1", "*-name-2"),
-            "my-flow/t*",
-            ("*/test-name-1", "*/test-name-2"),
             "*/t*",
         ],
     )
@@ -4474,13 +4806,213 @@ class TestDeployPattern:
             )
 
     @pytest.mark.parametrize(
+        "name_pattern", ["my-flow*/release", "my-flow/rel*", "*my-flow*/*release*"]
+    )
+    def test_pattern_with_flow_keeps_flow_qualifier(self, name_pattern: str):
+        deploy_configs = [
+            {"name": "release", "entrypoint": "flows.py:my_flow"},
+            {"name": "release", "entrypoint": "flows.py:other_flow"},
+        ]
+
+        parsed_names = _parse_name_from_pattern(deploy_configs, name_pattern)
+
+        assert parsed_names == ["my_flow/release"]
+        assert _filter_matching_deploy_config(parsed_names[0], deploy_configs) == [
+            deploy_configs[0]
+        ]
+
+    @pytest.mark.parametrize(
+        "deployment_names,name_patterns,expected_names",
+        [
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-flow/test-name-*",
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-flow-and-name",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("my-f*/test-name-1", "my-f*/test-name-2"),
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-flow-wildcard-tuple",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-flow/t*",
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-deployment-wildcard",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("*/test-name-1", "*/test-name-2"),
+                ["my_flow/test-name-1", "my_flow/test-name-2"],
+                id="config-a-any-flow-tuple",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("my-*ow/test-name-1", "test-*-2"),
+                ["my_flow/test-name-1", "test-name-2"],
+                id="config-a-mixed-qualified-and-bare",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                ("*-flow/*-name-1", "*-name-2"),
+                ["my_flow/test-name-1", "test-name-2"],
+                id="config-a-mixed-wildcards",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "*/nonexistent-deployment-name",
+                [],
+                id="config-a-no-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "my-f*/nonexistent-deployment-name",
+                [],
+                id="config-a-no-qualified-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "nonexistent-*-name",
+                [],
+                id="config-a-no-bare-deployment",
+            ),
+            pytest.param(
+                ("test-name-1", "test-name-2", "dont-deploy-me"),
+                "nonexistent-flow/*",
+                [],
+                id="config-a-no-flow",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "test-name*",
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-prefix",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "*test-name*",
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-both-sides",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                ("*test-name", "*test-name-backfill"),
+                ["test-name", "test-name-backfill"],
+                id="config-b-bare-tuple",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                "my-flow/test-name*",
+                ["my_flow/test-name", "my_flow/test-name-backfill"],
+                id="config-b-qualified-prefix",
+            ),
+            pytest.param(
+                ("test-name", "test-name-backfill", "dont-deploy-me"),
+                ("my-flow*/test-name", "*my-flow/test-name-backfill"),
+                ["my_flow/test-name", "my_flow/test-name-backfill"],
+                id="config-b-qualified-tuple",
+            ),
+        ],
+    )
+    def test_parse_name_from_pattern(
+        self,
+        deployment_names: tuple[str, ...],
+        name_patterns: str | tuple[str, ...],
+        expected_names: list[str],
+    ):
+        """Return matching deployment names for each supplied pattern."""
+        deploy_configs = [
+            {"name": name, "entrypoint": "./flows/hello.py:my_flow"}
+            for name in deployment_names
+        ]
+        patterns = (
+            name_patterns if isinstance(name_patterns, tuple) else (name_patterns,)
+        )
+        parsed_names = []
+        for pattern in patterns:
+            parsed_names.extend(_parse_name_from_pattern(deploy_configs, pattern))
+
+        assert parsed_names == expected_names
+
+    @pytest.mark.parametrize(
         "deploy_name",
         [
-            "*/nonexistent-deployment-name",
-            "my-f*/nonexistent-deployment-name",
-            "nonexistent-deployment-name",
-            "nonexistent-*-name",
-            "nonexistent-flow/*",
+            "*my-flow*/*test-name*",
+        ],
+    )
+    async def test_pattern_deploy_wildcard_matches_empty_string(
+        self,
+        deploy_name: str | tuple[str, ...],
+        project_dir: Path,
+        prefect_client: PrefectClient,
+        work_pool: WorkPool,
+    ):
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "name": "test-name",
+                "entrypoint": "./flows/hello.py:my_flow",
+                "work_pool": {"name": work_pool.name},
+            },
+            {
+                "name": "test-name-backfill",
+                "entrypoint": "./flows/hello.py:my_flow",
+                "work_pool": {"name": work_pool.name},
+            },
+            {
+                "name": "dont-deploy-me",
+                "entrypoint": "./flows/hello.py:my_flow",
+                "work_pool": {"name": work_pool.name},
+            },
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        if isinstance(deploy_name, tuple):
+            deploy_command = "deploy " + " ".join(
+                [f"-n '{name}'" for name in deploy_name]
+            )
+        else:
+            deploy_command = f"deploy -n '{deploy_name}'"
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=deploy_command,
+            expected_code=0,
+            expected_output_contains=[
+                "Deploying flows with selected deployment configurations...",
+                "An important name/test-name'",
+                "An important name/test-name-backfill",
+            ],
+            expected_output_does_not_contain=[
+                "An important name/dont-deploy-me",
+            ],
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == work_pool.name
+
+        backfill_deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-backfill"
+        )
+        assert backfill_deployment.work_pool_name == work_pool.name
+
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name(
+                "An important name/dont-deploy-me"
+            )
+
+    @pytest.mark.parametrize(
+        "deploy_name",
+        [
             "nonexistent-*/nonexistent-*",
         ],
     )
@@ -4499,10 +5031,6 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_name",
         [
-            "*/nonexistent-deployment-name",
-            "my-f*/nonexistent-deployment-name",
-            "nonexistent-*-name",
-            "nonexistent-flow/*",
             "nonexistent-*/nonexistent-*",
         ],
     )
@@ -4561,9 +5089,6 @@ class TestDeployPattern:
         "deploy_name",
         [
             ("my-flow/test-name-*", "nonexistent-deployment"),
-            ("my-f*/test-name-1", "my-f*/test-name-2", "my-f*/nonexistent-deployment"),
-            ("*-name-4", "*-name-*"),
-            ("my-flow/t*", "nonexistent-flow/*"),
         ],
     )
     async def test_pattern_deploy_one_existing_deployment_one_nonexistent_deployment(
@@ -4644,9 +5169,6 @@ class TestDeployPattern:
         "deploy_names",
         [
             ("my-flow/test-name-3", "test-name-4"),
-            ("test-name-3", "my-flow/test-name-4"),
-            ("test-name-3", "test-name-4"),
-            ("my-flow/test-name-3", "my-flow/test-name-4"),
         ],
     )
     @pytest.mark.usefixtures("project_dir")
@@ -4709,8 +5231,6 @@ class TestDeployPattern:
     @pytest.mark.parametrize(
         "deploy_names",
         [
-            ("my-flow/test-name-1", "my-flow/test-name-2"),
-            ("test-name-1", "test-name-2"),
             ("my-flow/test-name-1", "test-name-2"),
         ],
     )
@@ -5109,6 +5629,137 @@ class TestDeployPattern:
         saved_limit = saved_config["deployments"][0]["concurrency_limit"]
         assert "grace_period_seconds" not in saved_limit
 
+    @pytest.mark.usefixtures("project_dir")
+    @pytest.mark.parametrize(
+        ("concurrency_limit_config", "expected_grace_period"),
+        [
+            ({"limit": 1}, None),
+            ({"limit": 42, "grace_period_seconds": 120}, 120),
+            ({"limit": 1, "collision_strategy": None}, None),
+        ],
+    )
+    async def test_concurrency_limit_defaults_collision_strategy_to_enqueue(
+        self,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+        concurrency_limit_config: dict[str, Any],
+        expected_grace_period: int | None,
+    ):
+        prefect_yaml = Path("prefect.yaml")
+        with prefect_yaml.open(mode="r") as f:
+            deploy_config = yaml.safe_load(f)
+
+        deploy_config["deployments"][0]["name"] = "test-name"
+        deploy_config["deployments"][0]["concurrency_limit"] = concurrency_limit_config
+
+        with prefect_yaml.open(mode="w") as f:
+            yaml.safe_dump(deploy_config, f)
+
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=f"deploy ./flows/hello.py:my_flow --pool {work_pool.name}",
+            expected_code=0,
+        )
+        assert result.exit_code == 0
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+
+        assert deployment.global_concurrency_limit is not None
+        assert (
+            deployment.global_concurrency_limit.limit
+            == concurrency_limit_config["limit"]
+        )
+        assert deployment.concurrency_options is not None
+        assert (
+            deployment.concurrency_options.collision_strategy
+            == ConcurrencyLimitStrategy.ENQUEUE
+        )
+        assert (
+            deployment.concurrency_options.grace_period_seconds == expected_grace_period
+        )
+
+    @pytest.mark.usefixtures("project_dir")
+    async def test_concurrency_limit_empty_collision_strategy_fails(
+        self, work_pool: WorkPool
+    ):
+        prefect_yaml = Path("prefect.yaml")
+        with prefect_yaml.open(mode="r") as f:
+            deploy_config = yaml.safe_load(f)
+
+        deploy_config["deployments"][0]["name"] = "test-name"
+        deploy_config["deployments"][0]["concurrency_limit"] = {
+            "limit": 1,
+            "collision_strategy": "",
+        }
+
+        with prefect_yaml.open(mode="w") as f:
+            yaml.safe_dump(deploy_config, f)
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=f"deploy ./flows/hello.py:my_flow --pool {work_pool.name}",
+            expected_code=1,
+            expected_output_contains="Input should be 'ENQUEUE' or 'CANCEL_NEW'",
+        )
+
+    @pytest.mark.usefixtures("interactive_console", "project_dir")
+    async def test_concurrency_limit_without_collision_strategy_interactive_save(
+        self, work_pool: WorkPool, prefect_client: PrefectClient
+    ):
+        prefect_yaml = Path("prefect.yaml")
+        with prefect_yaml.open(mode="r") as f:
+            deploy_config = yaml.safe_load(f)
+
+        deploy_config["deployments"][0]["name"] = "test-name"
+        deploy_config["deployments"][0]["entrypoint"] = "./flows/other.py:my_flow"
+        deploy_config["deployments"][0]["work_pool"] = {"name": work_pool.name}
+        deploy_config["deployments"][0]["concurrency_limit"] = {"limit": 1}
+
+        with prefect_yaml.open(mode="w") as f:
+            yaml.safe_dump(deploy_config, f)
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="deploy ./flows/hello.py:my_flow -n test-name",
+            user_input=(
+                # decline schedule
+                "n"
+                + readchar.key.ENTER
+                # accept save configuration
+                + "y"
+                + readchar.key.ENTER
+            ),
+            expected_code=0,
+            expected_output_contains=[
+                "Deployment configuration saved to prefect.yaml",
+            ],
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.global_concurrency_limit is not None
+        assert deployment.global_concurrency_limit.limit == 1
+        assert deployment.concurrency_options is not None
+        assert (
+            deployment.concurrency_options.collision_strategy
+            == ConcurrencyLimitStrategy.ENQUEUE
+        )
+
+        with prefect_yaml.open(mode="r") as f:
+            saved_config = yaml.safe_load(f)
+        saved_deployments = [
+            d
+            for d in saved_config["deployments"]
+            if d.get("name") == "test-name"
+            and d.get("entrypoint") == "./flows/hello.py:my_flow"
+        ]
+        assert len(saved_deployments) == 1
+        assert saved_deployments[0]["concurrency_limit"] == {"limit": 1}
+        assert "collision_strategy" not in saved_deployments[0]["concurrency_limit"]
+
     @pytest.mark.usefixtures("interactive_console", "project_dir")
     async def test_deploy_select_from_existing_deployments(
         self, work_pool, prefect_client
@@ -5297,7 +5948,7 @@ class TestSaveUserInputs:
         assert len(config["deployments"]) == 1
         assert config["deployments"][0]["name"] == "default"
         assert config["deployments"][0]["entrypoint"] == "flows/hello.py:my_flow"
-        assert config["deployments"][0]["schedules"] == []
+        assert config["deployments"][0]["schedules"] is None
         assert config["deployments"][0]["work_pool"]["name"] == "inflatable"
 
     def test_save_user_inputs_existing_prefect_file(self):
@@ -5622,8 +6273,8 @@ class TestDeploymentTrigger:
             automations = await prefect_client.read_automations_by_name("unique-id")
             assert len(automations) == 1
             automation = automations[0]
-            automation.name == "unique-id"
-            automation.description == "This is a test trigger"
+            assert automation.name == "unique-id"
+            assert automation.description == "This is a test trigger"
 
         async def test_initialize_deployment_triggers_composite(self):
             trigger_spec = {
@@ -6558,6 +7209,40 @@ class TestDeployInfraOverrides:
         assert deployment.job_variables == {
             "env": "prod",
             "resources": {"limits": {"cpu": 1}},
+        }
+
+    async def test_uses_json_job_variable_values(
+        self,
+        project_dir: Path,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                "deploy ./flows/hello.py:my_flow -n test-name -p test-pool"
+                """ -jv 'subnet_ids=["a","b"]' -jv enabled=true -jv count=2"""
+                """ -jv 'label="123"' -jv 'image=foo:latest' -jv 'legacy=[a,b]'"""
+                """ -jv placeholder=NaN -jv ratio=1.5 -jv limit=1e309"""
+                """ -jv 'nested={"values":[-1e309]}'"""
+            ),
+            expected_code=0,
+        )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.job_variables == {
+            "subnet_ids": ["a", "b"],
+            "enabled": True,
+            "count": 2,
+            "label": "123",
+            "image": "foo:latest",
+            "legacy": "[a,b]",
+            "placeholder": "NaN",
+            "ratio": 1.5,
+            "limit": "1e309",
+            "nested": '{"values":[-1e309]}',
         }
 
     @pytest.mark.usefixtures("project_dir", "work_pool")

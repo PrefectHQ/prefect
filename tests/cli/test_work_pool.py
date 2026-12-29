@@ -2,6 +2,7 @@ import json
 import sys
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -26,13 +27,15 @@ from prefect.exceptions import ObjectNotFound, PrefectHTTPStatusError
 from prefect.infrastructure import provisioners
 from prefect.server.schemas.actions import BlockDocumentCreate, BlockDocumentUpdate
 from prefect.settings import (
+    PREFECT_CLI_WRAP_LINES,
     PREFECT_DEFAULT_WORK_POOL_NAME,
     PREFECT_UI_URL,
     load_profile,
     temporary_settings,
 )
-from prefect.states import Pending, Running
+from prefect.states import Pending, Running, Scheduled
 from prefect.testing.cli import invoke_and_assert
+from prefect.types._datetime import now
 from prefect.utilities.asyncutils import run_sync_in_worker_thread
 from prefect.workers.base import BaseWorker
 from prefect.workers.process import ProcessWorker
@@ -503,6 +506,30 @@ class TestInspect:
         assert work_pool.type in res.output
         assert str(work_pool.id) in res.output
 
+    @pytest.mark.parametrize(
+        "description",
+        ["[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000],
+        ids=["combined"],
+    )
+    async def test_inspect_json_output_preserves_literal_description(
+        self, prefect_client: PrefectClient, description: str
+    ):
+        work_pool = await prefect_client.create_work_pool(
+            work_pool=WorkPoolCreate(
+                name=f"literal-{uuid.uuid4()}",
+                type="process",
+                description=description,
+            )
+        )
+
+        with temporary_settings(updates={PREFECT_CLI_WRAP_LINES: True}):
+            res = await run_sync_in_worker_thread(
+                invoke_and_assert,
+                ["work-pool", "inspect", work_pool.name, "--output", "json"],
+            )
+
+        assert json.loads(res.stdout)["description"] == description
+
     async def test_inspect_with_json_output(self, prefect_client, work_pool):
         """Test work-pool inspect command with JSON output flag."""
         import json
@@ -762,6 +789,28 @@ class TestUpdate:
         assert client_res.base_job_template == work_pool.base_job_template
         assert client_res.is_paused == work_pool.is_paused
 
+    async def test_update_concurrency_limit_to_zero(self, prefect_client, work_pool):
+        await prefect_client.update_work_pool(
+            work_pool_name=work_pool.name,
+            work_pool=WorkPoolUpdate(concurrency_limit=10),
+        )
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "work-pool",
+                "update",
+                work_pool.name,
+                "--concurrency-limit",
+                0,
+            ],
+            expected_code=0,
+            expected_output=f"Updated work pool '{work_pool.name}'",
+        )
+
+        client_res = await prefect_client.read_work_pool(work_pool.name)
+        assert client_res.concurrency_limit == 0
+
     async def test_update_base_job_template(self, prefect_client, work_pool):
         assert work_pool.description is None
         assert work_pool.type is not None
@@ -859,15 +908,42 @@ class TestPreview:
         payload = json.loads(result.stdout)
         assert isinstance(payload, list)
 
-    async def test_preview_json_output_short_flag(self, prefect_client, work_pool):
+    async def test_preview_only_includes_runs_within_hours(
+        self, prefect_client, work_pool, deployment
+    ):
+        soon = await prefect_client.create_flow_run_from_deployment(
+            deployment.id,
+            state=Scheduled(scheduled_time=now("UTC") + timedelta(minutes=30)),
+        )
+        later = await prefect_client.create_flow_run_from_deployment(
+            deployment.id,
+            state=Scheduled(scheduled_time=now("UTC") + timedelta(hours=5)),
+        )
+
         result = await run_sync_in_worker_thread(
             invoke_and_assert,
             command=["work-pool", "preview", work_pool.name, "-o", "json"],
             expected_code=0,
         )
+        run_ids = {run["id"] for run in json.loads(result.stdout)}
+        assert str(soon.id) in run_ids
+        assert str(later.id) not in run_ids
 
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "work-pool",
+                "preview",
+                work_pool.name,
+                "--hours",
+                "6",
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        run_ids = {run["id"] for run in json.loads(result.stdout)}
+        assert {str(soon.id), str(later.id)} <= run_ids
 
     async def test_preview_invalid_output_format(self, prefect_client, work_pool):
         await run_sync_in_worker_thread(

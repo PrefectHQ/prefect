@@ -114,7 +114,7 @@ If deploying from a Git repository not on one of these platforms, Prefect will u
 Supplying a `version` to your deployment is not required, but using human-readable version names helps give meaning to each change you make.
 It's also valuable for quickly finding or communicating the version you want to roll back to or promote.
 
-For additional details on how Prefect handles the value of `version`, see [deployment metadata for bookkeeping](/v3/deploy#metadata-for-bookkeeping).
+For additional details on how Prefect handles the value of `version`, see [deployment metadata for bookkeeping](/v3/concepts/deployments#metadata-for-bookkeeping).
 
 ### Executing specific code versions
 
@@ -160,9 +160,10 @@ def my_flow():
 if __name__ == "__main__":
     my_flow.from_source(
         source=GitRepository(
-            repo_url="https://github.com/my-org/my-repo.git",
+            url="https://github.com/my-org/my-repo.git",
             commit_sha=os.getenv("GITHUB_SHA"),
-        )
+        ),
+        entrypoint="example.py:my_flow",
     ).deploy(
         name="my-deployment",
         version="0.0.1",

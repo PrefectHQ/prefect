@@ -2,16 +2,20 @@ import multiprocessing
 import queue
 import threading
 from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timedelta
 from functools import partial
+from pathlib import Path
 from time import sleep
 from uuid import uuid4
 
 import cloudpickle
 import pytest
 
+from prefect.locking import filesystem
 from prefect.locking.filesystem import FileSystemLockManager
 from prefect.locking.memory import MemoryLockManager
 from prefect.results import ResultStore
+from prefect.types._datetime import now
 from prefect.utilities.callables import cloudpickle_wrapped_call
 
 
@@ -112,6 +116,39 @@ class TestMemoryLockManager:
             ValueError, match=f"No lock held by holder2 for transaction with key {key}"
         ):
             manager.release_lock(key=key, holder="holder2")
+
+    def test_release_never_acquired_lock_is_noop(self):
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        manager.release_lock(key=key, holder="holder1")
+        assert not manager.is_locked(key=key)
+
+    def test_raises_if_releasing_expired_lock_reacquired_by_other_holder(self):
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        assert manager.acquire_lock(key=key, holder="holder1", hold_timeout=0.1)
+        assert manager.acquire_lock(key=key, holder="holder2", acquire_timeout=5)
+        with pytest.raises(
+            ValueError, match=f"No lock held by holder1 for transaction with key {key}"
+        ):
+            manager.release_lock(key=key, holder="holder1")
+        assert manager.is_lock_holder(key, holder="holder2")
+        manager.release_lock(key=key, holder="holder2")
+
+    def test_release_lock_after_hold_timeout_expiry(self):
+        key = str(uuid4())
+        manager = MemoryLockManager()
+        assert manager.acquire_lock(key=key, holder="holder1")
+        assert manager.is_locked(key=key)
+        # trigger the expiration timer's callback synchronously (what a
+        # hold_timeout would fire asynchronously) so the test has no timing
+        # dependence on the scheduler
+        manager._expire_lock(key)
+        assert not manager.is_locked(key=key)
+        # releasing a lock that has expired is a no-op, not an error, matching
+        # RedisLockManager.release_lock
+        manager.release_lock(key=key, holder="holder1")
+        assert not manager.is_locked(key=key)
 
     def test_is_lock_holder(self):
         key = str(uuid4())
@@ -234,6 +271,11 @@ class TestMemoryLockManager:
             )
             future.result()
 
+    @pytest.mark.filterwarnings(
+        # Python 3.15 warns when a multi-threaded process calls fork();
+        # the test deliberately exercises the fork start method
+        "ignore:This process .* is multi-threaded, use of fork:DeprecationWarning"
+    )
     def test_manager_has_lock_information_when_deserialized_in_new_process_with_fork(
         self,
     ):
@@ -286,10 +328,30 @@ class TestMemoryLockManager:
         assert deserialized.is_locked(key2)
 
 
+class _Clock:
+    """A clock that tracks real time with a controllable offset."""
+
+    def __init__(self) -> None:
+        self.offset = timedelta()
+
+    def now(self, tz: str = "UTC") -> datetime:
+        return now(tz) + self.offset
+
+    def advance(self, seconds: float) -> None:
+        self.offset += timedelta(seconds=seconds)
+
+
 class TestFileSystemLockManager:
     @pytest.fixture
     def store(self, tmp_path):
         return FileSystemLockManager(lock_files_directory=tmp_path)
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> _Clock:
+        """Lets tests expire hold timeouts on demand instead of sleeping."""
+        clock = _Clock()
+        monkeypatch.setattr(filesystem, "now", clock.now)
+        return clock
 
     async def test_read_locked_key(self, store):
         key = str(uuid4())
@@ -335,6 +397,22 @@ class TestFileSystemLockManager:
         store.release_lock(key, holder="holder1")
         assert not store.is_locked(key)
 
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_rejects_lock_key_outside_directory(self, tmp_path: Path, absolute: bool):
+        store = FileSystemLockManager(tmp_path / "locks")
+        key = str(tmp_path / "outside") if absolute else "../outside"
+
+        with pytest.raises(ValueError, match="inside the lock files directory"):
+            store.is_locked(key)
+
+    def test_preserves_nested_lock_paths(self, store: FileSystemLockManager):
+        (store.lock_files_directory / "nested").mkdir()
+
+        assert store.acquire_lock("nested/key", holder="holder1")
+        assert (store.lock_files_directory / "nested/key.lock").is_file()
+        store.release_lock("nested/key", holder="holder1")
+        assert not store.is_locked("nested/key")
+
     async def test_acquire_lock_async(self, store):
         key = str(uuid4())
         assert await store.aacquire_lock(key, holder="holder1")
@@ -350,11 +428,11 @@ class TestFileSystemLockManager:
         store.release_lock(key, holder="holder1")
         assert not store.is_locked(key)
 
-    def test_acquire_lock_with_hold_timeout(self, store):
+    def test_acquire_lock_with_hold_timeout(self, store, clock: _Clock):
         key = str(uuid4())
-        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=0.1)
+        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=10)
         assert store.is_locked(key)
-        sleep(0.2)
+        clock.advance(11)
         assert not store.is_locked(key)
 
     def test_acquire_lock_with_acquire_timeout(self, store):
@@ -365,14 +443,26 @@ class TestFileSystemLockManager:
         store.release_lock(key=key, holder="holder1")
         assert not store.is_locked(key=key)
 
-    def test_acquire_lock_when_previously_holder_timed_out(self, store):
+    def test_acquire_lock_when_previously_holder_timed_out(self, store, clock: _Clock):
         key = str(uuid4())
-        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=0.1)
+        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=10)
         assert store.is_locked(key=key)
-        # blocks and acquires the lock
+        clock.advance(11)
+        # waits for the expired lock and acquires it
         assert store.acquire_lock(key=key, holder="holder2")
         assert store.is_locked(key=key)
         store.release_lock(key=key, holder="holder2")
+        assert not store.is_locked(key=key)
+
+    def test_release_lock_after_hold_timeout_expiry(self, store, clock: _Clock):
+        key = str(uuid4())
+        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=10)
+        assert store.is_locked(key=key)
+        clock.advance(11)
+        assert not store.is_locked(key=key)
+        # releasing a lock that has expired is a no-op, not an error, matching
+        # RedisLockManager.release_lock
+        store.release_lock(key=key, holder="holder1")
         assert not store.is_locked(key=key)
 
     def test_raises_if_releasing_with_wrong_holder(self, store):
@@ -384,6 +474,33 @@ class TestFileSystemLockManager:
         ):
             store.release_lock(key=key, holder="holder2")
 
+    def test_release_expired_lock_is_noop(
+        self, store: FileSystemLockManager, clock: _Clock
+    ):
+        key = str(uuid4())
+        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=10)
+        clock.advance(11)
+        store.release_lock(key=key, holder="holder1")
+        assert not store.is_locked(key=key)
+
+    def test_release_never_acquired_lock_is_noop(self, store: FileSystemLockManager):
+        key = str(uuid4())
+        store.release_lock(key=key, holder="holder1")
+        assert not store.is_locked(key=key)
+
+    def test_raises_if_releasing_expired_lock_reacquired_by_other_holder(
+        self, store: FileSystemLockManager, clock: _Clock
+    ):
+        key = str(uuid4())
+        assert store.acquire_lock(key=key, holder="holder1", hold_timeout=10)
+        clock.advance(11)
+        assert store.acquire_lock(key=key, holder="holder2")
+        with pytest.raises(
+            ValueError, match=f"No lock held by holder1 for transaction with key {key}"
+        ):
+            store.release_lock(key=key, holder="holder1")
+        assert store.is_lock_holder(key, holder="holder2")
+
     def test_is_lock_holder(self, store):
         key = str(uuid4())
         assert not store.is_lock_holder(key, holder="holder1")
@@ -391,12 +508,11 @@ class TestFileSystemLockManager:
         assert store.is_lock_holder(key, holder="holder1")
         assert not store.is_lock_holder(key, holder="holder2")
 
-    def test_wait_for_lock(self, store):
+    def test_wait_for_lock(self, store, clock: _Clock):
         key = str(uuid4())
-        # Use a hold_timeout large enough that the lock won't expire before the
-        # is_locked assertion runs (0.1s races on busy CI runners).
-        assert store.acquire_lock(key, holder="holder1", hold_timeout=1)
+        assert store.acquire_lock(key, holder="holder1", hold_timeout=10)
         assert store.is_locked(key)
+        clock.advance(11)
         assert store.wait_for_lock(key)
         assert not store.is_locked(key)
 
@@ -415,15 +531,6 @@ class TestFileSystemLockManager:
         assert store.wait_for_lock(key)
 
     async def test_wait_for_lock_async(self, store):
-        key = str(uuid4())
-        assert await store.aacquire_lock(key, holder="holder1")
-        assert store.is_locked(key)
-        assert not await store.await_for_lock(key, timeout=0.1)
-        assert store.is_locked(key)
-        store.release_lock(key, holder="holder1")
-        assert not store.is_locked(key)
-
-    async def test_wait_for_lock_async_with_timeout(self, store):
         key = str(uuid4())
         assert await store.aacquire_lock(key, holder="holder1")
         assert store.is_locked(key)

@@ -1,6 +1,8 @@
+import stat
 import uuid
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from azure.core.exceptions import ResourceExistsError
@@ -259,6 +261,29 @@ class TestAzureBlobStorageContainer:
         assert (tmp_path / "local_directory" / "prefect.txt").exists()
         with open(tmp_path / "local_directory" / "prefect.txt", "rb") as f:
             assert f.read() == b"prefect_works"
+
+    async def test_put_directory_skips_special_files(
+        self, mock_blob_storage_credentials, tmp_path, monkeypatch
+    ):
+        (tmp_path / "data.txt").write_bytes(b"data")
+        special = tmp_path / "local.sock"
+        special.touch()
+        original_stat = Path.stat
+
+        def stat_entry(path, *args, **kwargs):
+            if path == special:
+                return Mock(st_mode=stat.S_IFSOCK)
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_entry)
+        container = AzureBlobStorageContainer(
+            container_name="container", credentials=mock_blob_storage_credentials
+        )
+        with patch.object(
+            AzureBlobStorageContainer, "write_path", new_callable=AsyncMock
+        ) as write:
+            await container.put_directory(local_path=str(tmp_path))
+            write.assert_awaited_once_with("data.txt", content=b"data")
 
     async def test_put_directory(self, mock_blob_storage_credentials, tmp_path):
         container = AzureBlobStorageContainer(

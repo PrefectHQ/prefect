@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useMemo, useState } from "react";
 import { buildEventsCountQuery, type EventsCountFilter } from "@/api/events";
 import { getEventPrefixes } from "@/components/events/events-timeline/utilities";
@@ -20,19 +20,22 @@ export type EventsTypeFilterProps = {
 	filter: EventsCountFilter;
 	selectedEventTypes: string[];
 	onEventTypesChange: (eventTypes: string[]) => void;
+	refetchInterval?: number | false;
 };
 
 export function EventsTypeFilter({
 	filter,
 	selectedEventTypes,
 	onEventTypesChange,
+	refetchInterval,
 }: EventsTypeFilterProps) {
 	const [search, setSearch] = useState("");
 	const deferredSearch = useDeferredValue(search);
 
-	const { data: eventCounts = [] } = useQuery(
-		buildEventsCountQuery("event", filter),
-	);
+	const { data: eventCounts = [] } = useQuery({
+		...buildEventsCountQuery("event", filter, refetchInterval),
+		placeholderData: keepPreviousData,
+	});
 
 	const eventTypeOptions = useMemo(() => {
 		const prefixSet = new Set<string>();

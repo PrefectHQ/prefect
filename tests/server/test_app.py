@@ -64,6 +64,12 @@ def test_app_exposes_ui_settings(
         "csrf_enabled": PREFECT_SERVER_CSRF_PROTECTION_ENABLED.value(),
         "auth": "BASIC" if PREFECT_SERVER_API_AUTH_STRING.value() else None,
         "flags": [],
+        "scheduler_lookahead": {
+            "min_runs": 3,
+            "min_scheduled_time_seconds": 3600.0,
+            "max_runs": 100,
+            "max_scheduled_time_seconds": 8640000.0,
+        },
         "default_ui": "v2",
         "available_uis": ["v1", "v2"],
         "v1_base_url": "/",

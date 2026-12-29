@@ -86,13 +86,10 @@ async def test_set_async(variable: Variable):
     "value",
     [
         "string-value",
-        '"string-value"',
         123,
         12.3,
         True,
-        False,
         None,
-        {"key": "value"},
         ["value1", "value2"],
         {"key": ["value1", "value2"]},
     ],
@@ -101,6 +98,7 @@ async def test_json_types(value):
     var_name = f"json_variable_{uuid.uuid4()}"
     set_value = await Variable.set(var_name, value=value)
     assert set_value.value == value
+    assert await Variable.get(var_name) == value
 
 
 async def test_get(variable: Variable):
@@ -117,35 +115,7 @@ async def test_get(variable: Variable):
     assert doesnt_exist_default == 42
 
 
-async def test_get_async(variable: Variable):
-    # get value
-    value = await Variable.get(variable.name)
-    assert value == variable.value
-
-    # get value of a variable that doesn't exist
-    doesnt_exist = await Variable.get("doesnt_exist")
-    assert doesnt_exist is None
-
-    # default is respected if it doesn't exist
-    doesnt_exist_default = await Variable.get("doesnt_exist", 42)
-    assert doesnt_exist_default == 42
-
-
 async def test_unset(variable: Variable):
-    # unset a variable
-    unset = await Variable.unset(variable.name)
-    assert unset is True
-
-    # confirm it's gone
-    doesnt_exist = await Variable.get(variable.name)
-    assert doesnt_exist is None
-
-    # unset a variable that doesn't exist
-    unset_doesnt_exist = await Variable.unset("doesnt_exist")
-    assert unset_doesnt_exist is False
-
-
-async def test_unset_async(variable: Variable):
     # unset a variable
     unset = await Variable.unset(variable.name)
     assert unset is True

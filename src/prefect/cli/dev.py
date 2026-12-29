@@ -167,12 +167,13 @@ async def ui():
     from prefect.utilities.filesystem import tmpchdir
 
     _exit_with_error_if_not_editable_install()
+    npm = "npm.cmd" if sys.platform == "win32" else "npm"
     with tmpchdir(_prefect.__development_base_path__ / "ui"):
         _cli.console.print("Installing npm packages...")
-        await run_process(["npm", "install"], stream_output=True)
+        await run_process([npm, "install"], stream_output=True)
 
         _cli.console.print("Starting UI development server...")
-        await run_process(command=["npm", "run", "serve"], stream_output=True)
+        await run_process(command=[npm, "run", "serve"], stream_output=True)
 
 
 @dev_app.command(name="api")

@@ -79,23 +79,3 @@ class TestAlembicCommands:
     async def test_concurrent_upgrade(self):
         jobs = [run_sync_in_worker_thread(alembic_upgrade) for _ in range(0, 10)]
         await asyncio.gather(*jobs)
-
-    @pytest.mark.skip(
-        reason=(
-            "This test is occasionally failing on CI because the tables aren't being "
-            "restored after the downgrade, which makes the DB cleanup fixture error "
-            "for the rest of the test suite"
-        )
-    )
-    async def test_concurrent_downgrade_upgrade(self):
-        try:
-            jobs = []
-            for _ in range(0, 2):
-                jobs.append(
-                    run_sync_in_worker_thread(alembic_downgrade, revision="base")
-                )
-                jobs.append(run_sync_in_worker_thread(alembic_upgrade))
-            await asyncio.gather(*jobs)
-        finally:
-            # Ensure we're back at the latest revision
-            await run_sync_in_worker_thread(alembic_upgrade)

@@ -10,11 +10,15 @@ from typing import Annotated, Optional
 from uuid import UUID
 
 import cyclopts
+import pydantic_core
 
 import prefect.cli._app as _cli
+from prefect._internal.schemas import serializers
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -129,9 +133,7 @@ async def inspect(
         $ prefect automation inspect "my-automation" --output yaml
         ```
     """
-    import orjson
     import yaml as pyyaml
-    from pydantic import BaseModel
     from rich.pretty import Pretty
 
     from prefect.client.orchestration import get_client
@@ -160,22 +162,13 @@ async def inspect(
             except (PrefectHTTPStatusError, ValueError):
                 exit_with_error(f"Automation with id {id!r} not found.")
 
-    if yaml or json or (output and output.lower() in ["json", "yaml"]):
-
-        def no_really_json(obj: type[BaseModel]):
-            return orjson.loads(obj.model_dump_json())
-
-        if isinstance(automation, list):
-            automation = [no_really_json(a) for a in automation]
-        elif isinstance(automation, Automation):
-            automation = no_really_json(automation)
-
-        if yaml or (output and output.lower() == "yaml"):
-            _cli.console.print(pyyaml.dump(automation, sort_keys=False))
-        elif json or (output and output.lower() == "json"):
-            _cli.console.print(
-                orjson.dumps(automation, option=orjson.OPT_INDENT_2).decode()
-            )
+    if yaml or (output and output.lower() == "yaml"):
+        data = pydantic_core.to_jsonable_python(
+            automation, by_alias=False, inf_nan_mode="null"
+        )
+        print_verbatim(pyyaml.dump(data, sort_keys=False))
+    elif json or (output and output.lower() == "json"):
+        print_verbatim(format_json(automation))
     else:
         _cli.console.print(Pretty(automation))
 
@@ -333,15 +326,17 @@ async def delete(
                 exit_with_error(
                     "Cannot provide an automation name or id when deleting all automations."
                 )
-            automations = await client.read_automations()
-            if len(automations) == 0:
+            total = 0
+            while page := await client.read_automations(offset=total):
+                total += len(page)
+            if total == 0:
                 exit_with_success("No automations found.")
 
             if _cli.is_interactive():
                 from prefect.cli._prompts import confirm
 
                 if not confirm(
-                    f"Are you sure you want to delete all {len(automations)} automations?",
+                    f"Are you sure you want to delete all {total} automations?",
                     default=False,
                     console=_cli.console,
                 ):
@@ -353,12 +348,16 @@ async def delete(
                 async with semaphore:
                     await client.delete_automation(automation_id)
 
-            await asyncio.gather(
-                *[limited_delete(automation.id) for automation in automations]
-            )
+            # Always read from the start: deleting shifts later pages.
+            deleted = 0
+            while page := await client.read_automations():
+                await asyncio.gather(
+                    *[limited_delete(automation.id) for automation in page]
+                )
+                deleted += len(page)
 
-            plural = "" if len(automations) == 1 else "s"
-            exit_with_success(f"Deleted {len(automations)} automation{plural}.")
+            plural = "" if deleted == 1 else "s"
+            exit_with_success(f"Deleted {deleted} automation{plural}.")
 
         if not id and not name:
             exit_with_error("Please provide either a name or an id.")
@@ -435,7 +434,6 @@ async def create(
         $ prefect automation create -j '[{"name": "auto1", ...}, {"name": "auto2", ...}]'
         ```
     """
-    import orjson
     import yaml as pyyaml
 
     from prefect.client.orchestration import get_client
@@ -458,15 +456,15 @@ async def create(
         if file_path.suffix.lower() in [".yaml", ".yml"]:
             data = pyyaml.safe_load(content)
         elif file_path.suffix.lower() == ".json":
-            data = orjson.loads(content)
+            data = serializers.from_json(content)
         else:
             exit_with_error(
                 "File extension not recognized. Please use .yaml, .yml, or .json"
             )
     else:  # from_json
         try:
-            data = orjson.loads(from_json)
-        except orjson.JSONDecodeError as e:
+            data = serializers.from_json(from_json)
+        except ValueError as e:
             exit_with_error(f"Invalid JSON: {e}")
 
     automations_data = []
@@ -543,7 +541,6 @@ async def update(
         $ prefect automation update --id "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" --from-json '{"name": "updated-automation", "trigger": {...}, "actions": [...]}'
         ```
     """
-    import orjson
     import yaml as pyyaml
 
     from prefect.client.orchestration import get_client
@@ -572,15 +569,15 @@ async def update(
         if file_path.suffix.lower() in [".yaml", ".yml"]:
             data = pyyaml.safe_load(content)
         elif file_path.suffix.lower() == ".json":
-            data = orjson.loads(content)
+            data = serializers.from_json(content)
         else:
             exit_with_error(
                 "File extension not recognized. Please use .yaml, .yml, or .json"
             )
     else:  # from_json
         try:
-            data = orjson.loads(from_json)
-        except orjson.JSONDecodeError as e:
+            data = serializers.from_json(from_json)
+        except ValueError as e:
             exit_with_error(f"Invalid JSON: {e}")
 
     try:

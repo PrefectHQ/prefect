@@ -38,7 +38,7 @@ export const TriggerJsonInput = ({
 			if (e instanceof SyntaxError) {
 				setLocalError("Invalid JSON syntax");
 			} else if (e instanceof z.ZodError) {
-				setLocalError(e.errors[0]?.message ?? "Invalid trigger configuration");
+				setLocalError(e.issues[0]?.message ?? "Invalid trigger configuration");
 			}
 			return false;
 		}
@@ -48,14 +48,14 @@ export const TriggerJsonInput = ({
 		<div className="space-y-2">
 			<div className="flex items-center justify-between">
 				<Label>Trigger Configuration</Label>
-				<Button variant="ghost" size="sm" onClick={formatJson}>
+				<Button type="button" variant="ghost" size="sm" onClick={formatJson}>
 					Format
 				</Button>
 			</div>
 			<p className="text-sm text-muted-foreground">
 				Edit the trigger configuration as JSON.{" "}
 				<a
-					href="https://docs.prefect.io/v3/automate/events/automations-triggers"
+					href="https://www.prefect.io/docs/v3/automate/events/automations-triggers"
 					target="_blank"
 					rel="noopener noreferrer"
 					className="underline hover:text-foreground"

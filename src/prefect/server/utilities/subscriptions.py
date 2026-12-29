@@ -16,6 +16,27 @@ NORMAL_DISCONNECT_EXCEPTIONS = (IOError, ConnectionClosed, WebSocketDisconnect)
 
 logger: Logger = get_logger("prefect.server.utilities.subscriptions")
 
+# RFC 6455 section 5.5: a close frame's payload is at most 125 bytes, two of
+# which carry the status code.
+_MAX_CLOSE_REASON_BYTES = 123
+
+
+def _close_reason_within_limit(reason: str) -> str:  # pyright: ignore[reportUnusedFunction]
+    """
+    Shorten a WebSocket close reason to the longest prefix that fits in a close
+    frame, at most 123 bytes of UTF-8, without splitting a character.
+
+    Args:
+        reason: the close reason to send to the client
+
+    Returns:
+        `reason` unchanged if it fits, otherwise its longest fitting prefix
+    """
+    encoded = reason.encode("utf-8")
+    if len(encoded) <= _MAX_CLOSE_REASON_BYTES:
+        return reason
+    return encoded[:_MAX_CLOSE_REASON_BYTES].decode("utf-8", errors="ignore")
+
 
 async def accept_prefect_socket(
     websocket: WebSocket,
@@ -126,8 +147,8 @@ async def still_connected(websocket: WebSocket) -> bool:
     """Checks that a client websocket still seems to be connected during a period where
     the server is expected to be sending messages."""
     try:
-        await asyncio.wait_for(websocket.receive(), timeout=0.1)
-        return True  # this should never happen, but if it does, we're still connected
+        message = await asyncio.wait_for(websocket.receive(), timeout=0.1)
+        return message["type"] != "websocket.disconnect"
     except asyncio.TimeoutError:
         # The fact that we timed out rather than getting another kind of error
         # here means we're still connected to our client, so we can continue to send

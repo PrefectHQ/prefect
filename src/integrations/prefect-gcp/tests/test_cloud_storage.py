@@ -1,6 +1,8 @@
 import os
+import stat
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -213,6 +215,20 @@ class TestGcsBucket:
         else:
             expected = []
         assert actual == expected
+
+    def test_put_directory_skips_special_files(self, gcs_bucket, tmp_path, monkeypatch):
+        (tmp_path / "data.txt").write_bytes(b"data")
+        special = tmp_path / "local.sock"
+        special.touch()
+        original_stat = Path.stat
+
+        def stat_entry(path, *args, **kwargs):
+            if path == special:
+                return Mock(st_mode=stat.S_IFSOCK)
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat_entry)
+        assert gcs_bucket.put_directory(local_path=str(tmp_path)) == 1
 
     @pytest.mark.parametrize("to_path", [None, "to_path"])
     @pytest.mark.parametrize("ignore", [True, False])

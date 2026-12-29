@@ -166,7 +166,7 @@ function observeRouteChanges(callback) {
 }
 
 function loadCommonRoom() {
-    const url = 'https://cdn.cr-relay.com/v1/site/5c7cdf16-fbc0-4bb8-b39e-a8c6136687b9/signals.js'
+    const url = 'https://cdn.cr-relay.com/v1/site/c186fb01-d8fe-44e7-9144-d9a7616d583c/signals.js'
     const init = () => {
         window.signals = Object.assign(
             [],

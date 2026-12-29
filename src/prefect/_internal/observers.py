@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from prefect._flow_run_suspension import is_suspended_flow_run_state
+from prefect._internal._observation_delivery import ObservationDelivery
 from prefect.client.orchestration import PrefectClient, get_client
 from prefect.client.schemas.filters import (
     FlowRunFilter,
@@ -18,20 +19,38 @@ from prefect.client.schemas.filters import (
     FlowRunFilterStateType,
 )
 from prefect.client.schemas.objects import State, StateType
-from prefect.events.clients import PrefectEventSubscriber, get_events_subscriber
+from prefect.events import Event
+from prefect.events.clients import get_events_subscriber
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.exceptions import ObjectNotFound
 from prefect.logging.loggers import get_logger
-from prefect.utilities.services import critical_service_loop
+from prefect.utilities.services import (
+    ServiceErrorThresholdExceeded,
+    is_transient_http_error,
+)
 
-# How long to wait before warning that a suspension state is still unavailable,
-# how often to look initially, and the retry cap after the warning.
+# How long to wait before warning that a suspension transition is still not
+# visible on the flow run, how often to look initially, and the retry cap after
+# the warning.
 SUSPENSION_CONFIRMATION_WARNING_AFTER = 30.0
 SUSPENSION_CONFIRMATION_INTERVAL = 0.5
 SUSPENSION_CONFIRMATION_MAX_INTERVAL = 10.0
 
 
 class OnCancellingCallback(Protocol):
+    """Synchronously accept cancellation work for a flow run.
+
+    Returning normally means the dispatch was accepted, not that asynchronous
+    cancellation has completed. Raising releases the dispatch claim so a later
+    observation can retry. Callbacks may raise only before accepting work; raising
+    after accepting it could cause duplicate cancellation work.
+
+    Claim release does not guarantee a retry or override delivery failure
+    handling. A non-retryable exception such as `RuntimeError` during polling
+    still terminates the poller. If no functioning event consumer is available,
+    the observer reports unavailability through its existing failure policy.
+    """
+
     def __call__(self, flow_run_id: uuid.UUID) -> None: ...
 
 
@@ -113,28 +132,40 @@ class _SuspensionWatch:
 
         while not self._closed and not self.is_suspended:
             try:
-                state = await self._client.read_flow_run_state(state_id)
+                flow_run = await self._client.read_flow_run(self.flow_run_id)
             except ObjectNotFound:
-                pass
+                self._logger.debug(
+                    "Flow run %s no longer exists; abandoning suspension confirmation.",
+                    self.flow_run_id,
+                )
+                return
             except Exception as exc:
                 last_error = exc
             else:
-                if state.state_details.flow_run_id not in (None, self.flow_run_id):
-                    self._logger.warning(
-                        "Suspension event for flow run %s referred to state %s owned"
-                        " by flow run %s.",
-                        self.flow_run_id,
-                        state_id,
-                        state.state_details.flow_run_id,
-                    )
-                    return
-                self.notify_if_suspended(state)
-                return
+                state = flow_run.state
+                if state is not None:
+                    if state.id == state_id or is_suspended_flow_run_state(state):
+                        self.notify_if_suspended(state)
+                        return
+                    if state.timestamp >= occurred:
+                        # Superseded (e.g. resumed) before confirmation: still
+                        # stop, or this engine could double-execute alongside
+                        # the resumed run's fresh submission.
+                        self.notify_if_suspended(
+                            State(
+                                id=state_id,
+                                type=StateType.PAUSED,
+                                name="Suspended",
+                                timestamp=occurred,
+                            )
+                        )
+                        return
 
             if not warned and time.monotonic() >= warning_deadline:
                 self._logger.warning(
-                    "Received a suspension event for flow run %s, but state %s has"
-                    " not become readable within %s seconds; continuing to retry.",
+                    "Received a suspension event for flow run %s, but its state %s"
+                    " has not become visible within %s seconds; continuing to"
+                    " retry.",
                     self.flow_run_id,
                     state_id,
                     SUSPENSION_CONFIRMATION_WARNING_AFTER,
@@ -170,6 +201,13 @@ class _SuspensionWatch:
         return tasks
 
 
+class _CancellationRegistration:
+    """One registration lifetime for a flow run watched for cancellation."""
+
+    def __init__(self) -> None:
+        self.claimed = False
+
+
 class FlowRunCancellingObserver:
     def __init__(
         self,
@@ -182,10 +220,12 @@ class FlowRunCancellingObserver:
         Observer that cancels flow runs when they are marked as cancelling.
 
         Will use a websocket connection to listen for cancelling flow run events by default with a fallback
-        to polling when the websocket connection is lost.
+        to polling while the websocket connection is unavailable. The websocket connection is restored
+        automatically.
 
         Args:
-            on_cancelling: Callback to call when a flow run is marked as cancelling.
+            on_cancelling: Callback that accepts cancellation work, following the
+                dispatch contract in `OnCancellingCallback`.
             polling_interval: Interval in seconds to poll for cancelling flow runs when websocket connection is lost.
             event_filter: Optional event filter to use for the websocket subscription.
                 If not provided, defaults to filtering for "prefect.flow-run.Cancelling" events.
@@ -211,74 +251,74 @@ class FlowRunCancellingObserver:
             self._event_filter = EventFilter(
                 event=EventNameFilter(name=["prefect.flow-run.Cancelling"])
             )
-        self._in_flight_flow_run_ids: set[uuid.UUID] = set()
-        self._events_subscriber: PrefectEventSubscriber | None
+        self._registrations: dict[uuid.UUID, _CancellationRegistration] = {}
         self._exit_stack = AsyncExitStack()
-        self._consumer_task: asyncio.Task[None] | None = None
-        self._polling_task: asyncio.Task[None] | None = None
         self._is_shutting_down = False
         self._client: PrefectClient | None = None
-        self._cancelling_flow_run_ids: set[uuid.UUID] = set()
+
+    @property
+    def _in_flight_flow_run_ids(self) -> set[uuid.UUID]:
+        return set(self._registrations)
 
     def add_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Adding in-flight flow run ID: %s", flow_run_id)
-        self._in_flight_flow_run_ids.add(flow_run_id)
+        self._registrations.setdefault(flow_run_id, _CancellationRegistration())
 
     def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Removing in-flight flow run ID: %s", flow_run_id)
-        self._in_flight_flow_run_ids.discard(flow_run_id)
-        self._cancelling_flow_run_ids.discard(flow_run_id)
+        self._registrations.pop(flow_run_id, None)
 
-    async def _consume_events(self):
-        if self._events_subscriber is None:
-            raise RuntimeError(
-                "Events subscriber not initialized. Please use `async with` to initialize the observer."
-            )
-        async for event in self._events_subscriber:
-            try:
-                flow_run_id = uuid.UUID(
-                    event.resource["prefect.resource.id"].replace(
-                        "prefect.flow-run.", ""
-                    )
-                )
-                if flow_run_id not in self._in_flight_flow_run_ids:
-                    continue
-                self.on_cancelling(flow_run_id)
-            except ValueError:
-                self.logger.warning(
-                    "Received event with invalid flow run ID: %s",
-                    event.resource["prefect.resource.id"],
-                )
-
-    def _start_polling_task(self, task: asyncio.Task[None]):
-        if task.cancelled():
-            # If the consumer task was cancelled, the observer is shutting down
-            # and we don't need to start the polling task
+    def _dispatch(
+        self,
+        flow_run_id: uuid.UUID,
+        registration: _CancellationRegistration | None,
+    ) -> None:
+        """Dispatch once per registration, releasing claims rejected by the callback."""
+        if (
+            self._is_shutting_down
+            or registration is None
+            or registration.claimed
+            or self._registrations.get(flow_run_id) is not registration
+        ):
             return
-        if exc := task.exception():
-            self.logger.warning(
-                "The FlowRunCancellingObserver websocket failed with an exception. Switching to polling mode.",
-                exc_info=exc,
-            )
-            self._polling_task = asyncio.create_task(
-                critical_service_loop(
-                    workload=self._check_for_cancelled_flow_runs,
-                    interval=self.polling_interval,
-                    jitter_range=0.3,
-                )
-            )
-            self._polling_task.add_done_callback(self._handle_polling_task_done)
+        registration.claimed = True
+        try:
+            self.on_cancelling(flow_run_id)
+        except BaseException:
+            registration.claimed = False
+            raise
 
-    def _handle_polling_task_done(self, task: asyncio.Task[None]):
-        if task.exception():
-            self.logger.error(
-                "Cancellation polling task failed. Execution will continue, but flow run cancellation will fail.",
-                exc_info=task.exception(),
+    def _handle_event(self, event: Event) -> None:
+        try:
+            flow_run_id = uuid.UUID(
+                event.resource["prefect.resource.id"].replace("prefect.flow-run.", "")
             )
-            if self.on_failure is not None:
-                self.on_failure(self._in_flight_flow_run_ids.copy())
+        except ValueError:
+            self.logger.warning(
+                "Received event with invalid flow run ID: %s",
+                event.resource["prefect.resource.id"],
+            )
+            return
+        self._dispatch(flow_run_id, self._registrations.get(flow_run_id))
+
+    def _handle_unavailable(self, error: BaseException) -> None:
+        if isinstance(error, ServiceErrorThresholdExceeded) or is_transient_http_error(
+            error
+        ):
+            self.logger.error(
+                "Cancellation polling task failed. Execution will continue, and"
+                " flow run cancellation monitoring will resume when connectivity"
+                " is restored.",
+                exc_info=error,
+            )
         else:
-            self.logger.debug("Polling task completed")
+            self.logger.error(
+                "Cancellation polling task failed. Execution will continue, but"
+                " flow run cancellation will fail.",
+                exc_info=error,
+            )
+        if self.on_failure is not None and not self._is_shutting_down:
+            self.on_failure(self._in_flight_flow_run_ids)
 
     async def _check_for_cancelled_flow_runs(self):
         if self._is_shutting_down:
@@ -288,6 +328,16 @@ class FlowRunCancellingObserver:
                 "Client not initialized. Please use `async with` to initialize the observer."
             )
 
+        # Snapshot registrations so responses for removed or replaced
+        # registrations are ignored when they arrive.
+        registrations = {
+            flow_run_id: registration
+            for flow_run_id, registration in self._registrations.items()
+            if not registration.claimed
+        }
+        if not registrations:
+            return
+
         self.logger.debug("Checking for cancelled flow runs")
         named_cancelling_flow_runs = await self._client.read_flow_runs(
             flow_run_filter=FlowRunFilter(
@@ -295,12 +345,7 @@ class FlowRunCancellingObserver:
                     type=FlowRunFilterStateType(any_=[StateType.CANCELLED]),
                     name=FlowRunFilterStateName(any_=["Cancelling"]),
                 ),
-                # Avoid duplicate cancellation calls
-                id=FlowRunFilterId(
-                    any_=list(
-                        self._in_flight_flow_run_ids - self._cancelling_flow_run_ids
-                    )
-                ),
+                id=FlowRunFilterId(any_=list(registrations)),
             ),
         )
 
@@ -309,12 +354,7 @@ class FlowRunCancellingObserver:
                 state=FlowRunFilterState(
                     type=FlowRunFilterStateType(any_=[StateType.CANCELLING]),
                 ),
-                # Avoid duplicate cancellation calls
-                id=FlowRunFilterId(
-                    any_=list(
-                        self._in_flight_flow_run_ids - self._cancelling_flow_run_ids
-                    )
-                ),
+                id=FlowRunFilterId(any_=list(registrations)),
             ),
         )
 
@@ -326,65 +366,35 @@ class FlowRunCancellingObserver:
             )
 
         for flow_run in cancelling_flow_runs:
-            self._cancelling_flow_run_ids.add(flow_run.id)
-            self.on_cancelling(flow_run.id)
+            self._dispatch(flow_run.id, registrations.get(flow_run.id))
 
     async def __aenter__(self):
         try:
-            self._events_subscriber = await self._exit_stack.enter_async_context(
-                get_events_subscriber(filter=self._event_filter)
+            self._client = await self._exit_stack.enter_async_context(get_client())
+            delivery = ObservationDelivery(
+                name="FlowRunCancellingObserver",
+                logger=self.logger,
+                subscriber_factory=lambda: get_events_subscriber(
+                    filter=self._event_filter, reconnection_attempts=0
+                ),
+                on_event=self._handle_event,
+                check_current_state=self._check_for_cancelled_flow_runs,
+                on_unavailable=self._handle_unavailable,
+                polling_interval=self.polling_interval,
             )
-        except Exception as e:
-            self.logger.warning(
-                "Failed to connect to the events stream. Falling back to polling "
-                "for cancellation events. Reason: %s",
-                str(e),
-            )
-            self._events_subscriber = None
-
-        self._client = await self._exit_stack.enter_async_context(get_client())
-
-        if self._events_subscriber is not None:
-            self._consumer_task = asyncio.create_task(self._consume_events())
-            self._consumer_task.add_done_callback(self._start_polling_task)
-        else:
-            # WebSocket unavailable — start polling immediately
-            self._polling_task = asyncio.create_task(
-                critical_service_loop(
-                    workload=self._check_for_cancelled_flow_runs,
-                    interval=self.polling_interval,
-                    jitter_range=0.3,
-                )
-            )
-            self._polling_task.add_done_callback(self._handle_polling_task_done)
-
+            self._exit_stack.push_async_callback(delivery.stop)
+            await delivery.start()
+        except BaseException:
+            # `__aexit__` is not called when entry fails or is cancelled
+            self._is_shutting_down = True
+            await self._exit_stack.aclose()
+            raise
         return self
 
     async def __aexit__(self, *exc_info: Any):
         self.logger.debug("Shutting down FlowRunCancellingObserver")
         self._is_shutting_down = True
         await self._exit_stack.__aexit__(*exc_info)
-        if self._consumer_task is not None:
-            self._consumer_task.cancel()
-            try:
-                await self._consumer_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                self.logger.warning(
-                    "Consumer task exited with exception", exc_info=True
-                )
-                pass
-
-        if self._polling_task is not None:
-            self._polling_task.cancel()
-            try:
-                await self._polling_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                self.logger.warning("Polling task exited with exception", exc_info=True)
-                pass
 
 
 class FlowRunSuspendingObserver:
@@ -399,7 +409,8 @@ class FlowRunSuspendingObserver:
         Observer that notices flow runs when they are marked as suspended.
 
         Uses the events stream to listen for suspension events by default, with a
-        polling fallback when the websocket connection is unavailable or lost.
+        polling fallback while the websocket connection is unavailable. The
+        websocket connection is restored automatically.
         """
         self.logger = get_logger("FlowRunSuspendingObserver")
         self.on_suspended = on_suspended
@@ -420,13 +431,16 @@ class FlowRunSuspendingObserver:
             self._event_filter = EventFilter(
                 event=EventNameFilter(name=["prefect.flow-run.Suspended"])
             )
-        self._events_subscriber: PrefectEventSubscriber | None
         self._exit_stack = AsyncExitStack()
-        self._consumer_task: asyncio.Task[None] | None = None
-        self._polling_task: asyncio.Task[None] | None = None
         self._is_shutting_down = False
         self._client: PrefectClient | None = None
         self._watches: dict[uuid.UUID, _SuspensionWatch] = {}
+        self._cancelling_confirmation_tasks: set[asyncio.Task[None]] = set()
+        self._delivery: ObservationDelivery | None = None
+
+    @property
+    def is_failed(self) -> bool:
+        return self._delivery is not None and self._delivery.is_failed
 
     @property
     def _in_flight_flow_run_ids(self) -> set[uuid.UUID]:
@@ -454,10 +468,18 @@ class FlowRunSuspendingObserver:
             logger=self.logger,
         )
 
+    def _track_cancelling_confirmation_tasks(
+        self, tasks: tuple[asyncio.Task[None], ...]
+    ) -> None:
+        for task in tasks:
+            if not task.done():
+                self._cancelling_confirmation_tasks.add(task)
+                task.add_done_callback(self._cancelling_confirmation_tasks.discard)
+
     def remove_in_flight_flow_run_id(self, flow_run_id: uuid.UUID):
         self.logger.debug("Removing in-flight flow run ID: %s", flow_run_id)
         if watch := self._watches.pop(flow_run_id, None):
-            watch.cancel()
+            self._track_cancelling_confirmation_tasks(watch.cancel())
 
     async def watch_flow_run_id(self, flow_run_id: uuid.UUID) -> None:
         if self._client is None:
@@ -465,7 +487,10 @@ class FlowRunSuspendingObserver:
                 "Client not initialized. Please use `async with` to initialize the observer."
             )
         self.logger.debug("Adding in-flight flow run ID: %s", flow_run_id)
-        if flow_run_id not in self._watches:
+        existing = self._watches.get(flow_run_id)
+        if existing is None or existing.is_suspended:
+            if existing is not None:
+                self._track_cancelling_confirmation_tasks(existing.cancel())
             self._watches[flow_run_id] = self._create_watch(flow_run_id)
         retry_interval = max(min(self.polling_interval, 1.0), 0.01)
         attempts = 0
@@ -492,71 +517,43 @@ class FlowRunSuspendingObserver:
             watch.initialize(flow_run.state)
             return
 
-    def _notify_if_suspended_state(
-        self, flow_run_id: uuid.UUID, state: State | None
-    ) -> None:
-        if watch := self._watches.get(flow_run_id):
-            watch.notify_if_suspended(state)
-
-    async def _consume_events(self):
-        if self._events_subscriber is None:
-            raise RuntimeError(
-                "Events subscriber not initialized. Please use `async with` to initialize the observer."
+    def _handle_event(self, event: Event) -> None:
+        try:
+            flow_run_id = uuid.UUID(
+                event.resource["prefect.resource.id"].replace("prefect.flow-run.", "")
             )
-        async for event in self._events_subscriber:
-            try:
-                flow_run_id = uuid.UUID(
-                    event.resource["prefect.resource.id"].replace(
-                        "prefect.flow-run.", ""
-                    )
-                )
-                watch = self._watches.get(flow_run_id)
-                if watch is None:
-                    continue
-
-                # State change events carry the ID of the state they report, so the
-                # event identifies the exact transition to confirm. Confirmation is
-                # done in a separate task to keep consuming events while we wait.
-                watch.observe(event.id, event.occurred)
-            except ValueError:
-                self.logger.warning(
-                    "Received event with invalid flow run ID: %s",
-                    event.resource["prefect.resource.id"],
-                )
-
-    def _start_polling_task(self, task: asyncio.Task[None]):
-        if task.cancelled() or self._is_shutting_down:
+        except ValueError:
+            self.logger.warning(
+                "Received event with invalid flow run ID: %s",
+                event.resource["prefect.resource.id"],
+            )
             return
+        if self._is_shutting_down:
+            return
+        if watch := self._watches.get(flow_run_id):
+            # State change events carry the ID of the state they report, so the
+            # event identifies the exact transition to confirm. Confirmation is
+            # done in a separate task to keep consuming events while we wait.
+            watch.observe(event.id, event.occurred)
 
-        if exc := task.exception():
-            self.logger.warning(
-                "The FlowRunSuspendingObserver websocket failed with an exception. Switching to polling mode.",
-                exc_info=exc,
-            )
-        else:
-            self.logger.warning(
-                "The FlowRunSuspendingObserver websocket closed. Switching to polling mode.",
-            )
-
-        self._polling_task = asyncio.create_task(
-            critical_service_loop(
-                workload=self._check_for_suspended_flow_runs,
-                interval=self.polling_interval,
-                jitter_range=0.3,
-            )
-        )
-        self._polling_task.add_done_callback(self._handle_polling_task_done)
-
-    def _handle_polling_task_done(self, task: asyncio.Task[None]):
-        if task.exception():
+    def _handle_unavailable(self, error: BaseException) -> None:
+        if isinstance(error, ServiceErrorThresholdExceeded) or is_transient_http_error(
+            error
+        ):
             self.logger.error(
-                "Suspension polling task failed. Execution will continue, but external flow run suspension will fail.",
-                exc_info=task.exception(),
+                "Suspension polling task failed. Execution will continue, and"
+                " external flow run suspension monitoring will resume when"
+                " connectivity is restored.",
+                exc_info=error,
             )
-            if self.on_failure is not None:
-                self.on_failure(self._in_flight_flow_run_ids.copy())
         else:
-            self.logger.debug("Polling task completed")
+            self.logger.error(
+                "Suspension polling task failed. Execution will continue, but"
+                " external flow run suspension will fail.",
+                exc_info=error,
+            )
+        if self.on_failure is not None and not self._is_shutting_down:
+            self.on_failure(self._in_flight_flow_run_ids)
 
     async def _check_for_suspended_flow_runs(self):
         if self._is_shutting_down:
@@ -566,62 +563,76 @@ class FlowRunSuspendingObserver:
                 "Client not initialized. Please use `async with` to initialize the observer."
             )
 
-        flow_run_ids = {
-            flow_run_id
+        # Snapshot watches so responses for removed or replaced watches are
+        # ignored when they arrive.
+        watches = {
+            flow_run_id: watch
             for flow_run_id, watch in self._watches.items()
             if not watch.is_suspended
         }
-        if not flow_run_ids:
+        if not watches:
             return
 
+        watch_ids = list(watches)
         self.logger.debug("Checking for suspended flow runs")
-        suspended_flow_runs = await self._client.read_flow_runs(
-            flow_run_filter=FlowRunFilter(
-                state=FlowRunFilterState(
-                    type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
-                    name=FlowRunFilterStateName(any_=["Suspended"]),
-                ),
-                id=FlowRunFilterId(any_=list(flow_run_ids)),
-            ),
-        )
-
-        if suspended_flow_runs:
-            self.logger.info(
-                "Found %s flow runs awaiting suspension.", len(suspended_flow_runs)
-            )
-
-        for flow_run in suspended_flow_runs:
-            if flow_run.state:
-                self._notify_if_suspended_state(flow_run.id, flow_run.state)
+        batch_size = 200
+        for start in range(0, len(watch_ids), batch_size):
+            remaining = watch_ids[start : start + batch_size]
+            while remaining:
+                if self._is_shutting_down:
+                    return
+                page = await self._client.read_flow_runs(
+                    flow_run_filter=FlowRunFilter(
+                        state=FlowRunFilterState(
+                            type=FlowRunFilterStateType(any_=[StateType.PAUSED]),
+                            name=FlowRunFilterStateName(any_=["Suspended"]),
+                        ),
+                        id=FlowRunFilterId(any_=remaining),
+                    ),
+                )
+                if not page:
+                    break
+                self.logger.info("Found %s flow runs awaiting suspension.", len(page))
+                for flow_run in page:
+                    watch = watches.get(flow_run.id)
+                    if (
+                        flow_run.state
+                        and watch is not None
+                        and self._watches.get(flow_run.id) is watch
+                    ):
+                        watch.notify_if_suspended(flow_run.state)
+                returned_ids = {flow_run.id for flow_run in page}
+                next_remaining = [
+                    flow_run_id
+                    for flow_run_id in remaining
+                    if flow_run_id not in returned_ids
+                ]
+                if len(next_remaining) == len(remaining):
+                    break
+                remaining = next_remaining
 
     async def __aenter__(self):
         try:
-            self._events_subscriber = await self._exit_stack.enter_async_context(
-                get_events_subscriber(filter=self._event_filter)
+            self._client = await self._exit_stack.enter_async_context(get_client())
+            delivery = ObservationDelivery(
+                name="FlowRunSuspendingObserver",
+                logger=self.logger,
+                subscriber_factory=lambda: get_events_subscriber(
+                    filter=self._event_filter, reconnection_attempts=0
+                ),
+                on_event=self._handle_event,
+                check_current_state=self._check_for_suspended_flow_runs,
+                on_unavailable=self._handle_unavailable,
+                polling_interval=self.polling_interval,
             )
-        except Exception as e:
-            self.logger.warning(
-                "Failed to connect to the events stream. Falling back to polling "
-                "for suspension events. Reason: %s",
-                str(e),
-            )
-            self._events_subscriber = None
-
-        self._client = await self._exit_stack.enter_async_context(get_client())
-
-        if self._events_subscriber is not None:
-            self._consumer_task = asyncio.create_task(self._consume_events())
-            self._consumer_task.add_done_callback(self._start_polling_task)
-        else:
-            self._polling_task = asyncio.create_task(
-                critical_service_loop(
-                    workload=self._check_for_suspended_flow_runs,
-                    interval=self.polling_interval,
-                    jitter_range=0.3,
-                )
-            )
-            self._polling_task.add_done_callback(self._handle_polling_task_done)
-
+            self._delivery = delivery
+            self._exit_stack.push_async_callback(delivery.stop)
+            await delivery.start()
+        except BaseException:
+            # `__aexit__` is not called when entry fails or is cancelled
+            self._is_shutting_down = True
+            await self._exit_stack.aclose()
+            raise
         return self
 
     async def __aexit__(self, *exc_info: Any):
@@ -629,27 +640,8 @@ class FlowRunSuspendingObserver:
         self._is_shutting_down = True
         tasks = [task for watch in self._watches.values() for task in watch.cancel()]
         self._watches.clear()
+        tasks.extend(self._cancelling_confirmation_tasks)
+        self._cancelling_confirmation_tasks.clear()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self._exit_stack.__aexit__(*exc_info)
-        if self._consumer_task is not None:
-            self._consumer_task.cancel()
-            try:
-                await self._consumer_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                self.logger.warning(
-                    "Consumer task exited with exception", exc_info=True
-                )
-                pass
-
-        if self._polling_task is not None:
-            self._polling_task.cancel()
-            try:
-                await self._polling_task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                self.logger.warning("Polling task exited with exception", exc_info=True)
-                pass

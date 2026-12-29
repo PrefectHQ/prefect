@@ -1,4 +1,3 @@
-import warnings
 from functools import partial
 from typing import (
     Any,
@@ -147,7 +146,8 @@ def add_type_dispatch(model_cls: type[M]) -> type[M]:
         if field_type_annotation is not str and field_type_annotation is not None:
             raise TypeError(
                 f"Model class {model_cls.__name__!r} defines a 'type' field with "
-                f"type {field_type_annotation.__name__!r} but it must be 'str'."
+                f"type {getattr(field_type_annotation, '__name__', field_type_annotation)!r} "
+                "but it must be 'str'."
             )
 
         # Set the dispatch key to retrieve the value from the type field
@@ -373,22 +373,3 @@ def handle_secret_render(value: object, context: dict[str, Any]) -> object:
         else:
             return value.model_dump(by_alias=by_alias, context=context)
     return value
-
-
-def __getattr__(name: str) -> Any:
-    """
-    Handles imports from this module that are deprecated.
-    """
-
-    if name == "JsonPatch":
-        warnings.warn(
-            "JsonPatch is deprecated and will be removed after March 2025. "
-            "Please use `JsonPatch` from the `jsonpatch` package instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        from prefect._internal.deprecated import JsonPatch
-
-        return JsonPatch
-    else:
-        raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

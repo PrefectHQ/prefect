@@ -2,7 +2,7 @@
 Core primitives for managing Prefect deployments via `prefect deploy`, providing a minimally opinionated
 build system for managing flows and deployments.
 
-To get started, follow along with [the deployments tutorial](https://docs.prefect.io/v3/how-to-guides/deployments/create-deployments).
+To get started, follow along with [the deployments tutorial](https://www.prefect.io/docs/v3/how-to-guides/deployments/create-deployments).
 """
 
 from __future__ import annotations
@@ -46,6 +46,12 @@ def create_default_prefect_yaml(
         default_contents = yaml.safe_load(df)
 
     import prefect
+
+    if name is None:
+        name = path.resolve().name
+
+    if contents is None:
+        contents = {}
 
     contents["prefect-version"] = prefect.__version__
     contents["name"] = name
@@ -248,7 +254,7 @@ def _format_deployment_for_saving_to_prefect_file(
         concurrency_limit = deployment["concurrency_limit"]
         if isinstance(concurrency_limit, dict):
             if isinstance(
-                concurrency_limit["collision_strategy"], ConcurrencyLimitStrategy
+                concurrency_limit.get("collision_strategy"), ConcurrencyLimitStrategy
             ):
                 concurrency_limit["collision_strategy"] = str(
                     concurrency_limit["collision_strategy"].value

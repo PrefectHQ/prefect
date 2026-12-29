@@ -11,12 +11,21 @@ import textwrap
 import traceback
 from typing import Any, Callable, NoReturn
 
+from pydantic_core import to_json
+
 import prefect.cli._app as _cli
 
 
 def exit_with_error(message: str | Exception, code: int = 1, **kwargs: Any) -> NoReturn:
-    """Print a stylized error message and exit with a non-zero code."""
+    """
+    Print a stylized error message and exit with a non-zero code.
+
+    Rich markup is disabled by default because messages often include user
+    input or server error text; pass `markup=True` for messages with trusted
+    markup and escape any interpolated values.
+    """
     kwargs.setdefault("style", "red")
+    kwargs.setdefault("markup", False)
     _cli.console.print(message, **kwargs)
     raise SystemExit(code)
 
@@ -26,6 +35,22 @@ def exit_with_success(message: str, **kwargs: Any) -> NoReturn:
     kwargs.setdefault("style", "green")
     _cli.console.print(message, **kwargs)
     raise SystemExit(0)
+
+
+def format_json(value: Any) -> str:
+    """Format a value as indented JSON for CLI output."""
+    return to_json(value, indent=2, by_alias=False, inf_nan_mode="null").decode()
+
+
+def print_verbatim(output: str) -> None:
+    """
+    Print machine-readable output (e.g. JSON or YAML) exactly as given.
+
+    Rich markup and emoji alias parsing are disabled so user data like
+    `[red]text[/red]` or `:smile:` is not rewritten, and soft wrapping keeps
+    long lines intact.
+    """
+    _cli.console.print(output, soft_wrap=True, markup=False, emoji=False)
 
 
 def with_cli_exception_handling(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -86,9 +111,8 @@ def load_json_key_values(
             raise exc
 
     for spec in cli_input:
-        try:
-            key, _, value = spec.partition("=")
-        except ValueError:
+        key, separator, value = spec.partition("=")
+        if not separator or not key:
             exit_with_error(
                 f"Invalid {display_name} option {spec!r}. Expected format 'key=value'."
             )

@@ -3,11 +3,10 @@ import type { components } from "../prefect";
 import { getQueryService } from "../service";
 
 export type Event = components["schemas"]["ReceivedEvent"];
-export type EventsFilter =
-	components["schemas"]["Body_read_events_events_filter_post"];
+export type EventsFilter = components["schemas"]["Body_read_events"];
 export type EventsPage = components["schemas"]["EventPage"];
 export type EventsCountFilter =
-	components["schemas"]["Body_count_account_events_events_count_by__countable__post"];
+	components["schemas"]["Body_count_account_events"];
 export type EventsCount = components["schemas"]["EventCount"];
 
 /**
@@ -74,7 +73,7 @@ export const queryKeyFactory = {
  */
 export const buildFilterEventsQuery = (
 	filter: EventsFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory["list-filter"](filter),
@@ -117,7 +116,7 @@ export const buildFilterEventsQuery = (
 export const buildEventsCountQuery = (
 	countable: "day" | "time" | "event" | "resource",
 	filter: EventsCountFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.count(countable, filter),
@@ -157,7 +156,7 @@ export const buildEventsCountQuery = (
  */
 export const buildEventsHistoryQuery = (
 	filter: EventsCountFilter,
-	refetchInterval = 60_000,
+	refetchInterval: number | false = 60_000,
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.historyFilter(filter),

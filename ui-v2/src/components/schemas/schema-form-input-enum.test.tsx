@@ -204,6 +204,66 @@ describe("SchemaFormInputEnum", () => {
 	});
 
 	describe("single select — no chips", () => {
+		test.each([
+			{ property: { type: "integer" as const, enum: [0, 1] }, value: 0 },
+			{
+				property: { type: "boolean" as const, enum: [false, true] },
+				value: false,
+			},
+		])("displays a selected enum value of $value", ({ property, value }) => {
+			render(
+				<TestSchemaForm
+					schema={{
+						type: "object",
+						properties: {
+							status: { ...property, title: "Status" },
+						},
+					}}
+					values={{ status: value }}
+				/>,
+			);
+
+			expect(
+				screen.getByRole("button", { name: /select status/i }),
+			).toHaveTextContent(String(value));
+		});
+
+		test("displays zero after selecting it from an unset enum", async () => {
+			const user = userEvent.setup();
+			const spy = vi.fn();
+
+			function Wrapper() {
+				const [values, setValues] = useState<Record<string, unknown>>({});
+				spy.mockImplementation((value: Record<string, unknown>) =>
+					setValues(value),
+				);
+
+				return (
+					<TestSchemaForm
+						schema={{
+							type: "object",
+							properties: {
+								status: { type: "integer", title: "Status", enum: [0, 1] },
+							},
+						}}
+						values={values}
+						onValuesChange={spy}
+					/>
+				);
+			}
+
+			render(<Wrapper />);
+			const trigger = screen.getByRole("button", { name: /select status/i });
+			expect(trigger).toHaveTextContent("Select");
+			await user.click(trigger);
+			await user.click(await screen.findByRole("option", { name: "0" }));
+
+			await waitFor(() => {
+				expect(spy).toHaveBeenLastCalledWith({ status: 0 });
+				expect(trigger).toHaveTextContent("0");
+			});
+		});
+
 		test("does not render chips for single-select enum", () => {
 			render(
 				<TestSchemaForm schema={singleEnumSchema} values={{ name: "foo" }} />,
@@ -254,6 +314,113 @@ describe("SchemaFormInputEnum", () => {
 			await waitFor(() => {
 				expect(spy).toHaveBeenLastCalledWith({ name: "bar" });
 			});
+		});
+	});
+	describe("with x-enum-varnames", () => {
+		const namedEnumSchema: PrefectSchemaObject = {
+			type: "object",
+			properties: {
+				color: { title: "Color", $ref: "#/definitions/Color" },
+			},
+			definitions: {
+				Color: {
+					title: "Color",
+					type: "integer",
+					enum: [1, 2],
+					"x-enum-varnames": ["RED", "GREEN"],
+				},
+			},
+		};
+
+		test("shows member names as options and submits the value", async () => {
+			const user = userEvent.setup();
+			const spy = vi.fn();
+
+			function Wrapper() {
+				const [values, setValues] = useState<Record<string, unknown>>({});
+				spy.mockImplementation((v: Record<string, unknown>) => setValues(v));
+
+				return (
+					<TestSchemaForm
+						schema={namedEnumSchema}
+						values={values}
+						onValuesChange={spy}
+					/>
+				);
+			}
+
+			render(<Wrapper />);
+			const trigger = screen.getByRole("button", { name: /select color/i });
+			await user.click(trigger);
+
+			expect(await screen.findByRole("option", { name: "RED" })).toBeVisible();
+			expect(screen.getByRole("option", { name: "GREEN" })).toBeVisible();
+
+			await user.click(screen.getByRole("option", { name: "GREEN" }));
+
+			await waitFor(() => {
+				expect(spy).toHaveBeenLastCalledWith({ color: 2 });
+				expect(trigger).toHaveTextContent("GREEN");
+			});
+		});
+
+		test("searches by member name", async () => {
+			const user = userEvent.setup();
+
+			render(<TestSchemaForm schema={namedEnumSchema} values={{}} />);
+			await user.click(screen.getByRole("button", { name: /select color/i }));
+			await user.type(screen.getByPlaceholderText("Search..."), "gre");
+
+			await waitFor(() => {
+				expect(
+					screen.queryByRole("option", { name: "RED" }),
+				).not.toBeInTheDocument();
+			});
+			expect(screen.getByRole("option", { name: "GREEN" })).toBeVisible();
+		});
+
+		test("shows member names on chips for multiple values", () => {
+			render(
+				<TestSchemaForm
+					schema={{
+						...namedEnumSchema,
+						properties: {
+							colors: {
+								title: "Colors",
+								type: "array",
+								items: { $ref: "#/definitions/Color" },
+							},
+						},
+					}}
+					values={{ colors: [1, 2] }}
+				/>,
+			);
+
+			expect(screen.getByTitle("RED")).toBeInTheDocument();
+			expect(screen.getByTitle("GREEN")).toBeInTheDocument();
+		});
+
+		test("shows values when names do not match the enum", () => {
+			render(
+				<TestSchemaForm
+					schema={{
+						type: "object",
+						properties: {
+							status: {
+								title: "Status",
+								type: "integer",
+								enum: [1, 2],
+								"x-enum-varnames": ["ONE"],
+							},
+						},
+					}}
+					values={{ status: 2 }}
+				/>,
+			);
+
+			expect(
+				screen.getByRole("button", { name: /select status/i }),
+			).toHaveTextContent("2");
 		});
 	});
 });

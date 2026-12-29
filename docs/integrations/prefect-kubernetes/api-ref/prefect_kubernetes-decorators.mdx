@@ -1,9 +1,8 @@
 ---
-title: decorators
+title: prefect_kubernetes.decorators
 sidebarTitle: decorators
+description: "API reference for the prefect_kubernetes.decorators module."
 ---
-
-# `prefect_kubernetes.decorators`
 
 ## Functions
 
@@ -23,5 +22,8 @@ Patterns are relative to the flow file location. Supports glob patterns
 (e.g., "*.yaml", "data/**/*.csv"). Files matching these patterns will
 be bundled and available in the remote execution environment.
 - `launcher`: Optional upload and execution launcher override.
+- `include_files_base_dir`: Optional base directory used to resolve
+`include_files`. Relative paths are resolved from the working directory
+when the bundle is created. Defaults to the flow file's directory.
 - `**job_variables`: Additional job variables to use for infrastructure configuration
 

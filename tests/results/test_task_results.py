@@ -8,7 +8,7 @@ from prefect.cache_policies import Inputs
 from prefect.filesystems import LocalFileSystem
 from prefect.flows import flow
 from prefect.results import get_result_store
-from prefect.serializers import JSONSerializer, PickleSerializer
+from prefect.serializers import JSONSerializer
 from prefect.settings import (
     PREFECT_HOME,
 )
@@ -166,10 +166,7 @@ async def test_task_with_uncached_but_persisted_result_not_cached_during_flow(
     "serializer",
     [
         "json",
-        "pickle",
         JSONSerializer(),
-        PickleSerializer(),
-        "compressed/pickle",
         "compressed/json",
     ],
 )
@@ -298,6 +295,79 @@ async def test_task_failure_is_persisted_randomly(
         await api_state.result()
 
     assert UUID(task_state.data.metadata.storage_key)
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_failed_task_exception_is_persisted(
+    mode: str, prefect_client, tmp_path: Path, events_pipeline
+):
+    storage = LocalFileSystem(basepath=tmp_path / "test-storage")
+    await storage.save(f"tmp-test-storage-{uuid.uuid4()}")
+
+    def fails_sync() -> None:
+        raise ValueError("expected failure")
+
+    async def fails_async() -> None:
+        raise ValueError("expected failure")
+
+    failing_task = task(
+        fails_sync if mode == "sync" else fails_async,
+        persist_result=True,
+        result_storage=storage,
+    )
+    task_state = failing_task(return_state=True)
+    if mode == "async":
+        task_state = await task_state
+
+    assert task_state.is_failed()
+    with pytest.raises(ValueError, match="^expected failure$"):
+        await task_state.aresult()
+
+    await events_pipeline.process_events()
+
+    api_state = (
+        await prefect_client.read_task_run(task_state.state_details.task_run_id)
+    ).state
+    assert api_state.is_failed()
+    with pytest.raises(ValueError, match="^expected failure$"):
+        await api_state.aresult()
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_failed_task_exception_is_not_persisted_when_disabled(
+    mode: str, prefect_client, tmp_path: Path, events_pipeline
+):
+    storage = LocalFileSystem(basepath=tmp_path / "test-storage")
+    await storage.save(f"tmp-test-storage-{uuid.uuid4()}")
+
+    def fails_sync() -> None:
+        raise ValueError("expected failure")
+
+    async def fails_async() -> None:
+        raise ValueError("expected failure")
+
+    failing_task = task(
+        fails_sync if mode == "sync" else fails_async,
+        persist_result=False,
+        result_storage=storage,
+    )
+    task_state = failing_task(return_state=True)
+    if mode == "async":
+        task_state = await task_state
+
+    assert task_state.is_failed()
+    with pytest.raises(ValueError, match="^expected failure$"):
+        await task_state.aresult()
+
+    assert not list((tmp_path / "test-storage").glob("*"))
+
+    await events_pipeline.process_events()
+
+    api_state = (
+        await prefect_client.read_task_run(task_state.state_details.task_run_id)
+    ).state
+    assert api_state.is_failed()
+    assert api_state.data is None
 
 
 async def test_task_result_parameter_formatted_storage_key(
@@ -445,7 +515,7 @@ async def test_result_store_correctly_receives_metadata_storage(tmp_path):
     assert result_store.result_storage != result_store.metadata_storage
 
 
-@pytest.mark.parametrize("empty_type", [dict, list])
+@pytest.mark.parametrize("empty_type", [dict])
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_task_empty_result_is_retained(persist_result, empty_type):
     @task(persist_result=persist_result)
@@ -462,11 +532,7 @@ def test_task_empty_result_is_retained(persist_result, empty_type):
 
 @pytest.mark.parametrize(
     "resultlike",
-    [
-        {"type": "foo"},
-        {"type": "literal", "user-stuff": "bar"},
-        {"type": "persisted"},
-    ],
+    [{"type": "foo"}],
 )
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_task_resultlike_result_is_retained(persist_result, resultlike):

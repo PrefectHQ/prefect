@@ -1,16 +1,16 @@
 import { createFileRoute, Navigate, redirect } from "@tanstack/react-router";
-import { zodValidator } from "@tanstack/zod-adapter";
 import { z } from "zod";
 import { useAuthSafe } from "@/auth";
 import { LoginPage } from "@/components/auth/login-page";
 import { PrefectLoading } from "@/components/ui/loading";
+import { isSafeRedirectPath } from "@/utils";
 
 const loginSearchSchema = z.object({
-	redirectTo: z.string().optional(),
+	redirectTo: z.string().refine(isSafeRedirectPath).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/login")({
-	validateSearch: zodValidator(loginSearchSchema),
+	validateSearch: loginSearchSchema,
 	beforeLoad: ({ context, search }) => {
 		// If already authenticated, redirect away from login page
 		if (!context.auth.isLoading && context.auth.isAuthenticated) {

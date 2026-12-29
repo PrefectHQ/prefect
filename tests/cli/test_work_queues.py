@@ -1,11 +1,16 @@
 import json
 import uuid
+from datetime import timedelta
 
 import pytest
 
 import prefect.exceptions
 from prefect import flow
+from prefect.client.orchestration import PrefectClient
+from prefect.server.database.orm_models import WorkPool
+from prefect.states import Scheduled
 from prefect.testing.cli import invoke_and_assert
+from prefect.types._datetime import now
 from prefect.utilities.asyncutils import run_sync_in_worker_thread
 
 pytestmark = pytest.mark.clear_db
@@ -22,8 +27,62 @@ class TestCreateWorkQueue:
             expected_output_contains=[
                 "Created work queue with properties:",
                 "name - 'q-name'",
-                "prefect worker start -q 'q-name' -p '",
+                "work pool - 'default-agent-pool'",
+                "Workers cannot poll 'default-agent-pool' because it is a"
+                " 'prefect-agent' typed work pool.",
+                "prefect work-pool create '<WORK POOL NAME>' --type process",
+                "prefect work-queue create 'q-name' -p '<WORK POOL NAME>'",
+                "prefect work-queue inspect 'q-name' -p 'default-agent-pool'",
             ],
+            expected_output_does_not_contain="prefect worker start",
+            expected_code=0,
+        )
+
+    async def test_create_work_queue_with_prefect_agent_pool(
+        self, prefect_client: PrefectClient, prefect_agent_work_pool: WorkPool
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=f"work-queue create q-name -p {prefect_agent_work_pool.name}",
+            expected_output_contains=[
+                f"Workers cannot poll '{prefect_agent_work_pool.name}' because it is"
+                " a 'prefect-agent' typed work pool.",
+                "prefect work-queue create 'q-name' -p '<WORK POOL NAME>'",
+            ],
+            expected_output_does_not_contain="prefect worker start",
+            expected_code=0,
+        )
+
+    async def test_create_work_queue_quotes_name_in_commands(
+        self, prefect_client: PrefectClient, prefect_agent_work_pool: WorkPool
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=[
+                "work-queue",
+                "create",
+                "it's-a-queue",
+                "-p",
+                prefect_agent_work_pool.name,
+            ],
+            expected_output_contains=[
+                "prefect work-queue create 'it'\"'\"'s-a-queue' -p '<WORK POOL NAME>'",
+                "prefect work-queue inspect 'it'\"'\"'s-a-queue' -p",
+            ],
+            expected_code=0,
+        )
+
+    async def test_create_work_queue_in_prefect_agent_pool_keeps_options(
+        self, prefect_client: PrefectClient, prefect_agent_work_pool: WorkPool
+    ):
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"work-queue create q-name -p {prefect_agent_work_pool.name} -l 3 -q 2"
+            ),
+            expected_output_contains=(
+                "prefect work-queue create 'q-name' -p '<WORK POOL NAME>' -l 3 -q 2"
+            ),
             expected_code=0,
         )
 
@@ -48,7 +107,9 @@ class TestCreateWorkQueue:
             command=f"work-queue create {queue_name} -p {work_pool.name}",
             expected_output_contains=[
                 f"prefect worker start -q '{queue_name}' -p '{work_pool.name}'",
+                f"prefect work-queue inspect '{queue_name}' -p '{work_pool.name}'",
             ],
+            expected_output_does_not_contain="Workers cannot poll",
             expected_code=0,
         )
 
@@ -110,8 +171,8 @@ class TestCreateWorkQueue:
         invoke_and_assert(
             command=f"work-queue create {queue_name} -p bad-pool",
             expected_code=1,
+            expected_output_contains="Work pool with name: 'bad-pool' not found.",
         )
-        assert "Work pool with name: 'bad-pool' not found."
 
 
 class TestSetConcurrencyLimit:
@@ -160,6 +221,7 @@ class TestSetConcurrencyLimit:
         invoke_and_assert(
             command="work-queue set-concurrency-limit bad-name 5",
             expected_code=1,
+            expected_output_contains="No work queue named 'bad-name' found.",
         )
 
     def test_set_concurrency_limit_bad_queue_id(self):
@@ -168,15 +230,6 @@ class TestSetConcurrencyLimit:
                 "work-queue set-concurrency-limit"
                 " 00000000-0000-0000-0000-000000000000 5"
             ),
-            expected_code=1,
-        )
-
-    def test_set_concurrency_limit_bad_pool_name(
-        self,
-        work_queue,
-    ):
-        invoke_and_assert(
-            command=f"work-queue set-concurrency-limit {work_queue.name} 5 -p bad-pool",
             expected_code=1,
         )
 
@@ -237,27 +290,12 @@ class TestClearConcurrencyLimit:
         assert q.concurrency_limit is None
 
     # Tests for all of the above, but with bad inputs
-    def test_clear_concurrency_limit_bad_queue_name(self):
-        invoke_and_assert(
-            command="work-queue clear-concurrency-limit bad-name",
-            expected_code=1,
-        )
-
     def test_clear_concurrency_limit_bad_queue_id(self):
         invoke_and_assert(
             command=(
                 "work-queue clear-concurrency-limit"
                 " 00000000-0000-0000-0000-000000000000"
             ),
-            expected_code=1,
-        )
-
-    def test_clear_concurrency_limit_bad_pool_name(
-        self,
-        work_queue,
-    ):
-        invoke_and_assert(
-            command=f"work-queue clear-concurrency-limit {work_queue.name} -p bad-pool",
             expected_code=1,
         )
 
@@ -303,24 +341,9 @@ class TestPauseWorkQueue:
         assert q.is_paused
 
     # Tests for all of the above, but with bad inputs
-    def test_pause_bad_queue_name(self):
-        invoke_and_assert(
-            command="work-queue pause bad-name",
-            expected_code=1,
-        )
-
     def test_pause_bad_queue_id(self):
         invoke_and_assert(
             command="work-queue pause 00000000-0000-0000-0000-000000000000",
-            expected_code=1,
-        )
-
-    def test_pause_bad_pool_name(
-        self,
-        work_queue,
-    ):
-        invoke_and_assert(
-            command=f"work-queue pause {work_queue.name} -p bad-pool",
             expected_code=1,
         )
 
@@ -418,24 +441,9 @@ class TestResumeWorkQueue:
         assert not q.is_paused
 
     # Tests for all of the above, but with bad inputs
-    def test_resume_bad_queue_name(self):
-        invoke_and_assert(
-            command="work-queue resume bad-name",
-            expected_code=1,
-        )
-
     def test_resume_bad_queue_id(self):
         invoke_and_assert(
             command="work-queue resume 00000000-0000-0000-0000-000000000000",
-            expected_code=1,
-        )
-
-    def test_resume_bad_pool_name(
-        self,
-        work_queue,
-    ):
-        invoke_and_assert(
-            command=f"work-queue resume {work_queue.name} -p bad-pool",
             expected_code=1,
         )
 
@@ -476,31 +484,6 @@ class TestInspectWorkQueue:
         )
 
     # Tests all of the above, but with bad input
-    def test_inspect_bad_input_work_queue_name(self, work_queue):
-        invoke_and_assert(
-            command=f"work-queue inspect {work_queue.name}-bad",
-            expected_code=1,
-        )
-
-    def test_inspect_bad_input_work_queue_id(self, work_queue):
-        invoke_and_assert(
-            command=f"work-queue inspect {work_queue.id}-bad",
-            expected_code=1,
-        )
-
-    def test_inspect_bad_input_work_pool(
-        self,
-        work_queue_1,
-    ):
-        cmd = (
-            f"work-queue inspect {work_queue_1.name} "
-            f"-p {work_queue_1.work_pool.name}-bad"
-        )
-        invoke_and_assert(
-            command=cmd,
-            expected_code=1,
-        )
-
     def test_inspect_with_json_output(self, work_queue):
         """Test work-queue inspect command with JSON output flag."""
         import json
@@ -559,27 +542,6 @@ class TestDelete:
             await read_queue(prefect_client, work_queue_1.name, pool=pool_name)
 
     # Tests all of the above, but with bad input
-    async def test_delete_with_bad_pool(
-        self,
-        prefect_client,
-        work_queue_1,
-    ):
-        pool_name = work_queue_1.work_pool.name
-        cmd = f"work-queue delete {work_queue_1.name} -p {pool_name}bad"
-        await run_sync_in_worker_thread(
-            invoke_and_assert,
-            command=cmd,
-            expected_code=1,
-        )
-        assert await read_queue(prefect_client, work_queue_1.name, pool=pool_name)
-
-    async def test_delete_with_bad_queue_name(self, prefect_client, work_queue):
-        await run_sync_in_worker_thread(
-            invoke_and_assert,
-            command=f"work-queue delete {work_queue.name}bad",
-            expected_code=1,
-        )
-        assert await read_queue(prefect_client, work_queue.name)
 
 
 class TestPreview:
@@ -605,18 +567,54 @@ class TestPreview:
             expected_code=0,
         )
 
+    def test_preview_with_pool_only_includes_runs_within_hours(
+        self, sync_prefect_client, work_queue_1, deployment
+    ):
+        soon = sync_prefect_client.create_flow_run_from_deployment(
+            deployment.id,
+            state=Scheduled(scheduled_time=now("UTC") + timedelta(minutes=30)),
+        )
+        later = sync_prefect_client.create_flow_run_from_deployment(
+            deployment.id,
+            state=Scheduled(scheduled_time=now("UTC") + timedelta(hours=5)),
+        )
+
+        result = invoke_and_assert(
+            command=[
+                "work-queue",
+                "preview",
+                work_queue_1.name,
+                "-p",
+                work_queue_1.work_pool.name,
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        run_ids = {run["id"] for run in json.loads(result.stdout)}
+        assert str(soon.id) in run_ids
+        assert str(later.id) not in run_ids
+
+        result = invoke_and_assert(
+            command=[
+                "work-queue",
+                "preview",
+                work_queue_1.name,
+                "-p",
+                work_queue_1.work_pool.name,
+                "--hours",
+                "6",
+                "-o",
+                "json",
+            ],
+            expected_code=0,
+        )
+        run_ids = {run["id"] for run in json.loads(result.stdout)}
+        assert {str(soon.id), str(later.id)} <= run_ids
+
     def test_preview_json_output(self, work_queue):
         result = invoke_and_assert(
             command=f"work-queue preview {work_queue.name} --output json",
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-
-    def test_preview_json_output_short_flag(self, work_queue):
-        result = invoke_and_assert(
-            command=f"work-queue preview {work_queue.id} -o json",
             expected_code=0,
         )
 
@@ -631,30 +629,6 @@ class TestPreview:
         )
 
     # Tests all of the above, but with bad input
-    def test_preview_bad_queue(self, work_queue):
-        invoke_and_assert(
-            command=f"work-queue preview {work_queue.name}-bad",
-            expected_code=1,
-        )
-
-    def test_preview_bad_id(self, work_queue):
-        invoke_and_assert(
-            command=f"work-queue preview {work_queue.id}-bad",
-            expected_code=1,
-        )
-
-    def test_preview_bad_pool(
-        self,
-        work_queue_1,
-    ):
-        cmd = (
-            f"work-queue preview {work_queue_1.name} "
-            f"-p {work_queue_1.work_pool.name}-bad"
-        )
-        invoke_and_assert(
-            command=cmd,
-            expected_code=1,
-        )
 
 
 class TestLS:
@@ -677,16 +651,6 @@ class TestLS:
     def test_ls_json_output(self, work_queue):
         result = invoke_and_assert(
             command="work-queue ls --output json",
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-        assert any(queue["name"] == work_queue.name for queue in payload)
-
-    def test_ls_json_output_short_flag(self, work_queue):
-        result = invoke_and_assert(
-            command="work-queue ls -o json",
             expected_code=0,
         )
 

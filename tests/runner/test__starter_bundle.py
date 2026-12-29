@@ -5,7 +5,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from prefect.runner._process_manager import ProcessHandle
+from prefect.runner._process_manager import (
+    ProcessHandle,
+    _WindowsSpawnProcessTerminationScope,
+)
 from prefect.runner._starter_bundle import BundleExecutionStarter
 
 pytestmark = pytest.mark.clear_db
@@ -76,6 +79,26 @@ class TestBundleExecutionStarter:
         handle = mock_task_status.started.call_args[0][0]
         assert isinstance(handle, ProcessHandle)
         assert handle.pid == 456
+
+    async def test_start_uses_spawn_termination_scope_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr("prefect.runner._process_manager.sys.platform", "win32")
+        mock_process = MagicMock(pid=456)
+        mock_task_status = MagicMock()
+
+        starter = BundleExecutionStarter(bundle=MagicMock())
+
+        with patch(
+            "prefect.runner._starter_bundle.execute_bundle_in_subprocess",
+            return_value=mock_process,
+        ):
+            await starter.start(MagicMock(), task_status=mock_task_status)
+
+        handle = mock_task_status.started.call_args[0][0]
+        assert isinstance(
+            handle.termination_scope, _WindowsSpawnProcessTerminationScope
+        )
 
     async def test_start_passes_cwd(self):
         mock_bundle = MagicMock()
@@ -164,6 +187,38 @@ class TestBundleExecutionStarter:
                 raise AssertionError("expected PermissionError")
 
         control_channel.unregister.assert_called_once_with(mock_flow_run.id)
+
+    async def test_start_passes_control_session_env_to_subprocess(self):
+        mock_bundle = MagicMock()
+        mock_flow_run = MagicMock()
+        mock_flow_run.id = "flow-run-id"
+        mock_process = MagicMock()
+        mock_process.join = MagicMock()
+
+        control_channel = MagicMock()
+        control_channel.register.return_value = (54321, "deadbeef" * 4)
+        starter = BundleExecutionStarter(
+            bundle=mock_bundle,
+            env={"EXISTING_VAR": "present"},
+            control_channel=control_channel,
+        )
+
+        with patch(
+            "prefect.runner._starter_bundle.execute_bundle_in_subprocess",
+            return_value=mock_process,
+        ) as mock_exec:
+            await starter.start(mock_flow_run)
+
+        control_channel.register.assert_called_once_with(mock_flow_run.id)
+        mock_exec.assert_called_once_with(
+            mock_bundle,
+            cwd=None,
+            env={
+                "EXISTING_VAR": "present",
+                "PREFECT__CONTROL_PORT": "54321",
+                "PREFECT__CONTROL_TOKEN": "deadbeef" * 4,
+            },
+        )
 
     async def test_start_omits_control_env_when_channel_is_disabled(self):
         mock_bundle = MagicMock()

@@ -390,6 +390,22 @@ async def test_increment_concurrency_limit_slots_gt_zero_422(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease", "decrement"])
+async def test_bulk_slot_endpoints_reject_empty_names_422(
+    endpoint: str,
+    client: AsyncClient,
+):
+    response = await client.post(
+        f"/v2/concurrency_limits/{endpoint}",
+        json={"names": [], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 422
+    errors = response.json()["exception_detail"]
+    assert [(error["loc"], error["type"]) for error in errors] == [
+        (["body", "names"], "too_short")
+    ]
+
+
 @pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_slots_with_unknown_name(
     endpoint: str,
@@ -725,12 +741,127 @@ async def test_increment_concurrency_limit_inactive(
     assert response.status_code == 200
     limits = response.json() if endpoint == "increment" else response.json()["limits"]
     assert [limit["id"] for limit in limits] == [str(inactive.id)]
+    assert [limit["active"] for limit in limits] == [False]
 
     refreshed_limit = await read_concurrency_limit(
         session=session, concurrency_limit_id=inactive.id
     )
     assert refreshed_limit
     assert refreshed_limit.active_slots == 0  # Inactive limits are not incremented
+
+
+async def test_increment_with_lease_only_leases_active_limits(
+    client: AsyncClient,
+    session: AsyncSession,
+    concurrency_limit: ConcurrencyLimitV2,
+):
+    inactive = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="inactive_limit",
+            limit=10,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={
+            "names": [concurrency_limit.name, inactive.name],
+            "slots": 1,
+            "mode": "concurrency",
+        },
+    )
+    assert response.status_code == 200
+    assert {limit["id"]: limit["active"] for limit in response.json()["limits"]} == {
+        str(concurrency_limit.id): True,
+        str(inactive.id): False,
+    }
+
+    lease_storage = get_concurrency_lease_storage()
+    lease = await lease_storage.read_lease(uuid.UUID(response.json()["lease_id"]))
+    assert lease
+    assert lease.resource_ids == [concurrency_limit.id]
+
+
+async def test_increment_with_lease_inactive_limits_hold_no_resources(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    inactive = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="inactive_limit",
+            limit=10,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [inactive.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+
+    lease_storage = get_concurrency_lease_storage()
+    lease = await lease_storage.read_lease(uuid.UUID(response.json()["lease_id"]))
+    assert lease
+    assert lease.resource_ids == []
+
+
+@pytest.mark.usefixtures("use_filesystem_lease_storage")
+async def test_releasing_lease_from_inactive_period_does_not_free_slots_after_enabling(
+    client: AsyncClient,
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            active=False,
+            name="enabled_later",
+            limit=1,
+        ),
+    )
+    await session.commit()
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+    disabled_period_lease_id = response.json()["lease_id"]
+
+    lease = await get_concurrency_lease_storage().read_lease(disabled_period_lease_id)
+    assert lease
+    assert lease.resource_ids == []
+
+    response = await client.patch(
+        f"/v2/concurrency_limits/{limit.id}", json={"active": True}
+    )
+    assert response.status_code == 204, response.text
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+
+    response = await client.post(
+        "/v2/concurrency_limits/decrement-with-lease",
+        json={"lease_id": disabled_period_lease_id},
+    )
+    assert response.status_code == 204, response.text
+
+    response = await client.get(f"/v2/concurrency_limits/{limit.id}")
+    assert response.json()["active_slots"] == 1
+
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 423
 
 
 @pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
@@ -751,6 +882,7 @@ async def test_increment_concurrency_limit_locked(
         },
     )
     assert response.status_code == 423
+    assert "Retry-After" in response.headers
 
     refreshed_limit = await read_concurrency_limit(
         session=session, concurrency_limit_id=locked_concurrency_limit.id
@@ -759,9 +891,7 @@ async def test_increment_concurrency_limit_locked(
     assert refreshed_limit.active_slots == refreshed_limit.limit
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_locked_no_decay_retry_after_header(
-    endpoint: str,
     locked_concurrency_limit: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
@@ -774,7 +904,7 @@ async def test_increment_concurrency_limit_locked_no_decay_retry_after_header(
     await session.commit()
 
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment-with-lease",
         json={
             "names": [locked_concurrency_limit.name],
             "slots": 1,
@@ -791,9 +921,7 @@ async def test_increment_concurrency_limit_locked_no_decay_retry_after_header(
     assert abs(actual_retry_after - expected_retry_after) < expected_retry_after * 0.5
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_with_decay_locked_retry_after_header(
-    endpoint: str,
     locked_concurrency_limit_with_decay: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
@@ -806,7 +934,7 @@ async def test_increment_concurrency_limit_with_decay_locked_retry_after_header(
     await session.commit()
 
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment",
         json={
             "names": [locked_concurrency_limit_with_decay.name],
             "slots": 1,
@@ -844,9 +972,7 @@ async def locked_tag_concurrency_limit(session: AsyncSession) -> ConcurrencyLimi
     return ConcurrencyLimitV2.model_validate(concurrency_limit)
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_locked_caps_excessive_retry_after(
-    endpoint: str,
     locked_tag_concurrency_limit: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
@@ -869,7 +995,7 @@ async def test_increment_concurrency_limit_locked_caps_excessive_retry_after(
     await session.commit()
 
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment-with-lease",
         json={
             "names": [locked_tag_concurrency_limit.name],
             "slots": 1,
@@ -914,9 +1040,7 @@ async def locked_tag_concurrency_limit_low_avg(
     return ConcurrencyLimitV2.model_validate(concurrency_limit)
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_locked_respects_low_avg(
-    endpoint: str,
     locked_tag_concurrency_limit_low_avg: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
@@ -938,7 +1062,7 @@ async def test_increment_concurrency_limit_locked_respects_low_avg(
     await session.commit()
 
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment-with-lease",
         json={
             "names": [locked_tag_concurrency_limit_low_avg.name],
             "slots": 1,
@@ -982,9 +1106,7 @@ async def locked_concurrency_limit_moderate_avg(
     return ConcurrencyLimitV2.model_validate(concurrency_limit)
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_caps_retry_after_with_high_denied_slots(
-    endpoint: str,
     locked_concurrency_limit_moderate_avg: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
@@ -1014,7 +1136,7 @@ async def test_increment_concurrency_limit_caps_retry_after_with_high_denied_slo
     await session.commit()
 
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment-with-lease",
         json={
             "names": [locked_concurrency_limit_moderate_avg.name],
             "slots": 1,
@@ -1035,15 +1157,13 @@ async def test_increment_concurrency_limit_caps_retry_after_with_high_denied_slo
     )
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_slot_request_higher_than_limit(
-    endpoint: str,
     concurrency_limit: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
 ):
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment-with-lease",
         json={
             "names": [concurrency_limit.name],
             "slots": concurrency_limit.limit + 1,
@@ -1060,15 +1180,13 @@ async def test_increment_concurrency_limit_slot_request_higher_than_limit(
     assert refreshed_limit.active_slots == 0
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_rate_limit_mode(
-    endpoint: str,
     concurrency_limit_with_decay: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
 ):
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment",
         json={
             "names": [concurrency_limit_with_decay.name],
             "slots": 1,
@@ -1084,14 +1202,12 @@ async def test_increment_concurrency_limit_rate_limit_mode(
     assert refreshed_limit.active_slots == 1
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_rate_limit_mode_doesnt_create_by_default(
-    endpoint: str,
     client: AsyncClient,
     session: AsyncSession,
 ):
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment",
         json={
             "names": ["ignored_limit"],
             "slots": 1,
@@ -1107,15 +1223,13 @@ async def test_increment_concurrency_limit_rate_limit_mode_doesnt_create_by_defa
     assert refreshed_limit is None
 
 
-@pytest.mark.parametrize("endpoint", ["increment", "increment-with-lease"])
 async def test_increment_concurrency_limit_rate_limit_mode_limit_without_decay(
-    endpoint: str,
     concurrency_limit: ConcurrencyLimitV2,
     client: AsyncClient,
     session: AsyncSession,
 ):
     response = await client.post(
-        f"/v2/concurrency_limits/{endpoint}",
+        "/v2/concurrency_limits/increment",
         json={
             "names": [concurrency_limit.name],
             "slots": 1,
@@ -1221,6 +1335,38 @@ async def test_decrement_concurrency_limit_with_lease(
 
     refreshed_limit = await client.get(f"/v2/concurrency_limits/{concurrency_limit.id}")
     assert refreshed_limit.status_code == 200
+    assert refreshed_limit.json()["active_slots"] == 0
+
+
+async def test_decrement_concurrency_limit_with_lease_after_limit_lowered_to_zero(
+    concurrency_limit: ConcurrencyLimitV2,
+    client: AsyncClient,
+):
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [concurrency_limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+    lease_id = response.json()["lease_id"]
+
+    patch_response = await client.patch(
+        f"/v2/concurrency_limits/{concurrency_limit.id}",
+        json={"limit": 0},
+    )
+    assert patch_response.status_code == 204, patch_response.text
+
+    release_response = await client.post(
+        "/v2/concurrency_limits/decrement-with-lease",
+        json={"lease_id": lease_id},
+    )
+    assert release_response.status_code == 204, release_response.text
+
+    lease = await get_concurrency_lease_storage().read_lease(lease_id)
+    assert not lease
+
+    refreshed_limit = await client.get(f"/v2/concurrency_limits/{concurrency_limit.id}")
+    assert refreshed_limit.status_code == 200
+    assert refreshed_limit.json()["limit"] == 0
     assert refreshed_limit.json()["active_slots"] == 0
 
 

@@ -1,5 +1,7 @@
 """Integrations for interacting with Azure Blob Storage"""
 
+import os
+import stat
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -207,8 +209,8 @@ class AzureBlobStorageContainer(
     """
 
     _block_type_name = "Azure Blob Storage Container"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/54e3fa7e00197a4fbd1d82ed62494cb58d08c96a-250x250.png"  # noqa
-    _documentation_url = "https://docs.prefect.io/integrations/prefect-azure"  # noqa
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/microsoft-azure.png"  # noqa
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-azure"  # noqa
 
     container_name: str = Field(
         default=..., description="The name of a Azure Blob Storage container."
@@ -538,7 +540,7 @@ class AzureBlobStorageContainer(
                 self.container_name, full_container_path
             ) as blob_client:
                 try:
-                    with open(from_path, "rb") as f:
+                    with open(os.fspath(from_path), "rb") as f:
                         await blob_client.upload_blob(f, **upload_kwargs)
                 except ResourceNotFoundError as exc:
                     raise RuntimeError(
@@ -662,7 +664,7 @@ class AzureBlobStorageContainer(
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -673,7 +675,7 @@ class AzureBlobStorageContainer(
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )

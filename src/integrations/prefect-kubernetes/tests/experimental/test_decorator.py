@@ -1,5 +1,6 @@
 import uuid
-from typing import Generator
+from collections.abc import Generator
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -218,15 +219,22 @@ class TestKubernetesDecoratorIncludeFiles:
 
         assert test_flow.include_files == []
 
-    def test_include_files_with_valid_strings(self, mock_submit: AsyncMock) -> None:
+    def test_include_files_with_valid_strings(
+        self, mock_submit: AsyncMock, tmp_path: Path
+    ) -> None:
         """Test that include_files with valid strings is stored correctly"""
 
-        @kubernetes(work_pool="test-pool", include_files=["config.yaml", "data/"])
+        @kubernetes(
+            work_pool="test-pool",
+            include_files=["config.yaml", "data/"],
+            include_files_base_dir=tmp_path,
+        )
         @prefect.flow
         def test_flow():
             return "test"
 
         assert test_flow.include_files == ["config.yaml", "data/"]
+        assert test_flow.include_files_base_dir == str(tmp_path)
 
     def test_include_files_tuple_converted_to_list(
         self, mock_submit: AsyncMock

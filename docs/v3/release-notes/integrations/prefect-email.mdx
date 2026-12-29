@@ -1,0 +1,75 @@
+---
+title: prefect-email release notes
+sidebarTitle: prefect-email
+description: Release notes for prefect-email 0.4.3 through 0.5.1, which add Python 3.13 and 3.14 support, drop Python 3.9 and 3.10, quote attachment filenames, send plain-text and HTML bodies as alternatives, and omit unset recipient headers.
+---
+
+## 0.5.2
+
+_Released on December 21, 2026_
+
+**Documentation**
+
+- Generate full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Bug Fixes**
+
+- Use filesystem paths for email attachments and inline images, deriving each attachment filename from the same path [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.5.1
+
+_Released on December 07, 2026_
+
+**Bug Fixes**
+
+- Send plain text and HTML bodies as alternatives in `email_send_message` so clients do not render both; when both `msg` and `msg_plain` are given, the returned MIME tree nests them under `multipart/alternative` [#24114](https://github.com/PrefectHQ/prefect/pull/24114) by [@anishmehta24](https://github.com/anishmehta24)
+- Omit unset To/Cc/Bcc headers in `email_send_message` [#24218](https://github.com/PrefectHQ/prefect/pull/24218) by [@anishmehta24](https://github.com/anishmehta24)
+
+---
+
+## 0.5.0
+
+_Released on November 19, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Features**
+
+- Add Python 3.14 support to the integration classifiers and test matrix [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+
+**Bug Fixes**
+
+- Quote attachment filenames in `email_send_message` [#23905](https://github.com/PrefectHQ/prefect/pull/23905) by [@anishmehta24](https://github.com/anishmehta24)
+
+**Documentation**
+
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Replace Sanity-hosted logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.4.3
+
+_Released on September 08, 2026_
+
+**Features**
+
+- Add Python 3.13 support to the integration classifiers and test matrix [#17791](https://github.com/PrefectHQ/prefect/pull/17791) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Documentation**
+
+- Regenerate API references with mdxify `>=0.2.45` [#22344](https://github.com/PrefectHQ/prefect/pull/22344) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Set up automatic `prefect-email` API reference docs via mdxify [#20711](https://github.com/PrefectHQ/prefect/pull/20711) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Remove Python 3.9 support [#19273](https://github.com/PrefectHQ/prefect/pull/19273) by [@desertaxle](https://github.com/desertaxle)
+
+---

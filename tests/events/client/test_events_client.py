@@ -1,10 +1,15 @@
 import asyncio
+import base64
+import contextlib
 import logging
 import ssl
 from typing import Type
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
 import pytest
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosedError
 
 from prefect.events import Event, get_events_client
@@ -49,6 +54,17 @@ def assert_recorded_events_in_order(recorder: Recorder, events: list[Event]):
     assert unique_events == events
 
 
+async def wait_for_events_to_be_confirmed(
+    client: PrefectEventsClient, timeout: float = 5
+) -> None:
+    """Wait until the client holds no unconfirmed events, or until `timeout`
+    seconds pass, so the caller's own assertion reports a failure."""
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(timeout):
+            while client._unconfirmed_events:
+                await asyncio.sleep(0.01)
+
+
 @pytest.mark.usefixtures("ephemeral_settings")
 async def test_constructs_client_when_ephemeral_enabled():
     assert isinstance(get_events_client(), PrefectEventsClient)
@@ -68,19 +84,20 @@ def test_errors_when_missing_api_url_and_ephemeral_disabled():
 
 
 @pytest.mark.usefixtures("ephemeral_settings")
-async def test_prefect_api_tls_insecure_skip_verify_setting_set_to_true(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    with temporary_settings(
-        updates={
-            PREFECT_API_TLS_INSECURE_SKIP_VERIFY: True,
-            PREFECT_API_URL: "https://my-self-hosted-thing",
-            PREFECT_SERVER_ALLOW_EPHEMERAL_MODE: False,
-        }
+async def test_prefect_api_tls_insecure_skip_verify_setting_set_to_true():
+    with (
+        temporary_settings(
+            updates={
+                PREFECT_API_TLS_INSECURE_SKIP_VERIFY: True,
+                PREFECT_API_URL: "https://my-self-hosted-thing",
+                PREFECT_SERVER_ALLOW_EPHEMERAL_MODE: False,
+            }
+        ),
+        patch("prefect._internal.websockets.connect", wraps=connect) as mock_connect,
     ):
-        client = get_events_client()
+        get_events_client()
 
-    ssl_ctx = client._connect.connection_kwargs["ssl"]
+    ssl_ctx = mock_connect.call_args.kwargs["ssl"]
 
     # Verify it's an SSL context with the correct insecure settings
     assert isinstance(ssl_ctx, ssl.SSLContext)
@@ -235,7 +252,6 @@ async def test_reconnects_and_resends_after_hard_disconnect(
 
 @pytest.mark.parametrize("attempts", [4, 1, 0])
 async def test_gives_up_after_a_certain_amount_of_tries(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -243,7 +259,7 @@ async def test_gives_up_after_a_certain_amount_of_tries(
     puppeteer: Puppeteer,
     attempts: int,
 ):
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1,
         reconnection_attempts=attempts,
     )
@@ -310,7 +326,6 @@ async def test_handles_api_url_with_trailing_slash(
 
 
 async def test_recovers_from_temporary_error_reconnecting(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -319,7 +334,7 @@ async def test_recovers_from_temporary_error_reconnecting(
 ):
     """Regression test for an error where the client encountered assertion errors in
     PrefectEventsClient._emit because the websocket was None"""
-    client = Client(checkpoint_every=1, reconnection_attempts=3)
+    client = PrefectEventsClient(checkpoint_every=1, reconnection_attempts=3)
     async with client:
         assert recorder.connections == 1
 
@@ -349,7 +364,6 @@ async def test_recovers_from_temporary_error_reconnecting(
 
 
 async def test_recovers_from_long_lasting_error_reconnecting(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -358,7 +372,7 @@ async def test_recovers_from_long_lasting_error_reconnecting(
 ):
     """Regression test for an error where the client encountered assertion errors in
     PrefectEventsClient._emit because the websocket was None"""
-    client = Client(checkpoint_every=1, reconnection_attempts=3)
+    client = PrefectEventsClient(checkpoint_every=1, reconnection_attempts=3)
     async with client:
         assert recorder.connections == 1
 
@@ -464,6 +478,101 @@ async def test_events_subscriber_auth_string(puppeteer: Puppeteer, events_api_ur
                     pass  # Connection should fail during __aenter__
 
 
+def test_events_client_sends_basic_auth_header():
+    """The handshake carries the auth string as a basic auth header so that servers
+    and proxies that authenticate the upgrade request accept the connection"""
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        client = PrefectEventsClient()
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert client._connect.additional_headers == {"Authorization": f"Basic {token}"}
+
+
+def test_events_client_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        client = PrefectEventsClient()
+
+    assert not client._connect.additional_headers
+
+
+def test_cloud_events_client_sends_bearer_auth_header():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        client = PrefectCloudEventsClient()
+
+    assert client._connect.additional_headers == {"Authorization": "bearer my-token"}
+
+
+@pytest.mark.parametrize(
+    ("cancel", "close_raises"),
+    [
+        pytest.param(False, False, id="rejected"),
+        pytest.param(True, False, id="cancelled"),
+        pytest.param(False, True, id="rejected-with-cleanup-error"),
+    ],
+)
+async def test_events_client_closes_socket_when_context_fails_to_enter(
+    monkeypatch: pytest.MonkeyPatch, cancel: bool, close_raises: bool
+):
+    monkeypatch.setattr("prefect.events.clients.check_server_version", AsyncMock())
+    auth_started = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    async def handle_connection(websocket: ServerConnection) -> None:
+        await websocket.recv()
+        auth_started.set()
+        if not cancel:
+            await websocket.send('{"type": "auth_failure", "reason": "denied"}')
+        await websocket.wait_closed()
+        disconnected.set()
+
+    async with serve(
+        handle_connection, "127.0.0.1", 0, subprotocols=["prefect"]
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = PrefectEventsClient(f"http://127.0.0.1:{port}/api")
+        if close_raises:
+            close = client._connect.__aexit__
+
+            async def close_with_error(exc_type, exc_val, exc_tb):
+                await close(exc_type, exc_val, exc_tb)
+                raise OSError("WebSocket cleanup failed")
+
+            monkeypatch.setattr(client._connect, "__aexit__", close_with_error)
+
+        async def use_client() -> None:
+            async with client:
+                pytest.fail("the context should fail to enter")
+
+        async with asyncio.timeout(5):
+            if cancel:
+                task = asyncio.create_task(use_client())
+                await auth_started.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(Exception, match="Unable to authenticate"):
+                    await use_client()
+
+            await disconnected.wait()
+
+
 async def test_events_client_aexit_handles_failed_connection(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -516,7 +625,7 @@ async def test_events_subscriber_aexit_handles_failed_connection(
     def mock_connect(*args, **kwargs):
         return MockConnectFailsOnEnter()
 
-    monkeypatch.setattr("prefect.events.clients.websocket_connect", mock_connect)
+    monkeypatch.setattr("prefect.events.clients.subscriber_connect", mock_connect)
 
     with pytest.raises(ConnectionError, match="Connection failed"):
         async with PrefectEventSubscriber(api_url="http://localhost/api"):
@@ -748,15 +857,13 @@ async def test_background_checkpoint_clears_unconfirmed_events(
         await client.emit(example_event_2)
         assert len(client._unconfirmed_events) == 2
 
-        # Wait for background checkpoint to fire
-        await asyncio.sleep(0.2)
+        await wait_for_events_to_be_confirmed(client)
         assert len(client._unconfirmed_events) == 0
 
     assert recorder.events == [example_event_1, example_event_2]
 
 
 async def test_reconnect_only_resends_events_after_interval_checkpoint(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -764,8 +871,8 @@ async def test_reconnect_only_resends_events_after_interval_checkpoint(
     puppeteer: Puppeteer,
 ):
     """After a background checkpoint clears confirmed events, a reconnect should
-    only resend events emitted after the checkpoint — not the full history."""
-    client = Client(
+    only resend events emitted after the checkpoint, not the full history."""
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -773,21 +880,32 @@ async def test_reconnect_only_resends_events_after_interval_checkpoint(
         await client.emit(example_event_1)
         await client.emit(example_event_2)
 
-        # Wait for background checkpoint to confirm events 1 and 2
-        await asyncio.sleep(0.2)
+        await wait_for_events_to_be_confirmed(client)
+        assert len(client._unconfirmed_events) == 0
 
-        # Now disconnect — only event_3 (emitted after checkpoint) should be resent
+        # Now disconnect; only event_3 (emitted after the checkpoint) should be resent
         puppeteer.hard_disconnect_after = example_event_3.id
         await client.emit(example_event_3)
+
+        # The background checkpoint pings the dead connection, reconnects, and
+        # resends the events still unconfirmed
+        await wait_for_events_to_be_confirmed(client)
+        assert len(client._unconfirmed_events) == 0
 
     assert_recorded_events_in_order(
         recorder,
         [example_event_1, example_event_2, example_event_3],
     )
+    assert recorder.events == [
+        example_event_1,
+        example_event_2,
+        example_event_3,
+        example_event_3,
+    ]
+    assert recorder.connections == 2
 
 
 async def test_background_checkpoint_reconnects_after_connection_loss(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
@@ -795,7 +913,7 @@ async def test_background_checkpoint_reconnects_after_connection_loss(
     """If the connection dies while events are unconfirmed (e.g. a server
     restart) and nothing else is emitted, the background checkpoint task should
     reconnect and resend them instead of pinging the dead connection forever."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -808,7 +926,7 @@ async def test_background_checkpoint_reconnects_after_connection_loss(
 
         # Wait for the background checkpoint to notice the dead connection,
         # reconnect, resend, and confirm
-        await asyncio.sleep(0.5)
+        await wait_for_events_to_be_confirmed(client)
         assert len(client._unconfirmed_events) == 0
 
     # The event was received once before the disconnect and once as a resend
@@ -817,7 +935,6 @@ async def test_background_checkpoint_reconnects_after_connection_loss(
 
 
 async def test_background_checkpoint_retries_reconnect_until_server_available(
-    Client: Type[PrefectEventsClient],
     example_event_1: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
@@ -825,7 +942,7 @@ async def test_background_checkpoint_retries_reconnect_until_server_available(
     """If the server is unavailable when the background checkpoint tries to
     reconnect, it should keep retrying each interval and deliver the
     unconfirmed events once the server comes back."""
-    client = Client(
+    client = PrefectEventsClient(
         checkpoint_every=1000,
         checkpoint_interval=0.1,
     )
@@ -840,14 +957,13 @@ async def test_background_checkpoint_retries_reconnect_until_server_available(
         assert client._unconfirmed_events == [example_event_1]
 
         puppeteer.refuse_any_further_connections = False
-        await asyncio.sleep(0.5)
+        await wait_for_events_to_be_confirmed(client)
         assert len(client._unconfirmed_events) == 0
 
     assert recorder.events[-1] == example_event_1
 
 
-async def test_failed_resend_does_not_drop_unattempted_events(
-    Client: Type[PrefectEventsClient],
+async def test_failed_resend_keeps_unconfirmed_events(
     example_event_1: Event,
     example_event_2: Event,
     example_event_3: Event,
@@ -856,25 +972,22 @@ async def test_failed_resend_does_not_drop_unattempted_events(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """If the connection dies again partway through resending unconfirmed
-    events, the events whose resend was never attempted must be restored to
-    the buffer (not silently dropped) so a later reconnect can retry them."""
-    client = Client(
-        checkpoint_every=1000,
+    events, the events not yet confirmed stay in the buffer so a later
+    reconnect can retry them."""
+    client = PrefectEventsClient(
+        checkpoint_every=1,
         checkpoint_interval=60,  # keep the background loop out of the way
     )
     async with client:
         # Fail the second resend, as if the connection died mid-batch
-        emit_calls = 0
-        real_emit = client.emit
+        real_send = ClientConnection.send
 
-        async def flaky_emit(event: Event) -> None:
-            nonlocal emit_calls
-            emit_calls += 1
-            if emit_calls == 2:
+        async def flaky_send(self: ClientConnection, message: str) -> None:
+            if str(example_event_2.id) in message:
                 raise ConnectionClosedError(None, None)
-            await real_emit(event)
+            await real_send(self, message)
 
-        monkeypatch.setattr(client, "emit", flaky_emit)
+        monkeypatch.setattr(ClientConnection, "send", flaky_send)
         client._unconfirmed_events = [
             example_event_1,
             example_event_2,
@@ -884,7 +997,63 @@ async def test_failed_resend_does_not_drop_unattempted_events(
         with pytest.raises(ConnectionClosedError):
             await client._reconnect()
 
-        # event 1 was resent (and is buffered again until confirmed); event 3
-        # was never attempted and must have been restored, not dropped
-        assert example_event_1 in client._unconfirmed_events
-        assert example_event_3 in client._unconfirmed_events
+        assert client._unconfirmed_events == [example_event_2, example_event_3]
+
+
+async def test_concurrent_emits_reconnect_once_after_disconnect(
+    Client: Type[PrefectEventsClient],
+    example_event_1: Event,
+    recorder: Recorder,
+    puppeteer: Puppeteer,
+):
+    """When tasks sharing a client all find the connection closed, one of
+    them reconnects and the rest send on its connection."""
+    client = Client(checkpoint_every=1000)
+    async with client:
+        puppeteer.hard_disconnect_after = example_event_1.id
+        await client.emit(example_event_1)
+        assert client._websocket
+        await client._websocket.wait_closed()
+
+        events = [
+            Event(
+                event="concurrent.event",
+                resource={"prefect.resource.id": f"concurrent.{i}"},
+            )
+            for i in range(50)
+        ]
+        async with asyncio.TaskGroup() as tg:
+            for event in events:
+                tg.create_task(client.emit(event))
+
+    assert recorder.connections == 2
+    assert_recorded_events_in_order(recorder, [example_event_1, *events])
+
+
+async def test_exit_waits_for_emit_in_flight(
+    Client: Type[PrefectEventsClient],
+    example_event_1: Event,
+    recorder: Recorder,
+    puppeteer: Puppeteer,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Closing the client while an emit is in flight leaves no connection or
+    checkpoint task behind."""
+    pinging = asyncio.Event()
+    real_ping = ClientConnection.ping
+
+    async def slow_ping(self: ClientConnection, data: None = None):
+        pinging.set()
+        await asyncio.sleep(0.1)
+        return await real_ping(self, data)
+
+    client = Client(checkpoint_every=1)
+    async with client:
+        monkeypatch.setattr(ClientConnection, "ping", slow_ping)
+        emit = asyncio.create_task(client.emit(example_event_1))
+        await pinging.wait()
+    await emit
+
+    assert client._websocket is None
+    assert client._checkpoint_task is None
+    assert recorder.connections == 1

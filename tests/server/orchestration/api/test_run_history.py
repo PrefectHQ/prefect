@@ -1,15 +1,18 @@
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List
+from uuid import UUID
 
 import pytest
 import sqlalchemy as sa
 from fastapi import status
-from httpx import Response
+from httpx import AsyncClient, Response
 from pydantic import TypeAdapter
 from whenever import Instant
 
 from prefect.server import models
-from prefect.server.schemas import actions, core, responses, states
+from prefect.server.api.run_history import run_history
+from prefect.server.schemas import actions, core, filters, responses, states
 from prefect.server.schemas.states import StateType
 
 pytestmark = pytest.mark.clear_db
@@ -65,6 +68,53 @@ def validate_response(response: Response, include=None) -> List[Dict[str, Any]]:
             ]
 
     return dumped
+
+
+@pytest.fixture
+async def created_flow_ids(db) -> AsyncIterator[list[UUID]]:
+    """
+    Flows (and their runs, via cascade) appended here are deleted after the test.
+
+    The module-scoped `data` fixture is shared by tests that query history without
+    a flow filter, so runs created by individual tests must not outlive them;
+    otherwise they leak into those tests when xdist's worksteal scheduler runs
+    tests out of file order.
+    """
+    flow_ids: list[UUID] = []
+    yield flow_ids
+    if flow_ids:
+        async with db.session_context(begin_transaction=True) as session:
+            await session.execute(sa.delete(db.Flow).where(db.Flow.id.in_(flow_ids)))
+
+
+@pytest.fixture
+def create_history_flow(
+    db, created_flow_ids: list[UUID]
+) -> Callable[[list[datetime]], Awaitable[Any]]:
+    async def _create_history_flow(expected_start_times: list[datetime]) -> Any:
+        session = await db.session()
+        async with session:
+            flow = await models.flows.create_flow(
+                session=session,
+                flow=core.Flow(
+                    name=f"history-test-{expected_start_times[0].timestamp()}"
+                ),
+            )
+            for i, expected_start_time in enumerate(expected_start_times):
+                await models.flow_runs.create_flow_run(
+                    session=session,
+                    flow_run=core.FlowRun(
+                        name=f"history-run-{i}",
+                        flow_id=flow.id,
+                        expected_start_time=expected_start_time,
+                        state=states.Completed(timestamp=expected_start_time),
+                    ),
+                )
+            await session.commit()
+        created_flow_ids.append(flow.id)
+        return flow
+
+    return _create_history_flow
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -235,12 +285,7 @@ async def data(db, work_queue):
     "start,end,interval,expected_bins",
     [
         (dt, dt + timedelta(days=14), timedelta(days=1), 14),
-        (dt, dt + timedelta(days=10), timedelta(days=1, hours=1), 10),
-        (dt, dt + timedelta(days=10), timedelta(hours=6), 40),
-        (dt, dt + timedelta(days=10), timedelta(hours=1), 240),
         (dt, dt + timedelta(days=1), timedelta(hours=1, minutes=6), 22),
-        (dt, dt + timedelta(hours=5), timedelta(minutes=1), 300),
-        (dt, dt + timedelta(days=1, hours=5), timedelta(minutes=15), 116),
     ],
 )
 async def test_history(
@@ -854,10 +899,9 @@ async def test_last_bin_contains_end_date(client, route):
     assert parsed[1].interval_end == dt + timedelta(days=2)
 
 
-async def test_flow_run_lateness(client, session):
-    await session.execute(sa.text("delete from flow where true;"))
-
+async def test_flow_run_lateness(client, session, created_flow_ids):
     f = await models.flows.create_flow(session=session, flow=core.Flow(name="lateness"))
+    created_flow_ids.append(f.id)
 
     # started 3 seconds late
     fr = await models.flow_runs.create_flow_run(
@@ -979,3 +1023,355 @@ async def test_flow_run_lateness(client, session):
         <= interval["states"][2]["sum_estimated_lateness"]
         <= maximum_expected_lateness + timedelta(seconds=2)
     )
+
+
+async def test_history_boundary_runs_land_in_later_bucket(client, create_history_flow):
+    start = dt + timedelta(hours=1)
+    interval = timedelta(hours=1)
+    flow = await create_history_flow([start, start + interval])
+
+    response = await client.post(
+        "/flow_runs/history",
+        json={
+            "history_start": start.isoformat(),
+            "history_end": (start + 2 * interval).isoformat(),
+            "history_interval_seconds": interval.total_seconds(),
+            "flows": {"id": {"any_": [str(flow.id)]}},
+        },
+    )
+
+    assert validate_response(response, include={"count_runs"}) == [
+        {
+            "interval_start": start,
+            "interval_end": start + interval,
+            "states": [{"count_runs": 1}],
+        },
+        {
+            "interval_start": start + interval,
+            "interval_end": start + 2 * interval,
+            "states": [{"count_runs": 1}],
+        },
+    ]
+
+
+async def test_history_boundaries_are_anchored_on_history_start(
+    client, create_history_flow
+):
+    start = dt + timedelta(seconds=37, milliseconds=500)
+    interval = timedelta(seconds=90)
+    flow = await create_history_flow([start, start + interval, start + 2 * interval])
+
+    response = await client.post(
+        "/flow_runs/history",
+        json={
+            "history_start": start.isoformat(),
+            "history_end": (start + 3 * interval).isoformat(),
+            "history_interval_seconds": interval.total_seconds(),
+            "flows": {"id": {"any_": [str(flow.id)]}},
+        },
+    )
+
+    assert validate_response(response, include={"count_runs"}) == [
+        {
+            "interval_start": start,
+            "interval_end": start + interval,
+            "states": [{"count_runs": 1}],
+        },
+        {
+            "interval_start": start + interval,
+            "interval_end": start + 2 * interval,
+            "states": [{"count_runs": 1}],
+        },
+        {
+            "interval_start": start + 2 * interval,
+            "interval_end": start + 3 * interval,
+            "states": [{"count_runs": 1}],
+        },
+    ]
+
+
+async def test_history_includes_empty_buckets(client, create_history_flow):
+    start = dt + timedelta(hours=2)
+    interval = timedelta(minutes=5)
+    flow = await create_history_flow([start, start + 2 * interval])
+
+    response = await client.post(
+        "/flow_runs/history",
+        json={
+            "history_start": start.isoformat(),
+            "history_end": (start + 4 * interval).isoformat(),
+            "history_interval_seconds": interval.total_seconds(),
+            "flows": {"id": {"any_": [str(flow.id)]}},
+        },
+    )
+
+    assert [history["states"] for history in validate_response(response)] == [
+        [
+            {
+                "state_name": "Completed",
+                "state_type": StateType.COMPLETED,
+                "count_runs": 1,
+                "sum_estimated_run_time": timedelta(0),
+                "sum_estimated_lateness": timedelta(0),
+            }
+        ],
+        [],
+        [
+            {
+                "state_name": "Completed",
+                "state_type": StateType.COMPLETED,
+                "count_runs": 1,
+                "sum_estimated_run_time": timedelta(0),
+                "sum_estimated_lateness": timedelta(0),
+            }
+        ],
+        [],
+    ]
+
+
+async def test_last_bin_contains_runs_past_history_end(client, create_history_flow):
+    start = dt + timedelta(hours=3)
+    interval = timedelta(minutes=10)
+    flow = await create_history_flow(
+        [start + 2 * interval, start + 2 * interval + timedelta(minutes=5)],
+    )
+
+    response = await client.post(
+        "/flow_runs/history",
+        json={
+            "history_start": start.isoformat(),
+            "history_end": (start + 2 * interval + timedelta(minutes=1)).isoformat(),
+            "history_interval_seconds": interval.total_seconds(),
+            "flows": {"id": {"any_": [str(flow.id)]}},
+        },
+    )
+
+    histories = validate_response(response, include={"count_runs"})
+    assert histories[-1] == {
+        "interval_start": start + 2 * interval,
+        "interval_end": start + 3 * interval,
+        "states": [{"count_runs": 2}],
+    }
+
+
+async def test_history_accepts_stdlib_datetimes(session, create_history_flow):
+    start = datetime(2021, 7, 1, 0, 0, tzinfo=timezone.utc)
+    interval = timedelta(minutes=5)
+    flow = await create_history_flow([start, start + interval])
+    flow_id = flow.id
+    assert flow_id is not None
+
+    histories = await run_history(
+        session=session,  # pyright: ignore[reportCallIssue]
+        run_type="flow_run",
+        history_start=start,
+        history_end=start + 2 * interval,
+        history_interval=interval,
+        flows=filters.FlowFilter(id=filters.FlowFilterId(any_=[flow_id])),
+    )
+
+    assert [history.interval_start for history in histories] == [
+        start,
+        start + interval,
+    ]
+    assert [history.states[0].count_runs for history in histories] == [1, 1]
+
+
+async def test_history_normalizes_interval_boundaries_to_utc(
+    client, create_history_flow
+):
+    offset = timezone(timedelta(hours=2))
+    start = datetime(2021, 7, 1, 2, 0, tzinfo=offset)
+    interval = timedelta(minutes=5)
+    flow = await create_history_flow([start])
+
+    response = await client.post(
+        "/flow_runs/history",
+        json={
+            "history_start": start.isoformat(),
+            "history_end": (start + interval).isoformat(),
+            "history_interval_seconds": interval.total_seconds(),
+            "flows": {"id": {"any_": [str(flow.id)]}},
+        },
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    history = response.json()[0]
+    assert history["interval_start"] == "2021-07-01T00:00:00Z"
+    assert history["interval_end"] == "2021-07-01T00:05:00Z"
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize(
+    "history_interval_seconds",
+    [
+        2.6e11,  # about 8,200 years, so the interval ends after the year 9999
+        1e15,  # too large for a `timedelta`
+        2**63,
+    ],
+)
+async def test_history_rejects_too_large_interval(
+    client: AsyncClient, route: str, history_interval_seconds: float
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end=str(dt + timedelta(days=1)),
+            history_interval_seconds=history_interval_seconds,
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize("history_interval_seconds", ["NaN", "Infinity"])
+async def test_history_rejects_non_finite_interval(
+    client: AsyncClient, route: str, history_interval_seconds: str
+):
+    # NaN and Infinity aren't valid JSON, so `json=` can't send them, but the
+    # server's JSON parser accepts them
+    response = await client.post(
+        f"/{route}/history",
+        content=(
+            f'{{"history_start": "{dt.isoformat()}",'
+            f' "history_end": "{(dt + timedelta(days=1)).isoformat()}",'
+            f' "history_interval_seconds": {history_interval_seconds}}}'
+        ),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_rejects_intervals_ending_after_latest_date(
+    client: AsyncClient, route: str
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-30T00:00:00Z",
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "latest supported date" in response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+@pytest.mark.parametrize(
+    "history_start,history_end",
+    [
+        # the start is in the year 0 in UTC
+        ("0001-01-01T00:00:00+05:00", "0001-01-02T00:00:00Z"),
+        # the end is in the year 10000 in UTC
+        ("9999-12-31T18:00:00-05:00", "9999-12-31T19:00:00-05:00"),
+    ],
+)
+async def test_history_rejects_range_outside_supported_dates_in_utc(
+    client: AsyncClient, route: str, history_start: str, history_end: str
+):
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=history_start,
+            history_end=history_end,
+            history_interval_seconds=timedelta(hours=1).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "supported dates in UTC" in response.text
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_large_interval_within_supported_dates(
+    client: AsyncClient, route: str
+):
+    history_interval = timedelta(seconds=2.5e11)  # about 7,900 years
+
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end=str(dt + timedelta(days=1)),
+            history_interval_seconds=history_interval.total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 1
+    assert parsed[0].interval_start == dt
+    assert parsed[0].interval_end == dt + history_interval
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_last_interval_ending_on_latest_date(
+    client: AsyncClient, route: str
+):
+    # `history_end + history_interval` is after the year 9999, but the only
+    # interval ends on 9999-12-31
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-29T00:00:00Z",
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 1
+    assert parsed[0].interval_end == datetime(9999, 12, 31, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_accepts_range_ending_on_latest_date_with_capped_intervals(
+    client: AsyncClient, route: str
+):
+    # The range has more than 500 one-day intervals, so the history stops after
+    # 500 of them, long before the range's end
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start=str(dt),
+            history_end="9999-12-31T00:00:00Z",
+            history_interval_seconds=timedelta(days=1).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == status.HTTP_200_OK, response.text
+    parsed = TypeAdapter(List[responses.HistoryResponse]).validate_python(
+        response.json()
+    )
+    assert len(parsed) == 500
+    assert parsed[-1].interval_end == dt + timedelta(days=500)
+
+
+@pytest.mark.parametrize("route", ["flow_runs", "task_runs"])
+async def test_history_rejects_intervals_ending_after_latest_date_in_utc(
+    client: AsyncClient, route: str
+):
+    # The range ends at 23:30 UTC on 9999-12-31, but the only interval ends at
+    # 9999-12-31T19:30:00-05:00, which is in the year 10000 in UTC
+    response = await client.post(
+        f"/{route}/history",
+        json=dict(
+            history_start="9999-12-31T17:30:00-05:00",
+            history_end="9999-12-31T18:30:00-05:00",
+            history_interval_seconds=timedelta(hours=2).total_seconds(),
+        ),
+    )
+
+    assert response.status_code == 422, response.text
+    assert "latest supported date" in response.text

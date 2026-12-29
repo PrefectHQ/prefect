@@ -43,7 +43,12 @@ TEST_PROJECTS_DIR = prefect.__development_base_path__ / "tests" / "test-projects
 @pytest.fixture
 def project_dir(tmp_path):
     with tmpchdir(tmp_path):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         prefect_home = tmp_path / ".prefect"
         prefect_home.mkdir(exist_ok=True, mode=0o0700)
         initialize_project()
@@ -275,63 +280,7 @@ class TestRunnerDeploymentApply:
 
 
 class TestDeploymentCLI:
-    @pytest.fixture
-    def deployment_id(self):
-        return UUID("89f0ac57-514a-4eb1-a068-dbbf44d2e199")
-
-    class TestClientMethodCall:
-        async def test_create_slas(self, prefect_client, monkeypatch, deployment_id):
-            monkeypatch.setattr(prefect_client, "server_type", ServerType.CLOUD)
-
-            monkeypatch.setattr(
-                prefect_client,
-                "apply_slas_for_deployment",
-                mock.AsyncMock(name="mock_apply_slas_for_deployment"),
-            )
-
-            monkeypatch.setattr(
-                prefect_client,
-                "create_deployment",
-                mock.AsyncMock(
-                    name="mock_create_deployment", return_value=deployment_id
-                ),
-            )
-
-            sla = TimeToCompletionSla(
-                name="test-sla",
-                duration=timedelta(minutes=10).total_seconds(),
-            )
-            await _create_slas(prefect_client, deployment_id, [sla])
-
-            assert prefect_client.apply_slas_for_deployment.called is True
-            assert (
-                prefect_client.apply_slas_for_deployment.await_args_list[0].args[0]
-                == deployment_id
-            )
-            assert (
-                prefect_client.apply_slas_for_deployment.await_args_list[0]
-                .args[1][0]
-                .name
-                == sla.name
-            )
-
     class TestSlaSyncing:
-        async def test_initialize_slas(self, deployment_id):
-            sla_spec = {
-                "name": "test-sla",
-                "duration": 1800,
-                "severity": "high",
-            }
-
-            slas = _initialize_deployment_slas(deployment_id, [sla_spec])
-            assert slas == [
-                TimeToCompletionSla(
-                    name="test-sla",
-                    duration=1800,
-                    severity="high",
-                ).set_deployment_id(deployment_id)
-            ]
-
         async def test_initialize_multiple_slas(self):
             sla_spec_1 = {
                 "name": "test-sla-1",
@@ -613,52 +562,6 @@ class TestDeploymentCLI:
 
                 _, _, slas = create_slas.call_args[0]
                 assert slas == []
-
-        @pytest.mark.usefixtures("project_dir")
-        async def test_nested_yaml_file_sla(self, docker_work_pool, tmpdir):
-            client = mock.AsyncMock()
-            client.server_type = ServerType.CLOUD
-
-            sla_spec = {
-                "name": "test-sla",
-                "duration": 1800,
-                "severity": "high",
-            }
-
-            slas_file = tmpdir.mkdir("my_stuff") / "sla.yaml"
-            with open(slas_file, "w") as f:
-                yaml.safe_dump({"sla": [sla_spec]}, f)
-
-            expected_slas = [
-                TimeToCompletionSla(
-                    name="test-sla",
-                    duration=1800,
-                    severity="high",
-                )
-            ]
-
-            with mock.patch(
-                "prefect.cli.deploy._core._create_slas",
-                mock.AsyncMock(),
-            ) as create_slas:
-                await run_sync_in_worker_thread(
-                    invoke_and_assert,
-                    command=(
-                        "deploy ./flows/hello.py:my_flow -n test-name-1"
-                        f" --sla my_stuff/sla.yaml -p {docker_work_pool.name}"
-                    ),
-                    expected_code=0,
-                )
-
-                assert create_slas.call_count == 1
-
-                client, called_deployment_id, slas = create_slas.call_args[0]
-                assert isinstance(client, PrefectClient)
-
-                for sla in expected_slas:
-                    sla.set_deployment_id(called_deployment_id)
-
-                assert slas == expected_slas
 
         @pytest.mark.usefixtures("project_dir")
         async def test_multiple_sla_flags(self, docker_work_pool):

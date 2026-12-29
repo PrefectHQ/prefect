@@ -32,8 +32,8 @@ from prefect.logging import get_logger
 from prefect.server.events.schemas.labelling import Labelled
 from prefect.server.utilities.schemas import PrefectBaseModel
 from prefect.settings import (
-    PREFECT_EVENTS_MAXIMUM_LABELS_PER_RESOURCE,
     PREFECT_EVENTS_MAXIMUM_RELATED_RESOURCES,
+    get_current_settings,
 )
 from prefect.utilities.urls import url_for
 
@@ -48,10 +48,12 @@ class Resource(Labelled):
 
     @model_validator(mode="after")
     def enforce_maximum_labels(self) -> Self:
-        if len(self.root) > PREFECT_EVENTS_MAXIMUM_LABELS_PER_RESOURCE.value():
+        maximum_labels = (
+            get_current_settings().server.events.maximum_labels_per_resource
+        )
+        if len(self.root) > maximum_labels:
             raise ValueError(
-                "The maximum number of labels per resource "
-                f"is {PREFECT_EVENTS_MAXIMUM_LABELS_PER_RESOURCE.value()}"
+                f"The maximum number of labels per resource is {maximum_labels}"
             )
 
         return self
@@ -192,12 +194,17 @@ class Event(PrefectBaseModel):
         """Finds the value of the given label in this event's resource or one of its
         related resources.  If the label starts with `related:<role>:`, search for the
         first matching label in a related resource with that role."""
-        directive, _, related_label = label.rpartition(":")
-        directive, _, role = directive.partition(":")
-        if directive == "related":
+        directive, sep, rest = label.partition(":")
+        if directive == "related" and sep:
+            best_match: RelatedResource | None = None
+            best_prefix_len = -1
             for related in self.related:
-                if related.role == role:
-                    return related.get(related_label)
+                prefix = f"{related.role}:"
+                if rest.startswith(prefix) and len(prefix) > best_prefix_len:
+                    best_match = related
+                    best_prefix_len = len(prefix)
+            if best_match is not None:
+                return best_match.get(rest[best_prefix_len:])
         return self.resource.get(label)
 
 

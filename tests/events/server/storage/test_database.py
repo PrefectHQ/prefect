@@ -1,13 +1,17 @@
 import datetime
 from datetime import timezone
+from types import SimpleNamespace
 from typing import List
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server.database import PrefectDBInterface
+from prefect.server.database.query_components import AsyncPostgresQueryComponents
 from prefect.server.events.filters import (
     EventFilter,
     EventIDFilter,
@@ -16,12 +20,14 @@ from prefect.server.events.filters import (
 )
 from prefect.server.events.schemas.events import ReceivedEvent
 from prefect.server.events.storage.database import (
-    get_max_query_parameters,
+    _write_postgres_events,
     get_number_of_event_fields,
     get_number_of_resource_fields,
+    query_events,
     read_events,
     write_events,
 )
+from prefect.server.utilities.database import get_max_query_parameters
 from prefect.types._datetime import DateTime, now
 
 pytestmark = pytest.mark.clear_db
@@ -74,6 +80,40 @@ def other_events() -> List[ReceivedEvent]:
 
 
 class TestWriteEvents:
+    async def test_postgres_write_uses_execution_time_parameters(
+        self,
+        db: PrefectDBInterface,
+        event: ReceivedEvent,
+    ):
+        events = [event, event.model_copy(update={"id": uuid4()})]
+        postgres_db = SimpleNamespace(
+            Event=db.Event,
+            EventResource=db.EventResource,
+            queries=AsyncPostgresQueryComponents(),
+        )
+        session = AsyncMock(spec=AsyncSession)
+        result = MagicMock()
+        result.all.return_value = [event.id for event in events]
+        session.scalars.return_value = result
+
+        await _write_postgres_events.__wrapped__(postgres_db, session, events)
+
+        event_statement, event_rows = session.scalars.await_args.args
+        resource_statement, resource_rows = session.execute.await_args.args
+        dialect = postgresql.dialect()
+
+        assert len(event_rows) == len(events)
+        assert event_statement.get_execution_options()["dml_strategy"] == "raw"
+        assert len(resource_rows) == sum(
+            len(event.involved_resources) for event in events
+        )
+        assert len(event_statement.compile(dialect=dialect).params) == (
+            get_number_of_event_fields()
+        )
+        assert len(resource_statement.compile(dialect=dialect).params) == (
+            get_number_of_resource_fields()
+        )
+
     async def test_write_event(self, session: AsyncSession, event: ReceivedEvent):
         # Write the event
         async with session as session:
@@ -168,6 +208,93 @@ class TestWriteEvents:
                     )
                 )
                 assert len(list(results)) == len(event.related) + 1
+
+
+class TestWriteEventsWithNullBytes:
+    async def test_write_events_replaces_null_bytes(
+        self, session: AsyncSession, db: PrefectDBInterface
+    ):
+        """PostgreSQL rejects null bytes (0x00) in `text` and `jsonb` columns, so
+        they are replaced with U+FFFD before the event is written."""
+        event = ReceivedEvent(
+            occurred=now("UTC"),
+            event="hello\x00",
+            resource={"prefect.resource.id": "my.id\x00", "label\x00": "value\x00"},
+            related=[
+                {
+                    "prefect.resource.id": "related-1",
+                    "prefect.resource.role": "role\x00",
+                }
+            ],
+            payload={"stdout": "binary\x00output", "nested\x00": [{"key": "a\x00b"}]},
+            id=uuid4(),
+        )
+
+        async with session as session:
+            await write_events(session=session, events=[event])
+            await session.commit()
+
+        async with session as session:
+            stored = await session.get(db.Event, event.id)
+            assert stored
+            assert stored.event == "hello\ufffd"
+            assert stored.resource == {
+                "prefect.resource.id": "my.id\ufffd",
+                "label\ufffd": "value\ufffd",
+            }
+            assert stored.related == [
+                {
+                    "prefect.resource.id": "related-1",
+                    "prefect.resource.role": "role\ufffd",
+                }
+            ]
+            assert stored.payload == {
+                "stdout": "binary\ufffdoutput",
+                "nested\ufffd": [{"key": "a\ufffdb"}],
+            }
+
+            rows = await session.scalars(
+                sa.select(db.EventResource)
+                .where(db.EventResource.event_id == event.id)
+                .order_by(db.EventResource.resource_role)
+            )
+            assert [(r.resource_id, r.resource_role, r.resource) for r in rows] == [
+                ("my.id\ufffd", "", {"label\ufffd": "value\ufffd"}),
+                ("related-1", "role\ufffd", {}),
+            ]
+
+    async def test_write_events_keeps_null_byte_only_labels_valid(
+        self, session: AsyncSession
+    ):
+        """Removing the null bytes, as is done for logs, would leave these labels
+        empty, which resource validation rejects."""
+        event = ReceivedEvent(
+            occurred=now("UTC"),
+            event="hello",
+            resource={"prefect.resource.id": "\x00"},
+            related=[
+                {"prefect.resource.id": "related-1", "prefect.resource.role": "\x00"}
+            ],
+            id=uuid4(),
+        )
+
+        async with session as session:
+            await write_events(session=session, events=[event])
+            await session.commit()
+
+        async with session as session:
+            events, _, _ = await query_events(
+                session=session,
+                filter=EventFilter(
+                    id=EventIDFilter(id=[event.id]),
+                    occurred=EventOccurredFilter(
+                        since=now("UTC") - datetime.timedelta(days=1)
+                    ),
+                ),
+            )
+            assert len(events) == 1
+            assert events[0].resource.id == "\ufffd"
+            assert events[0].related[0].role == "\ufffd"
 
 
 class TestReadEvents:

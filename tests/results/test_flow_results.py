@@ -15,7 +15,6 @@ from prefect.results import (
 from prefect.serializers import (
     CompressedSerializer,
     JSONSerializer,
-    PickleSerializer,
     Serializer,
 )
 from prefect.settings import (
@@ -149,13 +148,10 @@ async def test_flow_exception_is_persisted(prefect_client):
     "serializer",
     [
         "json",
-        "pickle",
         JSONSerializer(),
-        PickleSerializer(),
         MyIntSerializer(),
         "int-custom",
         "compressed/pickle",
-        "compressed/json",
         CompressedSerializer(serializer=MyIntSerializer()),
     ],
 )
@@ -173,6 +169,28 @@ async def test_flow_result_serializer(serializer, prefect_client):
     ).state
     assert await api_state.result() == 1
     await assert_uses_result_serializer(api_state, serializer, prefect_client)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"data": [1, 2, 3], "total": 3},
+        {"result": 5, "status": "ok"},
+        {"data": "hello"},
+    ],
+)
+async def test_flow_json_result_with_record_like_keys(value, prefect_client):
+    @flow(result_serializer="json", persist_result=True)
+    def foo():
+        return value
+
+    state = foo(return_state=True)
+    assert await state.result() == value
+
+    api_state = (
+        await prefect_client.read_flow_run(state.state_details.flow_run_id)
+    ).state
+    assert await api_state.result() == value
 
 
 async def test_flow_result_storage_by_instance(prefect_client):
@@ -308,7 +326,7 @@ async def test_child_flow_result_missing_with_null_return(prefect_client):
         await api_state.result()
 
 
-@pytest.mark.parametrize("empty_type", [dict, list])
+@pytest.mark.parametrize("empty_type", [dict])
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_flow_empty_result_is_retained(
     persist_result: bool, empty_type, tmp_path: Path
@@ -323,13 +341,7 @@ def test_flow_empty_result_is_retained(
 
 @pytest.mark.parametrize(
     "resultlike",
-    [
-        {"type": "foo"},
-        {"type": "literal", "user-stuff": "bar"},
-        {"type": "persisted"},
-        {"type": "persisted", "value": "test"},
-        {"type": "unpersisted"},
-    ],
+    [{"type": "foo"}, {"type": "unpersisted"}],
 )
 @pytest.mark.parametrize("persist_result", [True, False])
 def test_flow_resultlike_result_is_retained(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import os
 import signal
@@ -26,6 +27,10 @@ from prefect.logging import get_run_logger
 from prefect.utilities.processutils import open_process
 
 _SHELL_TERMINATE_GRACE_SECONDS = 5.0
+_STDERR_DRAIN_SECONDS = 1.0
+# Only the end of stderr goes into the error message of a failed command.
+_STDERR_MAX_BYTES = 1_000_000
+_DEFAULT_LOG_PREFIX = "PID {pid} {label}:\n"
 
 
 def _process_isolation_kwargs() -> dict[str, Any]:
@@ -104,6 +109,19 @@ def _close_sync_process_tree(process: subprocess.Popen[bytes]) -> None:
             process.wait()
 
 
+def _script_command(shell: str, script_path: str) -> list[str]:
+    """Build the command that runs a temporary script file with `shell`.
+
+    Windows PowerShell reads a bare path argument as `-Command` text, so a path
+    containing a space (such as a temp dir under `C:\\Users\\Jane Doe`) is split
+    into separate words. Invoking the quoted path keeps it whole.
+    """
+    if shell.lower() == "powershell":
+        quoted_path = script_path.replace("'", "''")
+        return [shell, "-Command", f"& '{quoted_path}'"]
+    return [shell, script_path]
+
+
 @task
 async def shell_run_command(
     command: str,
@@ -175,25 +193,70 @@ async def shell_run_command(
             tmp.write("\r\nExit $LastExitCode".encode())
         tmp.close()
 
-        shell_command = [shell, tmp.name]
+        shell_command = _script_command(shell, tmp.name)
 
         lines: list[str] = []
+        stderr_tail = bytearray()
+        stderr_truncated = False
+        stderr_complete = False
         async with await anyio.open_process(
             shell_command, env=current_env, cwd=cwd
         ) as process:
-            async for text in TextReceiveStream(process.stdout):
-                logger.log(level=stream_level, msg=text)
-                lines.extend(text.rstrip().split("\n"))
 
-            await process.wait()
+            async def read_stderr() -> None:
+                nonlocal stderr_truncated, stderr_complete
+                async for chunk in process.stderr:
+                    stderr_tail.extend(chunk)
+                    # Trim only past twice the limit so each byte is moved at
+                    # most once.
+                    if len(stderr_tail) > 2 * _STDERR_MAX_BYTES:
+                        del stderr_tail[:-_STDERR_MAX_BYTES]
+                        stderr_truncated = True
+                stderr_complete = True
+
+            # Read stderr while the command runs: a command blocked writing to a
+            # full stderr pipe never closes stdout or exits.
+            stderr_reader = asyncio.create_task(read_stderr())
+            try:
+                async for text in TextReceiveStream(process.stdout):
+                    logger.log(level=stream_level, msg=text)
+                    lines.extend(text.rstrip().split("\n"))
+
+                await process.wait()
+                if process.returncode:
+                    # A background process started by the command can keep
+                    # stderr open, so don't wait for its end indefinitely.
+                    await asyncio.wait([stderr_reader], timeout=_STDERR_DRAIN_SECONDS)
+            finally:
+                stderr_reader.cancel()
+                # Unlike suppressing CancelledError around `await stderr_reader`,
+                # this can't swallow a cancellation of the caller.
+                await asyncio.wait([stderr_reader])
+            reader_error = (
+                None if stderr_reader.cancelled() else stderr_reader.exception()
+            )
+
             if process.returncode:
-                stderr = "\n".join(
-                    [text async for text in TextReceiveStream(process.stderr)]
+                data = bytes(stderr_tail)
+                if len(data) > _STDERR_MAX_BYTES:
+                    data = data[-_STDERR_MAX_BYTES:]
+                    stderr_truncated = True
+                if stderr_truncated:
+                    # Don't start inside a multi-byte UTF-8 character.
+                    data = data.lstrip(bytes(range(0x80, 0xC0)))
+                # Reading can stop at the drain deadline inside a multi-byte
+                # UTF-8 character; leave that partial character out. Invalid
+                # bytes, including a command's output ending inside a
+                # character, become U+FFFD.
+                stderr = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(
+                    data, final=stderr_complete
                 )
                 if not stderr and lines:
                     stderr = f"{lines[-1]}\n"
                 msg = f"Command failed with exit code {process.returncode}:\n{stderr}"
-                raise RuntimeError(msg)
+                raise RuntimeError(msg) from reader_error
+            if reader_error is not None:
+                raise reader_error
     finally:
         if os.path.exists(tmp.name):
             os.remove(tmp.name)
@@ -238,14 +301,25 @@ class ShellProcess(JobRun[list[str]]):
         """
         return self._process.returncode
 
-    async def _capture_output(self, source: Any):
+    def _format_output_log(self, label: str, text: str) -> str:
+        prefix = self._shell_operation.log_prefix
+        if prefix is None:
+            return text
+        prefix = (
+            prefix.format(pid=self.pid, label=label)
+            .replace("\r\n", "\n")
+            .replace("\n", os.linesep)
+        )
+        return prefix + text
+
+    async def _capture_output(self, source: Any, output_label: str):
         """
         Capture output from source (async version for anyio Process).
         """
         async for output in TextReceiveStream(source):
             text = output.rstrip()
             if self._shell_operation.stream_output:
-                self.logger.info(f"PID {self.pid} stream output:{os.linesep}{text}")
+                self.logger.info(self._format_output_log(output_label, text))
             self._output.extend(text.split(os.linesep))
 
     def _capture_output_sync(
@@ -262,7 +336,7 @@ class ShellProcess(JobRun[list[str]]):
             if not text:
                 continue
             if self._shell_operation.stream_output:
-                self.logger.info(f"PID {self.pid} {output_label}:{os.linesep}{text}")
+                self.logger.info(self._format_output_log(output_label, text))
             if include_in_output:
                 self._output.extend(text.split(os.linesep))
 
@@ -279,8 +353,8 @@ class ShellProcess(JobRun[list[str]]):
         self.logger.debug(f"Waiting for PID {self.pid} to complete.")
 
         await asyncio.gather(
-            self._capture_output(self._process.stdout),
-            self._capture_output(self._process.stderr),
+            self._capture_output(self._process.stdout, "stream output"),
+            self._capture_output(self._process.stderr, "stderr"),
         )
         await self._process.wait()
 
@@ -393,6 +467,10 @@ class ShellOperation(JobBlock[list[str]]):
     Attributes:
         commands: A list of commands to execute sequentially.
         stream_output: Whether to stream output.
+        log_prefix: Template prepended to each streamed output log record.
+            Supports `{pid}` and `{label}` placeholders; newlines are written
+            as the platform line separator. Set to `None` to log the raw
+            output only.
         env: A dictionary of environment variables to set for the shell operation.
         working_dir: The working directory context the commands
             will be executed within.
@@ -410,13 +488,23 @@ class ShellOperation(JobBlock[list[str]]):
     """
 
     _block_type_name = "Shell Operation"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/0b47a017e1b40381de770c17647c49cdf6388d1c-250x250.png"  # noqa: E501
-    _documentation_url = "https://docs.prefect.io/integrations/prefect-shell"  # noqa
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/terminal.png"  # noqa: E501
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-shell"  # noqa
 
     commands: list[str] = Field(
         default=..., description="A list of commands to execute sequentially."
     )
     stream_output: bool = Field(default=True, description="Whether to stream output.")
+    log_prefix: Optional[str] = Field(
+        default=_DEFAULT_LOG_PREFIX,
+        title="Log Prefix",
+        description=(
+            "Template prepended to each streamed output log record. Supports the "
+            "`{pid}` and `{label}` placeholders (label is `stream output` for stdout "
+            "and `stderr` for stderr); newlines are written as the platform line "
+            "separator. Set to `None` to log the raw output only."
+        ),
+    )
     env: dict[str, str] = Field(
         default_factory=dict,
         title="Environment Variables",
@@ -488,7 +576,7 @@ class ShellOperation(JobBlock[list[str]]):
                 temp_file.write("\r\nExit $LastExitCode".encode())
             temp_file.close()
 
-            trigger_command = [shell, temp_file.name]
+            trigger_command = _script_command(shell, temp_file.name)
             yield trigger_command
         finally:
             if temp_file is not None and os.path.exists(temp_file.name):

@@ -1,12 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import type { CellContext } from "@tanstack/react-table";
 import { subSeconds } from "date-fns";
 import { secondsInWeek } from "date-fns/constants";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import type { DeploymentWithFlow } from "@/api/deployments";
 import { buildFilterFlowRunsQuery } from "@/api/flow-runs";
+import { QuickRunParametersDialog } from "@/components/deployments/quick-run-parameters-dialog";
 import { useQuickRun } from "@/components/deployments/use-quick-run";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +19,8 @@ import {
 import { FlowRunActivityBarChart } from "@/components/ui/flow-run-activity-bar-graph";
 import { Icon } from "@/components/ui/icons";
 import useDebounce from "@/hooks/use-debounce";
+import { useNow } from "@/hooks/use-now";
+import type { CellContext } from "@/lib/tanstack-table";
 
 type ActionsCellProps = CellContext<DeploymentWithFlow, unknown> & {
 	onDelete: (deployment: DeploymentWithFlow) => void;
@@ -26,7 +28,9 @@ type ActionsCellProps = CellContext<DeploymentWithFlow, unknown> & {
 
 export const ActionsCell = ({ row, onDelete }: ActionsCellProps) => {
 	const { id, parameters } = row.original;
-	const { onQuickRun, isPending } = useQuickRun();
+	const { onQuickRun, isPending, parametersDialogState } = useQuickRun(
+		row.original,
+	);
 
 	if (!id) return null;
 
@@ -44,7 +48,7 @@ export const ActionsCell = ({ row, onDelete }: ActionsCellProps) => {
 					onClick={(event) => event.stopPropagation()}
 				>
 					<DropdownMenuLabel>Actions</DropdownMenuLabel>
-					<DropdownMenuItem disabled={isPending} onClick={() => onQuickRun(id)}>
+					<DropdownMenuItem disabled={isPending} onClick={onQuickRun}>
 						Quick Run
 					</DropdownMenuItem>
 					<DropdownMenuItem>
@@ -83,6 +87,12 @@ export const ActionsCell = ({ row, onDelete }: ActionsCellProps) => {
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
+			{parametersDialogState.open && (
+				<QuickRunParametersDialog
+					deployment={row.original}
+					{...parametersDialogState}
+				/>
+			)}
 		</div>
 	);
 };
@@ -116,19 +126,31 @@ export const ActivityCell = ({
 		};
 	}, []);
 
-	const { data: flowRuns } = useQuery(
-		buildFilterFlowRunsQuery({
+	const now = useNow({ interval: 60_000 });
+	const startDate = subSeconds(now, secondsInWeek);
+
+	const { data: flowRuns } = useQuery({
+		...buildFilterFlowRunsQuery({
 			deployments: {
 				operator: "and_",
 				id: {
 					any_: [row.original.id],
 				},
 			},
+			// Bound to the charted window so future scheduled runs don't crowd out recent runs
+			flow_runs: {
+				operator: "and_",
+				start_time: {
+					after_: startDate.toISOString(),
+					before_: now.toISOString(),
+				},
+			},
 			sort: "START_TIME_DESC",
 			limit: debouncedNumberOfBars || numberOfBars,
 			offset: 0,
 		}),
-	);
+		placeholderData: keepPreviousData,
+	});
 
 	const { flow, ...deployment } = row.original;
 	const enrichedFlowRuns =
@@ -141,8 +163,8 @@ export const ActivityCell = ({
 	return (
 		<div className="w-full" ref={chartRef}>
 			<FlowRunActivityBarChart
-				startDate={subSeconds(new Date(), secondsInWeek)}
-				endDate={new Date()}
+				startDate={startDate}
+				endDate={now}
 				// If debouncedNumberOfBars is 0, use numberOfBars for an asymmetric debounce to avoid rendering an empty chart on initial paint.
 				numberOfBars={debouncedNumberOfBars || numberOfBars}
 				barWidth={BAR_WIDTH}

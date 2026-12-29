@@ -83,7 +83,7 @@ async def _get_base_config_defaults(
 
         default = attrs["default"]
 
-        if isinstance(default, dict) and "$ref" in default:
+        if isinstance(default, dict) and isinstance(default.get("$ref"), dict):
             hydrated_block = await _resolve_default_reference(default, session)
             if hydrated_block is None:
                 continue
@@ -129,6 +129,9 @@ async def _resolve_default_reference(
         return None
 
     reference_data = variable.get("$ref", {})
+    if not isinstance(reference_data, dict):
+        return None
+
     if (provided_block_document_id := reference_data.get("block_document_id")) is None:
         return None
 

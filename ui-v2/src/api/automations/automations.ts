@@ -4,11 +4,10 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import type { components } from "@/api/prefect";
-import { getApiUrl, getQueryService } from "@/api/service";
+import { getQueryService, getRawQueryService } from "@/api/service";
 
 export type Automation = components["schemas"]["Automation"];
-export type AutomationsFilter =
-	components["schemas"]["Body_read_automations_automations_filter_post"];
+export type AutomationsFilter = components["schemas"]["Body_read_automations"];
 
 /**
  * ```
@@ -53,6 +52,27 @@ export const buildListAutomationsQuery = (
 				throw new Error("'data' expected");
 			}
 			return res.data;
+		},
+	});
+
+export const buildListAllAutomationsQuery = (
+	sort: components["schemas"]["AutomationSort"] = "CREATED_DESC",
+) =>
+	queryOptions({
+		queryKey: [...queryKeyFactory.filter({ sort, offset: 0 }), "all"],
+		refetchInterval: 30_000,
+		queryFn: async ({ signal }) => {
+			const service = await getQueryService();
+			const automations: Automation[] = [];
+			while (true) {
+				const { data } = await service.POST("/automations/filter", {
+					body: { sort, offset: automations.length },
+					signal,
+				});
+				if (!data) throw new Error("'data' expected");
+				if (data.length === 0) return automations;
+				automations.push(...data);
+			}
 		},
 	});
 
@@ -298,17 +318,11 @@ export const useValidateTemplate = () => {
 		mutationFn: async (
 			template: string,
 		): Promise<{ valid: true } | { valid: false; error: string }> => {
-			// Use raw fetch to avoid the error-throwing middleware in getQueryService()
-			// since we want to handle 422 responses gracefully as validation errors
-			const baseUrl = await getApiUrl();
-			const response = await fetch(
-				`${baseUrl}/automations/templates/validate`,
+			const client = await getRawQueryService();
+			const { response, error } = await client.POST(
+				"/automations/templates/validate",
 				{
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify(template),
+					body: template,
 				},
 			);
 
@@ -316,17 +330,12 @@ export const useValidateTemplate = () => {
 				return { valid: true };
 			}
 
-			try {
-				const errorData =
-					(await response.json()) as TemplateValidationError | null;
-				if (errorData?.error) {
-					return {
-						valid: false,
-						error: `Error on line ${errorData.error.line}: ${errorData.error.message}`,
-					};
-				}
-			} catch {
-				// JSON parsing failed, return generic error
+			const errorData = error as TemplateValidationError | undefined;
+			if (errorData?.error) {
+				return {
+					valid: false,
+					error: `Error on line ${errorData.error.line}: ${errorData.error.message}`,
+				};
 			}
 			return { valid: false, error: "Template validation failed" };
 		},

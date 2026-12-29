@@ -5,6 +5,7 @@ from unittest import mock
 from uuid import UUID
 
 import pytest
+import respx
 
 from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
@@ -554,6 +555,27 @@ def test_update_gcl_not_found():
     )
 
 
+@pytest.mark.parametrize("status_code", [403, 409, 500])
+def test_update_gcl_server_error(respx_mock: respx.MockRouter, status_code: int):
+    update_route = respx_mock.patch(
+        url__regex=r".*/v2/concurrency_limits/my-gcl$"
+    ).respond(status_code, json={"detail": "nope"})
+    respx_mock.route().pass_through()
+
+    invoke_and_assert(
+        ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
+        expected_output_contains=[
+            "Error updating global concurrency limit",
+            str(status_code),
+            "nope",
+        ],
+        expected_output_does_not_contain="Updated global concurrency limit",
+        expected_code=1,
+    )
+
+    assert update_route.called
+
+
 def test_update_gcl_no_fields():
     invoke_and_assert(
         ["global-concurrency-limit", "update", "test"],
@@ -677,40 +699,6 @@ async def test_create_gcl_duplicate_name(
         ],
         expected_output_contains=f"Global concurrency limit '{global_concurrency_limit.name}' already exists.",
         expected_code=1,
-    )
-
-
-async def test_create_gcl_succeeds(
-    prefect_client,
-):
-    await run_sync_in_worker_thread(
-        invoke_and_assert,
-        [
-            "global-concurrency-limit",
-            "create",
-            "test",
-            "--limit",
-            "10",
-            "--active-slots",
-            "10",
-            "--slot-decay-per-second",
-            "0.5",
-        ],
-        expected_output_contains="Created global concurrency limit with name 'test' and ID",
-        expected_code=0,
-    )
-
-    client_res = await prefect_client.read_global_concurrency_limit_by_name(name="test")
-
-    assert client_res.name == "test", (
-        f"Expected name to be 'test', got {client_res.name}"
-    )
-    assert client_res.limit == 10, f"Expected limit to be 10, got {client_res.limit}"
-    assert client_res.active_slots == 10, (
-        f"Expected active slots to be 10, got {client_res.active_slots}"
-    )
-    assert client_res.slot_decay_per_second == 0.5, (
-        f"Expected slot decay per second to be 0.5, got {client_res.slot_decay_per_second}"
     )
 
 

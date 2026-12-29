@@ -75,19 +75,14 @@ Next, open a terminal and execute the commands in the following steps to deploy 
       </Accordion>
       <Accordion title="Include secrets">
         Store secrets in Secret Prefect [blocks](/v3/concepts/blocks) that will be loaded as environment variables by name reference when your deployment runs.
-        Blocks are encrypted, helping avoid storing secret values as plaintext properties on your deployment.
-        ```bash
-        uvx prefect-cloud deploy ... --secret API_KEY=actual-secret-value --secret DB_PASSWORD=another-secret-value
-        ```
-
-        Reference existing Secret blocks by name.
+        [Create the Secret blocks](/v3/how-to-guides/configuration/store-secrets) in the Prefect UI, then reference them by name so you don't pass secret values on the command line.
         ```bash
         uvx prefect-cloud deploy ... --secret API_KEY="{existing-api-key-block}" --secret DB_PASSWORD="{my-database-password}"
         ```
       </Accordion>
       <Accordion title="Select Python version">
         Select the version of Python to run your script on.
-        Supported Python versions include `3.9`, `3.10`, `3.11`, and `3.12`.
+        Supported Python versions include `3.11`, `3.12`, `3.13`, `3.14`, and `3.15`.
         ```bash
         uvx prefect-cloud deploy ... --with-python 3.12
         ```

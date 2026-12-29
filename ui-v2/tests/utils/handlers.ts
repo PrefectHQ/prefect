@@ -158,12 +158,21 @@ const flowHandlers = [
 	}),
 
 	http.post(buildApiUrl("/flows/paginate"), () => {
+		const results = [
+			{ id: "1", name: "Flow 1", tags: [] },
+			{ id: "2", name: "Flow 2", tags: [] },
+		];
 		return HttpResponse.json({
-			results: [
-				{ id: "1", name: "Flow 1", tags: [] },
-				{ id: "2", name: "Flow 2", tags: [] },
-			],
+			results,
+			count: results.length,
+			limit: 10,
+			pages: 1,
+			page: 1,
 		});
+	}),
+
+	http.post(buildApiUrl("/flows/count"), () => {
+		return HttpResponse.json(2);
 	}),
 
 	http.post(buildApiUrl("/flows/filter"), () => {
@@ -284,6 +293,12 @@ const uiSettingsHandlers = [
 			csrf_enabled: false,
 			auth: null,
 			flags: [],
+			scheduler_lookahead: {
+				min_runs: 3,
+				min_scheduled_time_seconds: 3600,
+				max_runs: 100,
+				max_scheduled_time_seconds: 8640000,
+			},
 			default_ui: "v2",
 			available_uis: ["v1", "v2"],
 			v1_base_url: "/",
@@ -297,6 +312,12 @@ const uiSettingsHandlers = [
 			csrf_enabled: false,
 			auth: null,
 			flags: [],
+			scheduler_lookahead: {
+				min_runs: 3,
+				min_scheduled_time_seconds: 3600,
+				max_runs: 100,
+				max_scheduled_time_seconds: 8640000,
+			},
 			default_ui: "v2",
 			available_uis: ["v1", "v2"],
 			v1_base_url: "/",
@@ -412,6 +433,7 @@ const workPoolQueuesHandlers = [
 ];
 
 export const handlers = [
+	http.get(buildApiUrl("/observed-states"), () => HttpResponse.json([])),
 	...uiSettingsHandlers,
 	...csrfTokenHandlers,
 	...artifactsHandlers,

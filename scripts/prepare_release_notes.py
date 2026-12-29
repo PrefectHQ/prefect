@@ -307,6 +307,14 @@ def format_release_notes(release_info: dict, version: str) -> str:
     )
     body = re.sub(github_user_pattern, replace_github_user, body)
 
+    # Bots are written as @name[bot], and their profiles live under /apps/;
+    # https://github.com/<name> is a 404 for them.
+    body = re.sub(
+        r"\]\(https://github\.com/([\w-]+)\)\[bot\]",
+        r"](https://github.com/apps/\1)[bot]",
+        body,
+    )
+
     # Convert full PR URLs to short format with links
     # e.g., https://github.com/PrefectHQ/prefect/pull/1234 -> [#1234](https://github.com/PrefectHQ/prefect/pull/1234)
     pr_url_pattern = r"https://github\.com/PrefectHQ/prefect/pull/(\d+)"

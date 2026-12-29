@@ -1,5 +1,36 @@
 ---
-title: prefect-dask
+title: prefect-dask release notes
+sidebarTitle: prefect-dask
+description: Release notes for prefect-dask 0.3.7 through 0.4.0, including Dask task runner cancellation support and Python 3.11 minimum support.
+---
+
+## 0.4.0
+
+_Released on December 14, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support; upgrade to Python 3.11 or later or stay on `prefect-dask==0.3.7` [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Features**
+
+- Add cancellation support to `DaskTaskRunner`; automatic flow-level cancellation requires `prefect>=3.9.9` [#24315](https://github.com/PrefectHQ/prefect/pull/24315) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Fix broken documentation links and return real 404s for missing pages [#23651](https://github.com/PrefectHQ/prefect/pull/23651) by [@maximearmstrong](https://github.com/maximearmstrong)
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+- Regenerate API references with `mdxify>=0.2.45` to drop empty stubs [#22344](https://github.com/PrefectHQ/prefect/pull/22344) by [@zzstoatzz](https://github.com/zzstoatzz)
+
+**Maintenance**
+
+- Update Python dependencies [#24060](https://github.com/PrefectHQ/prefect/pull/24060) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update Python dependencies [#23701](https://github.com/PrefectHQ/prefect/pull/23701) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update Python dependencies [#23164](https://github.com/PrefectHQ/prefect/pull/23164) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update Python dependencies [#22928](https://github.com/PrefectHQ/prefect/pull/22928) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Add the Python 3.14 classifier and run integration tests on Python 3.14 [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+
 ---
 
 ## 0.3.7
@@ -16,7 +47,7 @@ _Released on June 05, 2026_
 
 **Maintenance**
 
-- Set up automatic API reference docs via `mdxify` [#20714](https://github.com/PrefectHQ/prefect/pull/20714) by [@app/devin-ai-integration](https://github.com/app/devin-ai-integration)
+- Set up automatic API reference docs via `mdxify` [#20714](https://github.com/PrefectHQ/prefect/pull/20714) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
 - Fix integration API reference generation [#20789](https://github.com/PrefectHQ/prefect/pull/20789) by [@desertaxle](https://github.com/desertaxle)
 - Remove Python 3.9 support [#19273](https://github.com/PrefectHQ/prefect/pull/19273) by [@desertaxle](https://github.com/desertaxle)
 

@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import cyclopts
-import orjson
 from rich.table import Table
 from rich.text import Text
 
@@ -23,6 +22,8 @@ import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 
@@ -321,7 +322,7 @@ async def status(
                     "error": str(healthcheck_exc),
                 }
                 if is_json:
-                    _cli.console.print(json_mod.dumps(result, indent=2))
+                    print_verbatim(json_mod.dumps(result, indent=2))
                     raise SystemExit(1)
                 exit_with_error(
                     f"Timed out after {timeout} seconds waiting for server "
@@ -342,7 +343,7 @@ async def status(
                     result["server_version"] = server_version
 
                 if is_json:
-                    _cli.console.print(json_mod.dumps(result, indent=2))
+                    print_verbatim(json_mod.dumps(result, indent=2))
                 else:
                     _cli.console.print("Server is available.")
                     _cli.console.print(f"  API URL: {api_url}")
@@ -357,7 +358,7 @@ async def status(
                     "error": str(healthcheck_exc),
                 }
                 if is_json:
-                    _cli.console.print(json_mod.dumps(result, indent=2))
+                    print_verbatim(json_mod.dumps(result, indent=2))
                     raise SystemExit(1)
                 exit_with_error(
                     f"Server is not available at {api_url}. Error: {healthcheck_exc}"
@@ -375,9 +376,22 @@ async def stop():
 
     pid_file = Path(PREFECT_HOME.value()) / SERVER_PID_FILE_NAME
 
-    if not pid_file.exists():
+    try:
+        contents = pid_file.read_text()
+    except FileNotFoundError:
         exit_with_success("No server running in the background.")
-    pid = int(pid_file.read_text())
+    except OSError as exc:
+        exit_with_error(f"Could not read the server PID file at {pid_file}: {exc}")
+    try:
+        pid = int(contents)
+    except ValueError:
+        # `server start --background` creates an empty PID file before it writes
+        # the PID, so the server may still be starting. Keep the file.
+        exit_with_error(
+            f"The server PID file at {pid_file} does not contain a valid PID. A"
+            " server may still be starting in the background. If no server is"
+            " running, delete this file and try again."
+        )
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -582,10 +596,7 @@ def list_services(
                     "description": description,
                 }
             )
-        _cli.console.print(
-            orjson.dumps(payload, option=orjson.OPT_INDENT_2).decode(),
-            soft_wrap=True,
-        )
+        print_verbatim(format_json(payload))
         return
 
     table = Table(title="Available Services", expand=True)

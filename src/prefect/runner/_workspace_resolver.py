@@ -15,7 +15,9 @@ from pydantic import BaseModel
 from prefect.client.orchestration import get_client
 from prefect.deployments.steps.core import (
     _PULL_STEP_SOURCE_CWD,
+    StepExecutionError,
     _observe_step_completion,
+    _pull_deployment_code_from_storage,
     run_steps,
 )
 from prefect.filesystems import LocalFileSystem
@@ -120,6 +122,12 @@ def _capture_environment() -> dict[str, str]:
 
 def _capture_sys_path() -> list[str]:
     return [str(path_entry) for path_entry in sys.path]
+
+
+def _capture_added_sys_path(baseline: list[str]) -> list[str]:
+    return [
+        path_entry for path_entry in _capture_sys_path() if path_entry not in baseline
+    ]
 
 
 def _get_configured_storage_base_path() -> Path | None:
@@ -283,7 +291,9 @@ async def _pull_storage_into_workspace(
         storage_block = LocalFileSystem(basepath=from_path)
 
     logger.info("Downloading flow code from storage at %r", from_path)
-    await storage_block.get_directory(from_path=from_path, local_path=str(local_path))
+    await _pull_deployment_code_from_storage(
+        storage_block, from_path, str(local_path), logger
+    )
     return local_path
 
 
@@ -301,6 +311,7 @@ async def prepare_workspace(
     run_logger = flow_run_logger(flow_run)
 
     source_cwd = Path.cwd().resolve()
+    baseline_sys_path = _capture_sys_path()
     storage_base_path = _get_configured_storage_base_path()
     resolved_workspace_root = Path(workspace_root).expanduser().resolve()
     resolved_workspace_root.mkdir(parents=True, exist_ok=True)
@@ -366,6 +377,9 @@ async def prepare_workspace(
                     flow_run=flow_run,
                     logger=run_logger,
                 )
+        except StepExecutionError as exc:
+            run_logger.error(str(exc.__cause__ or exc))
+            raise
         finally:
             _PULL_STEP_SOURCE_CWD.reset(source_cwd_token)
 
@@ -389,7 +403,7 @@ async def prepare_workspace(
         project_root=project_root,
         runtime_entrypoint=_resolve_runtime_entrypoint(deployment.entrypoint),
         environment=_capture_environment(),
-        sys_path=_capture_sys_path(),
+        sys_path=_capture_added_sys_path(baseline_sys_path),
     )
 
 

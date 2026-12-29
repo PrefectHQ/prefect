@@ -1,3 +1,5 @@
+import asyncio
+import time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4
 
@@ -481,6 +483,40 @@ async def test_span_exception_recording(
     exception_event = next(event for event in events if event.name == "exception")
     assert exception_event.attributes["exception.type"] == "Exception"
     assert exception_event.attributes["exception.message"] == "Test error"
+
+
+async def test_span_status_and_exception_on_timeout(
+    engine_type: Literal["async", "sync"],
+    instrumentation: InstrumentationTester,
+):
+    @task(timeout_seconds=0.1)
+    async def async_task():
+        await asyncio.sleep(5)
+
+    @task(timeout_seconds=0.1)
+    def sync_task():
+        time.sleep(5)
+
+    task_fn = async_task if engine_type == "async" else sync_task
+    task_run_id = uuid4()
+
+    with pytest.raises(TimeoutError):
+        await run_task(
+            task_fn,
+            task_run_id=task_run_id,
+            parameters={},
+            engine_type=engine_type,
+        )
+
+    spans = instrumentation.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].status.status_code == trace.StatusCode.ERROR
+    assert "exceeded timeout" in spans[0].status.description
+
+    exception_event = next(
+        event for event in spans[0].events if event.name == "exception"
+    )
+    assert exception_event.attributes["exception.type"].endswith("TaskRunTimeoutError")
 
 
 async def test_nested_flow_task_task(

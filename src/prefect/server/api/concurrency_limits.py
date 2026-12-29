@@ -14,6 +14,8 @@ from typing import List, Optional, Sequence
 from uuid import UUID
 
 from fastapi import Body, Depends, HTTPException, Path, Response, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 
 import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
@@ -24,7 +26,7 @@ from prefect.server.concurrency.lease_storage import (
     ConcurrencyLimitLeaseMetadata,
     get_concurrency_lease_storage,
 )
-from prefect.server.database import PrefectDBInterface, provide_database_interface
+from prefect.server.database import PrefectDBInterface, aprovide_database_interface
 from prefect.server.models import concurrency_limits
 from prefect.server.models import concurrency_limits_v2 as cl_v2_models
 from prefect.server.utilities.server import PrefectRouter
@@ -43,12 +45,12 @@ V1_LEASE_TTL = timedelta(days=100 * 365)  # ~100 years
 async def create_concurrency_limit(
     concurrency_limit: schemas.actions.ConcurrencyLimitCreate,
     response: Response,
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> schemas.core.ConcurrencyLimit:
     """
     Create a task run concurrency limit.
 
-    For more information, see https://docs.prefect.io/v3/concepts/tag-based-concurrency-limits.
+    For more information, see https://www.prefect.io/docs/v3/concepts/tag-based-concurrency-limits.
     """
     # Always create V2 limits (no V1 record)
     v2_name = f"tag:{concurrency_limit.tag}"
@@ -72,14 +74,22 @@ async def create_concurrency_limit(
             model.limit = concurrency_limit.concurrency_limit
             response.status_code = status.HTTP_200_OK
         else:
-            # Create new V2 limit
-            model = await cl_v2_models.create_concurrency_limit(
-                session=session,
-                concurrency_limit=schemas.core.ConcurrencyLimitV2(
+            # Create new V2 limit. The tag is only validated here because limits
+            # migrated from V1 can have tags that are not valid V2 names.
+            try:
+                v2_limit = schemas.core.ConcurrencyLimitV2(
                     name=v2_name,
                     limit=concurrency_limit.concurrency_limit,
                     active=True,
-                ),
+                )
+            except ValidationError as exc:
+                raise RequestValidationError(
+                    errors=[{**e, "loc": ("body", "tag")} for e in exc.errors()],
+                    body=concurrency_limit.model_dump(mode="json"),
+                )
+
+            model = await cl_v2_models.create_concurrency_limit(
+                session=session, concurrency_limit=v2_limit
             )
             response.status_code = status.HTTP_201_CREATED
 
@@ -103,7 +113,7 @@ async def read_concurrency_limit(
     concurrency_limit_id: UUID = Path(
         ..., description="The concurrency limit id", alias="id"
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> schemas.core.ConcurrencyLimit:
     """
     Get a concurrency limit by id.
@@ -147,7 +157,7 @@ async def read_concurrency_limit(
 @router.get("/tag/{tag}")
 async def read_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name", alias="tag"),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> schemas.core.ConcurrencyLimit:
     """
     Get a concurrency limit by tag.
@@ -191,7 +201,7 @@ async def read_concurrency_limit_by_tag(
 async def read_concurrency_limits(
     limit: int = dependencies.LimitBody(),
     offset: int = Body(0, ge=0),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> Sequence[schemas.core.ConcurrencyLimit]:
     """
     Query for concurrency limits.
@@ -245,7 +255,7 @@ async def reset_concurrency_limit_by_tag(
         embed=True,
         description="Manual override for active concurrency limit slots.",
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> None:
     # Try V2 first
     v2_name = f"tag:{tag}"
@@ -317,7 +327,7 @@ async def delete_concurrency_limit(
     concurrency_limit_id: UUID = Path(
         ..., description="The concurrency limit id", alias="id"
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> None:
     # Try V2 first
     async with db.session_context(begin_transaction=True) as session:
@@ -373,7 +383,7 @@ async def delete_concurrency_limit(
 @router.delete("/tag/{tag}")
 async def delete_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name"),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> None:
     # Try V2 first
     v2_name = f"tag:{tag}"
@@ -442,7 +452,7 @@ async def increment_concurrency_limits_v1(
     task_run_id: UUID = Body(
         ..., description="The ID of the task run acquiring the slot"
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[MinimalConcurrencyLimitResponse]:
     """
     Increment concurrency limits for the given tags.
@@ -577,7 +587,7 @@ async def decrement_concurrency_limits_v1(
     task_run_id: UUID = Body(
         ..., description="The ID of the task run releasing the slot"
     ),
-    db: PrefectDBInterface = Depends(provide_database_interface),
+    db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[MinimalConcurrencyLimitResponse]:
     """
     Decrement concurrency limits for the given tags.
@@ -623,7 +633,10 @@ async def decrement_concurrency_limits_v1(
             results.extend(
                 [
                     MinimalConcurrencyLimitResponse(
-                        id=limit.id, name=limit.name, limit=limit.limit
+                        id=limit.id,
+                        name=limit.name,
+                        limit=limit.limit,
+                        active=bool(limit.active),
                     )
                     for limit in v2_limits
                 ]

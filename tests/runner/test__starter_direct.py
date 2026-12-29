@@ -4,7 +4,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from prefect.runner._process_manager import ProcessHandle
+from prefect.runner._process_manager import (
+    ProcessHandle,
+    _WindowsSpawnProcessTerminationScope,
+)
 from prefect.runner._starter_direct import DirectSubprocessStarter
 
 pytestmark = pytest.mark.clear_db
@@ -76,6 +79,26 @@ class TestDirectSubprocessStarter:
         handle = mock_task_status.started.call_args[0][0]
         assert isinstance(handle, ProcessHandle)
         assert handle.pid == 123
+
+    async def test_start_uses_spawn_termination_scope_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr("prefect.runner._process_manager.sys.platform", "win32")
+        mock_process = MagicMock(pid=123)
+        mock_task_status = MagicMock()
+
+        starter = DirectSubprocessStarter(flow=MagicMock())
+
+        with patch(
+            "prefect.runner._starter_direct.run_flow_in_subprocess",
+            return_value=mock_process,
+        ):
+            await starter.start(MagicMock(), task_status=mock_task_status)
+
+        handle = mock_task_status.started.call_args[0][0]
+        assert isinstance(
+            handle.termination_scope, _WindowsSpawnProcessTerminationScope
+        )
 
     async def test_start_passes_heartbeat_env(self):
         mock_flow = MagicMock()
@@ -183,6 +206,37 @@ class TestDirectSubprocessStarter:
                 raise AssertionError("expected PermissionError")
 
         control_channel.unregister.assert_called_once_with(mock_flow_run.id)
+
+    async def test_start_passes_control_session_env_to_subprocess(self):
+        mock_flow = MagicMock()
+        mock_flow_run = MagicMock()
+        mock_flow_run.id = "flow-run-id"
+        mock_process = MagicMock()
+        mock_process.join = MagicMock()
+
+        control_channel = MagicMock()
+        control_channel.register.return_value = (54321, "deadbeef" * 4)
+        starter = DirectSubprocessStarter(
+            flow=mock_flow,
+            control_channel=control_channel,
+        )
+
+        with patch(
+            "prefect.runner._starter_direct.run_flow_in_subprocess",
+            return_value=mock_process,
+        ) as mock_run:
+            await starter.start(mock_flow_run)
+
+        control_channel.register.assert_called_once_with(mock_flow_run.id)
+        mock_run.assert_called_once_with(
+            mock_flow,
+            flow_run=mock_flow_run,
+            env={
+                "PREFECT__DEPLOYMENT_NAME": None,
+                "PREFECT__CONTROL_PORT": "54321",
+                "PREFECT__CONTROL_TOKEN": "deadbeef" * 4,
+            },
+        )
 
     async def test_start_omits_control_env_when_channel_is_disabled(self):
         mock_flow = MagicMock()

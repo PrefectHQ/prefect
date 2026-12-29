@@ -5,6 +5,7 @@ from pydantic import AliasChoices, AliasPath, Field
 from pydantic_settings import SettingsConfigDict
 
 from prefect.settings.base import PrefectBaseSettings, build_settings_config
+from prefect.types import SecondsTimeDelta
 
 
 class ServerEventsSettings(PrefectBaseSettings):
@@ -29,7 +30,7 @@ class ServerEventsSettings(PrefectBaseSettings):
         ),
     )
 
-    related_resource_cache_ttl: timedelta = Field(
+    related_resource_cache_ttl: SecondsTimeDelta = Field(
         default=timedelta(minutes=5),
         description="The number of seconds to cache related resources for in the API.",
         validation_alias=AliasChoices(

@@ -119,7 +119,9 @@ async def cancel_child_task_runs(
         )
 
     for task_run in child_task_runs:
-        async with db.session_context(begin_transaction=True) as session:
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as session:
             await models.task_runs.set_task_run_state(
                 session=session,
                 task_run_id=task_run.id,
@@ -176,7 +178,9 @@ async def cancel_subflow_run(
         else:
             state = states.Cancelled(message="The parent flow run was cancelled.")
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         state_result = await models.flow_runs.set_flow_run_state(
             session=session,
             flow_run_id=subflow_run_id,
@@ -203,7 +207,9 @@ async def handle_cancelling_timeout(
     """Handle a scheduled CANCELLING timeout check for a single flow run."""
     settings = get_current_settings().server.services.cancellation_cleanup
 
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         flow_run_result = await session.execute(
             sa.select(
                 db.FlowRun,
@@ -463,17 +469,35 @@ async def monitor_cancelled_flow_runs(
             db.FlowRun.state_type == states.StateType.CANCELLED,
             db.FlowRun.end_time.is_not(None),
             db.FlowRun.end_time >= (now("UTC") - datetime.timedelta(days=1)),
+            # Only runs with a task run left to cancel: runs cancelled before they
+            # started (e.g. CANCEL_NEW collisions) have none and would otherwise get
+            # a no-op task on every pass.
+            sa.exists().where(
+                db.TaskRun.flow_run_id == db.FlowRun.id,
+                db.TaskRun.state_type.in_(NON_TERMINAL_STATES),
+            ),
         )
         .order_by(db.FlowRun.id)
         .limit(batch_size)
     )
 
-    async with db.session_context() as session:
-        flow_run_result = await session.execute(cancelled_flow_query)
-    flow_run_ids = flow_run_result.scalars().all()
+    last_flow_run_id = UUID(int=0)
 
-    for flow_run_id in flow_run_ids:
-        await docket.add(cancel_child_task_runs)(flow_run_id)
+    while True:
+        async with db.session_context() as session:
+            flow_run_result = await session.execute(
+                cancelled_flow_query.where(db.FlowRun.id > last_flow_run_id)
+            )
+        flow_run_ids = flow_run_result.scalars().all()
+
+        for flow_run_id in flow_run_ids:
+            await docket.add(
+                cancel_child_task_runs, key=f"cancel-child-task-runs:{flow_run_id}"
+            )(flow_run_id)
+
+        if len(flow_run_ids) < batch_size:
+            break
+        last_flow_run_id = flow_run_ids[-1]
 
 
 # Perpetual monitor for subflow runs that need cancellation (find and flood pattern)
@@ -511,9 +535,20 @@ async def monitor_subflow_runs(
         .limit(batch_size)
     )
 
-    async with db.session_context() as session:
-        subflow_run_result = await session.execute(subflow_query)
-    subflow_run_ids = subflow_run_result.scalars().all()
+    last_subflow_run_id = UUID(int=0)
 
-    for subflow_run_id in subflow_run_ids:
-        await docket.add(cancel_subflow_run)(subflow_run_id)
+    while True:
+        async with db.session_context() as session:
+            subflow_run_result = await session.execute(
+                subflow_query.where(db.FlowRun.id > last_subflow_run_id)
+            )
+        subflow_run_ids = subflow_run_result.scalars().all()
+
+        for subflow_run_id in subflow_run_ids:
+            await docket.add(
+                cancel_subflow_run, key=f"cancel-subflow-run:{subflow_run_id}"
+            )(subflow_run_id)
+
+        if len(subflow_run_ids) < batch_size:
+            break
+        last_subflow_run_id = subflow_run_ids[-1]

@@ -1,9 +1,8 @@
 ---
-title: utilities
+title: prefect_dbt.utilities
 sidebarTitle: utilities
+description: "Utility functions for prefect-dbt."
 ---
-
-# `prefect_dbt.utilities`
 
 
 
@@ -12,7 +11,7 @@ Utility functions for prefect-dbt
 
 ## Functions
 
-### `find_profiles_dir` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L17" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `find_profiles_dir` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L32" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 find_profiles_dir() -> Path
@@ -28,7 +27,7 @@ otherwise returns the default .dbt directory in the user's home.
 - Directory containing profiles.yml
 
 
-### `replace_with_env_var_call` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L33" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `replace_with_env_var_call` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L48" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 replace_with_env_var_call(placeholder: str, value: Any) -> str
@@ -45,7 +44,7 @@ A block reference replacement function that returns template text for an env var
 - The template text for an env var call
 
 
-### `format_asset_name` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L53" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `format_asset_name` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L68" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 format_asset_name(relation_name: str) -> str
@@ -64,7 +63,7 @@ from the relation name, preserving the dot-separated structure.
 - The formatted asset display name
 
 
-### `format_resource_id` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L72" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `format_resource_id` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L87" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
 format_resource_id(adapter_type: str, relation_name: str) -> str
@@ -81,10 +80,10 @@ Format a relation name to be a valid asset key.
 - The formatted asset key
 
 
-### `kwargs_to_args` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L95" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
+### `kwargs_to_args` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-dbt/prefect_dbt/utilities.py#L110" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-kwargs_to_args(kwargs: dict, args: Optional[list[str]] = None) -> list[str]
+kwargs_to_args(kwargs: dict, args: list[str] | None = None) -> list[str]
 ```
 
 

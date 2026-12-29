@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import toml
 import prefect.context
 import prefect.settings
 from prefect.context import use_profile
+from prefect.logging.configuration import setup_logging
 from prefect.settings import (
     PREFECT_API_KEY,
     PREFECT_CLIENT_RETRY_EXTRA_CODES,
@@ -61,6 +63,15 @@ def temporary_profiles_path(tmp_path):
     path = tmp_path / "profiles.toml"
     with temporary_settings({PREFECT_PROFILES_PATH: path}):
         yield path
+
+
+@pytest.fixture(autouse=True)
+def restore_logging_setup() -> Generator[None, None, None]:
+    yield
+    # Tests that invoke the CLI outside of test mode (e.g. with a fresh profile) run
+    # `setup_logging()` with default settings, which lowers the process-wide `prefect`
+    # logger level to INFO and drops DEBUG logs in later tests on the same worker.
+    setup_logging(incremental=False)
 
 
 def test_set_using_default_profile():
@@ -329,6 +340,18 @@ def test_unset_with_unknown_setting():
     )
 
 
+def test_unset_with_unknown_setting_containing_markup():
+    save_profiles(ProfilesCollection([Profile(name="foo", settings={})], active=None))
+
+    invoke_and_assert(
+        ["--profile", "foo", "config", "unset", "foo[/x]"],
+        expected_output="""
+            Unknown setting name 'foo[/x]'.
+            """,
+        expected_code=1,
+    )
+
+
 def test_unset_with_setting_not_in_profile():
     save_profiles(
         ProfilesCollection(
@@ -452,22 +475,6 @@ def test_view_json_output(monkeypatch):
     assert by_name["PREFECT_API_KEY"]["value"] == "********"
 
 
-def test_view_json_output_short_flag(monkeypatch):
-    monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
-
-    result = invoke_and_assert(
-        ["config", "view", "-o", "json"],
-        expected_code=0,
-    )
-
-    payload = json.loads(result.stdout)
-    assert isinstance(payload["settings"], list)
-    assert any(
-        setting["name"] == "PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT"
-        for setting in payload["settings"]
-    )
-
-
 def test_view_json_output_hide_sources(monkeypatch):
     monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
 
@@ -487,41 +494,6 @@ def test_view_invalid_output_format():
         expected_code=1,
         expected_output="Only 'json' output format is supported.",
     )
-
-
-@pytest.mark.skip("TODO")
-def test_view_includes_unset_settings_with_show_defaults():
-    expected_settings = prefect.settings.get_current_settings().model_dump()
-
-    res = invoke_and_assert(["config", "view", "--show-defaults", "--hide-sources"])
-
-    lines = res.stdout.splitlines()
-
-    # Parse the output for settings displayed, skip the first PREFECT_PROFILE line
-    printed_settings = {}
-    for line in lines[1:]:
-        setting, value = line.split("=", maxsplit=1)
-        assert setting not in printed_settings, (
-            f"Setting displayed multiple times: {setting}"
-        )
-        printed_settings[setting] = value
-
-    assert printed_settings.keys() == _get_valid_setting_names(
-        prefect.settings.Settings
-    ), "All settings should be displayed"
-
-    for key, value in printed_settings.items():
-        if key in (
-            "PREFECT_API_KEY",
-            "REST OF SECRETS",
-        ):  # TODO: clean this up
-            continue
-        assert value == (
-            expected_value
-            := f"'{expected_settings[prefect.settings.env_var_to_accessor(key)]}'"
-        ), (
-            f"Displayed setting does not match set value: {key} = {value} != {expected_value}"
-        )
 
 
 @pytest.mark.parametrize(

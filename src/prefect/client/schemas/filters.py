@@ -41,6 +41,9 @@ class FlowFilterId(PrefectBaseModel):
     any_: Optional[List[UUID]] = Field(
         default=None, description="A list of flow ids to include"
     )
+    lt_: Optional[UUID] = Field(
+        default=None, description="Only include flow ids less than this id"
+    )
 
 
 class FlowFilterName(PrefectBaseModel):
@@ -536,6 +539,9 @@ class DeploymentFilterId(PrefectBaseModel):
     )
     not_any_: Optional[List[UUID]] = Field(
         default=None, description="A list of deployment ids to exclude"
+    )
+    lt_: Optional[UUID] = Field(
+        default=None, description="Only include deployment ids less than this id"
     )
 
 

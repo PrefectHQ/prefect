@@ -17,7 +17,7 @@ ECS (Elastic Container Service) is an excellent choice for executing Prefect flo
 
 ## Architecture Overview
 
-ECS workers operate within your AWS infrastructure, providing secure and scalable flow execution. Prefect enables remote flow execution via workers and work pools - to learn more about these concepts see the [deployment docs](/v3/deploy/infrastructure-concepts/work-pools/).
+ECS workers operate within your AWS infrastructure, providing secure and scalable flow execution. Prefect enables remote flow execution via workers and work pools - to learn more about these concepts see the [deployment docs](/v3/concepts/work-pools).
 
 ```mermaid
 %%{
@@ -78,7 +78,7 @@ flowchart TB
 <Tip>
 **ECS tasks ≠ Prefect tasks**
 
-An ECS task is **not** the same as a [Prefect task](/v3/develop/write-tasks). ECS tasks are groupings of containers that run within an ECS Cluster, defined by task definitions. They're ideal for ephemeral processes like Prefect flow runs.
+An ECS task is **not** the same as a [Prefect task](/v3/how-to-guides/workflows/write-and-run). ECS tasks are groupings of containers that run within an ECS Cluster, defined by task definitions. They're ideal for ephemeral processes like Prefect flow runs.
 </Tip>
 
 ## Deployment options
@@ -156,6 +156,6 @@ Before deploying ECS workers, ensure you have:
 ## Next steps
 
 - **[Manual Deployment Guide](/integrations/prefect-aws/ecs-worker/manual-deployment)** - Complete walkthrough for setting up ECS workers step-by-step
-- **[Work Pool Configuration](/v3/deploy/infrastructure-concepts/work-pools/)** - Learn about Prefect work pools and worker concepts
+- **[Work Pool Configuration](/v3/concepts/work-pools)** - Learn about Prefect work pools and worker concepts
 - **[AWS ECS Documentation](https://docs.aws.amazon.com/ecs/)** - Official AWS documentation for ECS services
 - **[Prefect Cloud Push Work Pools](/v3/how-to-guides/deployment_infra/serverless)** - Serverless alternative to self-managed workers

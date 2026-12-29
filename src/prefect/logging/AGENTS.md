@@ -18,7 +18,7 @@ Public API (exported from `__init__.py`):
 
 Internal factories (not exported, but used by engines/workers):
 - `flow_run_logger()` / `task_run_logger()` — direct logger factories with run metadata
-- `get_worker_logger()` — adds `backend_id` if available (Cloud only)
+- `get_worker_logger()` — adds the worker's backend ID if available
 - `ensure_logging_setup()` — idempotent guard: calls `setup_logging()` only if `PROCESS_LOGGING_CONFIG` is not yet set. Use this (not `setup_logging()` directly) in remote execution environments (Dask/Ray workers, `hydrated_context`) where the normal SDK import path may not have triggered logging configuration.
 
 **APILogHandler drops logs without a `flow_run_id`.** Logs emitted outside a run context raise `MissingContextError`, which is caught and converted to a warning or silently dropped depending on `PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW`.
@@ -41,7 +41,8 @@ Key invariants:
 
 `APILogWorker` is a **singleton per unique settings tuple** `(BATCH_SIZE, API_URL, MAX_LOG_SIZE)`. A new settings combination creates a new worker instance.
 
-- `max_batch_size = max(BATCH_SIZE - MAX_LOG_SIZE, MAX_LOG_SIZE)` — defensive: ensures a single max-size log can always fit
+- `max_batch_size = max(BATCH_SIZE - MAX_LOG_SIZE - 1, 1)` — a batch stops taking logs at this size, which leaves room for one more max-size log and the request body's opening bracket. Requests stay within `BATCH_SIZE` whenever `BATCH_SIZE >= MAX_LOG_SIZE + 2`; below that, each request holds one log.
+- `APILogHandler.prepare()` measures serialized payloads and returns a dict-compatible log with its final JSON bytes available to `APILogWorker.send()`. Its wrapper preserves normal dict construction because process-pool message processors may rebuild mappings with `type(mapping)(items)`; transformed payloads are re-encoded in the parent. The worker queue and batch sender operate on bytes; ordinary dicts are serialized by `send()`.
 - `APILogHandler.prepare()` truncates oversized logs with a buffer; `WorkerAPILogHandler.prepare()` raises `ValueError` instead (no truncation)
 
 **Flush deadlock guard:** `APILogHandler.flush()` detects if called from within an event loop and avoids blocking via `from_sync.call_soon_in_new_thread()`. Do not call `flush()` synchronously from async code without this guard.

@@ -653,9 +653,13 @@ class ECSVariables(BaseVariables):
     network_configuration: Dict[str, Any] = Field(
         default_factory=dict,
         description=(
-            "When `network_configuration` is supplied it will override ECS Worker's"
-            "awsvpcConfiguration that defined in the ECS task executing your workload. "
-            "See the [AWS documentation](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-properties-ecs-service-awsvpcconfiguration.html)"  # noqa
+            "Override the ECS worker's `awsvpcConfiguration`. Use the case-sensitive"
+            " boto3 keys `subnets`, `securityGroups`, and `assignPublicIp`, for example"
+            ' `{"subnets": ["subnet-..."], "securityGroups": ["sg-..."],'
+            ' "assignPublicIp": "DISABLED"}`. Supply these keys directly, without a'
+            " surrounding `networkConfiguration` or `awsvpcConfiguration` object."
+            " Requires `vpc_id`. See the"
+            " [boto3 documentation](https://docs.aws.amazon.com/boto3/latest/reference/services/ecs/client/run_task.html)"
             " for available options."
         ),
     )
@@ -699,8 +703,8 @@ class ECSWorker(BaseWorker[ECSJobConfiguration, ECSVariables, ECSWorkerResult]):
         "and Fargate clusters. Requires an AWS account."
     )
     _display_name = "AWS Elastic Container Service"
-    _documentation_url = "https://docs.prefect.io/integrations/prefect-aws/"
-    _logo_url = "https://cdn.sanity.io/images/3ugk85nk/production/d74b16fe84ce626345adf235a47008fea2869a60-225x225.png"  # noqa
+    _documentation_url = "https://www.prefect.io/docs/integrations/prefect-aws/"
+    _logo_url = "https://raw.githubusercontent.com/PrefectHQ/prefect/420d0d6a78bb6df1fc18bcf188fdad43c1d22ea9/assets/block-logos/aws.png"  # noqa
 
     async def _initiate_run(
         self,
@@ -1193,7 +1197,8 @@ class ECSWorker(BaseWorker[ECSJobConfiguration, ECSVariables, ECSWorkerResult]):
             assert container is not None
 
         # Image is required so make sure it's present
-        container.setdefault("image", get_prefect_image_name())
+        if "image" not in container:
+            container["image"] = get_prefect_image_name()
 
         # Remove any keys that have been explicitly "unset"
         unset_keys = {key for key, value in configuration.env.items() if value is None}
@@ -1334,7 +1339,6 @@ class ECSWorker(BaseWorker[ECSJobConfiguration, ECSVariables, ECSWorkerResult]):
             "awsvpcConfiguration": {
                 "subnets": [s["SubnetId"] for s in subnets],
                 "assignPublicIp": "ENABLED",
-                "securityGroups": [],
             }
         }
 

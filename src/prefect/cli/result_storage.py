@@ -6,13 +6,14 @@ from typing import Annotated
 from uuid import UUID
 
 import cyclopts
-import orjson
 from rich.table import Table
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
+    print_verbatim,
     with_cli_exception_handling,
 )
 from prefect.client.orchestration import PrefectClient, get_client
@@ -110,28 +111,20 @@ async def result_storage_inspect(
 
         if block_document_id is None:
             if output and output.lower() == "json":
-                _cli.console.print(
-                    orjson.dumps(
-                        {"default_result_storage_block_id": None},
-                        option=orjson.OPT_INDENT_2,
-                    ).decode(),
-                    soft_wrap=True,
-                )
+                print_verbatim(format_json({"default_result_storage_block_id": None}))
             else:
                 _cli.console.print("No default result storage is configured.")
             return
 
         block_slug = await _read_block_slug(client, block_document_id)
         if output and output.lower() == "json":
-            _cli.console.print(
-                orjson.dumps(
+            print_verbatim(
+                format_json(
                     {
                         "default_result_storage_block_id": str(block_document_id),
                         "block": block_slug,
-                    },
-                    option=orjson.OPT_INDENT_2,
-                ).decode(),
-                soft_wrap=True,
+                    }
+                )
             )
         else:
             _cli.console.print(

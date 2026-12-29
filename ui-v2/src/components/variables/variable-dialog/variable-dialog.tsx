@@ -140,7 +140,7 @@ export const VariableDialog = ({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent>
+			<DialogContent className="max-h-[85vh] overflow-y-auto">
 				<DialogHeader>
 					<DialogTitle>{dialogTitle}</DialogTitle>
 				</DialogHeader>
@@ -171,7 +171,7 @@ export const VariableDialog = ({
 								<FormItem>
 									<FormLabel>Value</FormLabel>
 									<FormControl>
-										<JsonInput {...field} />
+										<JsonInput {...field} maxHeight="40vh" />
 									</FormControl>
 									<FormMessage />
 								</FormItem>

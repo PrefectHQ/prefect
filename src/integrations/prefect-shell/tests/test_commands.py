@@ -1,12 +1,14 @@
 import asyncio
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Union
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import anyio
 import pytest
 from prefect_shell.commands import ShellOperation, shell_run_command
 
@@ -134,6 +136,148 @@ async def test_shell_run_command_update_current_env():
     assert result[1] == "test value"
 
 
+async def test_shell_run_command_large_stderr_does_not_hang():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # 1.2 MB of stderr, far more than an OS pipe buffer holds
+        return await shell_run_command(
+            command="yes error | head -n 200000 >&2 && echo done"
+        )
+
+    assert await asyncio.wait_for(test_flow(), timeout=30) == "done"
+
+
+async def test_shell_run_command_returns_while_background_process_holds_stderr():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # The background sleep inherits stderr and keeps it open after the
+        # shell exits
+        return await shell_run_command(command="sleep 30 >/dev/null & echo done")
+
+    assert await asyncio.wait_for(test_flow(), timeout=10) == "done"
+
+
+async def test_shell_run_command_error_while_background_process_holds_stderr():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(
+            command="sleep 30 >/dev/null & echo oops >&2; exit 1"
+        )
+
+    with pytest.raises(RuntimeError, match="oops"):
+        await asyncio.wait_for(test_flow(), timeout=10)
+
+
+async def test_shell_run_command_error_keeps_only_the_end_of_large_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # An odd limit makes the kept bytes start inside a two-byte "é"
+    monkeypatch.setattr("prefect_shell.commands._STDERR_MAX_BYTES", 1001)
+
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="yes é | head -n 5000 >&2; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=30)
+    assert str(exc_info.value) == (
+        "Command failed with exit code 3:\n" + "\n" + "é\n" * 333
+    )
+
+
+async def test_shell_run_command_error_when_stderr_drain_ends_inside_a_character():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # A background process writes the first byte of "é", then the second
+        # one only after the stderr drain window has ended
+        return await shell_run_command(
+            command="(printf 'oops \\xc3'; sleep 3; printf '\\xa9\\n') >&2 & exit 3"
+        )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\noops "
+
+
+async def test_shell_run_command_error_when_stderr_ends_inside_a_character():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        # stderr ends with the first two bytes of the three-byte "€"
+        return await shell_run_command(command="printf 'oops \\xe2\\x82' >&2; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\noops \ufffd"
+
+
+@pytest.fixture
+def failing_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make reading the command's stderr yield one chunk and then fail."""
+    open_process = anyio.open_process
+
+    async def read_then_fail():
+        yield b"partial "
+        raise OSError("stderr read failed")
+
+    class ProcessWithFailingStderr:
+        def __init__(self, process):
+            self._process = process
+            self.stderr = read_then_fail()
+
+        def __getattr__(self, name):
+            return getattr(self._process, name)
+
+        async def __aenter__(self):
+            await self._process.__aenter__()
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return await self._process.__aexit__(*exc_info)
+
+    async def open_process_with_failing_stderr(*args, **kwargs):
+        return ProcessWithFailingStderr(await open_process(*args, **kwargs))
+
+    monkeypatch.setattr(
+        "prefect_shell.commands.anyio.open_process", open_process_with_failing_stderr
+    )
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_error_when_reading_stderr_fails():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="echo out; exit 3")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await asyncio.wait_for(test_flow(), timeout=10)
+    assert str(exc_info.value) == "Command failed with exit code 3:\npartial "
+    assert isinstance(exc_info.value.__cause__, OSError)
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_raises_stderr_read_error_of_successful_command():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="echo ok")
+
+    with pytest.raises(OSError, match="stderr read failed"):
+        await asyncio.wait_for(test_flow(), timeout=10)
+
+
+@pytest.mark.usefixtures("failing_stderr")
+async def test_shell_run_command_cancellation_after_stderr_read_error():
+    @flow
+    async def test_flow() -> Union[list[str], str]:
+        return await shell_run_command(command="sleep 3")
+
+    task = asyncio.ensure_future(test_flow())
+    await asyncio.sleep(1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=10)
+    assert task.cancelled()
+
+
 class AsyncIter:
     def __init__(self, items: list[str]):
         self.items = items
@@ -165,7 +309,7 @@ async def test_shell_run_command_override_shell(
         )
 
     await test_flow()
-    assert open_process_mock.call_args_list[0][0][0][0] == shell or "bash"
+    assert open_process_mock.call_args_list[0][0][0][0] == (shell or "bash")
 
 
 class TestShellOperation:
@@ -185,7 +329,6 @@ class TestShellOperation:
         with pytest.raises(RuntimeError, match="return code"):
             await self.execute(op, method)
 
-    @pytest.mark.skipif(sys.version >= "3.12", reason="Fails on Python 3.12")
     @pytest.mark.parametrize("method", ["run", "trigger"])
     async def test_output(
         self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
@@ -359,6 +502,74 @@ class TestShellOperation:
         assert any("out2" in r.message for r in stream_records)
         assert any("err1" in r.message for r in stderr_records)
         assert any("err2" in r.message for r in stderr_records)
+
+    def _shell_process_messages(self, caplog: pytest.LogCaptureFixture) -> list[str]:
+        return [
+            r.message
+            for r in caplog.records
+            if r.levelno >= logging.INFO and r.name == "prefect.ShellProcess"
+        ]
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_log_prefix_default(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+
+        op = ShellOperation(commands=["echo hello", "echo oops >&2"])
+        await self.execute(op, method)
+
+        messages = self._shell_process_messages(prefect_task_runs_caplog)
+        assert any(
+            m.startswith("PID ") and m.endswith(f"stream output:{os.linesep}hello")
+            for m in messages
+        )
+        assert any(
+            m.startswith("PID ") and m.endswith(f":{os.linesep}oops") for m in messages
+        )
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_log_prefix_none_logs_raw_output(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+
+        op = ShellOperation(commands=["echo hello", "echo oops >&2"], log_prefix=None)
+        await self.execute(op, method)
+
+        messages = self._shell_process_messages(prefect_task_runs_caplog)
+        assert "hello" in messages
+        assert "oops" in messages
+        assert not any("stream output" in m or "stderr" in m for m in messages)
+
+    @pytest.mark.parametrize("method", ["run", "trigger"])
+    async def test_log_prefix_custom_template(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture, method: str
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+
+        op = ShellOperation(
+            commands=["echo hello", "echo oops >&2"], log_prefix="[{pid}] {label} | "
+        )
+        await self.execute(op, method)
+
+        messages = self._shell_process_messages(prefect_task_runs_caplog)
+        assert any(re.fullmatch(r"\[\d+\] stream output \| hello", m) for m in messages)
+        assert any(re.fullmatch(r"\[\d+\] stderr \| oops", m) for m in messages)
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    async def test_log_prefix_newlines_use_platform_linesep(
+        self, prefect_task_runs_caplog: pytest.LogCaptureFixture, newline: str
+    ):
+        prefect_task_runs_caplog.set_level(logging.INFO)
+
+        op = ShellOperation(commands=["echo hello"], log_prefix=f"[{{pid}}]{newline}")
+        await op.run()
+
+        messages = self._shell_process_messages(prefect_task_runs_caplog)
+        assert any(
+            re.fullmatch(rf"\[\d+\]{re.escape(os.linesep)}hello", m) for m in messages
+        )
 
     async def test_sync_streaming_output_is_sent_to_api(self):
         with temporary_settings(updates={PREFECT_LOGGING_TO_API_ENABLED: True}):

@@ -4,6 +4,7 @@ from .client_parameters import AwsClientParameters
 from .lambda_function import LambdaFunction
 from .s3 import S3Bucket
 from .secrets_manager import AwsSecret
+from .sns import SNS
 from .workers import ECSWorker
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "MinIOCredentials",
     "S3Bucket",
     "AwsSecret",
+    "SNS",
     "ECSWorker",
 ]
 

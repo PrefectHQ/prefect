@@ -1,11 +1,16 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import type { StateType } from "@/api/flow-runs/constants";
 import type { DateRangePreset } from "@/components/flow-runs/flow-runs-list";
 import type { SavedFilter as SavedFiltersMenuFilter } from "@/components/flow-runs/flow-runs-list/flow-runs-filters/saved-filters-menu";
 import {
+	parseStateNames,
+	serializeStateNames,
+} from "@/components/flow-runs/flow-runs-list/flow-runs-filters/state-filter-utils";
+import {
+	readDefaultFilter,
 	type SavedFilter,
 	type SavedFilterValues,
-	SYSTEM_DEFAULT_FILTER,
 	useSavedFilters,
 } from "./use-saved-filters";
 
@@ -15,8 +20,9 @@ const routeApi = getRouteApi("/runs/");
  * Converts URL search params to SavedFilterValues format.
  * URL params use comma-separated strings, SavedFilterValues uses arrays.
  */
-function urlParamsToFilterValues(search: {
-	state?: string;
+export function urlParamsToFilterValues(search: {
+	state?: string | string[];
+	"state-types"?: StateType[];
 	flows?: string;
 	deployments?: string;
 	"work-pools"?: string;
@@ -30,7 +36,7 @@ function urlParamsToFilterValues(search: {
 		return value.split(",").filter((s) => s.trim().length > 0);
 	};
 
-	const stateArray = parseCommaSeparated(search.state);
+	const stateArray = parseStateNames(search.state);
 	const flowsArray = parseCommaSeparated(search.flows);
 	const deploymentsArray = parseCommaSeparated(search.deployments);
 	const workPoolsArray = parseCommaSeparated(search["work-pools"]);
@@ -38,8 +44,9 @@ function urlParamsToFilterValues(search: {
 
 	return {
 		...(stateArray.length > 0 && {
-			state: stateArray as SavedFilterValues["state"],
+			state: stateArray,
 		}),
+		...(search["state-types"]?.length && { stateTypes: search["state-types"] }),
 		...(flowsArray.length > 0 && { flows: flowsArray }),
 		...(deploymentsArray.length > 0 && { deployments: deploymentsArray }),
 		...(workPoolsArray.length > 0 && { workPools: workPoolsArray }),
@@ -54,8 +61,9 @@ function urlParamsToFilterValues(search: {
  * Converts SavedFilterValues to URL search params format.
  * SavedFilterValues uses arrays, URL params use comma-separated strings.
  */
-function filterValuesToUrlParams(filters: SavedFilterValues): {
-	state: string;
+export function filterValuesToUrlParams(filters: SavedFilterValues): {
+	state: string | string[];
+	"state-types": StateType[] | undefined;
 	flows: string;
 	deployments: string;
 	"work-pools": string;
@@ -65,7 +73,8 @@ function filterValuesToUrlParams(filters: SavedFilterValues): {
 	end: string | undefined;
 } {
 	return {
-		state: filters.state?.join(",") ?? "",
+		state: serializeStateNames(filters.state ?? []),
+		"state-types": filters.stateTypes,
 		flows: filters.flows?.join(",") ?? "",
 		deployments: filters.deployments?.join(",") ?? "",
 		"work-pools": filters.workPools?.join(",") ?? "",
@@ -163,6 +172,7 @@ export function useRunsSavedFilters(): UseRunsSavedFiltersReturn {
 		// Check if there are any active filters
 		const hasActiveFilters =
 			currentFilterValues.state?.length ||
+			currentFilterValues.stateTypes?.length ||
 			currentFilterValues.flows?.length ||
 			currentFilterValues.deployments?.length ||
 			currentFilterValues.workPools?.length ||
@@ -269,82 +279,28 @@ export function useRunsSavedFilters(): UseRunsSavedFiltersReturn {
 }
 
 /**
- * Hook to apply the default filter on initial page load.
- * Should be called in the route component.
- *
- * This hook will apply a default filter when:
- * 1. The page first loads
- * 2. No filters are currently active in the URL
+ * Search params that apply the default filter to a runs page URL with no
+ * filters, or undefined when the URL already filters the page or the saved
+ * default has no active filters.
  *
  * Filter priority:
  * 1. User-set default filter (if one is set in localStorage)
  * 2. System default filter ("Past week") - always applied as baseline
  *
  * This matches the Vue UI behavior where the "Past week" filter is applied
- * by default on page load.
- *
- * It uses a ref guard to ensure the default filter is only applied once per mount,
- * preventing issues with React StrictMode and edge cases where navigation might
- * not change the URL.
+ * by default on page load. The route applies it before loading so the first
+ * queries already use it.
  */
-export function useApplyDefaultFilterOnMount(): void {
-	const navigate = routeApi.useNavigate();
-	const search = routeApi.useSearch();
-	const { defaultFilterId, getFilterById } = useSavedFilters();
-
-	// Ref to track if we've already applied the default filter this mount
-	const didApplyRef = useRef(false);
-
-	// Compute whether there are any active filters in the URL
-	const hasActiveFilters = useMemo(() => {
-		return !!(
-			search.state ||
-			search.flows ||
-			search.deployments ||
-			search["work-pools"] ||
-			search.tags ||
-			search.range ||
-			search.start ||
-			search.end
-		);
-	}, [search]);
-
-	useEffect(() => {
-		// Only apply once per mount
-		if (didApplyRef.current) return;
-
-		// Don't apply if filters are already active in URL
-		if (hasActiveFilters) return;
-
-		// Determine which filter to apply:
-		// 1. User-set default filter (if set and exists)
-		// 2. System default filter ("Past week") as baseline
-		let filterToApply: SavedFilter | undefined;
-
-		if (defaultFilterId) {
-			// User has set a default filter - use it if it exists
-			filterToApply = getFilterById(defaultFilterId);
-		}
-
-		// If no user default or it doesn't exist, use system default
-		if (!filterToApply) {
-			filterToApply = SYSTEM_DEFAULT_FILTER;
-		}
-
-		// Mark as applied before navigating
-		didApplyRef.current = true;
-
-		const urlParams = filterValuesToUrlParams(filterToApply.filters);
-
-		void navigate({
-			to: ".",
-			search: (prev) => ({
-				...prev,
-				...urlParams,
-				page: 1, // Reset pagination when applying default filter
-				"task-runs-page": 1,
-			}),
-			replace: true,
-		});
-	}, [defaultFilterId, hasActiveFilters, getFilterById, navigate]);
+export function defaultFilterSearch(
+	search: Parameters<typeof urlParamsToFilterValues>[0],
+) {
+	if (Object.keys(urlParamsToFilterValues(search)).length > 0) return undefined;
+	const defaults = filterValuesToUrlParams(readDefaultFilter().filters);
+	if (Object.keys(urlParamsToFilterValues(defaults)).length === 0)
+		return undefined;
+	return {
+		...defaults,
+		page: 1,
+		"task-runs-page": 1,
+	};
 }

@@ -9,9 +9,11 @@ api-ref:
     uvx --with-editable ./src/integrations/prefect-docker \
         --python 3.12 \
         --isolated \
-        'mdxify>=0.2.45' \
+        'mdxify>=0.2.47' \
         --all \
         --root-module prefect_docker \
+        --full-titles \
+        --descriptions \
         --output-dir docs/integrations/prefect-docker/api-ref \
         --anchor-name "prefect-docker-sdk-reference" \
         --repo-url https://github.com/PrefectHQ/prefect \

@@ -1,21 +1,26 @@
 from __future__ import annotations
 
+import builtins
 import copy
 import json
 import os
 import sys
 import textwrap
+import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable, Generator
+from typing import Any, Callable, ClassVar, Generator
 
 import pydantic
+import pydantic_settings
 import pytest
 import toml
 from cachetools import TTLCache
+from packaging.version import Version
 from pydantic_core import to_jsonable_python
+from pydantic_settings import SettingsConfigDict
 from sqlalchemy import make_url
 
 import prefect.context
@@ -245,6 +250,7 @@ SUPPORTED_SETTINGS = {
         "test_value": 10,
         "legacy": True,
     },
+    "PREFECT_DEPLOYMENTS_CLEAR_SCHEDULES_ON_EMPTY": {"test_value": True},
     "PREFECT_DEPLOYMENTS_DEFAULT_DOCKER_BUILD_NAMESPACE": {"test_value": "prefect"},
     "PREFECT_DEPLOYMENTS_DEFAULT_WORK_POOL_NAME": {"test_value": "default"},
     "PREFECT_EVENTS_EXPIRED_BUCKET_BUFFER": {
@@ -270,6 +276,7 @@ SUPPORTED_SETTINGS = {
     "PREFECT_EVENTS_WORKER_MAX_QUEUE_SIZE": {"test_value": 5000},
     "PREFECT_EXPERIMENTAL_WARN": {"test_value": True, "legacy": True},
     "PREFECT_EXPERIMENTS_WARN": {"test_value": True},
+    "PREFECT_EXPERIMENTS_AGGREGATE_NESTED_STATES": {"test_value": True},
     "PREFECT_EXPERIMENTS_PLUGINS_ALLOW": {
         "test_value": "plugin1,plugin2",
         "expected_value": {"plugin1", "plugin2"},
@@ -477,6 +484,9 @@ SUPPORTED_SETTINGS = {
         "expected_value": {"prefect.flow-run.heartbeat": timedelta(hours=1)},
     },
     "PREFECT_SERVER_SERVICES_DB_VACUUM_LOOP_SECONDS": {"test_value": 1800.0},
+    "PREFECT_SERVER_SERVICES_DB_VACUUM_ORPHAN_CLEANUP_LOOP_SECONDS": {
+        "test_value": 43200.0
+    },
     "PREFECT_SERVER_SERVICES_DB_VACUUM_RETENTION_PERIOD": {
         "test_value": 172800,
         "expected_value": timedelta(days=2),
@@ -745,12 +755,15 @@ class TestSettingsClass:
         assert set(settings.to_environment_variables().keys()) == expected_names
 
     def test_settings_to_environment_works_with_exclude_unset(self):
+        valid_setting_names = _get_valid_setting_names(Settings)
         assert Settings(
             server=ServerSettings(api=ServerAPISettings(port=3000))
         ).to_environment_variables(exclude_unset=True) == {
-            # From env
+            # From env. `PREFECT_`-prefixed variables that are not settings, such
+            # as `PREFECT_LOGFIRE_ENABLED`, do not appear in the environment of a
+            # `Settings` instance.
             **{
-                var: os.environ[var] for var in os.environ if var.startswith("PREFECT_")
+                var: os.environ[var] for var in os.environ if var in valid_setting_names
             },
             # From test settings
             "PREFECT_SERVER_LOGGING_LEVEL": "DEBUG",
@@ -1207,6 +1220,31 @@ class TestSettingAccess:
             ):
                 assert PREFECT_TASK_DEFAULT_RETRY_DELAY_SECONDS.value() == expected
 
+    @pytest.mark.parametrize(
+        "env_var",
+        [
+            "PREFECT_SERVER_EVENTS_RELATED_RESOURCE_CACHE_TTL",
+            "PREFECT_API_EVENTS_RELATED_RESOURCE_CACHE_TTL",
+        ],
+    )
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("60", timedelta(seconds=60)),
+            ("90.5", timedelta(seconds=90.5)),
+            ("PT2M", timedelta(minutes=2)),
+        ],
+    )
+    def test_related_resource_cache_ttl_accepts_seconds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        env_var: str,
+        value: str,
+        expected: timedelta,
+    ):
+        monkeypatch.setenv(env_var, value)
+        assert Settings().server.events.related_resource_cache_ttl == expected
+
     def test_deprecated_ENV_VAR_attribute_access(self):
         settings = Settings()
         value = None
@@ -1262,12 +1300,13 @@ class TestSettingAccess:
         assert settings.flows.heartbeat_frequency == 90
 
     def test_db_vacuum_enabled_bool_true_compat(self, monkeypatch: pytest.MonkeyPatch):
-        """Legacy ENABLED=true should map to both vacuum types enabled."""
+        """Legacy ENABLED=true should retain automatic orphan cleanup."""
         monkeypatch.setenv("PREFECT_SERVER_SERVICES_DB_VACUUM_ENABLED", "true")
         settings = Settings()
         assert settings.server.services.db_vacuum.enabled_vacuum_types == {
             "events",
             "flow_runs",
+            "orphans",
         }
 
     def test_db_vacuum_enabled_bool_false_compat(self, monkeypatch: pytest.MonkeyPatch):
@@ -1284,6 +1323,18 @@ class TestSettingAccess:
         settings = Settings()
         with pytest.raises(ValueError, match="Invalid vacuum type"):
             settings.server.services.db_vacuum.enabled_vacuum_types
+
+    def test_db_vacuum_orphan_reconciliation_can_be_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv(
+            "PREFECT_SERVER_SERVICES_DB_VACUUM_ENABLED", "events,orphans"
+        )
+        settings = Settings()
+        assert settings.server.services.db_vacuum.enabled_vacuum_types == {
+            "events",
+            "orphans",
+        }
 
     def test_db_vacuum_event_retention_override_rejects_negative(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1727,6 +1778,157 @@ class TestSettingsSources:
         from prefect.settings.sources import _get_profiles_path
 
         _get_profiles_path()
+
+    @pytest.fixture
+    def dotenv_opens(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """Records every open of a `.env` file, starting from an empty settings
+        file cache."""
+        monkeypatch.setattr(
+            "prefect.settings.sources._file_cache", TTLCache(maxsize=100, ttl=60)
+        )
+        opened: list[str] = []
+        original_open = builtins.open
+
+        def counting_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+            if str(file).endswith(".env"):
+                opened.append(str(file))
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", counting_open)
+        return opened
+
+    def test_dotenv_file_read_once_across_settings_sources(
+        self, temporary_env_file: Callable[[str], None], dotenv_opens: list[str]
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/23532"""
+        temporary_env_file("PREFECT_API_URL=http://from-dotenv:4200/api")
+
+        assert Settings().api.url == "http://from-dotenv:4200/api"
+        assert Settings().api.url == "http://from-dotenv:4200/api"
+
+        assert len(dotenv_opens) == 1
+
+    def test_dotenv_file_changes_are_reloaded(
+        self, temporary_env_file: Callable[[str], None], dotenv_opens: list[str]
+    ):
+        temporary_env_file("PREFECT_CLIENT_RETRY_EXTRA_CODES=420")
+        assert Settings().client.retry_extra_codes == {420}
+
+        temporary_env_file("PREFECT_CLIENT_RETRY_EXTRA_CODES=420,500")
+        assert Settings().client.retry_extra_codes == {420, 500}
+
+        assert len(dotenv_opens) == 2
+
+    @pytest.mark.skipif(
+        Version(pydantic_settings.__version__) < Version("2.14"),
+        reason="pydantic-settings < 2.14 does not read FIFO dotenv files",
+    )
+    def test_dotenv_fifo_read_once_across_settings_sources(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        dotenv_opens: list[str],
+    ):
+        """Regression test for https://github.com/PrefectHQ/prefect/issues/23532
+
+        1Password Environments mounts `.env` as a FIFO, where every open is
+        served by 1Password, so it must only be read once.
+        """
+        monkeypatch.chdir(tmp_path)
+        os.mkfifo(".env")
+        stop = threading.Event()
+
+        def serve() -> None:
+            while not stop.is_set():
+                fd = os.open(".env", os.O_WRONLY)
+                try:
+                    os.write(fd, b"PREFECT_API_URL=http://from-fifo:4200/api\n")
+                except BrokenPipeError:
+                    pass
+                finally:
+                    os.close(fd)
+
+        server = threading.Thread(target=serve, daemon=True)
+        server.start()
+        try:
+            assert Settings().api.url == "http://from-fifo:4200/api"
+            assert Settings().api.url == "http://from-fifo:4200/api"
+        finally:
+            stop.set()
+            # unblock the server if it is waiting for a reader
+            fd = os.open(".env", os.O_RDONLY | os.O_NONBLOCK)
+            server.join(timeout=5)
+            os.close(fd)
+
+        assert len(dotenv_opens) == 1
+
+    def test_dotenv_file_read_once_by_concurrent_settings_loads(
+        self, temporary_env_file: Callable[[str], None], dotenv_opens: list[str]
+    ):
+        temporary_env_file("PREFECT_API_URL=http://from-dotenv:4200/api")
+        barrier = threading.Barrier(8)
+
+        def load() -> str | None:
+            barrier.wait()
+            return Settings().api.url
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            urls = list(executor.map(lambda _: load(), range(8)))
+
+        assert urls == ["http://from-dotenv:4200/api"] * 8
+        assert len(dotenv_opens) == 1
+
+    def test_dotenv_file_interpolation_uses_current_environment(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        temporary_env_file: Callable[[str], None],
+        dotenv_opens: list[str],
+    ):
+        temporary_env_file("PREFECT_API_URL=${API_HOST}/api")
+
+        monkeypatch.setenv("API_HOST", "http://host-a:4200")
+        assert Settings().api.url == "http://host-a:4200/api"
+
+        monkeypatch.setenv("API_HOST", "http://host-b:4200")
+        assert Settings().api.url == "http://host-b:4200/api"
+
+        assert len(dotenv_opens) == 1
+
+    def test_env_file_can_be_overridden(
+        self, temporary_env_file: Callable[[str], None]
+    ):
+        temporary_env_file("PREFECT_DOTENV_TEST_VALUE=from-dotenv")
+        Path("custom.env").write_text("PREFECT_DOTENV_TEST_VALUE=from-custom")
+
+        class DefaultEnvFileSettings(PrefectBaseSettings):
+            model_config: ClassVar[SettingsConfigDict] = build_settings_config(
+                ("dotenv_test",)
+            )
+
+            value: str = "default"
+
+        class CustomEnvFileSettings(DefaultEnvFileSettings):
+            model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
+                env_file="custom.env"
+            )
+
+        class SubclassNoEnvFileSettings(DefaultEnvFileSettings):
+            model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
+                env_file=None
+            )
+
+        class NoEnvFileSettings(PrefectBaseSettings):
+            model_config: ClassVar[SettingsConfigDict] = {
+                **build_settings_config(("dotenv_test",)),
+                "env_file": None,
+            }
+
+            value: str = "default"
+
+        assert DefaultEnvFileSettings().value == "from-dotenv"
+        assert CustomEnvFileSettings().value == "from-custom"
+        assert SubclassNoEnvFileSettings().value == "default"
+        assert NoEnvFileSettings().value == "default"
 
     def test_resolution_order(
         self,
@@ -3192,6 +3394,30 @@ def test_prefect_custom_sources_satisfy_pydantic_warning_check() -> None:
     assert not caught
 
 
+class TestServerDocketUrl:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "memory://",
+            "redis://redis-host:6379/0",
+            "rediss://redis-host:6379/0",
+            "redis+sentinel://sentinel-a:26379,sentinel-b:26379/mymaster/0",
+            "rediss+sentinel://sentinel-a:26379/mymaster",
+        ],
+    )
+    def test_docket_url_accepts_supported_schemes(self, url: str):
+        # The URL is parsed by Docket, not prefect, so the setting must accept
+        # every documented scheme unchanged — in particular the redis+sentinel://
+        # schemes that pydocket>=0.22.0 resolves through Sentinel (see
+        # docs/v3/advanced/self-hosted.mdx).
+        settings = Settings(server={"docket": {"url": url}})
+        assert settings.server.docket.url.get_secret_value() == url
+
+
+def test_clear_schedules_on_empty_defaults_to_false():
+    assert Settings().deployments.clear_schedules_on_empty is False
+
+
 class TestWorkerDebugMode:
     def test_worker_debug_mode_defaults_to_false(self):
         settings = Settings()
@@ -3223,3 +3449,41 @@ class TestWorkerDebugMode:
         with temporary_settings({PREFECT_DEBUG_MODE: True}):
             env = get_current_settings().to_environment_variables(exclude_unset=True)
             assert "PREFECT_DEBUG_MODE" in env
+
+
+class TestHomeDependentDefaults:
+    def test_copy_with_update_recomputes_home_dependent_defaults(
+        self, tmp_path: Path
+    ) -> None:
+        settings = Settings(home=tmp_path / "old")
+        new_home = tmp_path / "new"
+
+        updated = settings.copy_with_update(updates={PREFECT_HOME: new_home})
+
+        assert updated.profiles_path == new_home / "profiles.toml"
+        assert updated.results.local_storage_path == new_home / "storage"
+        assert updated.logging.config_path == new_home / "logging.yml"
+        assert updated.server.memo_store_path == new_home / "memo_store.toml"
+
+    def test_local_storage_path_defaults_to_prefect_home_storage(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        custom_home = tmp_path / "custom_prefect_home"
+        monkeypatch.setenv("PREFECT_HOME", str(custom_home))
+        settings = Settings()
+        assert settings.home == custom_home
+        assert settings.results.local_storage_path == custom_home / "storage"
+        assert settings.profiles_path == custom_home / "profiles.toml"
+        assert settings.server.memo_store_path == custom_home / "memo_store.toml"
+        assert settings.logging.config_path == custom_home / "logging.yml"
+
+    def test_local_storage_path_explicit_override(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        custom_home = tmp_path / "custom_prefect_home"
+        override_path = tmp_path / "override_storage"
+        monkeypatch.setenv("PREFECT_HOME", str(custom_home))
+        monkeypatch.setenv("PREFECT_RESULTS_LOCAL_STORAGE_PATH", str(override_path))
+        settings = Settings()
+        assert settings.home == custom_home
+        assert settings.results.local_storage_path == override_path

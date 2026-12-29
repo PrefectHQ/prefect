@@ -1,5 +1,135 @@
 ---
-title: prefect-aws
+title: prefect-aws release notes
+sidebarTitle: prefect-aws
+description: Release notes for prefect-aws 0.5.14 through 0.8.4, including S3 file handling and explicit ECS queue encryption.
+---
+
+## 0.8.4
+
+_Released on December 21, 2026_
+
+**Bug Fixes**
+
+- Interpret S3 `ignore_file` inputs as filesystem paths [#24481](https://github.com/PrefectHQ/prefect/pull/24481) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Skip special files during S3 directory uploads and deployment pushes; with `delete_stale_files=True`, skipped paths can delete matching S3 objects, so use a dedicated prefix [#24494](https://github.com/PrefectHQ/prefect/pull/24494) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Pin Node.js to `26.15.1` for generating ECS CloudFormation templates with AWS CDK [#24483](https://github.com/PrefectHQ/prefect/pull/24483) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+---
+
+## 0.8.3
+
+_Released on December 14, 2026_
+
+**Enhancements**
+
+- Enable explicit SSE-SQS encryption on ECS worker event queues [#24369](https://github.com/PrefectHQ/prefect/pull/24369) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Look up the ECS default image only when no container image is configured, avoiding unnecessary git stderr outside a repository [#24337](https://github.com/PrefectHQ/prefect/pull/24337) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Use full module titles and descriptions in the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Point ECS worker and README links at current docs pages [#24175](https://github.com/PrefectHQ/prefect/pull/24175) by [@madureira-gabriel](https://github.com/madureira-gabriel)
+
+**Maintenance**
+
+- Update `uv` to `0.13.13` in the AWS Lambda MicroVM image [#24241](https://github.com/PrefectHQ/prefect/pull/24241) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+
+---
+
+## 0.8.2
+
+_Released on December 03, 2026_
+
+**Features**
+
+- Add opt-in `delete_stale_files` cleanup to `push_to_s3`; it must be an unquoted YAML boolean, also deletes files excluded by the ignore file, clears files under the whole prefix when the source is empty, and requires list and delete permissions [#24165](https://github.com/PrefectHQ/prefect/pull/24165) and [#24194](https://github.com/PrefectHQ/prefect/pull/24194) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Update `uv` to `0.13.10` in the AWS Lambda MicroVM image [#24135](https://github.com/PrefectHQ/prefect/pull/24135) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update the AWS CDK CLI to `2.1149.0` [#24137](https://github.com/PrefectHQ/prefect/pull/24137) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update `uv` to `0.13.9` in the AWS Lambda MicroVM image [#24056](https://github.com/PrefectHQ/prefect/pull/24056) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update the AWS CDK CLI to `2.1148.1` [#24059](https://github.com/PrefectHQ/prefect/pull/24059) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update Node.js to v26 [#23706](https://github.com/PrefectHQ/prefect/pull/23706) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+
+---
+
+## 0.8.1
+
+_Released on November 19, 2026_
+
+**Enhancements**
+
+- Speed up AWS Lambda MicroVM flow run startup by warming DNS lookups before forking [#23898](https://github.com/PrefectHQ/prefect/pull/23898) by [@bunchesofdonald](https://github.com/bunchesofdonald)
+
+**Bug Fixes**
+
+- Start the suspension observer before pulling flow code in AWS Lambda MicroVM deployments [#23957](https://github.com/PrefectHQ/prefect/pull/23957) by [@bunchesofdonald](https://github.com/bunchesofdonald)
+
+**Documentation**
+
+- Clarify how to override ECS work pool network settings with `network_configuration` [#23911](https://github.com/PrefectHQ/prefect/pull/23911) by [@prabhushreyas](https://github.com/prabhushreyas)
+- Document the AWS Lambda MicroVM entrypoint's reliance on private Prefect engine APIs in `AGENTS.md` [#23884](https://github.com/PrefectHQ/prefect/pull/23884) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Document how unpinned `aws-cdk-lib` versions can affect ECS template generation in `AGENTS.md` [#23900](https://github.com/PrefectHQ/prefect/pull/23900) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Maintenance**
+
+- Update the AWS CDK CLI to `2.1148.0` [#23700](https://github.com/PrefectHQ/prefect/pull/23700) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update `uv` to `0.13.8` in the AWS Lambda MicroVM image [#23934](https://github.com/PrefectHQ/prefect/pull/23934) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+
+---
+
+## 0.8.0
+
+_Released on November 13, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Features**
+
+- Add a Lambda MicroVM base image and entrypoint [#23844](https://github.com/PrefectHQ/prefect/pull/23844) by [@bunchesofdonald](https://github.com/bunchesofdonald)
+
+**Bug Fixes**
+
+- Fix the ECS worker CLI on `typer` 0.29 [#23846](https://github.com/PrefectHQ/prefect/pull/23846) by [@bunchesofdonald](https://github.com/bunchesofdonald)
+- Preserve S3 bucket prefixes for paths with leading slashes [#23407](https://github.com/PrefectHQ/prefect/pull/23407) by [@ska2704](https://github.com/ska2704)
+- Omit inferred `securityGroups` so ECS tasks use the VPC default security group [#23132](https://github.com/PrefectHQ/prefect/pull/23132) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Documentation**
+
+- Link to the docs at `www.prefect.io/docs` [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Update classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+- Fix ECS container resource expectations for Moto 5.2.4 [#23431](https://github.com/PrefectHQ/prefect/pull/23431) by [@desertaxle](https://github.com/desertaxle)
+- Replace Sanity-hosted logo URLs [#23235](https://github.com/PrefectHQ/prefect/pull/23235) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Update npm dependencies [#23163](https://github.com/PrefectHQ/prefect/pull/23163) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update npm dependencies [#23101](https://github.com/PrefectHQ/prefect/pull/23101) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+- Update npm dependencies [#22992](https://github.com/PrefectHQ/prefect/pull/22992) by [@prefect-renovate](https://github.com/apps/prefect-renovate)
+
+---
+
+## 0.7.12
+
+_Released on September 08, 2026_
+
+**Features**
+
+- Add configurable base directory for included files [#22855](https://github.com/PrefectHQ/prefect/pull/22855) by [@desertaxle](https://github.com/desertaxle)
+
+**Maintenance**
+
+- Bump `prefect` lower bound to `>=3.8.4`
+
 ---
 
 ## 0.7.11

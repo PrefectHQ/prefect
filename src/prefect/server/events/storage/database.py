@@ -20,7 +20,7 @@ from prefect.server.events.storage import (
     process_time_based_counts,
     to_page_token,
 )
-from prefect.server.utilities.database import get_dialect
+from prefect.server.utilities.database import get_dialect, get_max_query_parameters
 from prefect.settings import PREFECT_API_DATABASE_CONNECTION_URL
 
 if TYPE_CHECKING:
@@ -79,6 +79,12 @@ async def count_events(
     time_unit.validate_buckets(
         filter.occurred.since, filter.occurred.until, time_interval
     )
+    if countable in (Countable.day, Countable.time):
+        # Check the time spans before the query runs, so that the database
+        # doesn't overflow on them first
+        time_unit.validate_spans(
+            filter.occurred.since, filter.occurred.until, time_interval
+        )
     results = await session.execute(
         countable.get_database_query(filter, time_unit, time_interval)
     )
@@ -197,6 +203,37 @@ async def read_events(
     return select_events_query_result.scalars().unique().all()
 
 
+def _replace_null_bytes(value: Any) -> Any:
+    """Replace null bytes with U+FFFD in every string in a JSON-compatible value."""
+    if isinstance(value, str):
+        return value.replace("\x00", "\ufffd")
+    if isinstance(value, dict):
+        return {
+            _replace_null_bytes(key): _replace_null_bytes(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_replace_null_bytes(item) for item in value]
+    return value
+
+
+def _sanitize_event_strings(event: ReceivedEvent) -> ReceivedEvent:
+    """Replace null bytes in an event's strings with U+FFFD.
+
+    PostgreSQL rejects null bytes (0x00) in `text` columns with
+    `CharacterNotInRepertoireError` and in `jsonb` columns with
+    `UntranslatableCharacterError`. Events are inserted in batches, so one such
+    event would fail every event written with it. Unlike log messages, the null
+    bytes are replaced rather than removed, so that a label like
+    `prefect.resource.id` can't become empty.
+    """
+    if "\\u0000" not in event.model_dump_json():
+        return event
+    return ReceivedEvent.model_validate(
+        _replace_null_bytes(event.model_dump(mode="json"))
+    )
+
+
 async def write_events(session: AsyncSession, events: list[ReceivedEvent]) -> None:
     """
     Write events to the database.
@@ -206,6 +243,7 @@ async def write_events(session: AsyncSession, events: list[ReceivedEvent]) -> No
         events: the events to insert
     """
     if events:
+        events = [_sanitize_event_strings(event) for event in events]
         dialect = get_dialect(PREFECT_API_DATABASE_CONNECTION_URL.value())
         if dialect.name == "postgresql":
             await _write_postgres_events(session, events)
@@ -260,14 +298,15 @@ async def _write_postgres_events(
         session: a Postgres events session
         events: the events to insert
     """
+    # Use Core DML so ON CONFLICT may return fewer rows than were submitted.
+    event_insert = (
+        db.queries.insert(db.Event).on_conflict_do_nothing().returning(db.Event.id)
+    ).execution_options(dml_strategy="raw")
+    resource_insert = db.queries.insert(db.EventResource)
+
     for batch in _in_safe_batches(events):
         event_rows = [event.as_database_row() for event in batch]
-        result = await session.scalars(
-            db.queries.insert(db.Event)
-            .on_conflict_do_nothing()
-            .returning(db.Event.id)
-            .values(event_rows)
-        )
+        result = await session.scalars(event_insert, event_rows)
         inserted_event_ids = set(result.all())
 
         resource_rows: list[dict[str, Any]] = []
@@ -282,15 +321,7 @@ async def _write_postgres_events(
         if not resource_rows:
             continue
 
-        await session.execute(db.queries.insert(db.EventResource).values(resource_rows))
-
-
-def get_max_query_parameters() -> int:
-    dialect = get_dialect(PREFECT_API_DATABASE_CONNECTION_URL.value())
-    if dialect.name == "postgresql":
-        return 32_767
-    else:
-        return 999
+        await session.execute(resource_insert, resource_rows)
 
 
 # Events require a fixed number of parameters per event,...

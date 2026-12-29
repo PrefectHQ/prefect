@@ -3,8 +3,11 @@ Utility functions for prefect-dbt
 """
 
 import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, TextIO
 
 import slugify
 
@@ -12,6 +15,18 @@ from prefect.types.names import (
     MAX_ASSET_KEY_LENGTH,
     RESTRICTED_ASSET_CHARACTERS,
 )
+
+
+@contextmanager
+def _open_dbt_file(path: Path) -> Iterator[TextIO]:
+    """Follow shared file links, but only read regular files."""
+    # Check before opening to avoid blocking on pipes, then verify the actual handle.
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError(f"{path} must be a regular file")
+    with path.open() as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError(f"{path} must be a regular file")
+        yield file
 
 
 def find_profiles_dir() -> Path:
@@ -92,7 +107,7 @@ def format_resource_id(adapter_type: str, relation_name: str) -> str:
     return asset_key
 
 
-def kwargs_to_args(kwargs: dict, args: Optional[list[str]] = None) -> list[str]:
+def kwargs_to_args(kwargs: dict, args: list[str] | None = None) -> list[str]:
     """
     Convert a dictionary of kwargs to a list of args in the dbt CLI format.
     If args are provided, they take priority over kwargs when conflicts exist.
