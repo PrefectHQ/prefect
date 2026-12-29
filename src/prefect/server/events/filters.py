@@ -419,10 +419,7 @@ class EventRelatedFilter(EventDataFilter):
 
     def includes(self, event: Event) -> bool:
         if not (
-            self.id
-            or self.role
-            or self.resources_in_roles
-            or self.labels is not None
+            self.id or self.role or self.resources_in_roles or self.labels is not None
         ):
             return True
 
