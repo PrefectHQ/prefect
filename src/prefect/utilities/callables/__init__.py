@@ -34,7 +34,8 @@ from prefect.exceptions import (
 from prefect.logging.loggers import disable_logger, get_logger
 from prefect.utilities.annotations import allow_failure, quote, unmapped
 from prefect.utilities.collections import isiterable
-from prefect.utilities.importtools import _safe_load_namespace, safe_load_namespace
+from prefect.utilities.importtools import _safe_load_namespace  # pyright: ignore[reportPrivateUsage]
+from prefect.utilities.importtools import safe_load_namespace
 
 logger: Logger = get_logger(__name__)
 
@@ -724,14 +725,32 @@ def _generate_signature_from_source(
     if func_def is None:
         raise ValueError(f"Function {func_name} not found in source code")
 
-    # Async entrypoint defaults are evaluated below. Do not evaluate them once
-    # while loading the namespace and then again while extracting the signature.
+    # Evaluate the signature in the async definition pass, without executing
+    # its decorator or consuming defaults after later async definitions.
     if isinstance(func_def, ast.AsyncFunctionDef):
+        signature: inspect.Signature | None = None
+
+        def capture_signature(namespace: dict[str, Any]) -> None:
+            nonlocal signature
+            signature = _signature_from_definition(func_def, namespace)
+
         namespace = _safe_load_namespace(
-            source_code, filepath=filepath, skip_async_function=func_def.name
+            source_code,
+            filepath=filepath,
+            async_entrypoint=func_def,
+            handle_entrypoint=capture_signature,
         )
+        if signature is not None:
+            return signature
     else:
         namespace = safe_load_namespace(source_code, filepath=filepath)
+    return _signature_from_definition(func_def, namespace)
+
+
+def _signature_from_definition(
+    func_def: ast.FunctionDef | ast.AsyncFunctionDef, namespace: dict[str, Any]
+) -> inspect.Signature:
+    """Build a signature using the supplied namespace without loading code again."""
     parameters: list[inspect.Parameter] = []
 
     # Handle annotations for positional only args e.g. def func(a, /, b, c)

@@ -1393,6 +1393,46 @@ class TestParametersToArgsKwargs:
 
 
 class TestEntrypointToSchema:
+    def test_async_signature_preserves_postponed_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from __future__ import annotations
+                from pydantic import BaseModel
+
+                async def sample(x: Later):
+                    pass
+
+                class Later(BaseModel):
+                    value: int
+                """
+            )
+        )
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert (
+            schema.model_dump_for_openapi()["properties"]["x"]["$ref"]
+            == "#/definitions/Later"
+        )
+
+    def test_async_signature_preserves_default_order(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                values = iter([10, 20])
+
+                async def sample(x: int = next(values)):
+                    pass
+
+                async def helper(y=next(values)):
+                    return y
+                """
+            )
+        )
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
+
     @pytest.mark.parametrize("values", ["[10]", "[10, 20]"])
     def test_async_function_default_is_evaluated_once(
         self, tmp_path: Path, values: str

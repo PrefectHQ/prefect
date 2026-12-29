@@ -356,9 +356,10 @@ def _safe_load_namespace(
     source_code: str,
     filepath: str | None = None,
     *,
-    skip_async_function: str | None = None,
+    async_entrypoint: ast.AsyncFunctionDef | None = None,
+    handle_entrypoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Load definitions, optionally leaving an async entrypoint to its caller."""
+    """Load definitions, optionally handling an entrypoint in the async pass."""
     parsed_code = ast.parse(source_code)
 
     namespace: dict[str, Any] = {"__name__": "prefect_safe_namespace_loader"}
@@ -481,12 +482,32 @@ def _safe_load_namespace(
                                     )
                     except ImportError as e:
                         logger.debug("Failed to import from %s: %s", module_name, e)
-        # Handle local definitions
-        for node in parsed_code.body:
+        # Handle local definitions. The specialized entrypoint callers used to
+        # build the non-async namespace before inspecting the async target,
+        # including classes referenced by postponed annotations. Retain that
+        # behavior and evaluate the async definitions in their relative source
+        # order. The public loader continues to execute all definitions in
+        # their original order.
+        definitions = parsed_code.body
+        if async_entrypoint is not None and handle_entrypoint is not None:
+            definitions = [
+                node
+                for node in parsed_code.body
+                if not isinstance(node, ast.AsyncFunctionDef)
+            ] + [
+                node
+                for node in parsed_code.body
+                if isinstance(node, ast.AsyncFunctionDef)
+            ]
+        for node in definitions:
             if (
                 isinstance(node, ast.AsyncFunctionDef)
-                and node.name == skip_async_function
+                and async_entrypoint is not None
+                and node.name == async_entrypoint.name
+                and node.lineno == async_entrypoint.lineno
+                and handle_entrypoint is not None
             ):
+                handle_entrypoint(namespace)
                 continue
             if isinstance(
                 node,

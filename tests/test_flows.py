@@ -6398,6 +6398,26 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    def test_async_flow_decorator_argument_preserves_source_order(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+
+                names = iter(["first", "second"])
+
+                @flow(name=next(names))
+                async def sample():
+                    pass
+
+                async def helper(y=next(names)):
+                    return y
+                """
+            )
+        )
+        assert load_flow_arguments_from_entrypoint(f"{path}:sample")["name"] == "first"
+
     @pytest.mark.parametrize("names", ["['first']", "['first', 'second']"])
     def test_async_flow_decorator_argument_is_evaluated_once(
         self, tmp_path: Path, names: str
@@ -6654,6 +6674,52 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    def test_async_entrypoint_preserves_postponed_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from __future__ import annotations
+
+                from prefect import flow
+                from pydantic import BaseModel
+
+                @flow
+                async def sample(x: Later):
+                    return x
+
+                class Later(BaseModel):
+                    value: int
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["$ref"] == "#/definitions/Later"
+
+    async def test_async_entrypoint_preserves_default_order(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+
+                values = iter([10, 20])
+
+                @flow
+                async def sample(x: int = next(values)):
+                    return (x, await helper())
+
+                async def helper(y=next(values)):
+                    return y
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["default"] == 10
+        assert await result.fn() == (10, 20)
+
     def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(
