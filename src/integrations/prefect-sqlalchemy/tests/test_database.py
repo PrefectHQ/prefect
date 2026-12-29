@@ -496,6 +496,29 @@ class TestSqlAlchemyConnector:
             connector_with_data.close()
         assert results == ("Marvin", "Highway 42")
 
+    async def test_unpickle_state_from_older_versions(self, connector_with_data):
+        # older versions pickled a flat copy of __dict__ with the private attrs set to None
+        old_state = {
+            **connector_with_data.__dict__,
+            "_engine": None,
+            "_exit_stack": None,
+            "_unique_results": None,
+        }
+        cls = type(connector_with_data)
+        unpickled = cls.__new__(cls)
+        unpickled.__setstate__(old_state)
+        assert unpickled.connection_info == connector_with_data.connection_info
+        assert unpickled._unique_results == {}
+        if connector_with_data._is_async:
+            results = await unpickled.fetch_one("SELECT * FROM customers")
+            await unpickled.close()
+            await connector_with_data.close()
+        else:
+            results = unpickled.fetch_one("SELECT * FROM customers")
+            unpickled.close()
+            connector_with_data.close()
+        assert results == ("Marvin", "Highway 42")
+
     def test_sync_sqlite_in_flow(self, tmp_path):
         @flow
         def a_flow():
