@@ -29,11 +29,10 @@ from uuid import UUID, uuid4
 from griffe import Docstring, DocstringSection, DocstringSectionKind, Parser, parse
 from packaging.version import InvalidVersion, Version
 from pydantic import (
-    AliasChoices,
-    AliasPath,
     BaseModel,
     ConfigDict,
     HttpUrl,
+    ModelWrapValidatorHandler,
     PrivateAttr,
     SecretBytes,
     SecretStr,
@@ -107,28 +106,8 @@ def _nested_type_args(annotation: Any) -> tuple[Any, ...]:
         return args
     return ()
 
-# Set while a block is being hydrated from a persisted block document, which may
-# contain fields that no longer exist on the current version of the block class.
-_hydrating_block_document: ContextVar[bool] = ContextVar(
-    "hydrating_block_document", default=False
-)
 
-
-def _called_by_pydantic_validation() -> bool:
-    """
-    Whether `Block.__init__` was invoked by pydantic validating data into a block
-    rather than by a direct call to a block class.
-    """
-    caller = sys._getframe(3)
-    return caller.f_globals.get("__name__", "").partition(".")[0] == "pydantic"
-
-
-def _alias_path_input_key(alias_path: AliasPath) -> list[str]:
-    """
-    The top-level input key consumed by an `AliasPath`, if it has one.
-    """
-    first = alias_path.path[0] if alias_path.path else None
-    return [first] if isinstance(first, str) else []
+_validating_block: ContextVar[bool] = ContextVar("validating_block", default=False)
 
 
 def block_schema_to_key(schema: BlockSchema) -> str:
@@ -391,76 +370,36 @@ class Block(BaseModel, ABC):
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
-        self._warn_on_unexpected_fields(kwargs)
+        if self.model_extra and not _validating_block.get():
+            # Only report supplied keywords left over after aliases and validators.
+            unexpected = kwargs.keys() & self.model_extra.keys() - {
+                "block_type_slug",
+                "_block_document_id",
+                "_block_document_name",
+                "_is_anonymous",
+            }
+            if unexpected:
+                warnings.warn(
+                    f"{type(self).__name__} received unexpected field(s): "
+                    f"{listrepr(sorted(unexpected))}. Check for typos in field names.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         self.block_initialization()
 
+    @model_validator(mode="wrap")
     @classmethod
-    def _warn_on_unexpected_fields(cls, kwargs: dict[str, Any]) -> None:
-        """
-        Warn when a block is constructed with keywords that don't correspond to any
-        field on the class, which is usually a typo in a field name.
-
-        Blocks allow extra fields so that block documents saved with an older schema
-        can still be loaded, so unexpected keywords cannot be rejected outright.
-        """
-        if _hydrating_block_document.get():
-            return
-
-        if _called_by_pydantic_validation():
-            # Pydantic is validating data into a block, e.g. a nested block or a
-            # candidate member of a union, where the data may belong to another type.
-            return
-
-        slug = kwargs.get("block_type_slug")
-        if slug and slug != cls.get_block_type_slug():
-            # Data for another block type, e.g. while discriminating a union of
-            # blocks; `validate_block_type_slug` reports the mismatch instead.
-            return
-
-        # `ser_model` adds these to serialized blocks, so they can appear in data
-        # round-tripped back into a block.
-        known_names: set[str] = {
-            "block_type_slug",
-            "_block_document_id",
-            "_block_document_name",
-            "_is_anonymous",
-        }
-        for name, field in cls.model_fields.items():
-            known_names.add(name)
-            if field.alias:
-                known_names.add(field.alias)
-            if isinstance(field.validation_alias, str):
-                known_names.add(field.validation_alias)
-            elif isinstance(field.validation_alias, AliasPath):
-                known_names.update(_alias_path_input_key(field.validation_alias))
-            elif isinstance(field.validation_alias, AliasChoices):
-                for choice in field.validation_alias.choices:
-                    if isinstance(choice, str):
-                        known_names.add(choice)
-                    else:
-                        known_names.update(_alias_path_input_key(choice))
-
-        unexpected = [name for name in kwargs if name not in known_names]
-        if unexpected:
-            warnings.warn(
-                f"{cls.__name__} received unexpected field(s):"
-                f" {listrepr(sorted(unexpected))}. They will be stored as extra data"
-                " and ignored by this block. Check for typos in field names.",
-                UserWarning,
-                stacklevel=3,
-            )
-
-    @classmethod
-    def _validate_block_document_data(cls, data: dict[str, Any]) -> Self:
-        """
-        Validate data from a persisted block document, which may contain fields that
-        have since been removed from the block class.
-        """
-        token = _hydrating_block_document.set(True)
+    def _validate_block(
+        cls, data: Any, handler: ModelWrapValidatorHandler[Self]
+    ) -> Self:
+        """Distinguish Pydantic validation from direct construction."""
+        # For saved documents and union candidates, Pydantic calls __init__
+        # inside this validator. Direct construction finishes validation first.
+        token = _validating_block.set(True)
         try:
-            return cls.model_validate(data)
+            return handler(data)
         finally:
-            _hydrating_block_document.reset(token)
+            _validating_block.reset(token)
 
     def __str__(self) -> str:
         return self.__repr__()
@@ -969,7 +908,7 @@ class Block(BaseModel, ABC):
             else cls.get_block_class_from_schema(block_document.block_schema)
         )
 
-        block = block_cls._validate_block_document_data(block_document.data)
+        block = block_cls.model_validate(block_document.data)
         block._block_document_id = block_document.id
         block.__class__._block_schema_id = block_document.block_schema_id
         block.__class__._block_type_id = block_document.block_type_id

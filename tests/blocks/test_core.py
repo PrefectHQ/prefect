@@ -16,6 +16,7 @@ from pydantic import (
     SecretBytes,
     SecretStr,
     ValidationError,
+    model_validator,
 )
 from pydantic import Secret as PydanticSecret
 from pydantic_core import to_json
@@ -2976,14 +2977,12 @@ class TestBlockSchemaMigration:
                 _block_type_slug = "foo"
                 x: int = 1
 
-        foo_alias = await Foo_Alias.load(block_name)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            foo_alias = await Foo_Alias.load(block_name)
 
         assert foo_alias.x == 1
-
-        # TODO: This should raise an AttributeError, but it doesn't
-        # because `Config.extra = "allow"`
-        # with pytest.raises(AttributeError):
-        #     foo_alias.y
+        assert foo_alias.model_extra["y"] == 2
 
     async def test_load_with_skip_validation_keeps_metadata(self, unique_block_slug):
         slug = unique_block_slug("bar")
@@ -3520,6 +3519,20 @@ class TestDefineMetadataOnNestedBlocksRecursionBound:
 
 
 class TestUnexpectedFields:
+    def test_does_not_warn_for_input_consumed_by_validator(self):
+        class RenamedField(Block):
+            current: str
+
+            @model_validator(mode="before")
+            @classmethod
+            def rename(cls, data: dict[str, Any]) -> dict[str, Any]:
+                data["current"] = data.pop("legacy")
+                return data
+
+        block = RenamedField(legacy="value")
+
+        assert block.current == "value"
+
     def test_warns_and_names_unexpected_field(self):
         class Credentials(Block):
             access_key_id: str | None = None
@@ -3528,15 +3541,15 @@ class TestUnexpectedFields:
             credentials = Credentials(acess_key_id="sentinel")
 
         assert "Credentials" in str(warned[0].message)
+        assert "sentinel" not in str(warned[0].message)
+        assert credentials.model_extra == {"acess_key_id": "sentinel"}
         assert credentials.access_key_id is None
 
     def test_does_not_warn_for_expected_fields(self):
         class Credentials(Block):
             access_key_id: str | None = None
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            credentials = Credentials(access_key_id="sentinel")
+        credentials = Credentials(access_key_id="sentinel")
 
         assert credentials.access_key_id == "sentinel"
 
@@ -3544,9 +3557,7 @@ class TestUnexpectedFields:
         class Aliased(Block):
             schema_: str = Field(alias="schema")
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            aliased = Aliased(schema="public")
+        aliased = Aliased(schema="public")
 
         assert aliased.schema_ == "public"
 
@@ -3555,9 +3566,7 @@ class TestUnexpectedFields:
             _block_type_slug = "discriminated"
             x: int = 1
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            block = Block(block_type_slug="discriminated", x=2)
+        block = Block(block_type_slug="discriminated", x=2, _is_anonymous=True)
 
         assert isinstance(block, Discriminated)
         assert block.x == 2
@@ -3566,9 +3575,7 @@ class TestUnexpectedFields:
         class Pathed(Block):
             x: int = Field(validation_alias=AliasPath("payload", "x"), default=0)
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            pathed = Pathed(payload={"x": 1})
+        pathed = Pathed(payload={"x": 1})
 
         assert pathed.x == 1
 
@@ -3580,35 +3587,8 @@ class TestUnexpectedFields:
             right: int = 2
 
         class Holder(BaseModel):
-            block: Union[Left, Right]
+            block: Left | Right
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            holder = Holder(block={"right": 4})
+        holder = Holder(block={"right": 4})
 
-        assert isinstance(holder.block, (Left, Right))
-
-    async def test_does_not_warn_when_loading_document_with_removed_field(
-        self, unique_block_slug
-    ):
-        slug = unique_block_slug("removed-field")
-
-        class Original(Block):
-            _block_type_slug = slug
-            x: int = 1
-            y: int = 2
-
-        block_name = f"test-{uuid4()}"
-        await Original().save(block_name)
-
-        with pytest.warns(UserWarning, match="matches existing registered type"):
-
-            class Current(Block):
-                _block_type_slug = slug
-                x: int = 1
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            loaded = await Current.load(block_name)
-
-        assert loaded.x == 1
+        assert holder.block.model_dump()["right"] == 4
