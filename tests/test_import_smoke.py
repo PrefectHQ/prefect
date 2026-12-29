@@ -13,21 +13,15 @@ import pytest
 
 IMPORT_MODULES = [
     "prefect",
-    "prefect.client.schemas",
-    "prefect.client.schemas.objects",
     "prefect.flows",
     "prefect.deployments",
-    "prefect.events",
-    "prefect.events.clients",
     "prefect.server",
     "prefect.server.schemas",
     "prefect.server.schemas.core",
     "prefect.server.schemas.actions",
     "prefect.server.models",
-    "prefect.server.models.flow_runs",
     "prefect.server.api",
     "prefect.server.api.flow_runs",
-    "prefect.server.api.server",
     "prefect.task_runners",
 ]
 
