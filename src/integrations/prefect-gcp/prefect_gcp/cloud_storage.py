@@ -1163,6 +1163,25 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             return path
         return f"{path}/"
 
+    def _resolve_folder_prefix(
+        self, path: Optional[Union[str, Path]], *, use_join: bool = False
+    ) -> Optional[str]:
+        if path is None:
+            resolved_path = self.bucket_folder
+        else:
+            resolved_path = (
+                self._join_bucket_folder(path)
+                if use_join
+                else self._resolve_path(str(path))
+            )
+            if (
+                resolved_path is None
+                and self.bucket_folder == "/"
+                and PurePosixPath(str(path)) == PurePosixPath(".")
+            ):
+                resolved_path = "/"
+        return self._normalize_folder_prefix(resolved_path)
+
     async def aget_directory(
         self, from_path: Optional[str] = None, local_path: Optional[str] = None
     ) -> List[Union[str, Path]]:
@@ -1180,12 +1199,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         Returns:
             A list of downloaded file paths.
         """
-        resolved_path = (
-            self.bucket_folder
-            if from_path is None or str(from_path) in ("", ".")
-            else self._resolve_path(from_path)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path)
+        folder_prefix = self._resolve_folder_prefix(from_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1253,12 +1267,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         Returns:
             A list of downloaded file paths.
         """
-        resolved_path = (
-            self.bucket_folder
-            if from_path is None or str(from_path) in ("", ".")
-            else self._resolve_path(from_path)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path)
+        folder_prefix = self._resolve_folder_prefix(from_path)
 
         if local_path is None:
             local_path = os.path.abspath(".")
@@ -1333,12 +1342,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         else:
             local_path = os.path.expanduser(local_path)
 
-        resolved_path = (
-            self.bucket_folder
-            if to_path is None or str(to_path) in ("", ".")
-            else self._resolve_path(to_path)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path) or ""
+        to_path = self.bucket_folder if to_path is None else self._resolve_path(to_path)
 
         included_files = None
         if ignore_file:
@@ -1354,7 +1358,9 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             ):
                 continue
             elif stat.S_ISREG(local_file_path.stat().st_mode):
-                remote_file_path = f"{folder_prefix}{local_file_path.relative_to(local_path).as_posix()}"
+                remote_file_path = str(
+                    PurePosixPath(to_path, local_file_path.relative_to(local_path))
+                )
                 files_to_upload.append((local_file_path, remote_file_path))
 
         # Upload files concurrently, reusing a single client
@@ -1416,12 +1422,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         else:
             local_path = os.path.expanduser(local_path)
 
-        resolved_path = (
-            self.bucket_folder
-            if to_path is None or str(to_path) in ("", ".")
-            else self._resolve_path(to_path)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path) or ""
+        to_path = self.bucket_folder if to_path is None else self._resolve_path(to_path)
 
         included_files = None
         if ignore_file:
@@ -1437,7 +1438,9 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
             ):
                 continue
             elif stat.S_ISREG(local_file_path.stat().st_mode):
-                remote_file_path = f"{folder_prefix}{local_file_path.relative_to(local_path).as_posix()}"
+                remote_file_path = str(
+                    PurePosixPath(to_path, local_file_path.relative_to(local_path))
+                )
                 files_to_upload.append((local_file_path, remote_file_path))
 
         # Upload files sequentially in sync mode
@@ -2026,12 +2029,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         to_folder = Path(to_folder).absolute()
 
         client = self.gcp_credentials.get_cloud_storage_client()
-        resolved_path = (
-            self.bucket_folder
-            if from_folder is None or str(from_folder) in ("", ".")
-            else self._join_bucket_folder(from_folder)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path)
+        folder_prefix = self._resolve_folder_prefix(from_folder, use_join=True)
         listed_blobs = await run_sync_in_worker_thread(
             client.list_blobs, self.bucket, prefix=folder_prefix
         )
@@ -2115,12 +2113,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         to_folder = Path(to_folder).absolute()
 
         client = self.gcp_credentials.get_cloud_storage_client()
-        resolved_path = (
-            self.bucket_folder
-            if from_folder is None or str(from_folder) in ("", ".")
-            else self._join_bucket_folder(from_folder)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_path)
+        folder_prefix = self._resolve_folder_prefix(from_folder, use_join=True)
         listed_blobs = client.list_blobs(self.bucket, prefix=folder_prefix)
         blobs = [blob for blob in listed_blobs if not blob.name.endswith("/")]
         if len(blobs) == 0:
@@ -2378,12 +2371,6 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         # when it returns None, we need to convert it back to empty string
         # so relative_to works
         bucket_folder = self._join_bucket_folder(to_folder or "") or ""
-        resolved_folder = (
-            self.bucket_folder
-            if to_folder is None or str(to_folder) in ("", ".")
-            else self._join_bucket_folder(to_folder)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_folder) or ""
 
         num_uploaded = 0
         bucket = await self.aget_bucket()
@@ -2392,9 +2379,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         for from_path in from_folder.rglob("**/*"):
             if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
-            bucket_path = (
-                f"{folder_prefix}{from_path.relative_to(from_folder).as_posix()}"
-            )
+            bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
             self.logger.info(
                 f"Uploading from {str(from_path)!r} to the bucket "
                 f"{self.bucket!r} path {bucket_path!r}."
@@ -2443,12 +2428,6 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         """
         from_folder = Path(from_folder)
         bucket_folder = self._join_bucket_folder(to_folder or "") or ""
-        resolved_folder = (
-            self.bucket_folder
-            if to_folder is None or str(to_folder) in ("", ".")
-            else self._join_bucket_folder(to_folder)
-        )
-        folder_prefix = self._normalize_folder_prefix(resolved_folder) or ""
 
         num_uploaded = 0
         bucket = self.get_bucket()
@@ -2456,9 +2435,7 @@ class GcsBucket(WritableDeploymentStorage, WritableFileSystem, ObjectStorageBloc
         for from_path in from_folder.rglob("**/*"):
             if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
-            bucket_path = (
-                f"{folder_prefix}{from_path.relative_to(from_folder).as_posix()}"
-            )
+            bucket_path = str(Path(bucket_folder) / from_path.relative_to(from_folder))
             blob = bucket.blob(bucket_path)
             blob.upload_from_filename(filename=from_path, **upload_kwargs)
             num_uploaded += 1

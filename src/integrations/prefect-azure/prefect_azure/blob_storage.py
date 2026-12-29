@@ -232,26 +232,17 @@ class AzureBlobStorageContainer(
             return ""
         if path is None:
             return self.base_folder
-        if self.base_folder is None or not self.base_folder:
+        if self.base_folder is None:
             return path
-        if path in ("", "."):
-            return self.base_folder
-        if path.startswith("/"):
-            return path
-        if self.base_folder.endswith("/"):
-            return f"{self.base_folder}{path}"
-        return f"{self.base_folder}/{path}"
+        return (Path(self.base_folder) / Path(path)).as_posix()
 
-    def _resolve_folder_prefix(self, folder: Optional[str]) -> str:
-        if folder is None or str(folder) in ("", "."):
-            full_container_path = self.base_folder or ""
-        else:
-            full_container_path = self._get_path_relative_to_base_folder(folder)
-        if full_container_path in ("", "."):
+    @staticmethod
+    def _normalize_folder_prefix(path: str) -> str:
+        if path in ("", "."):
             return ""
-        if full_container_path.endswith("/"):
-            return full_container_path
-        return f"{full_container_path}/"
+        if path.endswith("/"):
+            return path
+        return f"{path}/"
 
     @sync_compatible
     async def download_folder_to_path(
@@ -297,7 +288,8 @@ class AzureBlobStorageContainer(
             self.container_name,
             to_folder,
         )
-        folder_prefix = self._resolve_folder_prefix(from_folder)
+        full_container_path = self._get_path_relative_to_base_folder(from_folder)
+        folder_prefix = self._normalize_folder_prefix(full_container_path)
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
@@ -632,7 +624,6 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(to_folder)
-        folder_prefix = self._resolve_folder_prefix(to_folder)
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
@@ -641,11 +632,11 @@ class AzureBlobStorageContainer(
                     raise ValueError(f"{from_folder} is not a directory")
                 for path in Path(from_folder).rglob("*"):
                     if path.is_file():
-                        blob_path = (
-                            f"{folder_prefix}{path.relative_to(from_folder).as_posix()}"
+                        blob_path = Path(full_container_path) / path.relative_to(
+                            from_folder
                         )
                         async with container_client.get_blob_client(
-                            blob_path
+                            blob_path.as_posix()
                         ) as blob_client:
                             try:
                                 await blob_client.upload_blob(

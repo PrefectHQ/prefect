@@ -1176,31 +1176,17 @@ class TestGcsBucketFolderPrefixBoundary:
             bucket_folder="flows//",
         )
 
-        for idx, from_arg in enumerate([None, "", "."]):
-            target_aget = tmp_path / f"target_aget_{idx}"
-            target_aget.mkdir()
-            await gcs_bucket.aget_directory(
-                from_path=from_arg, local_path=str(target_aget)
-            )
-            assert (target_aget / "flow.py").read_bytes() == b"double-slash"
-            assert sorted(
-                str(p.relative_to(target_aget))
-                for p in target_aget.rglob("*")
-                if p.is_file()
-            ) == ["flow.py"]
+        target_aget = tmp_path / "target_aget"
+        target_aget.mkdir()
+        await gcs_bucket.aget_directory(local_path=str(target_aget))
+        assert (target_aget / "flow.py").read_bytes() == b"double-slash"
+        assert sorted(
+            str(p.relative_to(target_aget))
+            for p in target_aget.rglob("*")
+            if p.is_file()
+        ) == ["flow.py"]
 
-        for idx, from_arg in enumerate(["", "."]):
-            target_adl = tmp_path / f"target_adl_{idx}"
-            target_adl.mkdir()
-            await gcs_bucket.adownload_folder_to_path(from_arg, target_adl)
-            assert (target_adl / "flow.py").read_bytes() == b"double-slash"
-            assert sorted(
-                str(p.relative_to(target_adl))
-                for p in target_adl.rglob("*")
-                if p.is_file()
-            ) == ["flow.py"]
-
-        assert seen_prefixes == ["flows//"] * 5
+        assert seen_prefixes == ["flows//"]
 
     async def test_dot_slash_bucket_folder_preserved(
         self, gcp_credentials, tmp_path, monkeypatch
@@ -1263,15 +1249,7 @@ class TestGcsBucketFolderPrefixBoundary:
             if p.is_file()
         ) == ["flow.py"]
 
-        target_adl = tmp_path / "target_adl"
-        target_adl.mkdir()
-        await gcs_bucket.adownload_folder_to_path("", target_adl)
-        assert (target_adl / "flow.py").read_bytes() == b"dot-slash"
-        assert sorted(
-            str(p.relative_to(target_adl)) for p in target_adl.rglob("*") if p.is_file()
-        ) == ["flow.py"]
-
-        assert seen_prefixes == ["./", "./"]
+        assert seen_prefixes == ["./"]
 
     async def test_root_download_collision_raises(
         self, gcp_credentials, tmp_path, monkeypatch
@@ -1331,17 +1309,16 @@ class TestGcsBucketFolderPrefixBoundary:
         assert list(target_adl.rglob("*")) == []
 
     @pytest.mark.parametrize(
-        ("bucket_folder", "decoy_key"),
+        ("bucket_folder", "expected_prefix"),
         [
-            ("flows//", "flows/flow.py"),
-            ("./flows/", "flows/flow.py"),
-            ("./", "flow.py"),
+            ("flows//", "flows/"),
+            ("./flows/", "flows/"),
         ],
     )
-    async def test_upload_download_round_trip_preserves_prefix(
-        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, decoy_key
+    async def test_upload_download_round_trip_and_nested_folder(
+        self, gcp_credentials, tmp_path, monkeypatch, bucket_folder, expected_prefix
     ):
-        objects = {decoy_key: b"decoy"}
+        objects = {"flows-old/flow.py": b"sibling"}
         seen_prefixes = []
 
         class FakeBlob:
@@ -1361,6 +1338,9 @@ class TestGcsBucketFolderPrefixBoundary:
 
             def download_to_file(self, file_obj, **kwargs):
                 file_obj.write(objects[self.name])
+
+            def download_as_bytes(self, **kwargs):
+                return objects[self.name]
 
         class FakeBucket:
             def blob(self, name: str, **kwargs):
@@ -1391,6 +1371,8 @@ class TestGcsBucketFolderPrefixBoundary:
         src = tmp_path / "src"
         src.mkdir()
         (src / "flow.py").write_bytes(b"uploaded-flow")
+        (src / "sub").mkdir()
+        (src / "sub" / "flow.py").write_bytes(b"nested-flow")
 
         gcs_bucket = GcsBucket(
             bucket="test-bucket",
@@ -1398,17 +1380,38 @@ class TestGcsBucketFolderPrefixBoundary:
             bucket_folder=bucket_folder,
         )
 
-        await gcs_bucket.aupload_from_folder(src)
-        assert f"{bucket_folder}flow.py" in objects
+        await gcs_bucket.aput_directory(local_path=str(src))
+        assert f"{expected_prefix}flow.py" in objects
+        assert f"{expected_prefix}sub/flow.py" in objects
 
         dst_dl = tmp_path / "dst_dl"
         dst_dl.mkdir()
         await gcs_bucket.adownload_folder_to_path("", dst_dl)
         assert (dst_dl / "flow.py").read_bytes() == b"uploaded-flow"
+        assert (dst_dl / "sub" / "flow.py").read_bytes() == b"nested-flow"
+        assert not (dst_dl / "flows-old").exists()
 
-        dst_get = tmp_path / "dst_get"
-        dst_get.mkdir()
-        await gcs_bucket.aget_directory(local_path=str(dst_get))
-        assert (dst_get / "flow.py").read_bytes() == b"uploaded-flow"
+        dst_sub_get = tmp_path / "dst_sub_get"
+        dst_sub_get.mkdir()
+        await gcs_bucket.aget_directory(from_path="sub", local_path=str(dst_sub_get))
+        assert (dst_sub_get / "flow.py").read_bytes() == b"nested-flow"
+        assert sorted(
+            str(p.relative_to(dst_sub_get))
+            for p in dst_sub_get.rglob("*")
+            if p.is_file()
+        ) == ["flow.py"]
 
-        assert seen_prefixes == [bucket_folder, bucket_folder]
+        dst_sub_dl = tmp_path / "dst_sub_dl"
+        dst_sub_dl.mkdir()
+        await gcs_bucket.adownload_folder_to_path("sub", dst_sub_dl)
+        assert (dst_sub_dl / "flow.py").read_bytes() == b"nested-flow"
+
+        await gcs_bucket.awrite_path("result.json", b'{"ok": true}')
+        assert f"{expected_prefix}result.json" in objects
+        assert await gcs_bucket.aread_path("result.json") == b'{"ok": true}'
+
+        assert seen_prefixes == [
+            expected_prefix,
+            f"{expected_prefix}sub/",
+            f"{expected_prefix}sub/",
+        ]

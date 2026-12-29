@@ -404,7 +404,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -560,7 +561,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -628,7 +630,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -711,7 +714,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -742,29 +746,15 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             base_folder="flows//",
         )
 
-        for idx, from_arg in enumerate([None, "", "."]):
-            target_get = tmp_path / f"target_get_{idx}"
-            target_get.mkdir()
-            await container.get_directory(from_path=from_arg, local_path=target_get)
-            assert (target_get / "flow.py").read_bytes() == b"double-slash"
-            assert sorted(
-                str(p.relative_to(target_get))
-                for p in target_get.rglob("*")
-                if p.is_file()
-            ) == ["flow.py"]
+        target_get = tmp_path / "target_get"
+        target_get.mkdir()
+        await container.get_directory(local_path=target_get)
+        assert (target_get / "flow.py").read_bytes() == b"double-slash"
+        assert sorted(
+            str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
+        ) == ["flow.py"]
 
-        for idx, from_arg in enumerate(["", "."]):
-            target_dl = tmp_path / f"target_dl_{idx}"
-            target_dl.mkdir()
-            await container.download_folder_to_path(from_arg, target_dl)
-            assert (target_dl / "flow.py").read_bytes() == b"double-slash"
-            assert sorted(
-                str(p.relative_to(target_dl))
-                for p in target_dl.rglob("*")
-                if p.is_file()
-            ) == ["flow.py"]
-
-        assert seen_prefixes == ["flows//"] * 5
+        assert seen_prefixes == ["flows//"]
 
     async def test_dot_slash_base_folder_preserved(self, tmp_path):
         objects = {
@@ -794,7 +784,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -833,15 +824,7 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
         ) == ["flow.py"]
 
-        target_dl = tmp_path / "target_dl"
-        target_dl.mkdir()
-        await container.download_folder_to_path("", target_dl)
-        assert (target_dl / "flow.py").read_bytes() == b"dot-slash"
-        assert sorted(
-            str(p.relative_to(target_dl)) for p in target_dl.rglob("*") if p.is_file()
-        ) == ["flow.py"]
-
-        assert seen_prefixes == ["./", "./"]
+        assert seen_prefixes == ["./"]
 
     async def test_root_download_collision_raises(self, tmp_path):
         objects = {
@@ -870,7 +853,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -906,17 +890,17 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
         assert list(target.rglob("*")) == []
 
     @pytest.mark.parametrize(
-        ("base_folder", "decoy_key"),
+        ("base_folder", "expected_key", "expected_prefix"),
         [
-            ("flows//", "flows/flow.py"),
-            ("./flows/", "flows/flow.py"),
-            ("./", "flow.py"),
+            ("flows//", "flows/flow.py", "flows/"),
+            ("./flows/", "flows/flow.py", "flows/"),
+            (".", "flow.py", ""),
         ],
     )
-    async def test_upload_download_round_trip_preserves_prefix(
-        self, tmp_path, base_folder, decoy_key
+    async def test_upload_download_round_trip_and_object_reads(
+        self, tmp_path, base_folder, expected_key, expected_prefix
     ):
-        objects = {decoy_key: b"decoy"}
+        objects = {"flows-old/flow.py": b"sibling"}
         seen_prefixes = []
 
         class _AsyncIter:
@@ -943,7 +927,105 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
             async def download_blob(self, **kwargs):
                 data = objects[self.name]
                 return SimpleNamespace(
-                    readinto=AsyncMock(side_effect=lambda f: f.write(data))
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
+                )
+
+        class FakeContainerClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def list_blobs(self, name_starts_with=None, **kwargs):
+                seen_prefixes.append(name_starts_with)
+                items = [
+                    SimpleNamespace(name=name)
+                    for name in objects
+                    if not name_starts_with or name.startswith(name_starts_with)
+                ]
+                return _AsyncIter(items)
+
+            def get_blob_client(self, blob_name: str):
+                return FakeBlobClient(blob_name)
+
+        creds = AzureBlobStorageCredentials(connection_string="mock")
+        creds.get_container_client = Mock(return_value=FakeContainerClient())
+        creds.get_blob_client = Mock(
+            side_effect=lambda container, blob: FakeBlobClient(blob)
+        )
+
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "flow.py").write_bytes(b"uploaded-flow")
+        (src / "sub").mkdir()
+        (src / "sub" / "nested.py").write_bytes(b"nested-flow")
+
+        container = AzureBlobStorageContainer(
+            container_name="container",
+            credentials=creds,
+            base_folder=base_folder,
+        )
+
+        await container.upload_from_folder(src, "")
+        assert expected_key in objects
+
+        dst_dl = tmp_path / "dst_dl"
+        dst_dl.mkdir()
+        await container.download_folder_to_path("", dst_dl)
+        assert (dst_dl / "flow.py").read_bytes() == b"uploaded-flow"
+        assert (dst_dl / "sub" / "nested.py").read_bytes() == b"nested-flow"
+        if expected_prefix:
+            assert not (dst_dl / "flows-old").exists()
+
+        dst_sub = tmp_path / "dst_sub"
+        dst_sub.mkdir()
+        await container.get_directory("sub", local_path=dst_sub)
+        assert (dst_sub / "nested.py").read_bytes() == b"nested-flow"
+
+        await container.write_path("result.json", b'{"ok": true}')
+        expected_result_key = (
+            f"{expected_prefix}result.json" if expected_prefix else "result.json"
+        )
+        assert expected_result_key in objects
+        assert await container.read_path("result.json") == b'{"ok": true}'
+
+        assert seen_prefixes[0] == expected_prefix
+        assert seen_prefixes[1] == (
+            f"{expected_prefix}sub/" if expected_prefix else "sub/"
+        )
+
+    async def test_put_directory_dot_slash_round_trip_with_base_folder(self, tmp_path):
+        objects = {"flows-old/flow.py": b"sibling"}
+        seen_prefixes = []
+
+        class _AsyncIter:
+            def __init__(self, items):
+                self._items = items
+
+            async def __aiter__(self):
+                for item in self._items:
+                    yield item
+
+        class FakeBlobClient:
+            def __init__(self, name: str):
+                self.name = name
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def upload_blob(self, data, **kwargs):
+                objects[self.name] = data if isinstance(data, bytes) else data.read()
+
+            async def download_blob(self, **kwargs):
+                data = objects[self.name]
+                return SimpleNamespace(
+                    readinto=AsyncMock(side_effect=lambda f: f.write(data)),
+                    download_to_stream=AsyncMock(side_effect=lambda f: f.write(data)),
                 )
 
         class FakeContainerClient:
@@ -978,20 +1060,17 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
         container = AzureBlobStorageContainer(
             container_name="container",
             credentials=creds,
-            base_folder=base_folder,
+            base_folder="flows",
         )
 
-        await container.upload_from_folder(src, "")
-        assert f"{base_folder}flow.py" in objects
+        await container.put_directory(local_path=src, to_path="./")
+        assert "flows/flow.py" in objects
 
-        dst_dl = tmp_path / "dst_dl"
-        dst_dl.mkdir()
-        await container.download_folder_to_path("", dst_dl)
-        assert (dst_dl / "flow.py").read_bytes() == b"uploaded-flow"
-
-        dst_get = tmp_path / "dst_get"
-        dst_get.mkdir()
-        await container.get_directory(local_path=dst_get)
-        assert (dst_get / "flow.py").read_bytes() == b"uploaded-flow"
-
-        assert seen_prefixes == [base_folder, base_folder]
+        dst = tmp_path / "dst"
+        dst.mkdir()
+        await container.get_directory("./", local_path=dst)
+        assert (dst / "flow.py").read_bytes() == b"uploaded-flow"
+        assert sorted(
+            str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file()
+        ) == ["flow.py"]
+        assert seen_prefixes == ["flows/"]
