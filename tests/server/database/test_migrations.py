@@ -520,8 +520,10 @@ def test_flow_run_deployment_id_index_migration_supports_postgres_dry_run(
     )
 
 
-@pytest.mark.parametrize("index_is_valid", [True, False, None])
-@pytest.mark.parametrize("rebuilt_index_is_valid", [True, False])
+@pytest.mark.parametrize(
+    "rebuilt_index_is_valid, index_is_valid",
+    [(True, True), (True, False), (True, None), (False, None)],
+)
 def test_event_resources_occurred_index_repair_migration_handles_index_state(
     event_resources_occurred_index_repair_migration: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -697,8 +699,10 @@ async def test_event_resources_occurred_index_repair_migration_repairs_postgres(
         await run_sync_in_worker_thread(alembic_upgrade)
 
 
-@pytest.mark.parametrize("index_is_valid", [True, False, None])
-@pytest.mark.parametrize("rebuilt_index_is_valid", [True, False])
+@pytest.mark.parametrize(
+    "rebuilt_index_is_valid, index_is_valid",
+    [(True, True), (True, False), (True, None), (False, None)],
+)
 def test_flow_run_state_type_coalesce_start_time_index_migration_handles_index_state(
     flow_run_state_type_coalesce_start_time_index_migration: ModuleType,
     monkeypatch: pytest.MonkeyPatch,

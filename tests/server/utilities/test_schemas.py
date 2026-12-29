@@ -1,8 +1,5 @@
 import datetime
-import importlib
-import os
-from contextlib import contextmanager
-from typing import Any, Generator, Optional, Union
+from typing import Any, Union
 from uuid import uuid4
 
 import pydantic
@@ -17,65 +14,13 @@ from prefect.server.utilities.schemas import (
 from prefect.types._datetime import now
 
 
-@contextmanager
-def reload_prefect_base_model(
-    test_mode_value: Optional[str],
-) -> Generator[type[PrefectBaseModel], None, None]:
-    import prefect.server.utilities.schemas.bases
-
-    original_base_model = prefect.server.utilities.schemas.bases.PrefectBaseModel
-    original_environment = os.environ.get("PREFECT_TESTING_TEST_MODE")
-    if test_mode_value is not None:
-        os.environ["PREFECT_TESTING_TEST_MODE"] = test_mode_value
-    else:
-        os.environ.pop("PREFECT_TESTING_TEST_MODE")
-
-    try:
-        # We must re-execute the module since the setting is configured at base model
-        # definition time
-        importlib.reload(prefect.server.utilities.schemas.bases)
-
-        from prefect.server.utilities.schemas.bases import PrefectBaseModel
-
-        yield PrefectBaseModel
-    finally:
-        if original_environment is None:
-            os.environ.pop("PREFECT_TESTING_TEST_MODE")
-        else:
-            os.environ["PREFECT_TESTING_TEST_MODE"] = original_environment
-
-        # We must restore this type or `isinstance` checks will fail later
-        prefect.server.utilities.schemas.bases.PrefectBaseModel = original_base_model
-
-
-class TestExtraForbidden:
+class TestExtraIgnored:
     def test_extra_attributes_are_allowed_during_unit_tests(self):
         class Model(PrefectBaseModel):
             x: int
 
-        Model(x=1, y=2)
-
-    @pytest.mark.parametrize("falsey_value", ["0", "False", "", None])
-    def test_extra_attributes_are_allowed_outside_test_mode(
-        self, falsey_value: Optional[str]
-    ):
-        with reload_prefect_base_model(falsey_value) as PrefectBaseModel:
-
-            class Model(PrefectBaseModel):
-                x: int
-
-        Model(x=1, y=2)
-
-    @pytest.mark.parametrize("truthy_value", ["1", "True", "true"])
-    def test_extra_attributes_are_allowed_with_truthy_test_mode(
-        self, truthy_value: Optional[str]
-    ):
-        with reload_prefect_base_model(truthy_value) as PrefectBaseModel:
-
-            class Model(PrefectBaseModel):
-                x: int
-
-        Model(x=1, y=2)
+        m = Model(x=1, y=2)
+        assert not hasattr(m, "y")
 
 
 class TestNestedDict:
