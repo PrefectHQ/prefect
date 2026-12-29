@@ -1219,6 +1219,16 @@ class TestParametersToArgsKwargs:
         assert callables.parameters_to_args_kwargs(fn, {}) == ((), {})
         assert callables.parameters_to_args_kwargs(fn, {"d": 8}) == ((), {"d": 8})
 
+    def test_omitted_positional_only_field_default_keeps_the_original_object(self):
+        sentinel = object()
+
+        def fn(a=Field(default=sentinel), b=2, /):
+            return a is sentinel
+
+        args, kwargs = callables.parameters_to_args_kwargs(fn, {"b": 3})
+        assert args[0] is sentinel
+        assert fn(*args, **kwargs) is True
+
     def test_required_positional_or_keyword_stays_positional(self):
         """POSITIONAL_OR_KEYWORD parameters *without* defaults should still be
         passed as positional arguments."""

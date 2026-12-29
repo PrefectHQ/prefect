@@ -288,12 +288,6 @@ def _rewrite_wrapped_signature(
     return sig.replace(parameters=modified_params)
 
 
-def _parameter_default(parameter: inspect.Parameter) -> Any:
-    if isinstance(parameter.default, pydantic.fields.FieldInfo):
-        return parameter.default.get_default(call_default_factory=True)
-    return parameter.default
-
-
 def parameters_to_args_kwargs(
     fn: Callable[..., Any],
     parameters: dict[str, Any],
@@ -324,7 +318,7 @@ def parameters_to_args_kwargs(
     ]
     given = [i for i, p in enumerate(positional_only) if p.name in parameters]
     omitted_defaults = {
-        p.name: _parameter_default(p)
+        p.name: _resolve_field_info_default(p.default)
         for p in positional_only[: max(given, default=0)]
         if p.name not in parameters and p.default is not p.empty
     }
@@ -366,7 +360,7 @@ def parameters_to_args_kwargs(
             else:
                 parameters = (
                     {
-                        p.name: _parameter_default(p)
+                        p.name: _resolve_field_info_default(p.default)
                         for p in sig.parameters.values()
                         if p.kind
                         in (
