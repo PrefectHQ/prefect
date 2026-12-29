@@ -150,15 +150,14 @@ def test_nested_subflow_log_prints_inherits_parent_value(caplog, parent_value):
 # Check behavior when overriding parent settings ---------------------------------------
 
 
-@pytest.mark.parametrize("parent_value", [False])
-def test_task_can_opt_in_to_log_prints(caplog, parent_value):
+def test_task_can_opt_in_to_log_prints(caplog):
     @task(log_prints=True)
     def test_task():
         task_run_name = get_run_context().task_run.name
         print(f"test print from {task_run_name}")
         return task_run_name
 
-    @flow(log_prints=parent_value)
+    @flow(log_prints=False)
     def parent_flow():
         return test_task()
 
@@ -167,13 +166,12 @@ def test_task_can_opt_in_to_log_prints(caplog, parent_value):
     assert f"test print from {printing_task_name}" in caplog.text
 
 
-@pytest.mark.parametrize("parent_value", [False])
-def test_subflow_can_opt_in_to_log_prints(caplog, parent_value):
+def test_subflow_can_opt_in_to_log_prints(caplog):
     @flow(log_prints=True)
     def test_flow():
         print("hello world!")
 
-    @flow(log_prints=parent_value)
+    @flow(log_prints=False)
     def parent_flow():
         return test_flow()
 

@@ -126,11 +126,10 @@ def pytest_generate_tests(metafunc: pytest.Metafunc):
             "my-token",
         ),
     ]
-    subscribers = [
-        # The base subscriber for OSS will just use the API URL, which is set to a
-        # Cloud URL here, but it would usually be just /logs/out
-        (PrefectLogsSubscriber, "/accounts/A/workspaces/W/logs/out", None),
-    ] + cloud_subscribers
+    # The base subscriber for OSS will just use the API URL, which is set to a
+    # Cloud URL here, but it would usually be just /logs/out
+    oss_subscriber = (PrefectLogsSubscriber, "/accounts/A/workspaces/W/logs/out", None)
+    subscribers = [oss_subscriber] + cloud_subscribers
 
     if "Subscriber" in fixtures:
         metafunc.parametrize("Subscriber,socket_path,token", subscribers)
@@ -139,7 +138,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc):
     elif "BaseSubscriber" in fixtures:
         metafunc.parametrize(
             "BaseSubscriber,socket_path,token",
-            [(PrefectLogsSubscriber, "/accounts/A/workspaces/W/logs/out", None)],
+            [oss_subscriber],
         )
 
 
