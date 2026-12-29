@@ -285,28 +285,27 @@ class Transaction(BaseTransaction):
             raise RuntimeError(
                 "Asymmetric use of context. Context exit called without an enter."
             )
-        if exc_type:
-            self.rollback()
+        try:
+            if exc_type:
+                self.rollback()
+                raise exc_val
+
+            if self.commit_mode == CommitMode.EAGER:
+                self.commit()
+
+            # if parent, let them take responsibility
+            if self.get_parent():
+                return
+
+            if self.commit_mode == CommitMode.OFF:
+                # if no one took responsibility to commit, rolling back
+                # note that rollback returns if already committed
+                self.rollback()
+            elif self.commit_mode == CommitMode.LAZY:
+                # no one left to take responsibility for committing
+                self.commit()
+        finally:
             self.reset()
-            raise exc_val
-
-        if self.commit_mode == CommitMode.EAGER:
-            self.commit()
-
-        # if parent, let them take responsibility
-        if self.get_parent():
-            self.reset()
-            return
-
-        if self.commit_mode == CommitMode.OFF:
-            # if no one took responsibility to commit, rolling back
-            # note that rollback returns if already committed
-            self.rollback()
-        elif self.commit_mode == CommitMode.LAZY:
-            # no one left to take responsibility for committing
-            self.commit()
-
-        self.reset()
 
     def begin(self) -> None:
         if (
@@ -349,6 +348,8 @@ class Transaction(BaseTransaction):
         # do this below reset so that get_transaction() returns the relevant txn
         if parent and self.state == TransactionState.ROLLED_BACK:
             parent.rollback()
+        elif parent and parent.is_rolled_back():
+            self.rollback()
 
     def commit(self) -> bool:
         if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
@@ -425,9 +426,34 @@ class Transaction(BaseTransaction):
                 )
 
     def rollback(self) -> bool:
-        if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
+        if self.state == TransactionState.COMMITTED:
             self._release_lock()
             return False
+
+        if self.state == TransactionState.ROLLED_BACK:
+            try:
+                for child in reversed(self.children):
+                    if (
+                        child.state
+                        not in (
+                            TransactionState.ROLLED_BACK,
+                            TransactionState.COMMITTED,
+                        )
+                        or child._lock_held
+                    ):
+                        try:
+                            if inspect.iscoroutinefunction(child.rollback):
+                                run_coro_as_sync(child.rollback())
+                            else:
+                                child.rollback()
+                        except Exception:
+                            if self.logger:
+                                self.logger.exception(
+                                    f"An error was encountered while rolling back transaction {self.key!r}",
+                                )
+                return False
+            finally:
+                self._release_lock()
 
         rollback_failed = False
         try:
@@ -509,6 +535,8 @@ class AsyncTransaction(BaseTransaction):
             maybe_coro = parent.rollback()
             if inspect.isawaitable(maybe_coro):
                 await maybe_coro
+        elif parent and parent.is_rolled_back():
+            await self.rollback()
 
     async def commit(self) -> bool:
         if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
@@ -585,9 +613,34 @@ class AsyncTransaction(BaseTransaction):
                 )
 
     async def rollback(self) -> bool:
-        if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
+        if self.state == TransactionState.COMMITTED:
             self._release_lock()
             return False
+
+        if self.state == TransactionState.ROLLED_BACK:
+            try:
+                for child in reversed(self.children):
+                    if (
+                        child.state
+                        not in (
+                            TransactionState.ROLLED_BACK,
+                            TransactionState.COMMITTED,
+                        )
+                        or child._lock_held
+                    ):
+                        try:
+                            if isinstance(child, AsyncTransaction):
+                                await child.rollback()
+                            else:
+                                child.rollback()
+                        except Exception:
+                            if self.logger:
+                                self.logger.exception(
+                                    f"An error was encountered while rolling back transaction {self.key!r}",
+                                )
+                return False
+            finally:
+                self._release_lock()
 
         rollback_failed = False
         try:
@@ -632,28 +685,27 @@ class AsyncTransaction(BaseTransaction):
             raise RuntimeError(
                 "Asymmetric use of context. Context exit called without an enter."
             )
-        if exc_type:
-            await self.rollback()
+        try:
+            if exc_type:
+                await self.rollback()
+                raise exc_val
+
+            if self.commit_mode == CommitMode.EAGER:
+                await self.commit()
+
+            # if parent, let them take responsibility
+            if self.get_parent():
+                return
+
+            if self.commit_mode == CommitMode.OFF:
+                # if no one took responsibility to commit, rolling back
+                # note that rollback returns if already committed
+                await self.rollback()
+            elif self.commit_mode == CommitMode.LAZY:
+                # no one left to take responsibility for committing
+                await self.commit()
+        finally:
             await self.reset()
-            raise exc_val
-
-        if self.commit_mode == CommitMode.EAGER:
-            await self.commit()
-
-        # if parent, let them take responsibility
-        if self.get_parent():
-            await self.reset()
-            return
-
-        if self.commit_mode == CommitMode.OFF:
-            # if no one took responsibility to commit, rolling back
-            # note that rollback returns if already committed
-            await self.rollback()
-        elif self.commit_mode == CommitMode.LAZY:
-            # no one left to take responsibility for committing
-            await self.commit()
-
-        await self.reset()
 
     def __enter__(self) -> NoReturn:
         raise NotImplementedError(
