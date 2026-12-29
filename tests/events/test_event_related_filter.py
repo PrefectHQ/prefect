@@ -1,0 +1,70 @@
+"""`EventRelatedFilter.includes()` filters events on the websocket stream,
+so it must apply the same related-resource criteria as the query path.
+"""
+
+import pytest
+
+from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
+from prefect.events.schemas.events import Event as ClientEvent
+from prefect.server.events.filters import (
+    EventRelatedFilter as ServerEventRelatedFilter,
+)
+from prefect.server.events.schemas.events import Event as ServerEvent
+
+
+def make_event(event_class):
+    return event_class(
+        event="prefect.flow-run.completed",
+        resource={"prefect.resource.id": "prefect.flow-run.123"},
+        related=[
+            {
+                "prefect.resource.id": "prefect.deployment.456",
+                "prefect.resource.role": "deployment",
+                "hello": "world",
+            },
+            {
+                "prefect.resource.id": "prefect.flow.789",
+                "prefect.resource.role": "flow",
+            },
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_class,event_class",
+    [(ClientEventRelatedFilter, ClientEvent), (ServerEventRelatedFilter, ServerEvent)],
+)
+class TestEventRelatedFilterIncludes:
+    def test_no_criteria_includes_everything(self, filter_class, event_class):
+        assert filter_class().includes(make_event(event_class))
+
+    @pytest.mark.parametrize(
+        "criteria,expected",
+        [
+            ({"id": ["prefect.deployment.456"]}, True),
+            ({"id": ["prefect.deployment.other"]}, False),
+            ({"role": ["deployment"]}, True),
+            ({"role": ["work-pool"]}, False),
+            ({"resources_in_roles": [("prefect.deployment.456", "deployment")]}, True),
+            ({"resources_in_roles": [("prefect.deployment.456", "flow")]}, False),
+            ({"labels": {"hello": "world"}}, True),
+            ({"labels": {"hello": "moon"}}, False),
+            # All criteria must hold on the same related resource, as in the
+            # query path where they constrain a single event_resources row.
+            ({"id": ["prefect.deployment.456"], "role": ["flow"]}, False),
+            ({"id": ["prefect.deployment.456"], "role": ["deployment"]}, True),
+        ],
+    )
+    def test_related_criteria(self, filter_class, event_class, criteria, expected):
+        assert filter_class(**criteria).includes(make_event(event_class)) is expected
+
+    def test_primary_resource_does_not_match(self, filter_class, event_class):
+        event = make_event(event_class)
+        assert not filter_class(id=["prefect.flow-run.123"]).includes(event)
+
+    def test_no_match_without_related_resources(self, filter_class, event_class):
+        event = event_class(
+            event="prefect.flow-run.completed",
+            resource={"prefect.resource.id": "prefect.flow-run.123"},
+        )
+        assert not filter_class(role=["deployment"]).includes(event)
