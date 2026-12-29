@@ -7,6 +7,8 @@ import inspect
 from logging import Logger
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+import httpx
+
 from prefect import flow
 from prefect.logging import get_run_logger
 from prefect_databricks import DatabricksCredentials
@@ -52,6 +54,19 @@ TERMINAL_STATUS_CODES = (
     RunLifeCycleState.skipped.value,
     RunLifeCycleState.internalerror.value,
 )
+
+_TRANSIENT_HTTP_STATUS_CODES = (429, 500, 502, 503, 504)
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    """
+    Returns whether a failed request to Databricks could succeed if repeated.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _TRANSIENT_HTTP_STATUS_CODES
+    return isinstance(
+        exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+    )
 
 
 @flow(
@@ -338,6 +353,10 @@ async def jobs_runs_wait_for_completion(
     """
     Flow that triggers a job run and waits for the triggered run to complete.
 
+    If a status check fails with a transient error, such as a connection error,
+    a timeout, or a 429 or 503 response, the run is checked again after
+    `poll_frequency_seconds`, until `max_wait_seconds` is exceeded.
+
     Args:
         run_name: The name of the jobs runs task.
         multi_task_jobs_runs_id: The ID of the jobs runs task to watch.
@@ -375,6 +394,7 @@ async def jobs_runs_wait_for_completion(
 
     seconds_waited_for_run_completion = 0
     wait_for = []
+    last_error: Optional[Exception] = None
 
     jobs_status = {}
     tasks_status = {}
@@ -384,9 +404,29 @@ async def jobs_runs_wait_for_completion(
             databricks_credentials=databricks_credentials,
             wait_for=wait_for,
         )
-        wait_for = [jobs_runs_metadata_future]
 
-        jobs_runs_metadata = jobs_runs_metadata_future.result()
+        try:
+            jobs_runs_metadata = jobs_runs_metadata_future.result()
+        except Exception as exc:
+            if not _is_transient_error(exc):
+                raise
+            last_error = exc
+            logger.warning(
+                "Failed to check the status of job run (%s ID %s): %r. "
+                "Checking again in %s seconds.",
+                run_name,
+                multi_task_jobs_runs_id,
+                exc,
+                poll_frequency_seconds,
+            )
+            await asyncio.sleep(poll_frequency_seconds)
+            seconds_waited_for_run_completion += poll_frequency_seconds
+            continue
+
+        # only wait for successful checks; a failed one would block the next check
+        wait_for = [jobs_runs_metadata_future]
+        last_error = None
+
         jobs_status = _update_and_log_state_changes(
             jobs_status, jobs_runs_metadata, logger, "Job"
         )
@@ -408,7 +448,7 @@ async def jobs_runs_wait_for_completion(
     raise DatabricksJobRunTimedOut(
         f"Max wait time of {max_wait_seconds} seconds exceeded while waiting "
         f"for job run ({run_name} ID {multi_task_jobs_runs_id})"
-    )
+    ) from last_error
 
 
 @flow(
