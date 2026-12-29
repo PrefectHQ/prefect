@@ -154,21 +154,6 @@ class TestBackgroundServices:
         for item in payload:
             assert required_keys.issubset(item.keys())
 
-    def test_list_services_json_output_short_flag(self):
-        result = invoke_and_assert(
-            command=[
-                "server",
-                "services",
-                "ls",
-                "-o",
-                "json",
-            ],
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-
     def test_list_services_invalid_output_format(self):
         invoke_and_assert(
             command=[

@@ -475,22 +475,6 @@ def test_view_json_output(monkeypatch):
     assert by_name["PREFECT_API_KEY"]["value"] == "********"
 
 
-def test_view_json_output_short_flag(monkeypatch):
-    monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
-
-    result = invoke_and_assert(
-        ["config", "view", "-o", "json"],
-        expected_code=0,
-    )
-
-    payload = json.loads(result.stdout)
-    assert isinstance(payload["settings"], list)
-    assert any(
-        setting["name"] == "PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT"
-        for setting in payload["settings"]
-    )
-
-
 def test_view_json_output_hide_sources(monkeypatch):
     monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
 

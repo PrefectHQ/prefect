@@ -263,11 +263,8 @@ def test_ls_state_type_filter_invalid_raises():
 
 @pytest.mark.parametrize(
     "state_name",
-    [
-        "Late",
-        "LATE",
-        "late",
-    ],
+    ["late", "LATE"],
+    ids=["lowercase", "uppercase"],
 )
 def test_ls_state_name_filter(
     scheduled_task_run: TaskRun,

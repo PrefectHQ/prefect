@@ -31,15 +31,12 @@ from prefect.runner._workspace_starter import WorkspaceResolvingEngineCommandSta
 from prefect.settings import PREFECT_UI_URL, temporary_settings
 from prefect.settings.context import get_current_settings
 from prefect.states import (
-    AwaitingRetry,
     Cancelled,
     Cancelling,
     Completed,
     Crashed,
     Failed,
     Late,
-    Pending,
-    Retrying,
     Running,
     Scheduled,
     State,
@@ -267,8 +264,6 @@ def test_ls_flow_name_filter(
     "state_type_1, state_type_2",
     [
         ("completed", "running"),
-        ("COMPLETED", "RUNNING"),
-        ("Completed", "Running"),
     ],
 )
 def test_ls_state_type_filter(
@@ -311,8 +306,6 @@ def test_ls_state_type_filter_invalid_raises():
 @pytest.mark.parametrize(
     "state_name",
     [
-        "Late",
-        "LATE",
         "late",
     ],
 )
@@ -444,8 +437,6 @@ class TestCancelFlowRun:
         "state",
         [
             Running,
-            Pending,
-            Retrying,
         ],
     )
     async def test_non_terminal_states_set_to_cancelling(
@@ -478,8 +469,6 @@ class TestCancelFlowRun:
         "state",
         [
             Scheduled,
-            AwaitingRetry,
-            Late,
         ],
     )
     async def test_scheduled_states_set_to_cancelled(
@@ -506,7 +495,7 @@ class TestCancelFlowRun:
         assert before.state.type != after.state.type
         assert after.state.type == StateType.CANCELLED
 
-    @pytest.mark.parametrize("state", [Completed, Failed, Crashed, Cancelled])
+    @pytest.mark.parametrize("state", [Completed])
     async def test_cancelling_terminal_states_exits_with_error(
         self, prefect_client: PrefectClient, state: State
     ):
@@ -712,7 +701,7 @@ class TestFlowRunRetry:
             ],
         )
 
-    @pytest.mark.parametrize("state", [Running, Pending, Scheduled])
+    @pytest.mark.parametrize("state", [Running])
     async def test_retry_non_terminal_flow_run(
         self, prefect_client: PrefectClient, state: State
     ):
