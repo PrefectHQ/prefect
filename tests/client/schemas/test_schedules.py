@@ -2294,3 +2294,27 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 5, 14, 0, tzinfo=datetime.timezone.utc),
             datetime.datetime(2026, 1, 6, 14, 0, tzinfo=datetime.timezone.utc),
         ]
+
+    def test_named_zone_until_crossing_generated_dst_gap_fails_closed(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 3, 28, 2, 30, tzinfo=berlin),
+            until=datetime.datetime(2026, 3, 29, 1, 15, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="DST gap"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_rdate_only_adopting_exrule_zone_with_ambiguous_rdate_fails_closed(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 10, 31, 1, 30, tzinfo=ny),
+                count=2,
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(rset)

@@ -464,6 +464,25 @@ def _normalize_rrule_dtstart(
                         "Cannot serialize rrule with a nonexistent gap-time "
                         f"DTSTART in timezone {effective_tz!r}"
                     )
+                trans = getattr(target_tz, "_trans_list_utc", None)
+                if trans:
+                    start_ts = plain_dtstart.astimezone(
+                        datetime.timezone.utc
+                    ).timestamp()
+                    end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
+                    for ts in trans:
+                        if start_ts < ts <= end_ts:
+                            probe_local = datetime.datetime.fromtimestamp(
+                                ts, tz=datetime.timezone.utc
+                            ).astimezone(target_tz)
+                            cand = datetime.datetime.combine(
+                                probe_local.date(), plain_dtstart.timetz()
+                            )
+                            if not dateutil.tz.datetime_exists(cand):
+                                raise ValueError(
+                                    "Cannot normalize rrule UNTIL across a generated "
+                                    f"DST gap in timezone {effective_tz!r}"
+                                )
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if target_timezone is None:
@@ -1135,6 +1154,49 @@ class RRuleSchedule(PrefectBaseModel):
                             "Cannot adopt timezone from an EXRULE with an "
                             f"ambiguous repeated-hour DTSTART: {ex_source_tz!r}"
                         )
+                    adopted_tz = dateutil.tz.gettz(ex_source_tz)
+                    if ex_until is not None and ex_until.tzinfo is not None:
+                        _u = _convert_until_to_target_tz(
+                            datetime.datetime(
+                                ex_until.year,
+                                ex_until.month,
+                                ex_until.day,
+                                ex_until.hour,
+                                ex_until.minute,
+                                ex_until.second,
+                                ex_until.microsecond,
+                                tzinfo=ex_until.tzinfo,
+                                fold=ex_until.fold,
+                            ),
+                            adopted_tz,
+                        )
+                        if _u.fold and dateutil.tz.datetime_ambiguous(_u):
+                            raise ValueError(
+                                "Cannot serialize EXRULE with an ambiguous "
+                                f"repeated-hour UNTIL bound in timezone {ex_source_tz!r}"
+                            )
+                    adopted_tz = dateutil.tz.gettz(ex_source_tz)
+                    for rd in _rrule(rrule, "_rdate"):
+                        if isinstance(rd, datetime.datetime) and rd.tzinfo is not None:
+                            rd_plain = datetime.datetime(
+                                rd.year,
+                                rd.month,
+                                rd.day,
+                                rd.hour,
+                                rd.minute,
+                                rd.second,
+                                rd.microsecond,
+                                tzinfo=rd.tzinfo,
+                                fold=rd.fold,
+                            ).astimezone(adopted_tz)
+                            if not dateutil.tz.datetime_exists(
+                                rd_plain
+                            ) or dateutil.tz.datetime_ambiguous(rd_plain):
+                                raise ValueError(
+                                    "Cannot adopt timezone from an EXRULE when an "
+                                    "RDATE falls on an ambiguous repeated-hour "
+                                    f"or DST gap in {ex_source_tz!r}"
+                                )
                     timezone = ex_source_tz
                     shared_wall_key = ex_wall_key
                 needs_normalization = ex_source_tz is None or (
