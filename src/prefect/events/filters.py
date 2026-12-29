@@ -21,9 +21,9 @@ from .schemas.events import (
 
 
 def _matches_like_expression(expected: str, value: str | None) -> bool:
-    """Match a label value the way the query path does: ``*`` and ``?`` are
-    wildcards anywhere in the expression (translated to SQL LIKE ``%``/``_``),
-    and a leading ``!`` negates the match.
+    """Match a label value the way the query path does: `*` and `?` are
+    wildcards anywhere in the expression (translated to SQL LIKE `%`/`_`),
+    and a leading `!` negates the match.
     """
     if value is None:
         return False
