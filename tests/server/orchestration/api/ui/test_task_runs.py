@@ -15,6 +15,7 @@ from prefect.server.schemas import core, filters, states
 from prefect.types import DateTime
 
 
+@pytest.mark.clear_db
 class TestReadDashboardTaskRunCounts:
     @pytest.fixture
     def url(self) -> str:
