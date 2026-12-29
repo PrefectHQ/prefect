@@ -174,6 +174,12 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
     # is a placeholder error, we want only want to use the placeholder error.
     errors = prioritize_placeholder_errors(errors)
 
+    # Index child error nodes per parent list so merging duplicate nodes stays
+    # O(1) per path segment rather than scanning sibling entries linearly.
+    children_by_parent: dict[int, dict[tuple[str, type, int | str], dict[str, Any]]] = (
+        defaultdict(dict)
+    )
+
     for error in errors:
         # If the Placeholder is not representing an error, we can skip it
         if isinstance(error.instance, Placeholder) and not error.instance.is_error:
@@ -191,19 +197,14 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
         while path:
             part = path.popleft()
             key = "index" if isinstance(part, int) else "property"
-            for entry in current:
-                if (
-                    isinstance(entry, dict)
-                    and key in entry
-                    and type(entry[key]) is type(part)
-                    and entry[key] == part
-                ):
-                    current = cast(list[Any], entry["errors"])
-                    break
-            else:
-                new_entry: dict[str, Any] = {key: part, "errors": []}
-                current.append(new_entry)
-                current = new_entry["errors"]
+            parent_children = children_by_parent[id(current)]
+            child_key = (key, type(part), part)
+            entry = parent_children.get(child_key)
+            if entry is None:
+                entry = {key: part, "errors": []}
+                current.append(entry)
+                parent_children[child_key] = entry
+            current = cast(list[Any], entry["errors"])
 
         current.append(error.message)
 
