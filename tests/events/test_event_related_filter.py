@@ -2,23 +2,27 @@
 so it must apply the same related-resource criteria as the query path.
 """
 
+from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 import pytest
-from prefect.events.schemas.events import Event as ClientEvent
-from prefect.server.events.schemas.events import Event as ServerEvent
 
 from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
+from prefect.events.schemas.events import Event as ClientEvent
 from prefect.server.events.filters import (
     EventRelatedFilter as ServerEventRelatedFilter,
 )
+from prefect.server.events.schemas.events import Event as ServerEvent
 
 
 def make_event(
     event_class: type[ClientEvent | ServerEvent],
 ) -> ClientEvent | ServerEvent:
     return event_class(
+        occurred=datetime(2026, 12, 29, tzinfo=timezone.utc),
         event="prefect.flow-run.completed",
+        id=UUID("00000000-0000-4000-8000-000000000001"),
         resource={"prefect.resource.id": "prefect.flow-run.123"},
         related=[
             {
@@ -109,7 +113,9 @@ class TestEventRelatedFilterIncludes:
         event_class: type[ClientEvent | ServerEvent],
     ):
         event = event_class(
+            occurred=datetime(2026, 12, 29, tzinfo=timezone.utc),
             event="prefect.flow-run.completed",
+            id=UUID("00000000-0000-4000-8000-000000000001"),
             resource={"prefect.resource.id": "prefect.flow-run.123"},
         )
         assert not filter_class(role=["deployment"]).includes(event)
@@ -120,7 +126,9 @@ class TestEventRelatedFilterIncludes:
         event_class: type[ClientEvent | ServerEvent],
     ):
         event = event_class(
+            occurred=datetime(2026, 12, 29, tzinfo=timezone.utc),
             event="prefect.flow-run.completed",
+            id=UUID("00000000-0000-4000-8000-000000000001"),
             resource={"prefect.resource.id": "prefect.flow-run.123"},
         )
         assert filter_class(labels={}).includes(event)
