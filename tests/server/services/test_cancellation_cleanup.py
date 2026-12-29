@@ -1104,6 +1104,52 @@ async def test_cancel_subflow_run_handles_deleted_flow_run(
     await cancel_subflow_run(uuid4(), db=db)
 
 
+@pytest.mark.parametrize(
+    "from_deployment,concurrent_state",
+    [(False, states.Completed), (True, states.Completed), (True, states.Cancelled)],
+)
+async def test_cancel_subflow_run_keeps_state_set_after_first_read(
+    session: AsyncSession,
+    cancelled_flow_run: FlowRun,
+    orphaned_subflow_run_maker: Callable[..., Any],
+    orphaned_subflow_run_from_deployment_maker: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    from_deployment: bool,
+    concurrent_state: Any,
+):
+    """A subflow that finishes while it is being cancelled keeps its final state."""
+    make_subflow_run = (
+        orphaned_subflow_run_from_deployment_maker
+        if from_deployment
+        else orphaned_subflow_run_maker
+    )
+    subflow_run = await make_subflow_run(cancelled_flow_run, states.Running)
+
+    db = provide_database_interface()
+    read_task_run = models.task_runs.read_task_run
+
+    async def finish_subflow_then_read(*args: Any, **kwargs: Any) -> Any:
+        # setting the subflow's state reads its parent task run too
+        monkeypatch.setattr(models.task_runs, "read_task_run", read_task_run)
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as other_session:
+            await models.flow_runs.set_flow_run_state(
+                session=other_session,
+                flow_run_id=subflow_run.id,
+                state=concurrent_state(),
+            )
+        return await read_task_run(*args, **kwargs)
+
+    monkeypatch.setattr(models.task_runs, "read_task_run", finish_subflow_then_read)
+
+    async with Docket(name=f"test-{uuid4()}", url="memory://") as docket:
+        await cancel_subflow_run(subflow_run.id, docket=docket, db=db)
+
+    await session.refresh(subflow_run)
+    assert subflow_run.state.type == concurrent_state().type
+
+
 async def test_cancel_child_task_runs_despite_concurrent_sqlite_write(
     session: AsyncSession,
     cancelled_flow_run: FlowRun,
