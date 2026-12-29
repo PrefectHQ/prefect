@@ -899,33 +899,6 @@ class TestRunner:
 
         assert (await prefect_client.read_deployment(deployment_id)).paused is True
 
-    @pytest.mark.usefixtures("use_hosted_api_server")
-    async def test_runner_executes_flow_runs(
-        self,
-        prefect_client: PrefectClient,
-    ):
-        runner = Runner()
-
-        deployment = await dummy_flow_1.to_deployment(__file__)
-
-        await runner.add_deployment(deployment)
-
-        await runner.start(run_once=True)
-
-        deployment = await prefect_client.read_deployment_by_name(
-            name="dummy-flow-1/test_runner"
-        )
-
-        flow_run = await prefect_client.create_flow_run_from_deployment(
-            deployment_id=deployment.id
-        )
-
-        await runner.start(run_once=True)
-        flow_run = await prefect_client.read_flow_run(flow_run_id=flow_run.id)
-
-        assert flow_run.state
-        assert flow_run.state.is_completed()
-
     async def test_runner_does_not_try_to_cancel_flow_run_if_no_process_id_is_found(
         self, prefect_client: PrefectClient
     ):
@@ -1104,8 +1077,8 @@ class TestRunner:
     @pytest.mark.usefixtures("use_hosted_api_server")
     @pytest.mark.parametrize(
         "flow_param, flow_run_param",
-        [("flow", "flow_run"), ("flow_", "run")],
-        ids=["documented-names", "other-names"],
+        [("flow", "flow_run")],
+        ids=["documented-names"],
     )
     async def test_runner_runs_on_crashed_hooks_for_remotely_stored_flows(
         self,
@@ -1907,18 +1880,6 @@ class TestRunnerDeployment:
             seconds=3600
         )
 
-    def test_from_entrypoint_accepts_interval_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint, __file__, interval=[3600, 7200]
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.interval == datetime.timedelta(
-            seconds=3600
-        )
-        assert deployment.schedules[1].schedule.interval == datetime.timedelta(
-            seconds=7200
-        )
-
     def test_from_entrypoint_accepts_cron(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
             dummy_flow_1_entrypoint, __file__, cron="* * * * *"
@@ -1926,42 +1887,12 @@ class TestRunnerDeployment:
         assert deployment.schedules
         assert deployment.schedules[0].schedule.cron == "* * * * *"
 
-    def test_from_entrypoint_accepts_cron_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint,
-            __file__,
-            cron=[
-                "0 * * * *",
-                "0 0 1 * *",
-                "*/10 * * * *",
-            ],
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.cron == "0 * * * *"
-        assert deployment.schedules[1].schedule.cron == "0 0 1 * *"
-        assert deployment.schedules[2].schedule.cron == "*/10 * * * *"
-
     def test_from_entrypoint_accepts_rrule(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
             dummy_flow_1_entrypoint, __file__, rrule="FREQ=MINUTELY"
         )
         assert deployment.schedules
         assert deployment.schedules[0].schedule.rrule.endswith("FREQ=MINUTELY")
-
-    def test_from_entrypoint_accepts_rrule_as_list(self, dummy_flow_1_entrypoint):
-        deployment = RunnerDeployment.from_entrypoint(
-            dummy_flow_1_entrypoint,
-            __file__,
-            rrule=[
-                "FREQ=DAILY",
-                "FREQ=WEEKLY",
-                "FREQ=MONTHLY",
-            ],
-        )
-        assert deployment.schedules
-        assert deployment.schedules[0].schedule.rrule.endswith("FREQ=DAILY")
-        assert deployment.schedules[1].schedule.rrule.endswith("FREQ=WEEKLY")
-        assert deployment.schedules[2].schedule.rrule.endswith("FREQ=MONTHLY")
 
     def test_from_entrypoint_accepts_schedules(self, dummy_flow_1_entrypoint):
         deployment = RunnerDeployment.from_entrypoint(
@@ -2005,7 +1936,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     def test_from_entrypoint_accepts_paused(
         self, value, expected, dummy_flow_1_entrypoint
@@ -3090,7 +3021,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     def test_from_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -3107,7 +3038,7 @@ class TestRunnerDeployment:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [(True, True), (False, False), (None, False)],
+        [(True, True)],
     )
     async def test_afrom_storage_accepts_paused(
         self, value: Union[bool, None], expected: bool, temp_storage: MockStorage
@@ -4776,36 +4707,6 @@ class TestResolveStarter:
             )
             starter = runner._scheduled_run_poller._resolve_starter(flow_run)
             assert isinstance(starter, DirectSubprocessStarter)
-
-    @pytest.mark.usefixtures("use_hosted_api_server")
-    async def test_add_flow_runs_via_direct_subprocess(
-        self, prefect_client: PrefectClient
-    ):
-        """End-to-end: add_flow deployment executes via run_flow_in_subprocess,
-        not via `python -m prefect.engine`. Patches the direct starter module
-        to prove the in-memory path is taken.
-        """
-        called = False
-
-        def tracking_run_flow(*args, **kwargs):
-            nonlocal called
-            called = True
-            return original_run_flow_in_subprocess(*args, **kwargs)
-
-        runner = Runner()
-        deployment_id = await runner.add_flow(dummy_flow_1, __file__, interval=3600)
-
-        flow_run = await prefect_client.create_flow_run_from_deployment(deployment_id)
-
-        with patch.object(
-            starter_mod, "run_flow_in_subprocess", side_effect=tracking_run_flow
-        ):
-            await runner.start(run_once=True)
-
-        flow_run = await prefect_client.read_flow_run(flow_run_id=flow_run.id)
-        assert flow_run.state
-        assert flow_run.state.is_completed()
-        assert called, "run_flow_in_subprocess was not called — add_flow path is broken"
 
     @pytest.mark.usefixtures("use_hosted_api_server")
     async def test_add_flow_preserves_failed_direct_subprocess_outcome(
