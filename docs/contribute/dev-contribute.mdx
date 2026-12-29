@@ -245,8 +245,7 @@ The `--autogenerate` flag automatically generates a migration file based on the 
 However, it is not perfect. Check the file to ensure it only includes the desired changes.
 </Warning>
 
-The new migration is in the `src/prefect/server/database/migrations/versions/` directory. Each database type has its
-own subdirectory. For example, the SQLite migrations are stored in `src/prefect/server/database/migrations/versions/sqlite/`.
+The new migration is in `src/prefect/server/database/_migrations/versions/`, under `sqlite/` or `postgresql/` depending on the database type.
 
 After inspecting the migration file, apply the migration to the database by running:
 
@@ -254,5 +253,5 @@ After inspecting the migration file, apply the migration to the database by runn
 prefect server database upgrade -y
 ```
 
-After successfully creating migrations for all database types, update `MIGRATION-NOTES.md` to
+After successfully creating migrations for all database types, update `src/prefect/server/database/_migrations/MIGRATION-NOTES.md` to
 document the changes.

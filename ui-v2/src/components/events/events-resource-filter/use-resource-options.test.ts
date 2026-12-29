@@ -3,6 +3,8 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { buildFilterDeploymentsQuery } from "@/api/deployments";
+import { buildListFlowsQuery, type FlowsFilter } from "@/api/flows";
 import {
 	createFakeAutomation,
 	createFakeBlockDocument,
@@ -128,6 +130,77 @@ describe("useResourceOptions", () => {
 				resourceId: "prefect.deployment.deployment-1",
 			});
 		});
+	});
+
+	const prodDeployments = [
+		createFakeDeployment({ id: "d-1", flow_id: "flow-1", name: "prod" }),
+		createFakeDeployment({ id: "d-2", flow_id: "flow-2", name: "prod" }),
+	];
+
+	it("waits for flows to settle, then keeps fallback names during refetches", async () => {
+		mockResourcesAPI({ deployments: prodDeployments });
+		const pending: Array<() => void> = [];
+		server.use(
+			http.post(buildApiUrl("/flows/filter"), async () => {
+				await new Promise<void>((resolve) => pending.push(resolve));
+				return HttpResponse.json({ detail: "Unavailable" }, { status: 503 });
+			}),
+		);
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		queryClient.setQueryData(
+			buildFilterDeploymentsQuery().queryKey,
+			prodDeployments,
+		);
+		const { result } = renderHook(() => useResourceOptions(), {
+			wrapper: createWrapper({ queryClient }),
+		});
+		const names = () => result.current.resourceOptions.map(({ name }) => name);
+
+		await waitFor(() => expect(pending).toHaveLength(1));
+		expect(names()).toEqual([]);
+		pending[0]();
+		await waitFor(() => expect(names()).toEqual(["prod (d-1)", "prod (d-2)"]));
+
+		void queryClient.refetchQueries(buildListFlowsQuery());
+		await waitFor(() => expect(pending).toHaveLength(2));
+		expect(names()).toEqual(["prod (d-1)", "prod (d-2)"]);
+		pending[1]();
+	});
+
+	it("withholds a new deployment while its flow name loads", async () => {
+		mockResourcesAPI({ deployments: [prodDeployments[0]] });
+		const pending: Array<() => void> = [];
+		server.use(
+			http.post(buildApiUrl("/flows/filter"), async ({ request }) => {
+				const filter = (await request.json()) as FlowsFilter;
+				const ids = filter.flows?.id?.any_ ?? [];
+				if (ids.includes("flow-2")) {
+					await new Promise<void>((resolve) => pending.push(resolve));
+				}
+				return HttpResponse.json(
+					ids.map((id) => createFakeFlow({ id, name: id })),
+				);
+			}),
+		);
+		const queryClient = new QueryClient();
+		const { result } = renderHook(() => useResourceOptions(), {
+			wrapper: createWrapper({ queryClient }),
+		});
+		const names = () => result.current.resourceOptions.map(({ name }) => name);
+		await waitFor(() => expect(names()).toEqual(["flow-1/prod"]));
+
+		queryClient.setQueryData(
+			buildFilterDeploymentsQuery().queryKey,
+			prodDeployments,
+		);
+		await waitFor(() => expect(pending).toHaveLength(1));
+		expect(names()).toEqual(["flow-1/prod"]);
+		pending[0]();
+		await waitFor(() =>
+			expect(names()).toEqual(["flow-1/prod", "flow-2/prod"]),
+		);
 	});
 
 	it("transforms flows into resource options", async () => {

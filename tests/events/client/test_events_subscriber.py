@@ -6,11 +6,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
 from websockets.exceptions import (
     ConnectionClosed,
     ConnectionClosedError,
     ConnectionClosedOK,
 )
+from websockets.headers import build_authorization_basic
 from websockets.protocol import State as WebsocketState
 
 from prefect.events import Event, get_events_subscriber
@@ -21,8 +24,11 @@ from prefect.events.clients import (
 )
 from prefect.events.filters import EventFilter, EventNameFilter
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_KEY,
     PREFECT_API_URL,
+    PREFECT_CLIENT_CUSTOM_HEADERS,
+    PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED,
     PREFECT_CLOUD_API_URL,
     PREFECT_SERVER_ALLOW_EPHEMERAL_MODE,
     temporary_settings,
@@ -302,16 +308,13 @@ async def test_subscriber_reconnects_on_hard_disconnects(
 
 
 async def test_subscriber_retains_replay_cursor_across_long_reconnect(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     example_event_2: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1, example_event_2]
     puppeteer.hard_disconnect_after = example_event_1.id
 
@@ -321,7 +324,7 @@ async def test_subscriber_retains_replay_cursor_across_long_reconnect(
         lambda tz: current_time,
     )
 
-    async with Subscriber(
+    async with PrefectEventSubscriber(
         filter=EventFilter(event=EventNameFilter(name=["example.event"])),
         reconnection_attempts=2,
     ) as subscriber:
@@ -336,12 +339,8 @@ async def test_subscriber_retains_replay_cursor_across_long_reconnect(
     assert recorder.filter.occurred.since <= example_event_1.occurred
 
 
-async def test_subscriber_stops_on_clean_disconnect_by_default(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
-):
-    subscriber = Subscriber()
+async def test_subscriber_stops_on_clean_disconnect_by_default():
+    subscriber = PrefectEventSubscriber()
     subscriber._websocket = AsyncMock()
     subscriber._websocket.recv.side_effect = ConnectionClosedOK(None, None, None)
     subscriber._reconnect = AsyncMock()
@@ -375,12 +374,10 @@ async def test_subscriber_reconnects_on_clean_disconnect_when_configured(
     assert await subscriber.__anext__() == example_event_1
 
 
-async def test_subscriber_limits_consecutive_clean_disconnects(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
-):
-    subscriber = Subscriber(reconnection_attempts=1, reconnect_on_clean_close=True)
+async def test_subscriber_limits_consecutive_clean_disconnects():
+    subscriber = PrefectEventSubscriber(
+        reconnection_attempts=1, reconnect_on_clean_close=True
+    )
     subscriber._websocket = AsyncMock()
     subscriber._websocket.recv.side_effect = ConnectionClosedOK(None, None, None)
 
@@ -416,22 +413,19 @@ async def test_subscriber_raises_when_clean_close_during_reconnect_exhausts_retr
 
 
 async def test_subscriber_gives_up_after_so_many_attempts(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     example_event_2: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1, example_event_2]
     puppeteer.hard_disconnect_after = example_event_1.id
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
     with pytest.raises(ConnectionClosedError):
-        async with Subscriber(
+        async with PrefectEventSubscriber(
             filter=filter,
             reconnection_attempts=4,
         ) as subscriber:
@@ -443,20 +437,17 @@ async def test_subscriber_gives_up_after_so_many_attempts(
 
 
 async def test_subscriber_skips_duplicate_events(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     example_event_2: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1, example_event_1, example_event_2]
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    async with Subscriber(filter=filter) as subscriber:
+    async with PrefectEventSubscriber(filter=filter) as subscriber:
         for _ in range(2):
             recorder.events.append(await anext(subscriber))
 
@@ -464,16 +455,13 @@ async def test_subscriber_skips_duplicate_events(
 
 
 async def test_subscriber_retries_on_connection_closed_during_initial_connection(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     example_event_2: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
     """Test that __aenter__ retries on ConnectionClosed during initial connection."""
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1, example_event_2]
 
     # Start with refusing connections, then allow after first attempt
@@ -481,7 +469,7 @@ async def test_subscriber_retries_on_connection_closed_during_initial_connection
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    subscriber = Subscriber(
+    subscriber = PrefectEventSubscriber(
         filter=filter,
         reconnection_attempts=3,
     )
@@ -509,21 +497,18 @@ async def test_subscriber_retries_on_connection_closed_during_initial_connection
 
 
 async def test_subscriber_retries_on_timeout_error_during_initial_connection(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     example_event_2: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
     """Test that __aenter__ retries on TimeoutError during initial connection."""
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1, example_event_2]
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    subscriber = Subscriber(
+    subscriber = PrefectEventSubscriber(
         filter=filter,
         reconnection_attempts=3,
     )
@@ -550,18 +535,15 @@ async def test_subscriber_retries_on_timeout_error_during_initial_connection(
 
 
 async def test_subscriber_gives_up_after_exhausting_retries_during_initial_connection(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
     """Test that __aenter__ propagates error after exhausting all retry attempts."""
-    puppeteer.token = token
+    puppeteer.token = None
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    subscriber = Subscriber(
+    subscriber = PrefectEventSubscriber(
         filter=filter,
         reconnection_attempts=2,
     )
@@ -584,18 +566,15 @@ async def test_subscriber_gives_up_after_exhausting_retries_during_initial_conne
 
 
 async def test_subscriber_initial_connection_does_not_retry_on_other_exceptions(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     recorder: Recorder,
     puppeteer: Puppeteer,
 ):
     """Test that __aenter__ does not retry on exceptions other than ConnectionClosed/TimeoutError."""
-    puppeteer.token = token
+    puppeteer.token = None
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    subscriber = Subscriber(
+    subscriber = PrefectEventSubscriber(
         filter=filter,
         reconnection_attempts=5,
     )
@@ -618,9 +597,6 @@ async def test_subscriber_initial_connection_does_not_retry_on_other_exceptions(
 
 
 async def test_subscriber_resets_retry_counter_after_successful_reconnect(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     example_event_1: Event,
     recorder: Recorder,
     puppeteer: Puppeteer,
@@ -631,12 +607,12 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
 
     Regression test for https://github.com/PrefectHQ/prefect/issues/18428
     """
-    puppeteer.token = token
+    puppeteer.token = None
     puppeteer.outgoing_events = [example_event_1]
 
     filter = EventFilter(event=EventNameFilter(name=["example.event"]))
 
-    async with Subscriber(
+    async with PrefectEventSubscriber(
         filter=filter,
         reconnection_attempts=2,
     ) as subscriber:
@@ -669,16 +645,13 @@ async def test_subscriber_resets_retry_counter_after_successful_reconnect(
 
 
 async def test_subscriber_closes_socket_when_setup_is_cancelled(
-    Subscriber: Type[PrefectEventSubscriber],
-    socket_path: str,
-    token: Optional[str],
     recorder: Recorder,
     puppeteer: Puppeteer,
     monkeypatch: pytest.MonkeyPatch,
 ):
     """A setup abandoned mid-handshake must not leak its open socket, since a
     context that fails to enter is never exited by its caller."""
-    puppeteer.token = token
+    puppeteer.token = None
 
     awaiting_auth_response = asyncio.Event()
     websocket: ClientConnection | None = None
@@ -691,7 +664,7 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
 
     monkeypatch.setattr(ClientConnection, "recv", never_respond)
 
-    subscriber = Subscriber(
+    subscriber = PrefectEventSubscriber(
         filter=EventFilter(event=EventNameFilter(name=["example.event"])),
         reconnection_attempts=0,
     )
@@ -711,3 +684,89 @@ async def test_subscriber_closes_socket_when_setup_is_cancelled(
     assert recorder.connections == 1
     assert websocket is not None
     assert websocket.state is WebsocketState.CLOSED
+
+
+@pytest.mark.parametrize(
+    "userinfo,custom_headers,expected_authorization",
+    [
+        pytest.param("", {}, [build_authorization_basic("admin", "pass")], id="basic"),
+        pytest.param(
+            "gateway:secret@",
+            {},
+            [build_authorization_basic("gateway", "secret")],
+            id="url-credentials",
+        ),
+        pytest.param(
+            "", {"authorization": "Bearer custom"}, ["Bearer custom"], id="bearer"
+        ),
+        pytest.param("", {"Cookie": "session=custom"}, [], id="cookie"),
+        pytest.param("", {"X-Gateway-Key": "custom"}, [], id="gateway-key"),
+        pytest.param(
+            "",
+            {
+                "X-Trace": "trace",
+                "Authorization": build_authorization_basic("gw", "pw"),
+            },
+            [build_authorization_basic("gw", "pw")],
+            id="trace-and-explicit-basic",
+        ),
+    ],
+)
+async def test_subscriber_gateway_credentials_and_prefect_auth_frame(
+    userinfo: str, custom_headers: dict[str, str], expected_authorization: list[str]
+):
+    handshakes: list[tuple[Headers, dict[str, str]]] = []
+
+    async def handler(socket: ServerConnection) -> None:
+        assert socket.request is not None
+        handshakes.append((socket.request.headers, json.loads(await socket.recv())))
+        await socket.send('{"type":"auth_success"}')
+        await socket.wait_closed()
+
+    async with serve(handler, "127.0.0.1", 0, subprotocols=["prefect"]) as server:
+        port = server.sockets[0].getsockname()[1]
+        with temporary_settings(
+            {
+                PREFECT_API_URL: f"http://{userinfo}127.0.0.1:{port}/api",
+                PREFECT_API_AUTH_STRING: "admin:pass",
+                PREFECT_CLIENT_CUSTOM_HEADERS: custom_headers,
+                PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED: False,
+            }
+        ):
+            async with PrefectEventSubscriber():
+                headers, auth_frame = handshakes[0]
+                assert headers.get_all("Authorization") == expected_authorization
+                for name, value in custom_headers.items():
+                    assert headers.get_all(name) == [value]
+                assert auth_frame == {"type": "auth", "token": "admin:pass"}
+
+
+def test_subscriber_omits_basic_auth_header_without_auth_string():
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "http://localhost:4200/api",
+            PREFECT_API_AUTH_STRING: None,
+        }
+    ):
+        subscriber = PrefectEventSubscriber()
+
+    assert not subscriber._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "subscriber_class",
+    [PrefectCloudEventSubscriber, PrefectCloudAccountEventSubscriber],
+)
+def test_cloud_subscribers_omit_basic_auth_header(
+    subscriber_class: Type[PrefectEventSubscriber],
+):
+    with temporary_settings(
+        {
+            PREFECT_API_URL: "https://cloudy/api/accounts/1/workspaces/2",
+            PREFECT_API_KEY: "my-token",
+            PREFECT_API_AUTH_STRING: "admin:pass",
+        }
+    ):
+        subscriber = subscriber_class()
+
+    assert not subscriber._connect.additional_headers

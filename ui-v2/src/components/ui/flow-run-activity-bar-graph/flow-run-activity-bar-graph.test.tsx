@@ -339,6 +339,26 @@ describe("FlowRunActivityBarChart", () => {
 		const getTooltipRunLink = (name: string) =>
 			screen.queryByRole("link", { name });
 
+		it("shows estimated run time for running flow runs", async () => {
+			const runningRun = {
+				...hourlyFlowRuns[0],
+				state_type: "RUNNING",
+				state: { type: "RUNNING", name: "Running" },
+				total_run_time: 0,
+				estimated_run_time: 120,
+			};
+			const { container } = await renderWithRouter(
+				<FlowRunActivityBarChart
+					{...tooltipProps}
+					// @ts-expect-error - Type error from test data not matching schema
+					enrichedFlowRuns={[runningRun]}
+				/>,
+			);
+
+			hoverBar(getSvg(container), screen.getByTestId("bar-rect-run-0"));
+			expect(screen.getByText("2 minutes")).toBeVisible();
+		});
+
 		it("keeps showing the first hovered run while the cursor crosses a neighbor", async () => {
 			const { container } = await renderWithRouter(
 				/* @ts-expect-error - Type error from test data not matching schema */

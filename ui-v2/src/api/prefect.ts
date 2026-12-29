@@ -10789,7 +10789,7 @@ export interface components {
             /**
              * Memo Store Path
              * Format: path
-             * @description Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml
+             * @description Deprecated and unused. Block auto-registration memoization is stored in the server database.
              */
             memo_store_path?: string;
             /**

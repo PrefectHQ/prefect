@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect.server import schemas
@@ -14,7 +15,11 @@ from prefect.server.concurrency.lease_storage import get_concurrency_lease_stora
 from prefect.server.concurrency.lease_storage.filesystem import (
     ConcurrencyLeaseStorage as FileSystemConcurrencyLeaseStorage,
 )
-from prefect.server.database import orm_models, provide_database_interface
+from prefect.server.database import (
+    PrefectDBInterface,
+    orm_models,
+    provide_database_interface,
+)
 from prefect.server.schemas.actions import ConcurrencyLimitCreate
 from prefect.server.services.repossessor import revoke_expired_lease
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
@@ -32,6 +37,35 @@ class TestConcurrencyLimits:
         response = await client.post("/concurrency_limits/", json=data)
         assert response.status_code == status.HTTP_201_CREATED
         assert response.json()["id"]
+
+    @pytest.mark.parametrize("tag", ["team/etl", r"team%etl"])
+    async def test_creating_concurrency_limit_with_invalid_tag_fails(
+        self, client: AsyncClient, tag: str
+    ):
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": tag, "concurrency_limit": 42}
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+        assert response.json()["exception_detail"][0]["loc"] == ["body", "tag"]
+
+    async def test_updating_migrated_concurrency_limit_with_invalid_tag(
+        self, db: PrefectDBInterface, session: AsyncSession, client: AsyncClient
+    ):
+        # The V1 to V2 migration copied tags without validating them
+        migrated_limit = db.ConcurrencyLimitV2(name="tag:team/etl", limit=42)
+        session.add(migrated_limit)
+        await session.commit()
+
+        response = await client.post(
+            "/concurrency_limits/", json={"tag": "team/etl", "concurrency_limit": 4242}
+        )
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["id"] == str(migrated_limit.id)
+
+        read_response = await client.get(f"/concurrency_limits/{migrated_limit.id}")
+        assert read_response.json()["tag"] == "team/etl"
+        assert read_response.json()["concurrency_limit"] == 4242
 
     async def test_upserting_concurrency_limits(self, session, client):
         insert_data = ConcurrencyLimitCreate(

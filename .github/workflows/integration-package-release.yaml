@@ -145,6 +145,9 @@ jobs:
     name: Build prefect-aws Docker images
     needs: [build-pypi-dists, publish-pypi-dists, get-prefect-version]
     if: needs.build-pypi-dists.outputs.PACKAGE_NAME == 'prefect-aws'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/integration-docker-images.yaml
     with:
       integration: aws
@@ -156,6 +159,9 @@ jobs:
     name: Build the prefect-aws MicroVM Docker image
     needs: [build-pypi-dists, publish-pypi-dists, get-prefect-version]
     if: needs.build-pypi-dists.outputs.PACKAGE_NAME == 'prefect-aws'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/prefect-aws-microvm-docker-images.yaml
     with:
       prefect_version: ${{ needs.get-prefect-version.outputs.PREFECT_VERSION }}

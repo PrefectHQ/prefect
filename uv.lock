@@ -4383,6 +4383,7 @@ dev = [
     { name = "respx" },
     { name = "ruff" },
     { name = "setuptools" },
+    { name = "smbprotocol" },
     { name = "types-cachetools" },
     { name = "types-dateparser" },
     { name = "types-pyyaml" },
@@ -4539,6 +4540,7 @@ dev = [
     { name = "respx", specifier = ">=0.22.0" },
     { name = "ruff", specifier = "==0.17.7" },
     { name = "setuptools", specifier = ">=65.6.3" },
+    { name = "smbprotocol" },
     { name = "types-cachetools", specifier = ">=5.3.1" },
     { name = "types-dateparser", specifier = ">=1.2.0" },
     { name = "types-pyyaml", specifier = ">=6.0.12" },
@@ -4581,7 +4583,7 @@ type-checking = [
 
 [[package]]
 name = "prefect-aws"
-version = "0.8.3"
+version = "0.8.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiobotocore" },
@@ -4593,9 +4595,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/67/97c99ba56694f539b6d4a76b7aab6c8c3f28df4292b3c112f414128e090c/prefect_aws-0.8.3.tar.gz", hash = "sha256:cf720264ca73a1eed79dee901724526d2c451d6e9e6d04bd2f28221e2c1ede36", size = 200531, upload-time = "2026-12-17T15:30:16.64Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/56/2736d78ca47da15a356bc5f61084efcf153edbf40e883b83953babc24254/prefect_aws-0.8.4.tar.gz", hash = "sha256:eba5d1ad8642a3c418de55d8aa63cb5721c8eb0e4bdc29097b93d0f2c17f3d30", size = 201055, upload-time = "2026-12-22T14:31:34.747Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/09/db6dd6eee0bb017950a929809ae21ab5c5841b94b0ea4388f8ff5da82c03/prefect_aws-0.8.3-py3-none-any.whl", hash = "sha256:a0b042909cc2001aefd0017171b46792e6137752361e9c38a35b2f963c0c97a4", size = 109147, upload-time = "2026-12-17T15:30:15.272Z" },
+    { url = "https://files.pythonhosted.org/packages/64/78/bde3fb70bac6adbd1badf65078c028c77c928436898cc7ce9004189818c3/prefect_aws-0.8.4-py3-none-any.whl", hash = "sha256:9a7476b8c60831799ca9b5cd1c05fb2f57f9cc6e2aa40a5c3330cf9e452cc3bb", size = 109218, upload-time = "2026-12-22T14:31:33.08Z" },
 ]
 
 [[package]]
@@ -5496,6 +5498,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/7e/ab/265f7dc69d28113ebba19092e57b075f41543b2ed048429c5f56e2b88eac/pyright-1.1.411.tar.gz", hash = "sha256:d885a0551f2e763b089a02702174e7f4ba77548cddabc972ab86d1f7f1b0f998", size = 4112861, upload-time = "2026-06-25T02:14:06.37Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0a/49/385be530a6a5b78d1cbcd5c2e38debc8959a2fc6bdb716f4e581002979fc/pyright-1.1.411-py3-none-any.whl", hash = "sha256:dc7c72a8e2700c55baa127554040e067041ea53ccfd50bf96308cc4291c7d5d9", size = 6181526, upload-time = "2026-06-25T02:14:04.691Z" },
+]
+
+[[package]]
+name = "pyspnego"
+version = "0.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "sspilib", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3c/4c/c4ff977e02029edc19632674b83a0ca34309984a32cb105f3e85847e0dad/pyspnego-0.13.0.tar.gz", hash = "sha256:3ceefba404f1e861d0bc5b1c4ab650a02d05c74fddcdc260d424eabf2e351ffa", size = 243521, upload-time = "2026-12-02T22:16:38.634Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/46/0f/e56ff79456fbc447e97afb9dd4ba84181162e044008546cfca31cc4bd899/pyspnego-0.13.0-py3-none-any.whl", hash = "sha256:4a07cc2ad81db26518ba9e0103afd2564a99be51e3bf1b546d3a8095506fc53b", size = 133692, upload-time = "2026-12-02T22:16:37.397Z" },
 ]
 
 [[package]]
@@ -6535,6 +6550,19 @@ wheels = [
 ]
 
 [[package]]
+name = "smbprotocol"
+version = "1.18.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "pyspnego" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c6/6a/98a969728a251d285a241a173b75890ace14c66d6bad77fd20a3778c0cfe/smbprotocol-1.18.0.tar.gz", hash = "sha256:e365ecc5d00bc241ecd34e5e4d0c87324f41939021d8d42bc281140d3d54c7ec", size = 213362, upload-time = "2026-12-22T19:42:36.759Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cd/51/c5f9aab0b8333cb442000c54d2e38c3b08f1ee617f03365c110724f51049/smbprotocol-1.18.0-py3-none-any.whl", hash = "sha256:73ff70f72b9f5276538dc499b7ee6bd4c30ab5687bb4630e31dd28c8dde1596d", size = 131277, upload-time = "2026-12-22T19:42:35.379Z" },
+]
+
+[[package]]
 name = "sniffio"
 version = "1.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -6545,15 +6573,15 @@ wheels = [
 
 [[package]]
 name = "snowflake"
-version = "1.10.0"
+version = "1.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "snowflake-core" },
     { name = "snowflake-legacy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/ef/582da1b0d52e3c4a78b894eba87f85efbb77ca25f322597921118426078a/snowflake-1.10.0.tar.gz", hash = "sha256:f2ef762f624b88257dcdae44f84ae446d892845161ffee5aec2178424b667157", size = 6179, upload-time = "2025-12-08T11:49:13.287Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f9/2a/afc63ef753363cf6731237e91c703dd482bfd4d964b8a3a27476e49eb28c/snowflake-1.13.0.tar.gz", hash = "sha256:5de29ddbf79885353dcb01b1f834a7ef4f4e107e06ab0af1160ef382274a2c68", size = 6183, upload-time = "2026-08-10T15:51:54.032Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/83/be/987268325639faf1a7067f2c2e2c717807a44e7420d7072745468ad152fc/snowflake-1.10.0-py3-none-any.whl", hash = "sha256:d9cc7138d115208c9d4e9999ef2e7c5dcc26fe59f38559e097d2668b3f180171", size = 5643, upload-time = "2025-12-08T11:49:12.146Z" },
+    { url = "https://files.pythonhosted.org/packages/20/cd/9250d750504e76e16af5d4c767973e556dc527de8e0cb6c324e75826e238/snowflake-1.13.0-py3-none-any.whl", hash = "sha256:baa289f93147720015b5c783537b4df03c4cf3fee7654543aba3cd5f01c6d9b5", size = 5643, upload-time = "2026-08-10T15:51:53.024Z" },
 ]
 
 [[package]]
@@ -6604,7 +6632,7 @@ wheels = [
 
 [[package]]
 name = "snowflake-core"
-version = "1.10.0"
+version = "1.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -6615,9 +6643,9 @@ dependencies = [
     { name = "snowflake-connector-python" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/6e/35682a0f5c427386a5520dffff09cd70dd2738c1c7bc4d58a30397deb84d/snowflake_core-1.10.0.tar.gz", hash = "sha256:242d9635aea06dc2a5e5494ceb6077c76da93bd102ef6e5b477d6820c7d209d9", size = 952413, upload-time = "2025-12-08T11:49:10.957Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/87/5df5a2e7f5a977fc4d9c7614f0a6fe5bf4d50f2d20d4d738c5dc7d3e5d88/snowflake_core-1.13.0.tar.gz", hash = "sha256:20344dff84578c4cddc18eb2cde1977eb0affd414f9901e1b316ca3c07d99d59", size = 1115800, upload-time = "2026-08-10T15:51:53.078Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/96/fe627f6c8bcb4778e3a58265d06ea37b71407f4721ae4cb14911e39382b8/snowflake_core-1.10.0-py3-none-any.whl", hash = "sha256:b1bf11a7fd787b338b06acbd210d21a6c491084504d4219fb7f59bbd35e115f2", size = 1598709, upload-time = "2025-12-08T11:49:12.244Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/39/78c013d6be6847e6f4e52e324db78ec8d67f1cd5c6cb5705e421a2b90b04/snowflake_core-1.13.0-py3-none-any.whl", hash = "sha256:ce9aba8621930d173e2f9f0e318c2f5c1214fef32643efc29c7501872800c682", size = 1866735, upload-time = "2026-08-10T15:51:51.655Z" },
 ]
 
 [[package]]
@@ -6729,6 +6757,23 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7e/e0/361c764ea58cc1a75f7b4b424a74b08449db8bfa5e9199c7275999fdd1b9/sqlparse-0.6.1.tar.gz", hash = "sha256:ca722573f848ff2d30e40ea30f53a104b7dea7635ea9285891263eb2c58fb6e7", size = 182236, upload-time = "2026-11-01T18:06:45.951Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/df/ff/2fee788e82e75be8f210c65c5d103bf44c880e3769c884652a4cd911b8ba/sqlparse-0.6.1-py3-none-any.whl", hash = "sha256:3be5a72d04c873d690d7c6dedd33d6fae2ef82759881ceec02fc2efd0cba564f", size = 51200, upload-time = "2026-11-01T18:06:47.434Z" },
+]
+
+[[package]]
+name = "sspilib"
+version = "0.6.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/0d/70/946df678028019b3bbdd6e4fa1fb46f7ccdf46fab1b807813e79aff30e84/sspilib-0.6.0.tar.gz", hash = "sha256:b4d4e3402230f14cd93999f3953619163075bcaca3e13dcf2ab5942c269627f4", size = 59976, upload-time = "2026-08-24T06:44:15.771Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6b/89/d54087115dd1bdeafaaaee610defdcb940ebc241e1e2e7c52ec323e077bc/sspilib-0.6.0-cp311-abi3-win32.whl", hash = "sha256:70223bdfefde9656c48dd17bb58fd0fb7e879e5b08ab028267d585206f393886", size = 473115, upload-time = "2026-08-24T06:43:47.914Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/07/2519c128aad9c4062aa46bb8d584e01f8154d119e0a09191258da5935788/sspilib-0.6.0-cp311-abi3-win_amd64.whl", hash = "sha256:b841fabe630101d9e2be6ba56407a2a539087ee85d6ca1477748c21135c9f636", size = 557383, upload-time = "2026-08-24T06:43:49.079Z" },
+    { url = "https://files.pythonhosted.org/packages/03/e5/a0aacae71a731a7575e2412b43549214b3fae898a8358a3d63b7c805aa42/sspilib-0.6.0-cp311-abi3-win_arm64.whl", hash = "sha256:9073afb8f30dc0e7f3a40b39fef0fc29e4bda6a3d4e77936f3c496cedc4beade", size = 484383, upload-time = "2026-08-24T06:43:50.291Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/1d/679cee04cca4244d2a829686df201662618c2e87c6a19390861b04ffd9ee/sspilib-0.6.0-cp314-cp314t-win32.whl", hash = "sha256:0482631c67a57d8710ecbba3bbe49a9fb60e153dfcfee6d1f9b8a8ff6e419548", size = 592349, upload-time = "2026-08-24T06:43:59.426Z" },
+    { url = "https://files.pythonhosted.org/packages/82/bc/77c0ec2fee5d94446d245b2ce1dba2f6f2dcfecef20be8d362d2b9bc6a5f/sspilib-0.6.0-cp314-cp314t-win_amd64.whl", hash = "sha256:5937dbe41c34cbbfabbafb84238a06aa8912210cae8a4b909fa20f965868cc89", size = 713678, upload-time = "2026-08-24T06:44:00.795Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/12/afd3c28e75a863aa2f29b40887570ebc91b12407818f2812d366b7fce1c2/sspilib-0.6.0-cp314-cp314t-win_arm64.whl", hash = "sha256:7ea194eeb68d8848fde7125a7ac67fbd4a9052442b7ce69ce6c0c8115227ec67", size = 558596, upload-time = "2026-08-24T06:44:02.428Z" },
+    { url = "https://files.pythonhosted.org/packages/89/b2/68ae0e965f0d4ad6cab30291adb490d73a5a898735452b3c99158d98bfbb/sspilib-0.6.0-cp315-cp315t-win32.whl", hash = "sha256:03335e14f8563e350506b47a15887a99f08102a80cfb6bd715ad83ab1c2c89ae", size = 589548, upload-time = "2026-08-24T06:44:11.251Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/4f/1d3c64284faf9fa9b7d5ec2b4b9152cbcd59d0bf260883bd485be5d58551/sspilib-0.6.0-cp315-cp315t-win_amd64.whl", hash = "sha256:071e4e2a617a39a33e31de2c1f313427533879acabe475fedea31f129f7970bb", size = 707549, upload-time = "2026-08-24T06:44:12.826Z" },
+    { url = "https://files.pythonhosted.org/packages/82/9d/26db0d0998bf4b20bc14809e30c20845b9ef34eb6114e9fe39541c7ee0a8/sspilib-0.6.0-cp315-cp315t-win_arm64.whl", hash = "sha256:97bb2e9d4d916d4d6f566888a81997bb3ab0e05ac41549fa0fbebabac66de0e8", size = 555718, upload-time = "2026-08-24T06:44:14.359Z" },
 ]
 
 [[package]]

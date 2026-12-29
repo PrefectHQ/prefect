@@ -17,7 +17,7 @@ from typing import (
     Union,
     cast,
 )
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import anyio
 from opentelemetry import propagate, trace
@@ -511,6 +511,27 @@ def _is_result_record(data: Any) -> TypeIs[ResultRecord[Any]]:
     return isinstance(data, ResultRecord)
 
 
+def _restore_unpersisted_data(
+    returned_state: State[Any], proposed_state: State[Any], transition_id: UUID
+) -> None:
+    """
+    Restore local data on a state that the API returned for a repeated proposal.
+
+    Unpersisted data is never sent to the API, so the API's copy of the state that
+    was committed for this transition does not include it. A state that the API
+    substituted for the proposal can have the same type and transition ID, so the name
+    and message must also match.
+    """
+    if (
+        returned_state.data is None
+        and returned_state.type == proposed_state.type
+        and returned_state.name == proposed_state.name
+        and returned_state.message == proposed_state.message
+        and returned_state.state_details.transition_id == transition_id
+    ):
+        returned_state.data = proposed_state.data
+
+
 async def propose_state(
     client: "PrefectClient",
     state: State[Any],
@@ -574,7 +595,16 @@ async def propose_state(
             response = await set_state_func()
         return response
 
-    set_state = partial(client.set_flow_run_state, flow_run_id, state, force=force)
+    # Share one transition ID across WAITs so the API can recognize a proposal it
+    # already committed but whose response was lost.
+    transition_id = uuid4()
+    set_state = partial(
+        client.set_flow_run_state,
+        flow_run_id,
+        state,
+        force=force,
+        transition_id=transition_id,
+    )
     response = await set_state_and_handle_waits(set_state)
 
     # Parse the response to return the new state
@@ -601,6 +631,7 @@ async def propose_state(
 
         if response.state.is_paused():
             raise Pause(response.details.reason, state=response.state)
+        _restore_unpersisted_data(response.state, state, transition_id)
         return response.state
 
     else:
@@ -669,8 +700,16 @@ def propose_state_sync(
             response = set_state_func()
         return response
 
-    # Attempt to set the state
-    set_state = partial(client.set_flow_run_state, flow_run_id, state, force=force)
+    # Share one transition ID across WAITs so the API can recognize a proposal it
+    # already committed but whose response was lost.
+    transition_id = uuid4()
+    set_state = partial(
+        client.set_flow_run_state,
+        flow_run_id,
+        state,
+        force=force,
+        transition_id=transition_id,
+    )
     response = set_state_and_handle_waits(set_state)
 
     # Parse the response to return the new state
@@ -695,6 +734,7 @@ def propose_state_sync(
             assert isinstance(response.details, StateRejectDetails)
         if response.state.is_paused():
             raise Pause(response.details.reason, state=response.state)
+        _restore_unpersisted_data(response.state, state, transition_id)
         return response.state
 
     else:

@@ -734,13 +734,8 @@ async def literal_block_schema(
 
 
 @pytest.fixture(
-    params=[
-        "[red]literal[/red]",
-        ":smile:",
-        "literal [/unexpected]",
-        "x" * 1000,
-    ],
-    ids=["markup", "emoji", "unmatched-closing-tag", "long-string"],
+    params=["[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000],
+    ids=["combined"],
 )
 async def literal_block_document(
     session,

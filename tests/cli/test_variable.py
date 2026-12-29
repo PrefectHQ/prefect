@@ -67,11 +67,14 @@ async def variables(
 LITERAL_TAGS = ["[red]tag[/red]", ":smile:"]
 
 LITERAL_VALUES: list[Any] = [
-    "[red]literal[/red]",
-    ":smile:",
-    "literal [/unexpected]",
-    "x" * 1000,
-    {"nested": ["[bold]value[/bold]", ":thumbs_up:", {"deep": "[/close]"}]},
+    {
+        "nested": {
+            "markup": "[bold]x[/bold]",
+            "emoji": ":smile:",
+            "unmatched": "[/unexpected]",
+            "long": "x" * 1000,
+        }
+    },
 ]
 
 
@@ -85,7 +88,7 @@ def wrap_lines_enabled():
 
 @pytest.fixture(
     params=LITERAL_VALUES,
-    ids=["markup", "emoji", "unmatched-closing-tag", "long-string", "nested"],
+    ids=["combined"],
 )
 async def literal_variable(
     session: AsyncSession, request: pytest.FixtureRequest, wrap_lines_enabled: None
@@ -272,6 +275,24 @@ def test_set_variable():
             "tags=['tag1', 'tag2']",
         ],
         expected_code=0,
+    )
+
+
+def test_set_variable_with_invalid_name():
+    invoke_and_assert(
+        ["variable", "set", "My-Variable", "my-value"],
+        expected_output_contains=[
+            "Invalid variable:",
+            "name: Variable name must only contain lowercase letters, numbers, and"
+            " dashes or underscores.",
+        ],
+        expected_output_does_not_contain="Traceback",
+        expected_code=1,
+    )
+    invoke_and_assert(
+        ["variable", "get", "My-Variable"],
+        expected_output_contains="Variable 'My-Variable' not found.",
+        expected_code=1,
     )
 
 

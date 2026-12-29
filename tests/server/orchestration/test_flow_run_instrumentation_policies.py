@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from typing import Any, Dict
@@ -10,6 +11,7 @@ from fastapi.applications import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from prefect._internal.testing import retry_asserts
 from prefect.server import models
 from prefect.server.database.orm_models import (
     ORMDeployment,
@@ -20,12 +22,14 @@ from prefect.server.database.orm_models import (
     ORMWorkQueue,
 )
 from prefect.server.events.clients import AssertingEventsClient
-from prefect.server.events.schemas.events import RelatedResource, Resource
+from prefect.server.events.schemas.events import Event, RelatedResource, Resource
 from prefect.server.models import events, flow_run_states, flow_runs, workers
 from prefect.server.models.events import _flow_run_resource_data_cache
 from prefect.server.models.work_queues import create_work_queue
+from prefect.server.orchestration import instrumentation_policies
 from prefect.server.orchestration.instrumentation_policies import (
     InstrumentFlowRunStateTransitions,
+    drain_pending_flow_run_state_events,
 )
 from prefect.server.orchestration.rules import (
     ALL_ORCHESTRATION_STATES,
@@ -59,6 +63,26 @@ async def orchestration_parameters() -> Dict[str, Any]:
     return {}
 
 
+async def _drained_state_event(event_name: str) -> Event:
+    # State events are published after commit from a scheduled task, while
+    # fixture setup emits lifecycle events (e.g. prefect.flow-run.created)
+    # immediately. Drain the deferred publishers, then select by event name
+    # rather than trusting AssertingEventsClient.last, whose ordering
+    # relative to lifecycle events is not guaranteed.
+    await drain_pending_flow_run_state_events()
+    matches = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event == event_name
+    ]
+    assert matches, (
+        f"no {event_name!r} event emitted; got "
+        f"{[e.event for c in AssertingEventsClient.all for e in c.events]}"
+    )
+    return matches[-1]
+
+
 async def test_instrumenting_a_flow_run_state_change(
     session: AsyncSession,
     flow: ORMFlow,
@@ -79,8 +103,7 @@ async def test_instrumenting_a_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert context.proposed_state
     assert event.event == "prefect.flow-run.Running"
@@ -106,6 +129,117 @@ async def test_instrumenting_a_flow_run_state_change(
             }
         )
     ]
+
+
+def _emitted_event_names() -> list[str]:
+    return [
+        event.event for client in AssertingEventsClient.all for event in client.events
+    ]
+
+
+async def test_flow_run_state_event_emitted_only_after_commit(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    AssertingEventsClient.reset()
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+
+    # The transaction has not committed, so automations triggered by the
+    # event could not read the flow run yet; nothing may be emitted.
+    await asyncio.sleep(0)
+    assert _emitted_event_names() == []
+
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == ["prefect.flow-run.Running"]
+
+
+async def test_flow_run_state_event_dropped_on_rollback(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    AssertingEventsClient.reset()
+    transition = (StateType.PENDING, StateType.RUNNING)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+    await session.rollback()
+    await asyncio.sleep(0)
+
+    assert _emitted_event_names() == []
+
+    # The same session can be reused for a later transaction.
+    await session.refresh(flow_run)
+    context = FlowOrchestrationContext(
+        initial_state=State(type=transition[0]),
+        proposed_state=State(type=transition[1]),
+        run=flow_run,
+        session=session,
+        parameters=orchestration_parameters,
+    )
+    async with InstrumentFlowRunStateTransitions(context, *transition):
+        await context.validate_proposed_state()
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == ["prefect.flow-run.Running"]
+
+
+async def test_multiple_flow_run_state_events_in_one_transaction(
+    session: AsyncSession,
+    flow_run: ORMFlowRun,
+    orchestration_parameters: Dict[str, Any],
+):
+    # Mirrors bulk creation: several transitions share one commit, and
+    # every event must wait for that single commit.
+    AssertingEventsClient.reset()
+    for transition in [
+        (None, StateType.PENDING),
+        (StateType.PENDING, StateType.RUNNING),
+    ]:
+        context = FlowOrchestrationContext(
+            initial_state=State(type=transition[0]) if transition[0] else None,
+            proposed_state=State(type=transition[1]),
+            run=flow_run,
+            session=session,
+            parameters=orchestration_parameters,
+        )
+        async with InstrumentFlowRunStateTransitions(context, *transition):
+            await context.validate_proposed_state()
+
+    await asyncio.sleep(0)
+    assert _emitted_event_names() == []
+
+    await session.commit()
+
+    async for attempt in retry_asserts(max_attempts=10, delay=0.05):
+        with attempt:
+            assert _emitted_event_names() == [
+                "prefect.flow-run.Pending",
+                "prefect.flow-run.Running",
+            ]
 
 
 @pytest.mark.parametrize(
@@ -151,8 +285,7 @@ async def test_capturing_flow_run_provenance_as_related_resource(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     creators = [r for r in event.related if r.role == "creator"]
     if resource_prefix is None:
@@ -215,12 +348,12 @@ async def test_flow_run_state_change_events_capture_order_on_short_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
+    await drain_pending_flow_run_state_events()
     assert len(AssertingEventsClient.all) == 2
     all_events = {e.events[0].event for e in AssertingEventsClient.all}
     assert all_events == {"prefect.flow-run.Pending", "prefect.flow-run.Running"}
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.event == "prefect.flow-run.Running"
     assert event.id == running_state.id
@@ -273,8 +406,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_long_gaps(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.event == "prefect.flow-run.Running"
     assert event.id == running_state.id
@@ -305,8 +437,7 @@ async def test_flow_run_state_change_events_do_not_capture_order_on_initial_tran
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Pending")
 
     assert event.event == "prefect.flow-run.Pending"
     assert event.id == pending_state.id
@@ -343,8 +474,7 @@ async def test_instrumenting_a_flow_run_with_no_flow(
             await context.validate_proposed_state()
         await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert context.proposed_state
     assert event.event == "prefect.flow-run.Running"
@@ -383,8 +513,7 @@ async def test_instrumenting_a_flow_run_includes_state_in_payload(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.custom")
 
     assert event.payload == {
         "intended": {"from": None, "to": "RUNNING"},
@@ -417,8 +546,7 @@ async def test_instrumenting_a_deployed_flow_run_state_change(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert event.related == [
         RelatedResource.model_validate(
@@ -479,8 +607,7 @@ async def test_instrumenting_a_flow_with_tags(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert len(event.related) == 6  # two of these are the flow and deployment
 
@@ -556,8 +683,7 @@ async def test_instrumenting_a_flow_run_with_more_tags_than_an_event_can_relate(
             await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     # the tags that do not fit are left out, and the run's other resources stay
     assert [(related.role, related.id) for related in event.related] == [
@@ -616,8 +742,7 @@ async def test_instrumenting_a_flow_run_from_a_work_queue(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Running")
 
     assert len(event.related) == 3  # the other one is the flow
 
@@ -666,6 +791,7 @@ async def test_does_nothing_for_task_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -712,8 +838,7 @@ async def test_still_instruments_rejected_state_transitions(
 
     # The validated transition should be emitted
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Cancelled Fussily")
 
     assert event.event == "prefect.flow-run.Cancelled Fussily"
     assert event.resource["prefect.state-type"] == "CANCELLED"
@@ -761,6 +886,7 @@ async def test_does_nothing_for_aborted_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -806,6 +932,7 @@ async def test_does_nothing_for_delayed_transitions(
     await session.commit()
 
     # no events should have been emitted
+    await drain_pending_flow_run_state_events()
     assert not AssertingEventsClient.last
 
 
@@ -856,8 +983,7 @@ async def test_cancelling_to_cancelled_transitions(
     updated_flow_run = FlowRunResponse.model_validate(response.json())
     assert updated_flow_run.state
 
-    assert AssertingEventsClient.last
-    (event,) = AssertingEventsClient.last.events
+    event = await _drained_state_event("prefect.flow-run.Cancelled")
 
     assert event.event == "prefect.flow-run.Cancelled"
     assert start_of_test <= event.occurred <= now("UTC")
@@ -910,7 +1036,7 @@ async def test_caches_resource_data(
         await context.validate_proposed_state()
     await session.commit()
 
-    assert AssertingEventsClient.last
+    await _drained_state_event("prefect.flow-run.Running")
 
     related = _flow_run_resource_data_cache[flow_run.id]
 
@@ -996,7 +1122,7 @@ async def test_caches_resource_data_for_subflow_runs(
 
     await session.commit()
 
-    assert AssertingEventsClient.last
+    await _drained_state_event("prefect.flow-run.Running")
 
     related = _flow_run_resource_data_cache[flow_run.id]
 
@@ -1128,3 +1254,103 @@ def test_state_payload_paused_state():
     )
     assert payload
     assert payload["pause_reschedule"] == "true"
+
+
+async def test_flush_failure_on_client_exit_warns_with_event_ids(monkeypatch, caplog):
+    """Clients that buffer events (e.g. Redis) flush on exit; a failure
+    there must warn with the affected event IDs, not vanish silently."""
+    event = Event(
+        occurred=now("UTC"),
+        event="prefect.flow-run.Late",
+        resource=Resource.model_validate(
+            {"prefect.resource.id": f"prefect.flow-run.{uuid4()}"}
+        ),
+        id=uuid4(),
+    )
+
+    class FlushFailingClient:
+        async def __aenter__(self):
+            return self
+
+        async def emit(self, state_event):
+            pass  # buffered, like Redis
+
+        async def __aexit__(self, *exc):
+            raise ConnectionError("flush failed")
+
+    monkeypatch.setattr(
+        instrumentation_policies,
+        "PrefectServerEventsClient",
+        FlushFailingClient,
+    )
+
+    class FakeSyncSession:
+        def __init__(self):
+            self.info = {
+                instrumentation_policies._PENDING_FLOW_RUN_STATE_EVENTS: [event]
+            }
+
+    with caplog.at_level("WARNING"):
+        instrumentation_policies._emit_pending_flow_run_state_events(
+            FakeSyncSession()  # type: ignore[arg-type]
+        )
+        await drain_pending_flow_run_state_events()
+
+    assert str(event.id) in caplog.text
+    assert "flush failed" in caplog.text
+
+
+async def test_batch_flush_failure_warns_with_all_buffered_event_ids(
+    monkeypatch, caplog
+):
+    """Buffering clients (e.g. Redis) flush when their batch fills; a
+    failure on that write drops the buffered events too, so the warning
+    must name every event in the batch, not just the triggering one."""
+    batch = [
+        Event(
+            occurred=now("UTC"),
+            event="prefect.flow-run.Late",
+            resource=Resource.model_validate(
+                {"prefect.resource.id": f"prefect.flow-run.{uuid4()}"}
+            ),
+            id=uuid4(),
+        )
+        for _ in range(5)
+    ]
+
+    class BatchFlushFailingClient:
+        def __init__(self):
+            self.buffered = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def emit(self, state_event):
+            self.buffered += 1
+            if self.buffered == 5:
+                raise ConnectionError("batch flush failed")
+
+        async def __aexit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(
+        instrumentation_policies,
+        "PrefectServerEventsClient",
+        BatchFlushFailingClient,
+    )
+
+    class FakeSyncSession:
+        def __init__(self):
+            self.info = {
+                instrumentation_policies._PENDING_FLOW_RUN_STATE_EVENTS: list(batch)
+            }
+
+    with caplog.at_level("WARNING"):
+        instrumentation_policies._emit_pending_flow_run_state_events(
+            FakeSyncSession()  # type: ignore[arg-type]
+        )
+        await drain_pending_flow_run_state_events()
+
+    for event in batch:
+        assert str(event.id) in caplog.text
+    assert "batch flush failed" in caplog.text

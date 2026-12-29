@@ -1,20 +1,28 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
 from prefect.client.schemas.filters import LogFilter, LogFilterFlowRunId
-from prefect.filesystems import LocalFileSystem
+from prefect.deployments.steps.core import _pull_deployment_code_from_storage
+from prefect.filesystems import LocalFileSystem, _get_directory_for_deployment
 from prefect.runner._workspace_resolver import (
     PreparedWorkspaceResult,
     _find_project_root,
     get_workspace_resolver_command,
+    prepare_workspace,
 )
 from prefect.runner.storage import BlockStorageAdapter, RemoteStorage
 from prefect.settings import get_current_settings
@@ -64,6 +72,162 @@ def _create_git_repo(path: Path) -> None:
     _git(path, "config", "user.name", "Workspace Resolver")
     _git(path, "add", ".")
     _git(path, "commit", "-m", "initial")
+
+
+async def test_direct_storage_download_logs_duration_and_slow_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+
+    copy_started = threading.Event()
+    allow_copy_to_finish = threading.Event()
+    original_copytree = shutil.copytree
+
+    def slow_copytree(*args: Any, **kwargs: Any) -> Path:
+        copy_started.set()
+        if not allow_copy_to_finish.wait(timeout=1):
+            raise TimeoutError("The test did not release the blocked copy")
+        return original_copytree(*args, **kwargs)
+
+    monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+    monkeypatch.setattr(
+        "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS", 0.01
+    )
+    logger = MagicMock()
+
+    def finish_copy(*args: Any, **kwargs: Any) -> None:
+        allow_copy_to_finish.set()
+
+    logger.warning.side_effect = finish_copy
+    monkeypatch.setattr(
+        "prefect.runner._workspace_resolver.flow_run_logger",
+        lambda flow_run: logger,
+    )
+    deployment = SimpleNamespace(
+        id="deployment-id",
+        entrypoint="flow.py:flow",
+        pull_steps=[],
+        path=str(source_directory),
+        storage_document_id=None,
+    )
+
+    with tmpchdir(tmp_path):
+        workspace = await prepare_workspace(
+            None, SimpleNamespace(id="flow-run-id"), deployment, tmp_path / "workspace"
+        )
+
+    assert workspace.working_directory == (tmp_path / "workspace").resolve()
+    assert copy_started.is_set()
+    assert (tmp_path / "workspace" / "flow.py").is_file()
+    warning_call = logger.warning.call_args
+    assert warning_call.args[0].startswith(
+        "Deployment code retrieval from storage has been running for more than one minute"
+    )
+    assert any(
+        call.args[0] == "Downloaded flow code from storage in %.2f seconds"
+        for call in logger.info.call_args_list
+    )
+
+
+async def test_deployment_copy_respects_local_filesystem_get_directory_override(
+    tmp_path: Path,
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+    workspace = tmp_path / "workspace"
+
+    class CustomLocalFileSystem(LocalFileSystem):
+        _block_type_slug = "custom-local-file-system"
+
+        async def get_directory(
+            self, from_path: str | None = None, local_path: str | None = None
+        ) -> None:
+            await self.aget_directory(from_path=from_path, local_path=local_path)
+
+    storage_block = CustomLocalFileSystem(basepath=str(source_directory))
+
+    await _get_directory_for_deployment(storage_block, ".", str(workspace))
+
+    assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
+
+
+@pytest.mark.parametrize("failure", ["cancellation", "warning logger"])
+async def test_deployment_retrieval_finishes_local_copy_before_propagating_error(
+    failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source_directory = tmp_path / "source"
+    source_directory.mkdir()
+    (source_directory / "flow.py").write_text("def flow(): pass\n")
+    workspace = tmp_path / "workspace"
+
+    copy_started = threading.Event()
+    copy_finished = threading.Event()
+    allow_copy_to_finish = threading.Event()
+    original_copytree = shutil.copytree
+
+    def slow_copytree(*args: Any, **kwargs: Any) -> Path:
+        copy_started.set()
+        allow_copy_to_finish.wait()
+        try:
+            return original_copytree(*args, **kwargs)
+        finally:
+            copy_finished.set()
+
+    monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+    monkeypatch.setattr(
+        "prefect.deployments.steps.core._SLOW_PULL_WARNING_TIMEOUT_SECONDS",
+        0.01 if failure == "warning logger" else 60,
+    )
+    logger = MagicMock()
+    warning_raised = asyncio.Event()
+
+    def fail_warning(*args: Any, **kwargs: Any) -> None:
+        warning_raised.set()
+        raise RuntimeError("logger failed")
+
+    if failure == "warning logger":
+        logger.warning.side_effect = fail_warning
+
+    retrieval = asyncio.create_task(
+        _pull_deployment_code_from_storage(
+            LocalFileSystem(basepath=str(source_directory)), ".", str(workspace), logger
+        )
+    )
+
+    try:
+        await asyncio.to_thread(copy_started.wait)
+        if failure == "cancellation":
+            retrieval.cancel()
+        else:
+            await warning_raised.wait()
+
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(retrieval), timeout=0.1)
+
+        allow_copy_to_finish.set()
+        if failure == "cancellation":
+            with pytest.raises(asyncio.CancelledError):
+                await retrieval
+        else:
+            with pytest.raises(RuntimeError, match="logger failed"):
+                await retrieval
+
+        assert copy_finished.is_set()
+        assert (workspace / "flow.py").read_text() == "def flow(): pass\n"
+    finally:
+        allow_copy_to_finish.set()
+        if copy_started.is_set() and not copy_finished.is_set():
+            await asyncio.to_thread(copy_finished.wait)
+        if not retrieval.done():
+            try:
+                await retrieval
+            except BaseException:
+                pass
 
 
 @pytest.mark.timeout(60)
@@ -855,8 +1019,11 @@ class TestWorkspaceResolverProcess:
         messages = [log.message for log in logs]
         assert "Running 1 deployment pull step(s)" in messages
         assert "Executing deployment step: set_working_directory" in messages
-        assert (
-            "Deployment step 'set_working_directory' completed successfully" in messages
+        assert any(
+            message.startswith(
+                "Deployment step 'set_working_directory' completed successfully in "
+            )
+            for message in messages
         )
 
     async def test_pull_step_logs_are_sent_to_the_api_when_a_step_fails(

@@ -167,35 +167,34 @@ async def test_events_at_the_same_instant_are_kept_by_event_id(
 
 
 @pytest.mark.parametrize("threshold", [1, 3])
-@pytest.mark.parametrize(
-    "window_offset",
-    [
-        pytest.param(timedelta(seconds=-59), id="one-event-at-the-end"),
-        pytest.param(timedelta(seconds=-58), id="two-events-at-the-end"),
-        pytest.param(timedelta(seconds=0), id="the-first-slot"),
-        pytest.param(timedelta(seconds=30), id="half-of-each-slot"),
-        pytest.param(timedelta(seconds=59, milliseconds=500), id="near-the-boundary"),
-        pytest.param(timedelta(seconds=60), id="the-second-slot"),
-        pytest.param(timedelta(seconds=118), id="two-events-at-the-start"),
-        pytest.param(timedelta(seconds=119), id="one-event-at-the-start"),
-    ],
-)
 async def test_any_window_counts_held_events_up_to_the_threshold(
     automations_session: AsyncSession,
     trigger: EventTrigger,
     slot_start: datetime,
     threshold: int,
-    window_offset: timedelta,
 ):
     """Sixty events are held in each of two slots. A window opened anywhere over
     them counts at least as many as it covers, up to the threshold."""
     occurrences = [slot_start + timedelta(seconds=i) for i in range(120)]
     await hold_all(automations_session, trigger, occurrences)
 
-    start = slot_start + window_offset
-    occurred_inside = sum(start <= o < start + WITHIN for o in occurrences)
-    counted = await count_in_window(automations_session, trigger, start)
-    assert min(counted, threshold) == min(occurred_inside, threshold)
+    window_offsets = [
+        ("one-event-at-the-end", timedelta(seconds=-59)),
+        ("two-events-at-the-end", timedelta(seconds=-58)),
+        ("the-first-slot", timedelta(seconds=0)),
+        ("half-of-each-slot", timedelta(seconds=30)),
+        ("near-the-boundary", timedelta(seconds=59, milliseconds=500)),
+        ("the-second-slot", timedelta(seconds=60)),
+        ("two-events-at-the-start", timedelta(seconds=118)),
+        ("one-event-at-the-start", timedelta(seconds=119)),
+    ]
+    for name, offset in window_offsets:
+        start = slot_start + offset
+        occurred_inside = sum(start <= o < start + WITHIN for o in occurrences)
+        counted = await count_in_window(automations_session, trigger, start)
+        assert min(counted, threshold) == min(occurred_inside, threshold), (
+            f"window {name}"
+        )
 
 
 @pytest.mark.parametrize(

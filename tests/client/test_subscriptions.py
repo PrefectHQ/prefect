@@ -1,15 +1,22 @@
+import base64
 import ssl
 from unittest.mock import patch
 
 import pytest
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.headers import build_authorization_basic
 
 from prefect.client.schemas import TaskRun
 from prefect.client.subscriptions import Subscription
+from prefect.events.clients import PrefectEventsClient, PrefectEventSubscriber
+from prefect.logging.clients import PrefectLogsSubscriber
 from prefect.settings import (
+    PREFECT_API_AUTH_STRING,
     PREFECT_API_TLS_INSECURE_SKIP_VERIFY,
     PREFECT_CLIENT_CUSTOM_HEADERS,
+    PREFECT_CLOUD_API_URL,
     temporary_settings,
 )
 
@@ -88,6 +95,121 @@ def test_subscription_uses_custom_headers_from_settings():
         assert (
             subscription._connect.additional_headers["Authorization"] == "Bearer token"
         )
+
+
+def test_subscription_sends_basic_auth_header():
+    """The handshake carries the auth string as a basic auth header so that servers
+    and proxies that authenticate the upgrade request accept the connection"""
+    with temporary_settings({PREFECT_API_AUTH_STRING: "admin:pass"}):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    token = base64.b64encode(b"admin:pass").decode()
+    assert subscription._connect.additional_headers == {
+        "Authorization": f"Basic {token}"
+    }
+
+
+def test_subscription_omits_basic_auth_header_without_auth_string():
+    with temporary_settings({PREFECT_API_AUTH_STRING: None}):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    assert not subscription._connect.additional_headers
+
+
+@pytest.mark.parametrize(
+    "api_url,expect_basic",
+    [
+        ("https://API.example.test:443/cloud/accounts/a/workspaces/b", False),
+        ("https://api.example.test/cloud-local", True),
+        ("https://other.example.test/cloud", True),
+    ],
+)
+def test_subscriber_basic_auth_depends_on_destination(api_url: str, expect_basic: bool):
+    with temporary_settings(
+        {
+            PREFECT_CLOUD_API_URL: "https://api.example.test/cloud/",
+            PREFECT_API_AUTH_STRING: "test:password",
+        }
+    ):
+        subscribers = (
+            Subscription(
+                TaskRun, "/task_runs/subscriptions/scheduled", [], base_url=api_url
+            ),
+            PrefectEventSubscriber(api_url=api_url),
+            PrefectLogsSubscriber(api_url=api_url),
+        )
+
+    for subscriber in subscribers:
+        headers = subscriber._connect.additional_headers or {}
+        assert ("Authorization" in headers) is expect_basic
+
+
+def test_subscription_custom_authorization_header_overrides_basic_auth_header():
+    with temporary_settings(
+        {
+            PREFECT_API_AUTH_STRING: "admin:pass",
+            PREFECT_CLIENT_CUSTOM_HEADERS: {"authorization": "Bearer token"},
+        }
+    ):
+        subscription = Subscription(
+            model=TaskRun,
+            path="/api/task_runs/subscriptions/scheduled",
+            keys=["test.task"],
+            base_url="http://localhost:4200",
+        )
+
+    assert subscription._connect.additional_headers == {"authorization": "Bearer token"}
+
+
+async def test_tracing_header_on_self_hosted_websocket_upgrades():
+    upgrades: dict[str, Headers] = {}
+
+    async def record_upgrade(socket: ServerConnection) -> None:
+        assert socket.request is not None
+        upgrades[socket.request.path] = socket.request.headers
+        await socket.wait_closed()
+
+    async with serve(
+        record_upgrade, "127.0.0.1", 0, subprotocols=["prefect"]
+    ) as server:
+        api_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/api"
+        with temporary_settings(
+            {
+                PREFECT_API_AUTH_STRING: "example:example",
+                PREFECT_CLIENT_CUSTOM_HEADERS: {"X-Trace": "trace"},
+            }
+        ):
+            clients = (
+                PrefectEventsClient(api_url),
+                PrefectEventSubscriber(api_url),
+                PrefectLogsSubscriber(api_url),
+                Subscription(
+                    TaskRun, "/task_runs/subscriptions/scheduled", [], base_url=api_url
+                ),
+            )
+            for client in clients:
+                async with client._connect:
+                    pass
+
+    assert {
+        path: headers.get_all("Authorization") for path, headers in upgrades.items()
+    } == {
+        "/api/events/in": [build_authorization_basic("example", "example")],
+        "/api/events/out": [],
+        "/api/logs/out": [],
+        "/api/task_runs/subscriptions/scheduled": [],
+    }
+    assert all(headers.get_all("X-Trace") == ["trace"] for headers in upgrades.values())
 
 
 def test_subscription_empty_custom_headers_doesnt_break():

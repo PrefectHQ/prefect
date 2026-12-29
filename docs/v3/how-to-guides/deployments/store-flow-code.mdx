@@ -63,7 +63,23 @@ As detailed in the [Deployment overview](/v3/concepts/deployments), you can crea
                 folder: my-folder
         ```
 
-Whether you use `from_source` or `prefect.yaml` to specify the storage location for your flow code, the resulting deployment will have a set of `pull` steps that your worker will use to retrieve the flow code at runtime.
+Depending on how you configure your deployment, workers retrieve flow code by running pull steps or by copying it directly from the configured storage location.
+
+## Diagnose slow code retrieval
+
+Prefect logs a warning when a deployment pull step or direct storage copy runs for more than one minute. After code retrieval finishes, its duration appears in the log. Pull-step durations also appear in pull-step events.
+
+To reduce the amount of code a worker retrieves, use a narrow storage location. For a Git repository, set `directories` to include only the directories your flow needs:
+
+```yaml prefect.yaml
+pull:
+  - prefect.deployments.steps.git_clone:
+      repository: https://github.com/org/my-repo.git
+      directories:
+        - flows
+```
+
+For remote storage, set the URL to the smallest prefix that contains your flow and its imports.
 
 
 ## Store code locally
@@ -735,7 +751,7 @@ We also include Python code that shows how to use an existing storage block and 
     1. Install the [prefect-aws](/integrations/prefect-aws) library with `pip install -U prefect-aws`
     1. Register the blocks in prefect-aws with `prefect block register -m prefect_aws` 
     1. Create a user with a role with read and write permissions to access the bucket. If using the UI, create an access key pair with *IAM -> Users -> Security credentials -> Access keys -> Create access key*. Choose *Use case -> Other* and then copy the *Access key* and *Secret access key* values.
-    1. Create an [`AWSCredentials` block](/integrations/prefect-aws/index#save-credentials-to-an-aws-credentials-block) in code or the Prefect UI. In addition to the block name, most users will fill in the *AWS Access Key ID* and *AWS Access Key Secret* fields.
+    1. Create an [`AWSCredentials` block](/integrations/prefect-aws#credentials) in code or the Prefect UI. In addition to the block name, most users will fill in the *AWS Access Key ID* and *AWS Access Key Secret* fields.
     1. Reference the block as shown above.
     
 
