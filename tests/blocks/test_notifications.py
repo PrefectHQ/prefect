@@ -843,6 +843,17 @@ class TestTwilioSMS:
 
 
 class TestCustomWebhook:
+    def test_headers_schema_and_checksum_remain_compatible(self):
+        schema = CustomWebhookNotificationBlock.model_json_schema()
+        assert schema["properties"]["headers"]["anyOf"] == [
+            {"type": "object", "additionalProperties": {"type": "string"}},
+            {"type": "null"},
+        ]
+        assert (
+            CustomWebhookNotificationBlock._calculate_schema_checksum()
+            == "sha256:69076241f2b9959ae97554957a22ec428886b46f6ed4732af160e117d487c0cf"
+        )
+
     async def test_notify_async(self):
         with respx.mock(using="httpx") as xmock:
             xmock.post("https://example.com/")

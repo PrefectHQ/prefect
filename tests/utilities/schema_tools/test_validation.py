@@ -111,6 +111,29 @@ async def test_ignore_required():
     assert len(res) == 0
 
 
+@pytest.mark.parametrize("preprocess", [True, False])
+def test_ignore_required_preserves_one_of_requirements(preprocess: bool):
+    schema = {
+        "type": "object",
+        "properties": {
+            "choice": {
+                "type": "object",
+                "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+            },
+        },
+        "required": ["choice", "optional"],
+    }
+    assert not validate(
+        {"choice": {"a": 1}}, schema, ignore_required=True, preprocess=preprocess
+    )
+    assert validate(
+        {"choice": {"a": 1, "b": 2}},
+        schema,
+        ignore_required=True,
+        preprocess=preprocess,
+    )
+
+
 def test_is_valid():
     schema = {
         "title": "Parameters",

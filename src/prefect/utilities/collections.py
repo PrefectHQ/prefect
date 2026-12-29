@@ -583,36 +583,48 @@ def visit_collection(
 
 @overload
 def remove_nested_keys(
-    keys_to_remove: list[HashableT], obj: NestedDict[HashableT, VT]
+    keys_to_remove: list[HashableT],
+    obj: NestedDict[HashableT, VT],
+    *,
+    traverse_lists: bool = False,
 ) -> NestedDict[HashableT, VT]: ...
 
 
 @overload
-def remove_nested_keys(keys_to_remove: list[HashableT], obj: Any) -> Any: ...
+def remove_nested_keys(
+    keys_to_remove: list[HashableT], obj: Any, *, traverse_lists: bool = False
+) -> Any: ...
 
 
 def remove_nested_keys(
-    keys_to_remove: list[HashableT], obj: Union[NestedDict[HashableT, VT], Any]
+    keys_to_remove: list[HashableT],
+    obj: Union[NestedDict[HashableT, VT], Any],
+    *,
+    traverse_lists: bool = False,
 ) -> Union[NestedDict[HashableT, VT], Any]:
     """
-    Recurses a dictionary returns a copy without all keys that match an entry in
-    `key_to_remove`. Dictionaries nested inside lists are also processed. Return
-    `obj` unchanged if it is neither a dictionary nor a list.
+    Return a copy of a dictionary without keys matching any entry in
+    `keys_to_remove`, recursing into nested dictionaries.
 
     Args:
-        keys_to_remove: A list of keys to remove from obj obj: The object to remove keys
-            from.
+        keys_to_remove: A list of keys to remove from obj.
+        obj: The object to remove keys from.
+        traverse_lists: Also recurse into lists, including dictionaries and lists
+            nested within them. Defaults to False for backward compatibility.
 
     Returns:
-        `obj` without keys matching an entry in `keys_to_remove` if `obj` is a
-            dictionary or a list. `obj` if `obj` is neither a dictionary nor a list.
+        The modified copy of the dictionary (or list when `traverse_lists` is
+        True). Objects that are not traversed are returned unchanged.
     """
-    if isinstance(obj, list):
-        return [remove_nested_keys(keys_to_remove, item) for item in obj]
+    if traverse_lists and isinstance(obj, list):
+        return [
+            remove_nested_keys(keys_to_remove, item, traverse_lists=traverse_lists)
+            for item in obj
+        ]
     if not isinstance(obj, dict):
         return obj
     return {
-        key: remove_nested_keys(keys_to_remove, value)
+        key: remove_nested_keys(keys_to_remove, value, traverse_lists=traverse_lists)
         for key, value in cast(NestedDict[HashableT, VT], obj).items()
         if key not in keys_to_remove
     }
