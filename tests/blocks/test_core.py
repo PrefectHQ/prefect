@@ -3537,11 +3537,20 @@ class TestUnexpectedFields:
 
         class ParentConfig(Block):
             child: ChildConfig = Field(default_factory=lambda: ChildConfig(time_out=10))
+            options: dict[str, int] = Field(default_factory=dict)
 
         with pytest.warns(UserWarning, match="'time_out'"):
             parent = ParentConfig()
 
         assert parent.child.timeout == 30
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            loaded = ParentConfig.model_validate({})
+
+        assert loaded.child.timeout == 30
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            ParentConfig.model_validate({"options": {"time_out": 10}})
 
     def test_validation_keeps_removed_fields_in_manually_built_children(self):
         class Child(Block):
