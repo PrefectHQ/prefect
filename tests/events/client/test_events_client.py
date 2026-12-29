@@ -807,8 +807,6 @@ async def test_initial_connection_backoff_timing(
         sleep_calls.append(seconds)
         # Don't actually sleep in tests
 
-    monkeypatch.setattr("asyncio.sleep", mock_sleep)
-
     class MockConnect:
         async def __aenter__(self):
             attempt_count[0] += 1
@@ -826,7 +824,13 @@ async def test_initial_connection_backoff_timing(
     # Sleep happens after failed attempts where i > 2, but before the next attempt.
     # So sleep is called after i=3 and i=4 (before attempts 5 and 6).
     # The final attempt (i=5) fails and raises, so no sleep after it.
-    with pytest.raises(ConnectionClosedError):
+    # Patch `asyncio.sleep` only as seen by `prefect.events.clients`. Patching
+    # `asyncio.sleep` globally also intercepts sleeps from unrelated background
+    # tasks on the shared event loop (e.g. WebSocket keepalive pings).
+    with (
+        patch("prefect.events.clients.asyncio", wraps=asyncio, sleep=mock_sleep),
+        pytest.raises(ConnectionClosedError),
+    ):
         async with PrefectEventsClient("ws://localhost", reconnection_attempts=5):
             pass
 
