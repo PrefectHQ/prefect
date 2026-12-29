@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import re
 from typing import Optional, Union
 from uuid import UUID
 
@@ -17,6 +18,22 @@ from .schemas.events import (
     Resource,
     ResourceSpecification,
 )
+
+
+def _matches_like_expression(expected: str, value: str | None) -> bool:
+    """Match a label value the way the query path does: ``*`` and ``?`` are
+    wildcards anywhere in the expression (translated to SQL LIKE ``%``/``_``),
+    and a leading ``!`` negates the match.
+    """
+    if value is None:
+        return False
+
+    pattern = "".join(
+        ".*" if char == "*" else "." if char == "?" else re.escape(char)
+        for char in expected.removeprefix("!")
+    )
+    match = re.fullmatch(pattern, value, flags=re.DOTALL) is not None
+    return match if not expected.startswith("!") else not match
 
 
 class AutomationFilterId(PrefectBaseModel):
@@ -219,9 +236,9 @@ class EventRelatedFilter(EventDataFilter):
     )
 
     def includes(self, event: Event) -> bool:
-        if not (
-            self.id or self.role or self.resources_in_roles or self.labels is not None
-        ):
+        # An empty labels specification is absent in the query path
+        # (`if self.labels:`), so it must not activate the filter here.
+        if not (self.id or self.role or self.resources_in_roles or self.labels):
             return True
 
         return any(self._includes(related) for related in event.related)
@@ -239,15 +256,23 @@ class EventRelatedFilter(EventDataFilter):
         ):
             return False
 
-        if self.labels is not None:
+        if self.labels:
             labels = self.labels.deepcopy()
             # The query path matches the role label exactly
             # (resource_role.in_(roles)), not as a glob/negation like other
-            # labels, so the stream path must do the same.
+            # labels, so the stream path must do the same. Other labels go
+            # through SQL LIKE in the query path, where * and ? are
+            # wildcards anywhere in the expression.
             roles = labels.pop("prefect.resource.role", None)
             if roles and related.role not in roles:
                 return False
-            if labels and not labels.matches(related):
+            if labels and not all(
+                any(
+                    _matches_like_expression(candidate, related.get(label))
+                    for candidate in values
+                )
+                for label, values in labels.items()
+            ):
                 return False
 
         return True
