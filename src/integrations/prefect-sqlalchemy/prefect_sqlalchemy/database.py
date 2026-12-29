@@ -33,8 +33,8 @@ DBUrl = Annotated[str, AfterValidator(check_make_url)]
 
 
 def _upgrade_pickled_state(cls: type, data: dict[str, Any]) -> dict[str, Any]:
-    """Converts state pickled by older versions, a flat copy of ``__dict__``,
-    to the layout pydantic's ``__setstate__`` expects."""
+    """Converts state pickled by older versions, a flat copy of `__dict__`,
+    to the layout pydantic's `__setstate__` expects."""
     if "__dict__" in data:
         return data
     private = cls.__private_attributes__
