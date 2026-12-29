@@ -289,6 +289,9 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(from_folder)
+        # Joining a relative path can collapse a literal "./" prefix to ".".
+        if full_container_path == "." and self.base_folder:
+            full_container_path = self.base_folder
         folder_prefix = self._normalize_folder_prefix(full_container_path)
         async with self.credentials as credentials:
             async with credentials.get_container_client(

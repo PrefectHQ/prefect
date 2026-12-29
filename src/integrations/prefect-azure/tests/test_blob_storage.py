@@ -756,7 +756,8 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
 
         assert seen_prefixes == ["flows//"]
 
-    async def test_dot_slash_base_folder_preserved(self, tmp_path):
+    @pytest.mark.parametrize("from_path", [None, "", ".", "./"])
+    async def test_dot_slash_base_folder_preserved(self, tmp_path, from_path):
         objects = {
             "./flow.py": b"dot-slash",
             "flow.py": b"unprefixed",
@@ -818,7 +819,7 @@ class TestAzureBlobStorageContainerFolderPrefixBoundary:
 
         target_get = tmp_path / "target_get"
         target_get.mkdir()
-        await container.get_directory(local_path=target_get)
+        await container.get_directory(from_path=from_path, local_path=target_get)
         assert (target_get / "flow.py").read_bytes() == b"dot-slash"
         assert sorted(
             str(p.relative_to(target_get)) for p in target_get.rglob("*") if p.is_file()
