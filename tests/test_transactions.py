@@ -1551,6 +1551,44 @@ class TestRollbackLockReleaseAndErrorIsolation:
             assert not store.is_locked("child")
             assert not store.is_locked("parent")
 
+        def test_manual_commit_in_commit_mode_off_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is True
+                assert store.acquire_lock("k", holder="other-worker", timeout=0.2)
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        def test_manual_commit_in_commit_mode_lazy_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is True
+                assert store.acquire_lock("k", holder="other-worker", timeout=0.2)
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
     class TestAsyncTransaction:
         async def test_existing_key_releases_lock_on_exception_rollback(
             self, tmp_path: Path
@@ -1713,3 +1751,45 @@ class TestRollbackLockReleaseAndErrorIsolation:
             parent_rollback.assert_called_once_with(parent)
             assert not store.is_locked("child")
             assert not store.is_locked("parent")
+
+        async def test_manual_commit_in_commit_mode_off_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is True
+                assert await store.aacquire_lock(
+                    "k", holder="other-worker", timeout=0.2
+                )
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        async def test_manual_commit_in_commit_mode_lazy_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is True
+                assert await store.aacquire_lock(
+                    "k", holder="other-worker", timeout=0.2
+                )
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")

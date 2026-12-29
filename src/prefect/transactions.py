@@ -85,6 +85,7 @@ class BaseTransaction(ContextModel, abc.ABC):
     _stored_values: dict[str, Any] = PrivateAttr(default_factory=dict)
     _staged_value: ResultRecord[Any] | Any = None
     _holder: str = PrivateAttr(default_factory=lambda: str(uuid.uuid4()))
+    _lock_held: bool = PrivateAttr(default=False)
     __var__: ClassVar[ContextVar[Self]] = ContextVar("transaction")
 
     def set(self, name: str, value: Any) -> None:
@@ -248,12 +249,16 @@ class BaseTransaction(ContextModel, abc.ABC):
 
     def _release_lock(self) -> None:
         if (
-            self.store
+            self._lock_held
+            and self.store
             and self.key
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-            self.store.release_lock(self.key, holder=self._holder)
+            try:
+                self.store.release_lock(self.key, holder=self._holder)
+            finally:
+                self._lock_held = False
 
     @classmethod
     def get_active(cls: Type[Self]) -> Optional[Self]:
@@ -306,15 +311,15 @@ class Transaction(BaseTransaction):
         self.reset()
 
     def begin(self) -> None:
-        lock_acquired = False
         if (
             self.store
             and self.key
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Acquiring lock for transaction {self.key!r}")
-            self.store.acquire_lock(self.key, holder=self._holder)
-            lock_acquired = True
+            self._lock_held = bool(
+                self.store.acquire_lock(self.key, holder=self._holder)
+            )
         try:
             if (
                 not self.overwrite
@@ -324,8 +329,7 @@ class Transaction(BaseTransaction):
             ):
                 self.state = TransactionState.COMMITTED
         except BaseException:
-            if lock_acquired:
-                self._release_lock()
+            self._release_lock()
             raise
 
     def read(self) -> ResultRecord[Any] | None:
@@ -439,7 +443,7 @@ class Transaction(BaseTransaction):
                             f"An error was encountered while rolling back transaction {self.key!r}",
                         )
 
-            self.state = TransactionState.ROLLED_BACK
+            self.state: TransactionState = TransactionState.ROLLED_BACK
 
             for child in reversed(self.children):
                 try:
@@ -465,15 +469,15 @@ class AsyncTransaction(BaseTransaction):
     """
 
     async def begin(self) -> None:
-        lock_acquired = False
         if (
             self.store
             and self.key
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Acquiring lock for transaction {self.key!r}")
-            await self.store.aacquire_lock(self.key, holder=self._holder)
-            lock_acquired = True
+            self._lock_held = bool(
+                await self.store.aacquire_lock(self.key, holder=self._holder)
+            )
         try:
             if (
                 not self.overwrite
@@ -483,8 +487,7 @@ class AsyncTransaction(BaseTransaction):
             ):
                 self.state = TransactionState.COMMITTED
         except BaseException:
-            if lock_acquired:
-                self._release_lock()
+            self._release_lock()
             raise
 
     async def read(self) -> ResultRecord[Any] | None:
@@ -600,7 +603,7 @@ class AsyncTransaction(BaseTransaction):
                             f"An error was encountered while rolling back transaction {self.key!r}",
                         )
 
-            self.state = TransactionState.ROLLED_BACK
+            self.state: TransactionState = TransactionState.ROLLED_BACK
 
             for child in reversed(self.children):
                 try:
