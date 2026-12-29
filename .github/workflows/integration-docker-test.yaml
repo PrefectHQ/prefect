@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "src/integrations/prefect-aws/Dockerfile"
+      - "src/integrations/prefect-aws/install-dependencies.sh"
       - "src/integrations/prefect-azure/Dockerfile"
       - "src/integrations/prefect-gcp/Dockerfile"
       - ".github/workflows/integration-docker-images.yaml"
@@ -30,6 +31,7 @@ jobs:
           filters: |
             aws:
               - "src/integrations/prefect-aws/Dockerfile"
+              - "src/integrations/prefect-aws/install-dependencies.sh"
               - ".github/workflows/integration-docker-images.yaml"
               - ".github/workflows/integration-docker-test.yaml"
             azure:

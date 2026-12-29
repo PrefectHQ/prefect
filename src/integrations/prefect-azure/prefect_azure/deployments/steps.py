@@ -213,8 +213,10 @@ def pull_from_azure_blob_storage(
             "Credentials must contain either connection_string or account_url"
         )
 
+    prefix = f"{folder}/" if folder and not folder.endswith("/") else folder
+
     with container_client as client:
-        for blob in client.list_blobs(name_starts_with=folder, include=["metadata"]):
+        for blob in client.list_blobs(name_starts_with=prefix, include=["metadata"]):
             if blob.name.endswith("/"):
                 continue
             blob_metadata = blob.metadata or {}
@@ -223,7 +225,7 @@ def pull_from_azure_blob_storage(
 
             target = (
                 local_path
-                / relative_path_to_current_platform(blob.name).relative_to(folder)
+                / relative_path_to_current_platform(blob.name).relative_to(prefix)
             ).resolve()
             if target == local_path or not target.is_relative_to(local_path):
                 raise ValueError(

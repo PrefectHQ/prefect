@@ -249,7 +249,8 @@ async def update_automation(
             {
                 **automation.model_dump(mode="json"),
                 **automation_update.model_dump(mode="json"),
-            }
+            },
+            context={"from_db": True},
         )
 
     result = await session.execute(

@@ -1355,6 +1355,38 @@ async def test_decrement_concurrency_limit_with_lease(
     assert refreshed_limit.json()["active_slots"] == 0
 
 
+async def test_decrement_concurrency_limit_with_lease_after_limit_lowered_to_zero(
+    concurrency_limit: ConcurrencyLimitV2,
+    client: AsyncClient,
+):
+    response = await client.post(
+        "/v2/concurrency_limits/increment-with-lease",
+        json={"names": [concurrency_limit.name], "slots": 1, "mode": "concurrency"},
+    )
+    assert response.status_code == 200
+    lease_id = response.json()["lease_id"]
+
+    patch_response = await client.patch(
+        f"/v2/concurrency_limits/{concurrency_limit.id}",
+        json={"limit": 0},
+    )
+    assert patch_response.status_code == 204, patch_response.text
+
+    release_response = await client.post(
+        "/v2/concurrency_limits/decrement-with-lease",
+        json={"lease_id": lease_id},
+    )
+    assert release_response.status_code == 204, release_response.text
+
+    lease = await get_concurrency_lease_storage().read_lease(lease_id)
+    assert not lease
+
+    refreshed_limit = await client.get(f"/v2/concurrency_limits/{concurrency_limit.id}")
+    assert refreshed_limit.status_code == 200
+    assert refreshed_limit.json()["limit"] == 0
+    assert refreshed_limit.json()["active_slots"] == 0
+
+
 async def test_renew_concurrency_lease(
     expiring_concurrency_lease: ResourceLease[ConcurrencyLimitLeaseMetadata],
     client: AsyncClient,

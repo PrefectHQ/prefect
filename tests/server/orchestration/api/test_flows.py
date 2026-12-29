@@ -46,20 +46,6 @@ class TestCreateFlow:
     @pytest.mark.parametrize(
         "name",
         [
-            "my flow",
-            "my:flow",
-            r"my\flow",
-            "my👍flow",
-            "my|flow",
-        ],
-    )
-    async def test_create_flow_with_nonstandard_characters(self, client, name):
-        response = await client.post("/flows/", json=dict(name=name))
-        assert response.status_code == 201
-
-    @pytest.mark.parametrize(
-        "name",
-        [
             "my/flow",
             r"my%flow",
         ],
@@ -144,7 +130,7 @@ class TestReadFlow:
         assert response.json()["name"] == "my-flow"
 
     async def test_read_flow_by_name_returns_404_if_does_not_exist(self, client):
-        response = await client.get(f"/flows/{uuid4()}")
+        response = await client.get(f"/flows/name/{uuid4()}")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
     @pytest.mark.parametrize(

@@ -326,6 +326,8 @@ class FlowRunExecutorContext:
         async def _on_remove(flow_run_id: UUID) -> None:
             self._observer.remove_in_flight_flow_run_id(flow_run_id)
             self.control_channel.unregister(flow_run_id)
+            if hasattr(self, "_cancellation_manager"):
+                self._cancellation_manager.notify_process_removed(flow_run_id)
 
         self.process_manager = ProcessManager(on_add=_on_add, on_remove=_on_remove)
         await self._stack.enter_async_context(self.process_manager)
@@ -354,6 +356,7 @@ class FlowRunExecutorContext:
             client=self.client,
             control_channel=self.control_channel,
         )
+        self._stack.callback(self._cancellation_manager.close)
 
         # Step 5: Observer enters LAST (starts websocket/polling)
         await self._stack.enter_async_context(self._observer)

@@ -512,41 +512,6 @@ def test_view_invalid_output_format():
     )
 
 
-@pytest.mark.skip("TODO")
-def test_view_includes_unset_settings_with_show_defaults():
-    expected_settings = prefect.settings.get_current_settings().model_dump()
-
-    res = invoke_and_assert(["config", "view", "--show-defaults", "--hide-sources"])
-
-    lines = res.stdout.splitlines()
-
-    # Parse the output for settings displayed, skip the first PREFECT_PROFILE line
-    printed_settings = {}
-    for line in lines[1:]:
-        setting, value = line.split("=", maxsplit=1)
-        assert setting not in printed_settings, (
-            f"Setting displayed multiple times: {setting}"
-        )
-        printed_settings[setting] = value
-
-    assert printed_settings.keys() == _get_valid_setting_names(
-        prefect.settings.Settings
-    ), "All settings should be displayed"
-
-    for key, value in printed_settings.items():
-        if key in (
-            "PREFECT_API_KEY",
-            "REST OF SECRETS",
-        ):  # TODO: clean this up
-            continue
-        assert value == (
-            expected_value
-            := f"'{expected_settings[prefect.settings.env_var_to_accessor(key)]}'"
-        ), (
-            f"Displayed setting does not match set value: {key} = {value} != {expected_value}"
-        )
-
-
 @pytest.mark.parametrize(
     "command",
     [

@@ -24,6 +24,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   build-and-push:
@@ -123,6 +124,7 @@ jobs:
             latest=false
 
       - name: Build and push Docker image
+        id: push-image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: src/integrations/prefect-aws
@@ -138,3 +140,24 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=prefect-aws-microvm,ignore-error=true
           cache-to: type=gha,mode=max,scope=prefect-aws-microvm,ignore-error=true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image
+        env:
+          IMAGE: docker.io/prefecthq/prefect-aws
+          DIGEST: ${{ steps.push-image.outputs.digest }}
+        run: |
+          for attempt in 1 2 3; do
+            if cosign sign --yes "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep "$((attempt * 10))"
+            fi
+          done
+
+          echo "Cosign signing failed after 3 attempts" >&2
+          exit 1

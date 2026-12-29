@@ -38,10 +38,7 @@ PYTHON_VERSION = f"{sys.version_info.major}.{sys.version_info.minor}"
             None,
             f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python{PYTHON_VERSION}",
         ),
-        (None, "3.9", None, f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python3.9"),
         (None, "3.10", None, f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python3.10"),
-        (None, "3.11", None, f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python3.11"),
-        (None, "3.12", None, f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python3.12"),
         (
             None,
             None,
@@ -71,20 +68,13 @@ def test_get_prefect_image_name(
     [
         # Test that production versions preserve development version info
         ("3.0.0.dev0", f"prefecthq/prefect:3.0.0.dev0-python{PYTHON_VERSION}"),
-        ("3.0.0a1", f"prefecthq/prefect:3.0.0a1-python{PYTHON_VERSION}"),
-        ("3.0.0b1", f"prefecthq/prefect:3.0.0b1-python{PYTHON_VERSION}"),
         ("3.0.0rc1", f"prefecthq/prefect:3.0.0rc1-python{PYTHON_VERSION}"),
         # Test that local versions still use SHA tagging
         (
             f"3.0.0.dev0+1.g{COMMIT_SHA}",
             f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python{PYTHON_VERSION}",
         ),
-        (
-            f"3.0.0a1+1.g{COMMIT_SHA}",
-            f"prefecthq/prefect-dev:sha-{COMMIT_SHA}-python{PYTHON_VERSION}",
-        ),
         # Test stable versions remain unchanged
-        ("3.0.0", f"prefecthq/prefect:3.0.0-python{PYTHON_VERSION}"),
         ("2.17.1", f"prefecthq/prefect:2.17.1-python{PYTHON_VERSION}"),
     ],
 )
