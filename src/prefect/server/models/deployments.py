@@ -823,14 +823,15 @@ async def delete_deployment(
         session=session, deployment_id=deployment_id, auto_scheduled_only=False
     )
 
-    await _delete_own_concurrency_limits(
-        db, session=session, deployment_ids=[deployment_id]
-    )
-
     result = await session.execute(
         delete(db.Deployment).where(db.Deployment.id == deployment_id)
     )
     deleted = result.rowcount > 0
+
+    if deleted:
+        await _delete_own_concurrency_limits(
+            db, session=session, deployment_ids=[deployment_id]
+        )
 
     if deleted and delete_event is not None:
         async with PrefectServerEventsClient() as events_client:
@@ -850,12 +851,12 @@ async def _delete_own_concurrency_limits(
     """
     Delete the limits that were created for the given deployments.
 
+    Call this after the deployments were deleted or unlinked from their limits.
     Global concurrency limits that a user created and linked to a deployment are
-    kept, and so are limits that other deployments use.
+    kept, and so are limits that a deployment still uses.
     """
-    used_by_others = sa.exists().where(
-        db.Deployment.concurrency_limit_id == db.ConcurrencyLimitV2.id,
-        db.Deployment.id.not_in(deployment_ids),
+    still_used = sa.exists().where(
+        db.Deployment.concurrency_limit_id == db.ConcurrencyLimitV2.id
     )
     await session.execute(
         delete(db.ConcurrencyLimitV2)
@@ -863,7 +864,7 @@ async def _delete_own_concurrency_limits(
             db.ConcurrencyLimitV2.name.in_(
                 [_own_concurrency_limit_name(id_) for id_ in deployment_ids]
             ),
-            ~used_by_others,
+            ~still_used,
         )
         .execution_options(synchronize_session=False)
     )
@@ -913,13 +914,12 @@ async def delete_deployments(
             session=session, deployment_id=deployment_id, auto_scheduled_only=False
         )
 
-    await _delete_own_concurrency_limits(
-        db, session=session, deployment_ids=existing_ids
-    )
-
     # Delete all deployments
     await session.execute(
         delete(db.Deployment).where(db.Deployment.id.in_(existing_ids))
+    )
+    await _delete_own_concurrency_limits(
+        db, session=session, deployment_ids=existing_ids
     )
 
     # Emit delete events

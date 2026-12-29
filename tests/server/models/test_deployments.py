@@ -923,6 +923,40 @@ class TestSharedConcurrencyLimit:
 
         await self.assert_linked(session, b, own_id, slots=7)
 
+        # deleting a deployment that's already gone doesn't touch the limit
+        await models.deployments.update_deployment(
+            session, b, schemas.actions.DeploymentUpdate(concurrency_limit=None)
+        )
+        assert not await models.deployments.delete_deployment(session, a)
+        session.expire_all()
+        assert await models.concurrency_limits_v2.read_concurrency_limit(
+            session, own_id
+        )
+
+    async def test_bulk_deleting_removes_an_own_limit_that_they_share(
+        self, session, deployments
+    ):
+        a, b = [deployment.id for deployment in deployments]
+        await models.deployments.update_deployment(
+            session, a, schemas.actions.DeploymentUpdate(concurrency_limit=7)
+        )
+        own = await models.concurrency_limits_v2.read_concurrency_limit(
+            session, name=f"deployment:{a}"
+        )
+        own_id = own.id
+        await models.deployments.update_deployment(
+            session,
+            b,
+            schemas.actions.DeploymentUpdate(global_concurrency_limit_id=own_id),
+        )
+
+        await models.deployments.delete_deployments(session, [a, b])
+
+        session.expire_all()
+        assert not await models.concurrency_limits_v2.read_concurrency_limit(
+            session, own_id
+        )
+
 
 class TestScheduledRuns:
     async def test_schedule_runs_inserts_in_db(self, deployment, session):
