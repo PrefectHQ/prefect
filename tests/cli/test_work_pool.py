@@ -3,6 +3,7 @@ import sys
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
+from functools import partialmethod
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -677,6 +678,26 @@ class TestLS:
 
         output_ids = {item["id"] for item in output_data}
         assert str(work_pool.id) in output_ids
+
+    async def test_ls_reads_every_page(
+        self, prefect_client: PrefectClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        for i in range(3):
+            await prefect_client.create_work_pool(WorkPoolCreate(name=f"pool-{i}"))
+        monkeypatch.setattr(
+            PrefectClient,
+            "read_work_pools",
+            partialmethod(PrefectClient.read_work_pools, limit=2),
+        )
+
+        res = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=["work-pool", "ls", "-o", "json"],
+            expected_code=0,
+        )
+
+        names = sorted(pool["name"] for pool in json.loads(res.stdout))
+        assert names == ["pool-0", "pool-1", "pool-2"]
 
     async def test_ls_json_output_empty(self, prefect_client):
         """Test work-pool ls with JSON output when no work pools exist."""

@@ -284,7 +284,9 @@ async def block_ls(
     if output and output.lower() != "json":
         exit_with_error("Only 'json' output format is supported.")
     async with get_client() as client:
-        blocks = await client.read_block_documents()
+        blocks: list[BlockDocument] = []
+        while page := await client.read_block_documents(offset=len(blocks)):
+            blocks.extend(page)
     if output and output.lower() == "json":
         blocks_json = [block.model_dump(mode="json") for block in blocks]
         json_output = format_json(blocks_json)

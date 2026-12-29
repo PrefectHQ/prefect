@@ -672,7 +672,7 @@ async def read_work_queues(
     query = (
         sa.select(db.WorkQueue)
         .where(db.WorkQueue.work_pool_id == work_pool_id)
-        .order_by(db.WorkQueue.priority.asc())
+        .order_by(db.WorkQueue.priority.asc(), db.WorkQueue.id.asc())
     )
 
     if work_queue_filter is not None:

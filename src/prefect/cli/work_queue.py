@@ -570,13 +570,14 @@ async def ls(
 ):
     """View all work queues."""
     from prefect.client.orchestration import get_client
-    from prefect.client.schemas.filters import WorkPoolFilter, WorkPoolFilterId
     from prefect.client.schemas.objects import WorkQueue
     from prefect.exceptions import ObjectNotFound
     from prefect.types._datetime import now as now_fn
 
     if output and output.lower() != "json":
         exit_with_error("Only 'json' output format is supported.")
+
+    queues: list[WorkQueue] = []
 
     if not pool:
         table = Table(
@@ -595,12 +596,8 @@ async def ls(
             if work_queue_prefix is not None:
                 queues = await client.match_work_queues([work_queue_prefix])
             else:
-                queues = await client.read_work_queues()
-
-            pool_ids = [q.work_pool_id for q in queues]
-            wp_filter = WorkPoolFilter(id=WorkPoolFilterId(any_=pool_ids))
-            pools = await client.read_work_pools(work_pool_filter=wp_filter)
-            pool_id_name_map = {p.id: p.name for p in pools}
+                while page := await client.read_work_queues(offset=len(queues)):
+                    queues.extend(page)
 
             def sort_by_created_key(q: WorkQueue):
                 assert q.created is not None, "created is not None"
@@ -617,7 +614,7 @@ async def ls(
             for queue in sorted_queues:
                 row = [
                     f"{queue.name} [red](**)" if queue.is_paused else queue.name,
-                    pool_id_name_map[queue.work_pool_id],
+                    queue.work_pool_name,
                     str(queue.id),
                     (
                         f"[red]{queue.concurrency_limit}"
@@ -643,7 +640,10 @@ async def ls(
 
         async with get_client() as client:
             try:
-                queues = await client.read_work_queues(work_pool_name=pool)
+                while page := await client.read_work_queues(
+                    work_pool_name=pool, offset=len(queues)
+                ):
+                    queues.extend(page)
             except ObjectNotFound:
                 exit_with_error(f"No work pool found: {pool!r}")
 

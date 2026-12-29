@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.server import models, schemas
+from prefect.server.database import orm_models
 from prefect.types._datetime import now
 
 pytestmark = pytest.mark.clear_db
@@ -380,6 +381,28 @@ class TestReadWorkQueues:
         assert (result[1].name, result[1].priority) == ("C", 2)
         assert (result[2].name, result[2].priority) == ("B", 4)
         assert (result[3].name, result[3].priority) == ("A", 100)
+
+    async def test_read_work_queues_with_equal_priority_sorts_by_id(
+        self, session: AsyncSession, work_pool: orm_models.WorkPool
+    ):
+        for i in range(10):
+            await models.workers.create_work_queue(
+                session=session,
+                work_pool_id=work_pool.id,
+                work_queue=schemas.actions.WorkQueueCreate(name=f"queue-{i}"),
+            )
+        await session.execute(
+            sa.update(orm_models.WorkQueue)
+            .where(orm_models.WorkQueue.work_pool_id == work_pool.id)
+            .values(priority=1)
+        )
+
+        result = await models.workers.read_work_queues(
+            session=session, work_pool_id=work_pool.id
+        )
+        ids = [queue.id for queue in result]
+        assert len(ids) == 11
+        assert ids == sorted(ids)
 
 
 class TestUpdateWorkQueue:
