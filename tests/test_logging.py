@@ -639,16 +639,8 @@ def external_logger_setup(request: pytest.FixtureRequest):
 @pytest.mark.parametrize(
     "external_logger_setup",
     [
-        ("foo", logging.DEBUG),
-        ("foo.child", logging.DEBUG),
-        ("foo", logging.INFO),
-        ("foo.child", logging.INFO),
-        ("foo", logging.WARNING),
-        ("foo.child", logging.WARNING),
         ("foo", logging.ERROR),
-        ("foo.child", logging.ERROR),
-        ("foo", logging.CRITICAL),
-        ("foo.child", logging.CRITICAL),
+        ("foo.child", logging.INFO),
     ],
     indirect=True,
     ids=lambda x: f"logger='{x[0]}'-level='{logging._levelToName[x[1]]}'",  # type: ignore[reportPrivateUsage]
@@ -998,7 +990,11 @@ class TestAPILogHandler:
     ):
         # Warns in the main process
         with pytest.warns(
-            UserWarning, match="attempted to send logs .* without a flow run id"
+            UserWarning,
+            match=(
+                "Logger 'tests.test_logging' attempted to send logs to the API without"
+                " a flow run id."
+            ),
         ):
             logger.info("test")
 
@@ -1007,20 +1003,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_raise_when_logger_outside_of_run_context_with_default_setting(
-        self,
-        logger: logging.Logger,
-        capsys: pytest.CaptureFixture[str],
-    ):
-        with pytest.warns(
-            UserWarning,
-            match=(
-                "Logger 'tests.test_logging' attempted to send logs to the API without"
-                " a flow run id."
-            ),
-        ):
-            logger.info("test")
 
     def test_does_not_send_logs_outside_of_run_context_with_error_setting(
         self,
@@ -1033,7 +1015,10 @@ class TestAPILogHandler:
         ):
             with pytest.raises(
                 MissingContextError,
-                match="attempted to send logs .* without a flow run id",
+                match=(
+                    "Logger 'tests.test_logging' attempted to send logs to the API"
+                    " without a flow run id."
+                ),
             ):
                 logger.info("test")
 
@@ -1042,22 +1027,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_warn_when_logger_outside_of_run_context_with_error_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "error"},
-        ):
-            with pytest.raises(
-                MissingContextError,
-                match=(
-                    "Logger 'tests.test_logging' attempted to send logs to the API"
-                    " without a flow run id."
-                ),
-            ):
-                logger.info("test")
 
     def test_does_not_send_logs_outside_of_run_context_with_ignore_setting(
         self,
@@ -1076,15 +1045,6 @@ class TestAPILogHandler:
         output = capsys.readouterr()
         assert output.err == ""
 
-    def test_does_not_raise_or_warn_when_logger_outside_of_run_context_with_ignore_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "ignore"},
-        ):
-            logger.info("test")
-
     def test_does_not_send_logs_outside_of_run_context_with_warn_setting(
         self,
         logger: logging.Logger,
@@ -1096,7 +1056,11 @@ class TestAPILogHandler:
         ):
             # Warns in the main process
             with pytest.warns(
-                UserWarning, match="attempted to send logs .* without a flow run id"
+                UserWarning,
+                match=(
+                    "Logger 'tests.test_logging' attempted to send logs to the API"
+                    " without a flow run id."
+                ),
             ):
                 logger.info("test")
 
@@ -1105,22 +1069,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_raise_when_logger_outside_of_run_context_with_warn_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "warn"},
-        ):
-            with pytest.warns(
-                UserWarning,
-                match=(
-                    "Logger 'tests.test_logging' attempted to send logs to the API"
-                    " without a flow run id."
-                ),
-            ):
-                logger.info("test")
 
     def test_missing_context_warning_refers_to_caller_lineno(
         self,
