@@ -43,7 +43,7 @@ class TestEventRelatedFilterIncludes:
         self,
         filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
         event_class: type[ClientEvent | ServerEvent],
-    ) -> None:
+    ):
         assert filter_class().includes(make_event(event_class))
 
     @pytest.mark.parametrize(
@@ -72,6 +72,12 @@ class TestEventRelatedFilterIncludes:
             ({"labels": {"hello": "!*orl*"}}, False),
             # An empty labels specification is absent in the query path.
             ({"labels": {}}, True),
+            # Empty id/role label lists are dropped by the query path,
+            # while an empty value list for other labels matches nothing.
+            ({"labels": {"prefect.resource.id": []}}, True),
+            ({"labels": {"prefect.resource.role": []}}, True),
+            ({"labels": {"hello": []}}, False),
+            ({"labels": {"prefect.resource.id": "prefect.deployment.456"}}, True),
             # All criteria must hold on the same related resource, as in the
             # query path where they constrain a single event_resources row.
             ({"id": ["prefect.deployment.456"], "role": ["flow"]}, False),
@@ -84,14 +90,14 @@ class TestEventRelatedFilterIncludes:
         event_class: type[ClientEvent | ServerEvent],
         criteria: dict[str, Any],
         expected: bool,
-    ) -> None:
+    ):
         assert filter_class(**criteria).includes(make_event(event_class)) is expected
 
     def test_primary_resource_does_not_match(
         self,
         filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
         event_class: type[ClientEvent | ServerEvent],
-    ) -> None:
+    ):
         event = make_event(event_class)
         assert not filter_class(id=["prefect.flow-run.123"]).includes(event)
 
@@ -99,7 +105,7 @@ class TestEventRelatedFilterIncludes:
         self,
         filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
         event_class: type[ClientEvent | ServerEvent],
-    ) -> None:
+    ):
         event = event_class(
             event="prefect.flow-run.completed",
             resource={"prefect.resource.id": "prefect.flow-run.123"},
@@ -110,7 +116,7 @@ class TestEventRelatedFilterIncludes:
         self,
         filter_class: type[ClientEventRelatedFilter | ServerEventRelatedFilter],
         event_class: type[ClientEvent | ServerEvent],
-    ) -> None:
+    ):
         event = event_class(
             event="prefect.flow-run.completed",
             resource={"prefect.resource.id": "prefect.flow-run.123"},
