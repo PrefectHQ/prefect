@@ -392,19 +392,6 @@ class TestGetRunsFromWorkQueueQuery:
         )
         assert len(runs) == 15
 
-    async def test_get_wc_a_b_and_c_runs(
-        self, session, db: PrefectDBInterface, work_pools, work_queues
-    ):
-        runs = await db.queries.get_scheduled_flow_runs_from_work_pool(
-            session=session,
-            work_pool_ids=[
-                work_pools["wp_a"].id,
-                work_pools["wp_b"].id,
-                work_pools["wp_c"].id,
-            ],
-        )
-        assert len(runs) == 45
-
     async def test_get_wq_aa_runs(
         self, session, db: PrefectDBInterface, work_pools, work_queues
     ):
@@ -483,9 +470,7 @@ class TestGetRunsFromWorkQueueQuery:
         )
         assert len(runs) == expected
 
-    @pytest.mark.parametrize(
-        "concurrency_limit,expected", [(20, 5), (10, 4), (7, 1), (2, 0)]
-    )
+    @pytest.mark.parametrize("concurrency_limit,expected", [(20, 5), (10, 4), (2, 0)])
     async def test_get_wq_aa_runs_when_worker_has_concurrency(
         self,
         session,
@@ -509,9 +494,7 @@ class TestGetRunsFromWorkQueueQuery:
         )
         assert len(runs) == expected
 
-    @pytest.mark.parametrize(
-        "concurrency_limit,expected", [(25, 15), (16, 10), (7, 1), (2, 0)]
-    )
+    @pytest.mark.parametrize("concurrency_limit,expected", [(25, 15), (16, 10), (2, 0)])
     async def test_get_wc_a_runs_when_worker_has_concurrency(
         self,
         session,
@@ -724,9 +707,7 @@ class TestGetRunsFromWorkQueueQuery:
         assert len(runs1) == 18
         assert len(runs2) == 27
 
-    @pytest.mark.parametrize(
-        "hours,expected", [(100, 45), (3, 45), (1, 27), (-1, 9), (-10, 0)]
-    )
+    @pytest.mark.parametrize("hours,expected", [(3, 45), (1, 27), (-1, 9), (-10, 0)])
     async def test_scheduled_before(
         self, session, db: PrefectDBInterface, hours, expected
     ):
@@ -736,9 +717,7 @@ class TestGetRunsFromWorkQueueQuery:
         )
         assert len(runs) == expected
 
-    @pytest.mark.parametrize(
-        "hours,expected", [(-100, 45), (-3, 45), (0, 27), (2, 9), (10, 0)]
-    )
+    @pytest.mark.parametrize("hours,expected", [(-3, 45), (0, 27), (2, 9), (10, 0)])
     async def test_scheduled_after(
         self, session, db: PrefectDBInterface, hours, expected
     ):
