@@ -440,6 +440,52 @@ describe("mapTaskRunRetryEventsToStates", () => {
 			"COMPLETED",
 		]);
 	});
+
+	it("iterates a shared nested graph map only once", () => {
+		const nestedTaskRunGraphs = new Map<string, RunGraphData>();
+		const firstNestedGraph: RunGraphData = {
+			root_node_ids: ["nested-task-1"],
+			start_time: startTime,
+			end_time: null,
+			nodes: new Map([
+				["nested-task-1", createNode({ id: "nested-task-1" })],
+			]),
+			nested_task_run_graphs: nestedTaskRunGraphs,
+		};
+		const secondNestedGraph: RunGraphData = {
+			root_node_ids: ["nested-task-2"],
+			start_time: startTime,
+			end_time: null,
+			nodes: new Map([
+				["nested-task-2", createNode({ id: "nested-task-2" })],
+			]),
+			nested_task_run_graphs: nestedTaskRunGraphs,
+		};
+		nestedTaskRunGraphs.set("parent-task-1", firstNestedGraph);
+		nestedTaskRunGraphs.set("parent-task-2", secondNestedGraph);
+
+		let mapIterations = 0;
+		const values = nestedTaskRunGraphs.values.bind(nestedTaskRunGraphs);
+		nestedTaskRunGraphs.values = () => {
+			mapIterations += 1;
+			return values();
+		};
+
+		const graph: RunGraphData = {
+			root_node_ids: ["parent-task-1", "parent-task-2"],
+			start_time: startTime,
+			end_time: null,
+			nodes: new Map([
+				["parent-task-1", createNode({ id: "parent-task-1" })],
+				["parent-task-2", createNode({ id: "parent-task-2" })],
+			]),
+			nested_task_run_graphs: nestedTaskRunGraphs,
+		};
+
+		applyTaskRunRetryEventsToGraph(graph, new Map());
+
+		expect(mapIterations).toBe(1);
+	});
 });
 
 describe("indexTaskRunRetryEventsByResourceId", () => {

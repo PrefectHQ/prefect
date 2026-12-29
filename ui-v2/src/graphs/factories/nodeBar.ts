@@ -177,6 +177,7 @@ export function applyTaskRunRetryEventsToGraph(
 	eventsByResourceId: ReadonlyMap<string, RunGraphEvent[]>,
 ): void {
 	const visited = new Set<RunGraphData>();
+	const visitedNestedGraphMaps = new Set<ReadonlyMap<string, RunGraphData>>();
 	const applyToGraph = (graph: RunGraphData): void => {
 		if (visited.has(graph)) {
 			return;
@@ -193,7 +194,12 @@ export function applyTaskRunRetryEventsToGraph(
 					: undefined;
 			}
 		}
-		for (const nestedGraph of graph.nested_task_run_graphs?.values() ?? []) {
+		const nestedGraphs = graph.nested_task_run_graphs;
+		if (!nestedGraphs || visitedNestedGraphMaps.has(nestedGraphs)) {
+			return;
+		}
+		visitedNestedGraphMaps.add(nestedGraphs);
+		for (const nestedGraph of nestedGraphs.values()) {
 			applyToGraph(nestedGraph);
 		}
 	};
