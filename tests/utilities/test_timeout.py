@@ -2,10 +2,13 @@ import asyncio
 import sys
 import threading
 import time
+import uuid
+from concurrent.futures import Future
 
 import pytest
 
 from prefect._internal.concurrency.cancellation import CancelledError
+from prefect.futures import PrefectConcurrentFuture, wait
 from prefect.utilities.timeout import timeout, timeout_async
 
 
@@ -103,3 +106,36 @@ async def test_timeout_async_does_not_convert_external_cancelled_error():
     with pytest.raises(CancelledError):
         with timeout_async(seconds=10, timeout_exc_type=CustomTimeoutError):
             raise CancelledError("external cancellation")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+)
+@pytest.mark.timeout(method="thread")
+def test_zero_timeout_in_worker_thread_converts_cancellation_to_timeout_error():
+    errors: list[BaseException] = []
+
+    def run_zero_timeouts():
+        try:
+            for _ in range(20):
+                with pytest.raises(CustomTimeoutError):
+                    with timeout(seconds=0, timeout_exc_type=CustomTimeoutError):
+                        for _ in range(40):
+                            time.sleep(0.05)
+
+                pending_future: PrefectConcurrentFuture[object] = (
+                    PrefectConcurrentFuture(uuid.uuid4(), Future())
+                )
+                done, not_done = wait([pending_future], timeout=0)
+                assert done == set()
+                assert not_done == {pending_future}
+                assert pending_future._prefect_done_callbacks == []
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_zero_timeouts, daemon=True)
+    worker.start()
+    worker.join(timeout=10.0)
+
+    assert not worker.is_alive()
+    assert errors == []

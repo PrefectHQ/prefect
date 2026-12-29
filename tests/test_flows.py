@@ -1676,9 +1676,9 @@ class TestFlowTimeouts:
         def slow_task():
             nonlocal attempts
             attempts += 1
-            time.sleep(3)
+            time.sleep(5)
 
-        @flow(timeout_seconds=0.5)
+        @flow(timeout_seconds=2)
         def timed_flow():
             nonlocal flow_completed
             slow_task(return_state=True)
@@ -1689,7 +1689,7 @@ class TestFlowTimeouts:
         assert state.is_failed()
         assert state.name == "TimedOut"
         assert state.message is not None
-        assert "exceeded timeout of 0.5 second(s)" in state.message
+        assert "exceeded timeout of 2.0 second(s)" in state.message
         assert attempts == 1
         assert not flow_completed
 
@@ -1698,23 +1698,26 @@ class TestFlowTimeouts:
     )
     @pytest.mark.timeout(method="thread")
     def test_flow_timeout_not_swallowed_by_wait_with_longer_timeout(self):
+        wait_entered = False
         flow_completed = False
         future: PrefectConcurrentFuture[Any] = PrefectConcurrentFuture(
             uuid.uuid4(), Future()
         )
 
-        @flow(timeout_seconds=0.5)
+        @flow(timeout_seconds=2)
         def timed_flow():
-            nonlocal flow_completed
+            nonlocal wait_entered, flow_completed
+            wait_entered = True
             wait([future], timeout=10)
             flow_completed = True
 
         state = timed_flow(return_state=True)
 
+        assert wait_entered
         assert state.is_failed()
         assert state.name == "TimedOut"
         assert state.message is not None
-        assert "exceeded timeout of 0.5 second(s)" in state.message
+        assert "exceeded timeout of 2.0 second(s)" in state.message
         assert not flow_completed
         assert future._prefect_done_callbacks == []
 
