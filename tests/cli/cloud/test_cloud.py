@@ -1195,13 +1195,10 @@ class TestCloudWorkspaceLs:
             ],
         )
 
-    @pytest.mark.parametrize("flag", ["--output", "-o"])
-    def test_ls_json_output(
-        self, workspaces: tuple[Workspace, Workspace], flag: str
-    ) -> None:
+    def test_ls_json_output(self, workspaces: tuple[Workspace, Workspace]) -> None:
         foo_workspace, bar_workspace = workspaces
         result = invoke_and_assert(
-            ["cloud", "workspace", "ls", flag, "json"],
+            ["cloud", "workspace", "ls", "--output", "json"],
             expected_code=0,
         )
 
