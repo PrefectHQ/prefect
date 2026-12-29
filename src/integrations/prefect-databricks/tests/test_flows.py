@@ -1,3 +1,4 @@
+import asyncio
 import re
 from functools import partial
 
@@ -792,7 +793,7 @@ class TestJobsRunsWaitForCompletion:
     async def test_transient_errors_stop_at_max_wait_seconds(
         self, respx_mock_with_pass_through, databricks_credentials
     ):
-        route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+        respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
             side_effect=httpx.ConnectError("connection failed")
         )
 
@@ -803,8 +804,29 @@ class TestJobsRunsWaitForCompletion:
                 multi_task_jobs_runs_id=36108,
                 databricks_credentials=databricks_credentials,
                 max_wait_seconds=1,
+                poll_frequency_seconds=0,
+            )
+
+        assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+
+    async def test_slow_failed_checks_count_towards_max_wait_seconds(
+        self, respx_mock_with_pass_through, databricks_credentials
+    ):
+        async def slow_timeout(request):
+            await asyncio.sleep(1.5)
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+            side_effect=slow_timeout
+        )
+
+        with pytest.raises(DatabricksJobRunTimedOut):
+            await jobs_runs_wait_for_completion(
+                multi_task_jobs_runs_id=36108,
+                databricks_credentials=databricks_credentials,
+                max_wait_seconds=2,
                 poll_frequency_seconds=1,
             )
 
-        assert route.call_count == 2
-        assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
+        # one check (1.5s) and one wait (1s) already exceed the limit
+        assert route.call_count == 1

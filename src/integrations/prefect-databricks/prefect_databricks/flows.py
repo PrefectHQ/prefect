@@ -4,6 +4,7 @@ Module containing flows for interacting with Databricks
 
 import asyncio
 import inspect
+import time
 from logging import Logger
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -392,6 +393,7 @@ async def jobs_runs_wait_for_completion(
     """
     logger = get_run_logger()
 
+    start_time = time.monotonic()
     seconds_waited_for_run_completion = 0
     wait_for = []
     last_error: Optional[Exception] = None
@@ -420,7 +422,7 @@ async def jobs_runs_wait_for_completion(
                 poll_frequency_seconds,
             )
             await asyncio.sleep(poll_frequency_seconds)
-            seconds_waited_for_run_completion += poll_frequency_seconds
+            seconds_waited_for_run_completion = time.monotonic() - start_time
             continue
 
         # only wait for successful checks; a failed one would block the next check
@@ -443,7 +445,7 @@ async def jobs_runs_wait_for_completion(
 
         logger.info("Waiting for %s seconds.", poll_frequency_seconds)
         await asyncio.sleep(poll_frequency_seconds)
-        seconds_waited_for_run_completion += poll_frequency_seconds
+        seconds_waited_for_run_completion = time.monotonic() - start_time
 
     raise DatabricksJobRunTimedOut(
         f"Max wait time of {max_wait_seconds} seconds exceeded while waiting "
