@@ -2230,3 +2230,16 @@ class TestRRuleScheduleFromRRule:
         schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "America/New_York"
         assert list(schedule.to_rrule()) == []
+
+    def test_named_zone_until_at_datetime_max_clamps_instead_of_overflow(self):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+            until=datetime.datetime.max.replace(tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Asia/Kolkata"
+        assert schedule.to_rrule().after(
+            datetime.datetime(9999, 12, 30, 9, 0, tzinfo=kolkata)
+        ) == datetime.datetime(9999, 12, 31, 9, 0, tzinfo=kolkata)

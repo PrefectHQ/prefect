@@ -386,6 +386,20 @@ def _shift_rrule_clock_filters(
     )
 
 
+def _convert_until_to_target_tz(
+    plain_until: datetime.datetime,
+    target_tz: Optional[datetime.tzinfo],
+) -> datetime.datetime:
+    """Convert *plain_until* into *target_tz*, clamping at datetime horizon."""
+    try:
+        return plain_until.astimezone(target_tz)
+    except OverflowError:
+        bound = (
+            datetime.datetime.max if plain_until.year >= 9999 else datetime.datetime.min
+        )
+        return bound.replace(tzinfo=target_tz)
+
+
 def _normalize_rrule_dtstart(
     r: dateutil.rrule.rrule,
     target_timezone: Optional[str] = None,
@@ -423,7 +437,7 @@ def _normalize_rrule_dtstart(
                 tzinfo=until.tzinfo,
                 fold=until.fold,
             )
-            shifted_until = plain_until.astimezone(target_tz)
+            shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
             if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
                 raise ValueError(
                     "Cannot serialize rrule with an ambiguous repeated-hour "
@@ -672,7 +686,7 @@ def _normalize_rrule_dtstart(
                 tzinfo=until.tzinfo,
                 fold=until.fold,
             )
-            shifted_until = plain_until.astimezone(target_tz)
+            shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
             if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
                 raise ValueError(
                     "Cannot serialize EXRULE with an ambiguous repeated-hour "
@@ -700,7 +714,7 @@ def _normalize_rrule_dtstart(
             tzinfo=until.tzinfo,
             fold=until.fold,
         )
-        shifted_until = plain_until.astimezone(target_tz)
+        shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
         if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
             raise ValueError(
                 "Cannot serialize EXRULE with an ambiguous repeated-hour "
@@ -1162,7 +1176,7 @@ class RRuleSchedule(PrefectBaseModel):
                         tzinfo=ex_until.tzinfo,
                         fold=ex_until.fold,
                     )
-                    shifted_until = plain_until.astimezone(target_tz)
+                    shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
                     if shifted_until.fold and dateutil.tz.datetime_ambiguous(
                         shifted_until
                     ):
