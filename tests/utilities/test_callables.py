@@ -1433,6 +1433,25 @@ class TestEntrypointToSchema:
         schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
         assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
 
+    def test_async_signature_preserves_default_before_later_assignment(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                size = 10
+
+                async def sample(x: int = size):
+                    pass
+
+                size: int = 20
+                """
+            )
+        )
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
+
     @pytest.mark.parametrize("values", ["[10]", "[10, 20]"])
     def test_async_function_default_is_evaluated_once(
         self, tmp_path: Path, values: str

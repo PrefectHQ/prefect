@@ -6439,6 +6439,27 @@ class TestLoadFlowArgumentFromEntrypoint:
 
         assert load_flow_arguments_from_entrypoint(f"{path}:sample")["name"] == "first"
 
+    def test_async_flow_decorator_argument_before_later_assignment(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+
+                flow_name = "first"
+
+                @flow(name=flow_name)
+                async def sample():
+                    pass
+
+                flow_name: str = "second"
+                """
+            )
+        )
+        assert load_flow_arguments_from_entrypoint(f"{path}:sample")["name"] == "first"
+
     def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(
@@ -6719,6 +6740,30 @@ class TestSafeLoadFlowFromEntrypoint:
         assert result is not None
         assert result.parameters.properties["x"]["default"] == 10
         assert await result.fn() == (10, 20)
+
+    async def test_async_entrypoint_preserves_default_before_later_assignment(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+
+                size = 10
+
+                @flow
+                async def sample(x: int = size):
+                    return x
+
+                size: int = 20
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["default"] == 10
+        assert await result.fn() == 10
 
     def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
         path = tmp_path / "flow.py"
