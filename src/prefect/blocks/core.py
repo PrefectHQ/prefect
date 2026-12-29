@@ -1752,7 +1752,10 @@ class Block(BaseModel, ABC):
         except prefect.exceptions.ObjectAlreadyExists as err:
             if overwrite:
                 block_document_id = self._block_document_id
-                if block_document_id is None and name is not None:
+                # Only reuse the cached ID if it belongs to the document being overwritten.
+                if name is not None and (
+                    block_document_id is None or name != self._block_document_name
+                ):
                     existing_block_document = await client.read_block_document_by_name(
                         name=name, block_type_slug=self.get_block_type_slug()
                     )
@@ -1846,7 +1849,10 @@ class Block(BaseModel, ABC):
             except prefect.exceptions.ObjectAlreadyExists as err:
                 if overwrite:
                     block_document_id = self._block_document_id
-                    if block_document_id is None and name is not None:
+                    # Only reuse the cached ID if it belongs to the document being overwritten.
+                    if name is not None and (
+                        block_document_id is None or name != self._block_document_name
+                    ):
                         existing_block_document = (
                             sync_client.read_block_document_by_name(
                                 name=name, block_type_slug=self.get_block_type_slug()
