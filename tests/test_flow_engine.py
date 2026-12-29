@@ -1869,43 +1869,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert task_run_count == 2, "Task should be reset and run again"
 
-    @pytest.mark.xfail
-    async def test_flow_retry_with_branched_tasks(self, sync_prefect_client):
-        flow_run_count = 0
-
-        @task
-        def identity(value):
-            return value
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            # Raise on the first run but use 'foo'
-            if flow_run_count == 1:
-                identity("foo")
-                raise ValueError()
-            else:
-                # On the second run, switch to 'bar'
-                result = identity("bar")
-
-            return result
-
-        my_flow()
-
-        assert flow_run_count == 2
-
-        # The state is pulled from the API and needs to be decoded
-        document = await (await my_flow().result()).result()
-        result = sync_prefect_client.retrieve_data(document)
-
-        assert result == "bar"
-        # AssertionError: assert 'foo' == 'bar'
-        # Wait, what? Because tasks are identified by dynamic key which is a simple
-        # increment each time the task is called, if there branching is different
-        # after a flow run retry, the stale value will be pulled from the cache.
-
     async def test_flow_retry_with_no_error_in_flow_and_one_failed_child_flow(
         self, sync_prefect_client
     ):
@@ -4436,45 +4399,6 @@ class TestPauseFlowRun:
         )
         assert schema is not None
 
-    @pytest.mark.xfail(
-        reason="Client-side task run orchestration does not prevent tasks from running in paused flows yet"
-    )
-    async def test_paused_task_polling(self, prefect_client):
-        sleeper = AsyncMock(side_effect=[None, None, None, None, None])
-
-        @task
-        async def doesnt_pause():
-            return 42
-
-        @task
-        async def doesnt_run():
-            assert False, "This task should not run"
-
-        @flow
-        async def pausing_flow():
-            await doesnt_pause()
-            # don't wait on this to avoid blocking execution
-            asyncio.create_task(pause_flow_run(timeout=20, poll_interval=100))
-
-            # wait for the flow run to enter the paused state
-            flow_run_id = FlowRunContext.get().flow_run.id
-            flow_run = await prefect_client.read_flow_run(flow_run_id)
-            while not flow_run.state.is_paused():
-                await asyncio.sleep(0.1)
-                flow_run = await prefect_client.read_flow_run(flow_run_id)
-
-            # execution isn't blocked, so this task should enter the engine, but not begin
-            # execution
-            with mock.patch("prefect.task_engine.anyio.sleep", sleeper):
-                with pytest.raises(RuntimeError):
-                    # the sleeper mock will exhaust its side effects after 6 calls
-                    await doesnt_run()
-
-        await pausing_flow()
-
-        sleep_intervals = [c.args[0] for c in sleeper.call_args_list]
-        assert len(sleep_intervals) == 6
-
 
 class TestFlowRunSuspensionRequest:
     def test_raise_if_requested_uses_marked_suspended_state(self):
@@ -6353,26 +6277,6 @@ class TestAsyncGenerators:
         except ValueError:
             pass
         assert values == [1, 2, 1, 2, 1, 2]
-
-    @pytest.mark.xfail(
-        reason="Synchronous sleep in an async flow is not interruptible by async timeout"
-    )
-    async def test_generator_timeout_with_sync_sleep(self):
-        """
-        Test that a generator can timeout
-        """
-
-        @flow(timeout_seconds=0.1)
-        async def g():
-            yield 1
-            time.sleep(2)
-            yield 2
-
-        values = []
-        with pytest.raises(TimeoutError):
-            async for v in g():
-                values.append(v)
-        assert values == [1]
 
     async def test_generator_timeout_with_async_sleep(self):
         """

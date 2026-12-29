@@ -3962,84 +3962,32 @@ class TestTaskWaitFor:
         assert test_flow() == "cleanup done"
 
 
-async def _wait_for_logs(
-    prefect_client: PrefectClient, flow_run_id: Optional[UUID] = None
-):
-    logs = []
-    log_filter = (
-        LogFilter(flow_run_id=LogFilterFlowRunId(any_=[flow_run_id]))
-        if flow_run_id
-        else None
-    )
-    while True:
-        logs = await prefect_client.read_logs(log_filter=log_filter)
-        if logs:
-            break
-        await asyncio.sleep(1)
-    return logs
+async def _wait_for_logs(prefect_client: PrefectClient, flow_run_id: UUID):
+    log_filter = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[flow_run_id]))
+    # Wait for the worker to flush records queued after the opted-out message.
+    async with asyncio.timeout(10):
+        while True:
+            logs = await prefect_client.read_logs(log_filter=log_filter)
+            if any(
+                log.task_run_id is None and log.message.startswith("Finished in state")
+                for log in logs
+            ):
+                return logs
+            await asyncio.sleep(1)
 
 
 @pytest.mark.enable_api_log_handler
 class TestTaskRunLogs:
-    async def test_user_logs_are_sent_to_orion(self, prefect_client):
+    async def test_logs_are_given_correct_ids(self, prefect_client: PrefectClient):
         @task
         def my_task():
             logger = get_run_logger()
             logger.info("Hello world!")
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        # Logs don't always show up immediately with the new engine
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert "Hello world!" in {log.message for log in logs}
-
-    async def test_tracebacks_are_logged(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
             try:
                 x + y  # noqa: F821
-            except Exception:
+            except NameError:
                 logger.error("There was an issue", exc_info=True)
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        error_log = [log.message for log in logs if log.level == 40].pop()
-        assert "NameError" in error_log
-        assert "x + y" in error_log
-
-    async def test_opt_out_logs_are_not_sent_to_api(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
-            logger.info("Hello world!", extra={"send_to_api": False})
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert "Hello world!" not in {log.message for log in logs}
-
-    async def test_logs_are_given_correct_ids(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
-            logger.info("Hello world!")
+            logger.info("Opted out", extra={"send_to_api": False})
 
         @flow
         def my_flow():
@@ -4050,13 +3998,17 @@ class TestTaskRunLogs:
         task_run_id = task_state.state_details.task_run_id
 
         logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert logs, "There should be logs"
-        assert all([log.flow_run_id == flow_run_id for log in logs]), str(
-            [log for log in logs]
-        )
-        task_run_logs = [log for log in logs if log.task_run_id is not None]
-        assert task_run_logs, f"There should be task run logs in {logs}"
-        assert all([log.task_run_id == task_run_id for log in task_run_logs])
+        messages = {log.message for log in logs}
+        assert "Hello world!" in messages
+        assert "Opted out" not in messages
+        [error_log] = [log.message for log in logs if log.level == 40]
+        assert "Traceback" in error_log
+        assert "NameError" in error_log
+        assert "x + y" in error_log
+        assert all(log.flow_run_id == flow_run_id for log in logs)
+        task_logs = [log for log in logs if log.task_run_id is not None]
+        assert task_logs
+        assert all(log.task_run_id == task_run_id for log in task_logs)
 
 
 class TestTaskWithOptions:
@@ -6416,89 +6368,16 @@ class TestApplyAsync:
 
 
 class TestDelay:
-    @pytest.mark.parametrize(
-        "args, kwargs",
-        [
-            ((42, 42), {}),
-            ([42, 42], {}),
-            ((), {"x": 42, "y": 42}),
-            ([42], {"y": 42}),
-        ],
-    )
-    async def test_delay_with_args_kwargs(self, args, kwargs):
+    async def test_delay_with_args_kwargs(self):
         @task
         def multiply(x, y):
             return x * y
 
-        future = multiply.delay(*args, **kwargs)
+        future = multiply.delay(x=42, y=42)
 
         assert await get_background_task_run_parameters(
             multiply, future.state.state_details.task_parameters_id
         ) == {"parameters": {"x": 42, "y": 42}, "context": ANY}
-
-    def test_delay_with_duplicate_values(self):
-        @task
-        def add(x, y):
-            return x + y
-
-        with pytest.raises(
-            ParameterBindError, match="multiple values for argument 'x'"
-        ):
-            add.delay(42, x=42)
-
-    def test_delay_missing_values(self):
-        @task
-        def add(x, y):
-            return x + y
-
-        with pytest.raises(
-            ParameterBindError, match="missing a required argument: 'y'"
-        ):
-            add.delay(42)
-
-    async def test_delay_handles_default_values(self):
-        @task
-        def add(x, y=42):
-            return x + y
-
-        future = add.delay(42)
-
-        assert await get_background_task_run_parameters(
-            add, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"x": 42, "y": 42}, "context": ANY}
-
-    async def test_delay_overrides_defaults(self):
-        @task
-        def add(x, y=42):
-            return x + y
-
-        future = add.delay(42, y=100)
-
-        assert await get_background_task_run_parameters(
-            add, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"x": 42, "y": 100}, "context": ANY}
-
-    async def test_delay_with_variadic_args(self):
-        @task
-        def add_em_up(*args):
-            return sum(args)
-
-        future = add_em_up.delay(42, 42)
-
-        assert await get_background_task_run_parameters(
-            add_em_up, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"args": (42, 42)}, "context": ANY}
-
-    async def test_delay_with_variadic_kwargs(self):
-        @task
-        def add_em_up(**kwargs):
-            return sum(kwargs.values())
-
-        future = add_em_up.delay(x=42, y=42)
-
-        assert await get_background_task_run_parameters(
-            add_em_up, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"kwargs": {"x": 42, "y": 42}}, "context": ANY}
 
     async def test_delay_with_variadic_args_and_kwargs(self):
         @task

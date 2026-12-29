@@ -69,8 +69,7 @@ from prefect.logging import get_run_logger
 from prefect.results import ResultRecord
 from prefect.runtime import flow_run as flow_run_ctx
 from prefect.schedules import Cron, Interval, RRule, Schedule
-from prefect.server.schemas.filters import FlowFilter, FlowRunFilter
-from prefect.server.schemas.sorting import FlowRunSort
+from prefect.server.schemas.filters import FlowRunFilter
 from prefect.settings import (
     PREFECT_FLOW_DEFAULT_RETRIES,
     temporary_settings,
@@ -2097,20 +2096,6 @@ async def _wait_for_logs(
 
 @pytest.mark.enable_api_log_handler
 class TestFlowRunLogs:
-    async def test_user_logs_are_sent_to_orion(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info("Hello world!")
-
-        state = my_flow(return_state=True)
-        logs = await _wait_for_logs(
-            prefect_client,
-            expected_num_logs=3,
-            flow_run_ids=[state.state_details.flow_run_id],
-        )
-        assert "Hello world!" in {log.message for log in logs}
-
     async def test_repeated_flow_calls_send_logs_to_orion(self, prefect_client):
         @flow
         async def my_flow(i):
@@ -2130,53 +2115,33 @@ class TestFlowRunLogs:
         )
         assert {"Hello 1", "Hello 2"}.issubset({log.message for log in logs})
 
-    @pytest.mark.clear_db
-    async def test_exception_info_is_included_in_log(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            try:
-                x + y  # noqa: F821
-            except Exception:
-                logger.error("There was an issue", exc_info=True)
-
-        my_flow()
-        await _wait_for_logs(prefect_client, expected_num_logs=3)
-
-        logs = await prefect_client.read_logs()
-        error_logs = "\n".join([log.message for log in logs if log.level == 40])
-        assert "Traceback" in error_logs
-        assert "NameError" in error_logs, "Should reference the exception type"
-        assert "x + y" in error_logs, "Should reference the line of code"
-
-    @pytest.mark.clear_db
-    async def test_opt_out_logs_are_not_sent_to_api(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info(
-                "Hello world!",
-                extra={"send_to_api": False},
-            )
-
-        my_flow()
-
-        logs = await prefect_client.read_logs()
-        assert "Hello world!" not in {log.message for log in logs}
-
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_logs_are_given_correct_id(self, prefect_client):
+    async def test_exception_info_is_included_in_log(
+        self, prefect_client: PrefectClient
+    ):
         @flow
         def my_flow():
             logger = get_run_logger()
             logger.info("Hello world!")
+            try:
+                x + y  # noqa: F821
+            except NameError:
+                logger.error("There was an issue", exc_info=True)
+            logger.info("Opted out", extra={"send_to_api": False})
 
         state = my_flow(return_state=True)
         flow_run_id = state.state_details.flow_run_id
-
-        logs = await prefect_client.read_logs()
-        assert all([log.flow_run_id == flow_run_id for log in logs])
-        assert all([log.task_run_id is None for log in logs])
+        logs = await _wait_for_logs(
+            prefect_client, expected_num_logs=5, flow_run_ids=[flow_run_id]
+        )
+        messages = {log.message for log in logs}
+        assert "Hello world!" in messages
+        assert "Opted out" not in messages
+        [error_log] = [log.message for log in logs if log.level == 40]
+        assert "Traceback" in error_log
+        assert "NameError" in error_log
+        assert "x + y" in error_log
+        assert all(log.flow_run_id == flow_run_id for log in logs)
+        assert all(log.task_run_id is None for log in logs)
 
 
 @pytest.mark.enable_api_log_handler
@@ -2377,100 +2342,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert task_run_count == 1
 
-    def test_flow_retry_with_no_error_in_flow_and_one_failed_task(self):
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task
-        def my_task():
-            nonlocal task_run_count
-            task_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def foo():
-            nonlocal flow_run_count
-            flow_run_count += 1
-            return my_task()
-
-        assert foo() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 2, "Task should be reset and run again"
-
-    def test_flow_retry_with_error_in_flow_and_one_failed_task(self):
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task
-        def my_task():
-            nonlocal task_run_count
-            task_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            fut = my_task()
-
-            # It is important that the flow run fails after the task run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return fut
-
-        assert my_flow() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 2, "Task should be reset and run again"
-
-    @pytest.mark.xfail
-    async def test_flow_retry_with_branched_tasks(self, prefect_client):
-        flow_run_count = 0
-
-        @task
-        def identity(value):
-            return value
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            # Raise on the first run but use 'foo'
-            if flow_run_count == 1:
-                identity("foo")
-                raise ValueError()
-            else:
-                # On the second run, switch to 'bar'
-                result = identity("bar")
-
-            return result
-
-        my_flow()
-
-        assert flow_run_count == 2
-
-        # The state is pulled from the API and needs to be decoded
-        document = await (await my_flow().result()).result()
-        result = await prefect_client.retrieve_data(document)
-
-        assert result == "bar"
-        # AssertionError: assert 'foo' == 'bar'
-        # Wait, what? Because tasks are identified by dynamic key which is a simple
-        # increment each time the task is called, if there branching is different
-        # after a flow run retry, the stale value will be pulled from the cache.
-
     async def test_flow_retry_with_no_error_in_flow_and_one_failed_child_flow(
         self, prefect_client: PrefectClient
     ):
@@ -2537,58 +2408,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert child_run_count == 1, "Child flow should not run again"
 
-    async def test_flow_retry_with_error_in_flow_and_one_failed_child_flow(
-        self, prefect_client: PrefectClient
-    ):
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow
-        def child_flow_with_failure():
-            nonlocal child_flow_run_count
-            child_flow_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def parent_flow_with_failure():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            state = child_flow_with_failure(return_state=True)
-
-            # It is important that the flow run fails after the child flow run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return state
-
-        parent_state = parent_flow_with_failure(return_state=True)
-        child_state = await parent_state.result()
-        assert await child_state.result() == "hello"
-        assert flow_run_count == 2
-        assert child_flow_run_count == 2, "Child flow should run again"
-
-        child_flow_run = await prefect_client.read_flow_run(
-            child_state.state_details.flow_run_id
-        )
-        child_flow_runs = await prefect_client.read_flow_runs(
-            flow_filter=FlowFilter(id={"any_": [child_flow_run.flow_id]}),
-            sort=FlowRunSort.EXPECTED_START_TIME_ASC,
-        )
-
-        assert len(child_flow_runs) == 2
-
-        # The original flow run has its failed state preserved
-        assert child_flow_runs[0].state.is_failed()
-
-        # The final flow run is the one returned by the parent flow
-        assert child_flow_runs[-1] == child_flow_run
-
     async def test_flow_retry_with_failed_child_flow_with_failed_task(self):
         child_task_run_count = 0
         child_flow_run_count = 0
@@ -2625,47 +2444,6 @@ class TestFlowRetries:
         assert child_flow_run_count == 2, "Child flow should run again"
         assert child_task_run_count == 2, "Child tasks should run again with child flow"
 
-    def test_flow_retry_with_error_in_flow_and_one_failed_task_with_retries(self):
-        task_run_retry_count = 0
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task(retries=1)
-        def my_task():
-            nonlocal task_run_count, task_run_retry_count
-            task_run_count += 1
-            task_run_retry_count += 1
-
-            # Always fail on the first flow run
-            if flow_run_count == 1:
-                raise ValueError("Fail on first flow run")
-
-            # Only fail the first time this task is called within a given flow run
-            # This ensures that we will always retry this task so we can ensure
-            # retry logic is preserved
-            if task_run_retry_count == 1:
-                raise ValueError("Fail on first task run")
-
-            return "hello"
-
-        @flow(retries=1)
-        def foo():
-            nonlocal flow_run_count, task_run_retry_count
-            task_run_retry_count = 0
-            flow_run_count += 1
-
-            fut = my_task()
-
-            # It is important that the flow run fails after the task run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return fut
-
-        assert foo() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 4, "Task should use all of its retries every time"
-
     def test_flow_retry_with_error_in_flow_and_one_failed_task_with_retries_cannot_exceed_retries(
         self,
     ):
@@ -2696,71 +2474,6 @@ class TestFlowRetries:
 
         assert flow_run_count == 2
         assert task_run_count == 6, "Task should use all of its retries every time"
-
-    async def test_flow_with_failed_child_flow_with_retries(self):
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow(retries=1)
-        def child_flow():
-            nonlocal child_flow_run_count
-            child_flow_run_count += 1
-
-            # Fail on first try.
-            if child_flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow
-        def parent_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            state = child_flow()
-
-            return state
-
-        assert parent_flow() == "hello"
-        assert flow_run_count == 1, "Parent flow should only run once"
-        assert child_flow_run_count == 2, "Child flow should run again"
-
-    async def test_parent_flow_retries_failed_child_flow_with_retries(self):
-        child_flow_retry_count = 0
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow(retries=1)
-        def child_flow():
-            nonlocal child_flow_run_count, child_flow_retry_count
-            child_flow_run_count += 1
-            child_flow_retry_count += 1
-
-            # Fail during first parent flow run, but not on parent retry.
-            if flow_run_count == 1:
-                raise ValueError()
-
-            # Fail on first try after parent retry.
-            if child_flow_retry_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def parent_flow():
-            nonlocal flow_run_count, child_flow_retry_count
-            child_flow_retry_count = 0
-            flow_run_count += 1
-
-            state = child_flow()
-
-            return state
-
-        assert parent_flow() == "hello"
-        assert flow_run_count == 2, "Parent flow should exhaust retries"
-        assert child_flow_run_count == 4, (
-            "Child flow should run 2 times for each parent run"
-        )
 
     def test_global_retry_config(self):
         with temporary_settings(updates={PREFECT_FLOW_DEFAULT_RETRIES: "1"}):

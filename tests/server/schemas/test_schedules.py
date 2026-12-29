@@ -1865,26 +1865,6 @@ class TestRRuleSchedule:
         assert [dt.astimezone(utc) for dt in schedule.to_rrule()] == expected
         assert [dt.astimezone(utc) for dt in dates] == expected
 
-    @pytest.mark.xfail(
-        reason="we currently cannot roundtrip RRuleSchedule objects for all timezones"
-    )
-    async def test_rrule_schedule_handles_rruleset_roundtrips(self):
-        s1 = RRuleSchedule(
-            rrule=(
-                "DTSTART:19970902T090000\n"
-                "RRULE:FREQ=YEARLY;COUNT=2;BYDAY=TU\n"
-                "RRULE:FREQ=YEARLY;COUNT=1;BYDAY=TH\n"
-            )
-        )
-        s2 = RRuleSchedule.from_rrule(s1.to_rrule())
-        s1_dates = await s1.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("UTC"))
-        )
-        s2_dates = await s2.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("UTC"))
-        )
-        assert s1_dates == s2_dates
-
     async def test_rrule_schedule_rejects_rrulesets_with_many_dtstart_timezones(self):
         dt_nyc = datetime(2018, 1, 11, 4, tzinfo=ZoneInfo("America/New_York"))
         dt_chicago = datetime(2018, 1, 11, 3, tzinfo=ZoneInfo("America/Chicago"))
@@ -1904,25 +1884,6 @@ class TestRRuleSchedule:
 
         with pytest.raises(ValueError, match="too many dtstarts"):
             RRuleSchedule.from_rrule(rrset)
-
-    @pytest.mark.xfail(
-        reason="we currently cannot roundtrip RRuleSchedule objects for all timezones"
-    )
-    async def test_rrule_schedule_handles_rrule_roundtrips(self):
-        dt = datetime(2018, 3, 11, 4, tzinfo=ZoneInfo("Europe/Berlin"))
-        base_rule = rrule.rrule(rrule.HOURLY, dtstart=dt)
-        s1 = RRuleSchedule.from_rrule(base_rule)
-        s2 = RRuleSchedule.from_rrule(s1.to_rrule())
-        assert s1.timezone == "CET"
-        assert s2.timezone == "CET"
-        base_dates = list(base_rule.xafter(datetime(1900, 1, 1), count=5))
-        s1_dates = await s1.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("Europe/Berlin"))
-        )
-        s2_dates = await s2.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("Europe/Berlin"))
-        )
-        assert base_dates == s1_dates == s2_dates
 
     async def test_rrule_from_str(self):
         # create a schedule from an RRule object
