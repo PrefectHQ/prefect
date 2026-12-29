@@ -213,10 +213,15 @@ def pull_from_azure_blob_storage(
             "Credentials must contain either connection_string or account_url"
         )
 
-    prefix = f"{folder}/" if folder and not folder.endswith("/") else folder
+    # Projects pushed from Windows have backslashes in their blob names
+    prefix = folder.replace("\\", "/")
+    if prefix and not prefix.endswith("/"):
+        prefix += "/"
 
     with container_client as client:
-        for blob in client.list_blobs(name_starts_with=prefix, include=["metadata"]):
+        for blob in client.list_blobs(name_starts_with=folder, include=["metadata"]):
+            if not blob.name.replace("\\", "/").startswith(prefix):
+                continue
             if blob.name.endswith("/"):
                 continue
             blob_metadata = blob.metadata or {}
