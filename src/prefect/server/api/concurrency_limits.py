@@ -16,6 +16,7 @@ from uuid import UUID
 from fastapi import Body, Depends, HTTPException, Path, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
+from starlette.convertors import PathConvertor, register_url_convertor
 
 import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
@@ -32,6 +33,18 @@ from prefect.server.models import concurrency_limits_v2 as cl_v2_models
 from prefect.server.utilities.server import PrefectRouter
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
 from prefect.types._concurrency import ConcurrencyLeaseHolder
+
+
+class TagConvertor(PathConvertor):
+    """
+    Match a whole tag. Unlike the `path` convertor, this includes newlines, so that
+    a tag with a trailing newline does not address the limit of the tag without it.
+    """
+
+    regex = "(?s:.+)"
+
+
+register_url_convertor("tag", TagConvertor())
 
 router: PrefectRouter = PrefectRouter(
     prefix="/concurrency_limits", tags=["Concurrency Limits"]
@@ -154,7 +167,7 @@ async def read_concurrency_limit(
     return model
 
 
-@router.get("/tag/{tag:path}")
+@router.get("/tag/{tag:tag}")
 async def read_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name", alias="tag"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
@@ -247,7 +260,7 @@ async def read_concurrency_limits(
     return combined[offset : offset + limit]
 
 
-@router.post("/tag/{tag:path}/reset")
+@router.post("/tag/{tag:tag}/reset")
 async def reset_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name"),
     slot_override: Optional[List[UUID]] = Body(
@@ -380,7 +393,7 @@ async def delete_concurrency_limit(
             )
 
 
-@router.delete("/tag/{tag:path}")
+@router.delete("/tag/{tag:tag}")
 async def delete_concurrency_limit_by_tag(
     tag: str = Path(..., description="The tag name"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
