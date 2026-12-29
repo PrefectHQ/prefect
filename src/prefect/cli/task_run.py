@@ -152,11 +152,29 @@ async def ls(
         [StateType(st.upper()) for st in state_type] if state_type else None
     )
 
+    # Prefect state names that `str.capitalize()` would mangle
+    multi_word_state_names = {
+        name.upper(): name
+        for name in (
+            "AwaitingRetry",
+            "AwaitingConcurrencySlot",
+            "NotReady",
+            "RolledBack",
+            "TimedOut",
+        )
+    }
+
+    state_names: list[str] = []
+    for s in state or []:
+        if s.upper() in multi_word_state_names:
+            state_names.append(multi_word_state_names[s.upper()])
+        else:
+            # Also match the name as typed so custom state names can be found
+            state_names.extend([s, s.capitalize()])
+
     if state or parsed_state_types:
         state_filter = TaskRunFilterState(
-            name=TaskRunFilterStateName(any_=[s.capitalize() for s in state])
-            if state
-            else None,
+            name=TaskRunFilterStateName(any_=state_names) if state else None,
             type=TaskRunFilterStateType(any_=parsed_state_types)
             if parsed_state_types
             else None,
@@ -300,7 +318,7 @@ async def logs(
     if head and tail:
         exit_with_error("Please provide either a `head` or `tail` option but not both.")
 
-    if tail:
+    if tail and not reverse:
         offset = max(0, num_logs - LOGS_DEFAULT_PAGE_SIZE)
 
     log_filter = LogFilter(task_run_id=LogFilterTaskRunId(any_=[id]))
@@ -361,7 +379,7 @@ async def logs(
 
             num_logs_returned += num_logs_to_return_from_page
 
-            if tail:
+            if tail and not reverse:
                 if offset != 0:
                     offset = (
                         0
@@ -371,7 +389,10 @@ async def logs(
                 else:
                     more_logs = False
             else:
-                if len(page_logs) == LOGS_DEFAULT_PAGE_SIZE:
+                if (
+                    len(page_logs) == LOGS_DEFAULT_PAGE_SIZE
+                    and num_logs_returned < num_logs
+                ):
                     offset += LOGS_DEFAULT_PAGE_SIZE
                 else:
                     more_logs = False

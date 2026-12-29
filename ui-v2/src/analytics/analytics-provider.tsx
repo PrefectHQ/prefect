@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { buildGetSettingsQuery, buildGetVersionQuery } from "@/api/admin";
+import { useAuthSafe } from "@/auth";
 import {
 	initAmplitude,
 	isAmplitudeConfigured,
@@ -14,12 +15,14 @@ type ServerSettings = {
 };
 
 export function AnalyticsProvider({ children }: { children: ReactNode }) {
+	const auth = useAuthSafe();
+	const isAuthenticated = auth ? !auth.isLoading && auth.isAuthenticated : true;
 	const [amplitudeInitialized, setAmplitudeInitialized] = useState(false);
 	const trackingAttempted = useRef(false);
 
 	const { data: settings } = useQuery({
 		...buildGetSettingsQuery(),
-		enabled: isAmplitudeConfigured(),
+		enabled: isAuthenticated && isAmplitudeConfigured(),
 	});
 	const analyticsEnabled =
 		(settings as ServerSettings | undefined)?.server?.analytics_enabled ??
@@ -33,7 +36,7 @@ export function AnalyticsProvider({ children }: { children: ReactNode }) {
 
 	const { data: version } = useQuery({
 		...buildGetVersionQuery(),
-		enabled: amplitudeInitialized,
+		enabled: isAuthenticated && amplitudeInitialized,
 	});
 
 	useEffect(() => {

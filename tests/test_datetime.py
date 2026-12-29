@@ -89,6 +89,55 @@ class TestStartOfDay:
         assert result.tzinfo is not None
         assert result.utcoffset() == FIXED.utcoffset()
 
+    def test_fixed_offset(self):
+        offset = datetime.timedelta(hours=5, minutes=30)
+        dt = datetime.datetime(
+            2024, 6, 15, 14, 30, 45, tzinfo=datetime.timezone(offset)
+        )
+        result = start_of_day(dt)
+
+        assert (result.year, result.month, result.day) == (2024, 6, 15)
+        assert (result.hour, result.minute, result.second, result.microsecond) == (
+            0,
+            0,
+            0,
+            0,
+        )
+        assert result.utcoffset() == offset
+
+    def test_parsed_fixed_offset(self):
+        dt = parse_datetime("2023-06-01T23:30:00+05:30")
+        result = start_of_day(dt)
+
+        assert (result.year, result.month, result.day) == (2023, 6, 1)
+        assert (result.hour, result.minute, result.second, result.microsecond) == (
+            0,
+            0,
+            0,
+            0,
+        )
+        assert result.utcoffset() == datetime.timedelta(hours=5, minutes=30)
+
+    @pytest.mark.parametrize(
+        "dt",
+        [
+            datetime.datetime(2024, 6, 15, 14, 30, 45, tzinfo=datetime.UTC),
+            datetime.datetime(2024, 6, 15, 14, 30, 45),
+        ],
+    )
+    def test_utc_and_naive(self, dt: datetime.datetime):
+        result = start_of_day(dt)
+
+        assert (result.year, result.month, result.day) == (2024, 6, 15)
+        assert (result.hour, result.minute, result.second, result.microsecond) == (
+            0,
+            0,
+            0,
+            0,
+        )
+        assert result.tzinfo is not None
+        assert result.utcoffset() == datetime.timedelta(0)
+
 
 class TestEndOfPeriod:
     @pytest.mark.parametrize(
@@ -143,11 +192,91 @@ class TestEndOfPeriod:
     def test_invalid_period_raises(self):
         # NOTE: pendulum (Python < 3.13) silently ignores unknown periods, so
         # this assertion only holds on Python >= 3.13 (whenever backend).
-        import sys
-
         if sys.version_info >= (3, 13):
             with pytest.raises(ValueError, match="Invalid period"):
                 end_of_period(FIXED, "century")
+
+    @pytest.mark.parametrize(
+        "period, expected",
+        [
+            ("second", (2024, 6, 15, 14, 30, 45, 999999)),
+            ("minute", (2024, 6, 15, 14, 30, 59, 999999)),
+            ("hour", (2024, 6, 15, 14, 59, 59, 999999)),
+            ("day", (2024, 6, 15, 23, 59, 59, 999999)),
+            # June 15 (Sat) -> end of ISO week = Sunday June 16
+            ("week", (2024, 6, 16, 23, 59, 59, 999999)),
+        ],
+    )
+    def test_fixed_offset(
+        self, period: str, expected: tuple[int, int, int, int, int, int, int]
+    ):
+        offset = datetime.timedelta(hours=5, minutes=30)
+        dt = datetime.datetime(
+            2024, 6, 15, 14, 30, 45, tzinfo=datetime.timezone(offset)
+        )
+        result = end_of_period(dt, period)
+
+        assert (
+            result.year,
+            result.month,
+            result.day,
+            result.hour,
+            result.minute,
+            result.second,
+            result.microsecond,
+        ) == expected
+        assert result.utcoffset() == offset
+
+    def test_parsed_fixed_offset(self):
+        dt = parse_datetime("2023-06-01T23:30:00+05:30")
+        result = end_of_period(dt, "minute")
+
+        assert (
+            result.year,
+            result.month,
+            result.day,
+            result.hour,
+            result.minute,
+            result.second,
+            result.microsecond,
+        ) == (2023, 6, 1, 23, 30, 59, 999999)
+        assert result.utcoffset() == datetime.timedelta(hours=5, minutes=30)
+
+    @pytest.mark.parametrize(
+        "dt",
+        [
+            datetime.datetime(2024, 6, 15, 14, 30, 45, tzinfo=datetime.UTC),
+            datetime.datetime(2024, 6, 15, 14, 30, 45),
+        ],
+    )
+    def test_utc_and_naive(self, dt: datetime.datetime):
+        result = end_of_period(dt, "minute")
+
+        assert (
+            result.year,
+            result.month,
+            result.day,
+            result.hour,
+            result.minute,
+            result.second,
+            result.microsecond,
+        ) == (2024, 6, 15, 14, 30, 59, 999999)
+        assert result.tzinfo is not None
+        assert result.utcoffset() == datetime.timedelta(0)
+
+    def test_invalid_period_raises_for_fixed_offset(self):
+        if sys.version_info >= (3, 13):
+            dt = datetime.datetime(
+                2024,
+                6,
+                15,
+                14,
+                30,
+                45,
+                tzinfo=datetime.timezone(datetime.timedelta(hours=5)),
+            )
+            with pytest.raises(ValueError, match="Invalid period"):
+                end_of_period(dt, "century")
 
 
 class TestInLocalTz:

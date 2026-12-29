@@ -43,6 +43,7 @@ UI_URL_FORMATS = {
     "work-queue": "work-queues/work-queue/{obj_id}",
     "concurrency-limit": "concurrency-limits/concurrency-limit/{obj_id}",
     "deployment": "deployments/deployment/{obj_id}",
+    "deployment-response": "deployments/deployment/{obj_id}",
     "automation": "automations/automation/{obj_id}",
     "received-event": "events/event/{occurred}/{obj_id}",
     "worker": "work-pools/work-pool/{work_pool_name}/worker/{obj_id}",

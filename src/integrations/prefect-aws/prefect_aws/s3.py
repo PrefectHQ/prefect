@@ -964,6 +964,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         else:
             local_path = str(Path(local_path).expanduser())
 
+        from_path = self._folder_prefix(from_path)
         bucket = self._get_bucket_resource()
         for obj in bucket.objects.filter(Prefix=from_path):
             if obj.key[-1] == "/":
@@ -1001,6 +1002,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         else:
             local_path = str(Path(local_path).expanduser())
 
+        from_path = self._folder_prefix(from_path)
         bucket = self._get_bucket_resource()
         for obj in bucket.objects.filter(Prefix=from_path):
             if obj.key[-1] == "/":
@@ -1329,6 +1331,15 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         return (Path(self.bucket_folder) / bucket_path).as_posix() + (
             "" if not bucket_path.endswith("/") else "/"
         )
+
+    @staticmethod
+    def _folder_prefix(folder: str) -> str:
+        """
+        Returns the prefix that matches only objects inside `folder`. Without the
+        trailing slash, S3 also matches sibling keys such as `folder-2/` and
+        `folder.txt`.
+        """
+        return f"{folder}/" if folder and not folder.endswith("/") else folder
 
     def _list_objects_setup(
         self,
@@ -1706,6 +1717,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         async_coros = []
         for object in objects:
+            if not object["Key"].startswith(self._folder_prefix(bucket_folder)):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
@@ -1776,6 +1789,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         assert isinstance(objects, list), "list of objects expected"
         for object in objects:
+            if not object["Key"].startswith(self._folder_prefix(bucket_folder)):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped

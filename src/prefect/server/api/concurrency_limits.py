@@ -14,6 +14,8 @@ from typing import List, Optional, Sequence
 from uuid import UUID
 
 from fastapi import Body, Depends, HTTPException, Path, Response, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 
 import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
@@ -72,14 +74,22 @@ async def create_concurrency_limit(
             model.limit = concurrency_limit.concurrency_limit
             response.status_code = status.HTTP_200_OK
         else:
-            # Create new V2 limit
-            model = await cl_v2_models.create_concurrency_limit(
-                session=session,
-                concurrency_limit=schemas.core.ConcurrencyLimitV2(
+            # Create new V2 limit. The tag is only validated here because limits
+            # migrated from V1 can have tags that are not valid V2 names.
+            try:
+                v2_limit = schemas.core.ConcurrencyLimitV2(
                     name=v2_name,
                     limit=concurrency_limit.concurrency_limit,
                     active=True,
-                ),
+                )
+            except ValidationError as exc:
+                raise RequestValidationError(
+                    errors=[{**e, "loc": ("body", "tag")} for e in exc.errors()],
+                    body=concurrency_limit.model_dump(mode="json"),
+                )
+
+            model = await cl_v2_models.create_concurrency_limit(
+                session=session, concurrency_limit=v2_limit
             )
             response.status_code = status.HTTP_201_CREATED
 

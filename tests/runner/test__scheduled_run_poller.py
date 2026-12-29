@@ -7,7 +7,7 @@ from uuid import uuid4
 import anyio
 import pytest
 
-from prefect.runner._scheduled_run_poller import ScheduledRunPoller, StarterResolver
+from prefect.runner._scheduled_run_poller import ScheduledRunPoller
 
 pytestmark = pytest.mark.clear_db
 
@@ -677,23 +677,3 @@ class TestScheduledRunPollerStorageLoops:
             ]
             assert len(scheduling_calls) == 1
             assert scheduling_calls[0]["interval"] == 10.0
-
-
-# ---------------------------------------------------------------------------
-# StarterResolver Protocol tests
-# ---------------------------------------------------------------------------
-
-
-class TestStarterResolverProtocol:
-    """Tests for the StarterResolver Protocol."""
-
-    def test_protocol_is_importable(self):
-        """StarterResolver can be imported from the module."""
-        assert StarterResolver is not None
-
-    def test_callable_conforms_to_protocol(self):
-        """A plain callable returning a ProcessStarter satisfies the protocol."""
-        mock_resolver = MagicMock(return_value=MagicMock())
-        # Verify it's callable and returns something
-        result = mock_resolver(MagicMock())
-        assert result is not None

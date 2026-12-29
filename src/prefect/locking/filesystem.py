@@ -47,7 +47,9 @@ class FileSystemLockManager(LockManager):
         self.lock_files_directory.mkdir(parents=True, exist_ok=True)
 
     def _lock_path_for_key(self, key: str) -> Path:
-        lock_path = self.lock_files_directory.joinpath(key).with_suffix(".lock")
+        key_path = self.lock_files_directory.joinpath(key)
+        # append, as `with_suffix` would replace anything after the last `.` in the key
+        lock_path = key_path.with_name(f"{key_path.name}.lock")
         if not lock_path.resolve().is_relative_to(self.lock_files_directory):
             raise ValueError("Lock key must resolve inside the lock files directory")
         return lock_path

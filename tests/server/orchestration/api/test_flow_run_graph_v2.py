@@ -1621,6 +1621,17 @@ async def test_api_incremental(
     assert response.json() == graph.model_dump(mode="json")
 
 
+async def test_api_since_without_timezone(
+    client: AsyncClient, flow_run: orm_models.FlowRun
+):
+    """Like in the other routes, a datetime without a timezone is treated as UTC."""
+    response = await client.get(
+        f"/flow_runs/{flow_run.id}/graph-v2",
+        params={"since": "2023-06-04T01:02:03"},
+    )
+    assert response.status_code == 200, response.text
+
+
 async def test_reading_graph_for_flow_run_with_linked_tasks_too_many_nodes(
     session: AsyncSession,
     flow_run,  # db.FlowRun,

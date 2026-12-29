@@ -63,6 +63,11 @@ _PULL_STEP_SOURCE_CWD: ContextVar[Path | None] = ContextVar(
     default=None,
 )
 
+_STEP_LOGGER: ContextVar[Any | None] = ContextVar(
+    "step_logger",
+    default=None,
+)
+
 
 class StepExecutionError(Exception):
     """
@@ -126,6 +131,18 @@ def _observe_step_completion(callback: _StepCompletionObserver) -> Iterator[None
         yield
     finally:
         _STEP_COMPLETION_OBSERVER.reset(token)
+
+
+@contextmanager
+def _use_step_logger(logger: Any | None) -> Iterator[None]:
+    if logger is None:
+        yield
+        return
+    token = _STEP_LOGGER.set(logger)
+    try:
+        yield
+    finally:
+        _STEP_LOGGER.reset(token)
 
 
 def _strip_version(requirement: str) -> str:
@@ -275,19 +292,20 @@ async def run_steps(
                     "always",
                     category=DeprecationWarning,
                 )
-                if logger and flow_run is not None:
-                    step_output = await _run_with_slow_warning(
-                        run_step(step, upstream_outputs),
-                        logger,
-                        "Deployment pull step '%s' has been running for more than %s seconds. "
-                        "If this step retrieves flow code, reduce the amount of data it pulls "
-                        "(for example, use a narrower storage URL or Git sparse checkout). "
-                        "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
-                        step_name,
-                        _SLOW_PULL_WARNING_TIMEOUT_SECONDS,
-                    )
-                else:
-                    step_output = await run_step(step, upstream_outputs)
+                with _use_step_logger(logger):
+                    if logger and flow_run is not None:
+                        step_output = await _run_with_slow_warning(
+                            run_step(step, upstream_outputs),
+                            logger,
+                            "Deployment pull step '%s' has been running for more than %s seconds. "
+                            "If this step retrieves flow code, reduce the amount of data it pulls "
+                            "(for example, use a narrower storage URL or Git sparse checkout). "
+                            "See https://docs.prefect.io/v3/how-to-guides/deployments/store-flow-code.",
+                            step_name,
+                            _SLOW_PULL_WARNING_TIMEOUT_SECONDS,
+                        )
+                    else:
+                        step_output = await run_step(step, upstream_outputs)
             step_duration = time.perf_counter() - step_started_at
             serialized_step["duration_seconds"] = round(step_duration, 3)
             if w:

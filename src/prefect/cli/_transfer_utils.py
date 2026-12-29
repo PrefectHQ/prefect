@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import TYPE_CHECKING, Any, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
 from rich.progress import (
@@ -18,30 +19,33 @@ if TYPE_CHECKING:
     from prefect.cli.transfer._migratable_resources import MigratableProtocol
 
 
+async def _read_all_pages(
+    read_fn: Callable[..., Awaitable[Sequence[Any]]],
+) -> list[Any]:
+    items: list[Any] = []
+    while page := await read_fn(offset=len(items)):
+        items.extend(page)
+    return items
+
+
 async def collect_resources(client: Any) -> Sequence["MigratableProtocol"]:
     """Collect all resources from the source profile."""
     from prefect.cli.transfer._migratable_resources import construct_migratable_resource
 
     collections = await asyncio.gather(
-        client.read_work_pools(),
-        client.read_work_queues(),
-        client.read_deployments(),
-        client.read_block_documents(),
-        client.read_variables(),
-        client.read_automations(),
+        _read_all_pages(client.read_work_pools),
+        _read_all_pages(client.read_work_queues),
+        _read_all_pages(client.read_deployments),
+        _read_all_pages(client.read_block_documents),
+        _read_all_pages(client.read_variables),
+        _read_all_pages(client.read_automations),
+        _read_all_pages(client.read_global_concurrency_limits),
     )
-
-    # The client reads 10 global concurrency limits per call by default.
-    global_concurrency_limits: list[Any] = []
-    while page := await client.read_global_concurrency_limits(
-        offset=len(global_concurrency_limits)
-    ):
-        global_concurrency_limits.extend(page)
 
     resources = await asyncio.gather(
         *[
             construct_migratable_resource(item)
-            for collection in [*collections, global_concurrency_limits]
+            for collection in collections
             for item in collection
         ]
     )

@@ -644,24 +644,9 @@ class AutomationCore(PrefectBaseModel, extra="ignore"):
 
 
 class Automation(ORMBaseModel, AutomationCore, extra="ignore"):
-    def __init__(self, *args: Any, **kwargs: Any):
-        super().__init__(*args, **kwargs)
+    def model_post_init(self, __context: Any) -> None:
+        super().model_post_init(__context)
         self.trigger._set_parent(self)
-
-    @classmethod
-    def model_validate(
-        cls: type[Self],
-        obj: Any,
-        *,
-        strict: bool | None = None,
-        from_attributes: bool | None = None,
-        context: dict[str, Any] | None = None,
-    ) -> Self:
-        automation = super().model_validate(
-            obj, strict=strict, from_attributes=from_attributes, context=context
-        )
-        automation.trigger._set_parent(automation)
-        return automation
 
 
 class AutomationCreate(AutomationCore, ActionBaseModel, extra="forbid"):

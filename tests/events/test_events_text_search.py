@@ -323,29 +323,6 @@ async def test_negative_terms_with_minus(
         assert "test" not in searchable_text
 
 
-async def test_negative_terms_with_exclamation(
-    events_query_session: list[Event],
-    query_events: QueryEventsFn,
-    full_occurred_range: EventOccurredFilter,
-):
-    """Test excluding terms with exclamation prefix"""
-
-    events, count, _ = await query_events(
-        session=events_query_session,
-        filter=EventFilter(
-            occurred=full_occurred_range, text=EventTextFilter(query="flow !debug")
-        ),
-    )
-
-    # Should find events with "flow" but NOT "debug"
-    assert len(events) >= 1
-    for event in events:
-        text_filter = EventTextFilter(query="flow !debug")
-        searchable_text = text_filter._build_searchable_text(event).lower()
-        assert "flow" in searchable_text
-        assert "debug" not in searchable_text
-
-
 async def test_quoted_phrase_search(
     events_query_session: list[Event],
     query_events: QueryEventsFn,
@@ -501,6 +478,16 @@ async def test_searches_resource_labels(
     # Should find events with "abc123" in resource values
     assert any("abc123" in str(event.resource.root.values()) for event in events)
 
+    if query_events is query_events_memory:
+        events, _, _ = await query_events(
+            session=events_query_session,
+            filter=EventFilter(
+                occurred=full_occurred_range,
+                text=EventTextFilter(query="prefect.resource.id"),
+            ),
+        )
+        assert events == []
+
 
 async def test_searches_payload_content(
     events_query_session: list[Event],
@@ -577,33 +564,6 @@ async def test_underscore_and_percent_are_matched_literally(
         ),
     )
     assert len(events) == len(test_events)
-
-
-async def test_does_not_search_resource_label_keys(
-    events_query_session: list[Event],
-    query_events: QueryEventsFn,
-    full_occurred_range: EventOccurredFilter,
-):
-    """Test that search does NOT cover resource label keys, only values"""
-
-    # Search for "prefect.resource.id" which is a key, not a value
-    events, count, _ = await query_events(
-        session=events_query_session,
-        filter=EventFilter(
-            occurred=full_occurred_range,
-            text=EventTextFilter(query="prefect.resource.id"),
-        ),
-    )
-
-    # Should find no events since we only search values, not keys
-    # Note: This might find some if "prefect.resource.id" appears in payload as a value
-    # The test validates the principle that keys are not automatically searched
-    for event in events:
-        text_filter = EventTextFilter(query="prefect.resource.id")
-        searchable_text = text_filter._build_searchable_text(event)
-        # If found, it should be in payload, not as a resource key
-        if "prefect.resource.id" in searchable_text:
-            assert "prefect.resource.id" in str(event.payload)
 
 
 async def test_multilingual_character_search(

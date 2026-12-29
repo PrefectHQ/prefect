@@ -142,6 +142,7 @@ async def test_monitor_finds_expired_pause_past_first_batch(session, flow, db):
     assert scheduled_ids == [expired.id]
 
 
+@pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
 async def test_fails_expired_pause_despite_concurrent_sqlite_write(
     session: AsyncSession,
     expired_pause: FlowRun,

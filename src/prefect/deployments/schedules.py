@@ -22,7 +22,15 @@ def create_deployment_schedule_create(
     """Create a DeploymentScheduleCreate object from common schedule parameters."""
 
     if isinstance(schedule, Schedule):
-        return DeploymentScheduleCreate.from_schedule(schedule)
+        deployment_schedule = DeploymentScheduleCreate.from_schedule(schedule)
+        if active is not None:
+            fields = {
+                field: getattr(deployment_schedule, field)
+                for field in deployment_schedule.model_fields_set
+            }
+            fields["active"] = active
+            return DeploymentScheduleCreate(**fields)
+        return deployment_schedule
     # Leave `active` unset if it isn't provided, so that updating a deployment
     # doesn't re-activate a schedule that was paused
     if active is None:

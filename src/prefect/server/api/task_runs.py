@@ -25,7 +25,10 @@ import prefect.server.models as models
 import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
 from prefect.logging import get_logger
-from prefect.server.api.run_history import run_history
+from prefect.server.api.run_history import (
+    _history_interval_from_request,
+    run_history,
+)
 from prefect.server.database import PrefectDBInterface, aprovide_database_interface
 from prefect.server.orchestration import dependencies as orchestration_dependencies
 from prefect.server.orchestration.core_policy import CoreTaskPolicy
@@ -141,6 +144,7 @@ async def task_run_history(
         description=(
             "The size of each history interval, in seconds. Must be at least 1 second."
         ),
+        allow_inf_nan=False,
         json_schema_extra={"format": "time-delta"},
     ),
     flows: schemas.filters.FlowFilter | None = None,
@@ -152,13 +156,7 @@ async def task_run_history(
     """
     Query for task run history data across a given range and interval.
     """
-    history_interval = datetime.timedelta(seconds=history_interval_seconds)
-
-    if history_interval < datetime.timedelta(seconds=1):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="History interval must not be less than 1 second.",
-        )
+    history_interval = _history_interval_from_request(history_interval_seconds)
 
     async with db.session_context() as session:
         return await run_history(

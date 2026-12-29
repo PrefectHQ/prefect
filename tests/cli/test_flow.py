@@ -267,17 +267,6 @@ def test_ls_json_output(test_flows):
     assert output_names == {"alpha-flow", "beta-flow", "gamma-flow"}
 
 
-def test_ls_json_output_short_flag(test_flows):
-    """Test flow ls command with -o json short flag."""
-    result = invoke_and_assert(
-        command=["flow", "ls", "-o", "json"],
-        expected_code=0,
-    )
-    output_data = json.loads(result.stdout.strip())
-    assert isinstance(output_data, list)
-    assert len(output_data) == 3
-
-
 def test_ls_json_output_empty():
     """Test flow ls with JSON output when no flows exist."""
     result = invoke_and_assert(

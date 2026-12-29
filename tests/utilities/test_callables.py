@@ -990,6 +990,31 @@ class TestGetCallParameters:
         assert isinstance(result["tags"], list)
         assert isinstance(result["labels"], list)
 
+    def test_default_factory_is_called(self):
+        def fn(a: int, tags: list[str] = Field(default_factory=list)):
+            pass
+
+        assert callables.get_call_parameters(fn, (1,), {}) == {"a": 1, "tags": []}
+
+    def test_default_factory_is_not_called_for_supplied_values(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        def fn(a: int, tags: list[str] = Field(default_factory=fail)):
+            pass
+
+        result = callables.get_call_parameters(fn, (1,), {"tags": ["x"]})
+        assert result == {"a": 1, "tags": ["x"]}
+
+    def test_non_factory_field_default_is_returned_as_is(self):
+        resource = object()
+
+        def fn(a: int, resource: Any = Field(default=resource)):
+            pass
+
+        result = callables.get_call_parameters(fn, (1,), {})
+        assert result["resource"] is resource
+
 
 class TestGetParameterDefaults:
     def test_returns_signature_defaults(self):
@@ -1007,6 +1032,21 @@ class TestGetParameterDefaults:
         assert isinstance(result["y"], int)
         assert isinstance(result["tags"], list)
 
+    def test_default_factory_is_called(self):
+        def fn(a: int, tags: list[str] = Field(default_factory=list)):
+            pass
+
+        assert callables.get_parameter_defaults(fn) == {"tags": []}
+
+    def test_default_factory_is_not_called_for_provided_parameters(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        def fn(a: int, tags: list[str] = Field(default_factory=fail)):
+            pass
+
+        assert callables.get_parameter_defaults(fn, provided={"tags": ["x"]}) == {}
+
 
 class TestExpandMappingParameters:
     def test_field_defaults_are_unwrapped(self):
@@ -1017,6 +1057,26 @@ class TestExpandMappingParameters:
             {"a": 1, "y": 3},
             {"a": 2, "y": 3},
         ]
+
+    def test_default_factory_gives_each_call_its_own_value(self):
+        def fn(a: int, tags: list[str] = Field(default_factory=list)):
+            pass
+
+        result = callables.expand_mapping_parameters(fn, {"a": [1, 2]})
+        assert result == [{"a": 1, "tags": []}, {"a": 2, "tags": []}]
+        assert result[0]["tags"] is not result[1]["tags"]
+
+    def test_default_factory_is_not_called_for_supplied_values(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        def fn(a: int, tags: list[str] = Field(default_factory=fail)):
+            pass
+
+        result = callables.expand_mapping_parameters(
+            fn, {"a": [1, 2], "tags": [["x"], ["y"]]}
+        )
+        assert result == [{"a": 1, "tags": ["x"]}, {"a": 2, "tags": ["y"]}]
 
 
 class TestExplodeVariadicParameter:

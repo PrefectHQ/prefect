@@ -18,7 +18,7 @@ from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, overload
 from uuid import UUID
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import jsonschema
 import referencing.exceptions
@@ -409,7 +409,14 @@ def normalize_rrule_string(
     # computed in the schedule's own timezone; computing them in UTC shifts
     # every occurrence forward by the timezone's offset, suppressing runs on
     # the deploy day (PrefectHQ/prefect#22455).
-    anchor_tz = dateutil.tz.gettz(timezone) if timezone else datetime.timezone.utc
+    anchor_tz: Optional[datetime.tzinfo] = (
+        dateutil.tz.gettz(timezone) if timezone else datetime.timezone.utc
+    )
+    if anchor_tz is None and timezone:
+        try:
+            anchor_tz = ZoneInfo(timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            anchor_tz = None
     if anchor_tz is None:
         anchor_tz = datetime.timezone.utc
 

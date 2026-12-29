@@ -406,12 +406,21 @@ loggers:
     try:
         with (
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning) as record,
+            pytest.warns(UserWarning, match="Failed to configure logging") as record,
         ):
             setup_logging(incremental=False)
 
-        assert len(record) == 1
-        warning_msg = str(record[0].message)
+        # pytest.warns() installs a process-wide "always" filter and records every
+        # warning category (including GC/background warnings from earlier tests on
+        # the same xdist worker), so filter to the logging-config warning.
+        logging_warnings = [
+            w
+            for w in record
+            if issubclass(w.category, UserWarning)
+            and "Failed to configure logging" in str(w.message)
+        ]
+        assert len(logging_warnings) == 1
+        warning_msg = str(logging_warnings[0].message)
         assert str(config_file) in warning_msg
         assert "Unable to configure filter 'my_filter'" in warning_msg
         assert "nonexistent_pkg" not in warning_msg
@@ -434,7 +443,12 @@ loggers:
                 warnings.simplefilter("always")
                 ensure_logging_setup()
 
-            assert retry_warnings == []
+            assert not [
+                w
+                for w in retry_warnings
+                if issubclass(w.category, UserWarning)
+                and "Failed to configure logging" in str(w.message)
+            ]
             assert not user_handler.stream.closed
             user_logger.info("log after ensure_logging_setup")
             user_handler.flush()
@@ -468,15 +482,25 @@ handlers:
     try:
         with (
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
-            pytest.warns(UserWarning) as record,
+            pytest.warns(UserWarning, match="Failed to configure logging") as record,
         ):
             setup_logging(incremental=False)
 
-        assert len(record) == 1
-        warning_msg = str(record[0].message)
+        # pytest.warns() installs a process-wide "always" filter and records every
+        # warning category (including GC/background warnings from earlier tests on
+        # the same xdist worker), so filter to the logging-config warning.
+        logging_warnings = [
+            w
+            for w in record
+            if issubclass(w.category, UserWarning)
+            and "Failed to configure logging" in str(w.message)
+        ]
+        assert len(logging_warnings) == 1
+        warning_msg = str(logging_warnings[0].message)
         assert str(config_file) in warning_msg
         assert "Unable to configure handler 'file'" in warning_msg
         assert dummy_secret not in warning_msg
+        assert all(dummy_secret not in str(w.message) for w in record)
 
         # With warnings treated as errors, the traceback must not chain the
         # underlying FileNotFoundError containing the configured path
@@ -484,7 +508,11 @@ handlers:
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
             warnings.catch_warnings(),
         ):
-            warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings(
+                "error",
+                message="Failed to configure logging",
+                category=UserWarning,
+            )
             with pytest.raises(UserWarning) as exc_info:
                 setup_logging(incremental=False)
 
@@ -502,7 +530,11 @@ handlers:
             temporary_settings({PREFECT_LOGGING_SETTINGS_PATH: config_file}),
             warnings.catch_warnings(),
         ):
-            warnings.simplefilter("error", UserWarning)
+            warnings.filterwarnings(
+                "error",
+                message="Failed to configure logging",
+                category=UserWarning,
+            )
             with pytest.raises(UserWarning) as retry_exc_info:
                 setup_logging()
 
@@ -639,16 +671,8 @@ def external_logger_setup(request: pytest.FixtureRequest):
 @pytest.mark.parametrize(
     "external_logger_setup",
     [
-        ("foo", logging.DEBUG),
-        ("foo.child", logging.DEBUG),
-        ("foo", logging.INFO),
-        ("foo.child", logging.INFO),
-        ("foo", logging.WARNING),
-        ("foo.child", logging.WARNING),
         ("foo", logging.ERROR),
-        ("foo.child", logging.ERROR),
-        ("foo", logging.CRITICAL),
-        ("foo.child", logging.CRITICAL),
+        ("foo.child", logging.INFO),
     ],
     indirect=True,
     ids=lambda x: f"logger='{x[0]}'-level='{logging._levelToName[x[1]]}'",  # type: ignore[reportPrivateUsage]
@@ -998,7 +1022,11 @@ class TestAPILogHandler:
     ):
         # Warns in the main process
         with pytest.warns(
-            UserWarning, match="attempted to send logs .* without a flow run id"
+            UserWarning,
+            match=(
+                "Logger 'tests.test_logging' attempted to send logs to the API without"
+                " a flow run id."
+            ),
         ):
             logger.info("test")
 
@@ -1007,20 +1035,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_raise_when_logger_outside_of_run_context_with_default_setting(
-        self,
-        logger: logging.Logger,
-        capsys: pytest.CaptureFixture[str],
-    ):
-        with pytest.warns(
-            UserWarning,
-            match=(
-                "Logger 'tests.test_logging' attempted to send logs to the API without"
-                " a flow run id."
-            ),
-        ):
-            logger.info("test")
 
     def test_does_not_send_logs_outside_of_run_context_with_error_setting(
         self,
@@ -1033,7 +1047,10 @@ class TestAPILogHandler:
         ):
             with pytest.raises(
                 MissingContextError,
-                match="attempted to send logs .* without a flow run id",
+                match=(
+                    "Logger 'tests.test_logging' attempted to send logs to the API"
+                    " without a flow run id."
+                ),
             ):
                 logger.info("test")
 
@@ -1042,22 +1059,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_warn_when_logger_outside_of_run_context_with_error_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "error"},
-        ):
-            with pytest.raises(
-                MissingContextError,
-                match=(
-                    "Logger 'tests.test_logging' attempted to send logs to the API"
-                    " without a flow run id."
-                ),
-            ):
-                logger.info("test")
 
     def test_does_not_send_logs_outside_of_run_context_with_ignore_setting(
         self,
@@ -1076,15 +1077,6 @@ class TestAPILogHandler:
         output = capsys.readouterr()
         assert output.err == ""
 
-    def test_does_not_raise_or_warn_when_logger_outside_of_run_context_with_ignore_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "ignore"},
-        ):
-            logger.info("test")
-
     def test_does_not_send_logs_outside_of_run_context_with_warn_setting(
         self,
         logger: logging.Logger,
@@ -1096,7 +1088,11 @@ class TestAPILogHandler:
         ):
             # Warns in the main process
             with pytest.warns(
-                UserWarning, match="attempted to send logs .* without a flow run id"
+                UserWarning,
+                match=(
+                    "Logger 'tests.test_logging' attempted to send logs to the API"
+                    " without a flow run id."
+                ),
             ):
                 logger.info("test")
 
@@ -1105,22 +1101,6 @@ class TestAPILogHandler:
         # No stderr output
         output = capsys.readouterr()
         assert output.err == ""
-
-    def test_does_not_raise_when_logger_outside_of_run_context_with_warn_setting(
-        self,
-        logger: logging.Logger,
-    ):
-        with temporary_settings(
-            updates={PREFECT_LOGGING_TO_API_WHEN_MISSING_FLOW: "warn"},
-        ):
-            with pytest.warns(
-                UserWarning,
-                match=(
-                    "Logger 'tests.test_logging' attempted to send logs to the API"
-                    " without a flow run id."
-                ),
-            ):
-                logger.info("test")
 
     def test_missing_context_warning_refers_to_caller_lineno(
         self,

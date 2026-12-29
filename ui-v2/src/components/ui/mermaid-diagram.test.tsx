@@ -3,14 +3,14 @@ import { ThemeProvider } from "next-themes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MermaidDiagram } from "./mermaid-diagram";
 
-vi.mock("mermaid", () => ({
+vi.mock("./mermaid-renderer", () => ({
 	default: {
 		initialize: vi.fn(),
 		render: vi.fn(),
 	},
 }));
 
-const mermaidMock = await import("mermaid");
+const mermaidMock = await import("./mermaid-renderer");
 const renderMock = mermaidMock.default.render as ReturnType<typeof vi.fn>;
 const initializeMock = mermaidMock.default.initialize as ReturnType<
 	typeof vi.fn
