@@ -785,9 +785,10 @@ def deep_merge(
 
     The result shares no dictionary with either input: every dictionary reached
     through dictionary keys is copied, at any depth, so adding, removing or replacing
-    a key in the result never changes `dct` or `merge`. Values that are not
-    dictionaries, such as lists, are still shared by reference, including any
-    dictionary inside a list.
+    a key in the result never changes `dct` or `merge`. Each dictionary keeps its own
+    type, so a `Counter` stays a `Counter` and a `defaultdict` keeps its factory,
+    including `dct` itself. Values that are not dictionaries, such as lists, are still
+    shared by reference, including any dictionary inside a list.
 
     Args:
         dct: The dictionary to merge into.
@@ -796,10 +797,9 @@ def deep_merge(
     Returns:
         A new dictionary with the merged contents.
     """
-    # Copy the dictionaries of `dct`, so that the result never shares one with it
-    result: dict[str, Any] = {
-        key: _copy_nested_dicts(value) for key, value in dct.items()
-    }
+    # Start from a copy of `dct`, so that the result never shares a dictionary with it and keeps
+    # the type of `dct` itself, such as a Counter or a defaultdict.
+    result: dict[str, Any] = _copy_nested_dicts(dct)
     for key, value in merge.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             # If both values are dictionaries, merge them recursively
