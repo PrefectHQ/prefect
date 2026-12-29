@@ -279,6 +279,39 @@ async def test_startup_timeout_reaps_unready_child(
         assert children[0].returncode == -signal.SIGKILL
 
 
+@pytest.mark.parametrize("operation", ["write_text", "replace"])
+async def test_startup_reporting_recovers_from_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+):
+    maintenance = tmp_path / "maintenance"
+    recovered = asyncio.Event()
+    original = getattr(Path, operation)
+    attempts = 0
+
+    def update(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal attempts
+        if path == tmp_path / "maintenance.tmp":
+            attempts += 1
+            if attempts == 2:
+                assert maintenance.read_text() == "1.0"
+                raise PermissionError("Transient sharing violation")
+        result = original(path, *args, **kwargs)
+        if attempts == 3:
+            (tmp_path / "ready").touch()
+            recovered.set()
+        return result
+
+    monkeypatch.setattr(Path, operation, update)
+    monkeypatch.setattr(
+        background, "maintenance_backoff_seconds", lambda: 1.0 if attempts == 0 else 2.0
+    )
+    async with background._report_startup_maintenance(tmp_path):
+        await asyncio.wait_for(recovered.wait(), timeout=5)
+
+    assert attempts == 3
+    assert maintenance.read_text() == "2.0"
+
+
 @pytest.mark.parametrize("maintenance", [True, False])
 async def test_startup_deadline_excludes_only_maintenance_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maintenance: bool

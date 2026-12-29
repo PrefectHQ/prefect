@@ -162,6 +162,9 @@ class PrefectBaseSettings(BaseSettings):
                 )
                 env_variables.update(child_env)
             elif (value := env.get(key)) is not None:
+                # Retry delay lists must retain their order and list shape.
+                if key == "default_retry_delay_seconds" and isinstance(value, list):
+                    value = json.dumps(value)
                 validation_alias = type(self).model_fields[key].validation_alias
                 if include_aliases and validation_alias is not None:
                     if isinstance(validation_alias, AliasChoices):
@@ -287,9 +290,7 @@ _build_settings_config = build_settings_config  # noqa # TODO: remove once all u
 def _to_environment_variable_value(
     value: list[object] | set[object] | tuple[object] | Any,
 ) -> str:
-    if isinstance(value, list):
-        return json.dumps(value)
-    if isinstance(value, (set, tuple)):
+    if isinstance(value, (list, set, tuple)):
         return ",".join(str(v) for v in sorted(value, key=str))
     if isinstance(value, dict):
         return json.dumps(value)

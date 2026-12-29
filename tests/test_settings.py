@@ -26,6 +26,7 @@ from sqlalchemy import make_url
 import prefect.context
 import prefect.settings
 from prefect.exceptions import ProfileSettingsValidationError
+from prefect.logging.configuration import load_logging_config
 from prefect.settings import (
     PREFECT_API_DATABASE_DRIVER,
     PREFECT_API_DATABASE_HOST,
@@ -773,37 +774,23 @@ class TestSettingsClass:
             "PREFECT_SERVER_API_PORT": "3000",
         }
 
-    def test_settings_to_environment_casts_to_strings(self):
-        assert (
-            Settings(
-                server=ServerSettings(api=ServerAPISettings(port=3000))
-            ).to_environment_variables()["PREFECT_SERVER_API_PORT"]
-            == "3000"
+    @pytest.mark.parametrize("include_secrets", [True, False])
+    def test_settings_to_environment_casts_to_strings(self, include_secrets: bool):
+        settings = Settings(
+            server=ServerSettings(api=ServerAPISettings(port=3000)),
+            logging=LoggingSettings(extra_loggers=["foo", "bar"]),
+            client=ClientSettings(retry_extra_codes={503, 429}),
         )
-        assert json.loads(
-            Settings(
-                logging=LoggingSettings(extra_loggers="foo")
-            ).to_environment_variables()["PREFECT_LOGGING_EXTRA_LOGGERS"]
-        ) == ["foo"]
-        assert set(
-            json.loads(
-                Settings(
-                    logging=LoggingSettings(extra_loggers=["foo", "bar"])
-                ).to_environment_variables()["PREFECT_LOGGING_EXTRA_LOGGERS"]
-            )
-        ) == {"foo", "bar"}
-        assert json.loads(
-            Settings(
-                client=ClientSettings(retry_extra_codes=300)
-            ).to_environment_variables()["PREFECT_CLIENT_RETRY_EXTRA_CODES"]
-        ) == [300]
-        assert set(
-            json.loads(
-                Settings(
-                    client=ClientSettings(retry_extra_codes={300, 400})
-                ).to_environment_variables()["PREFECT_CLIENT_RETRY_EXTRA_CODES"]
-            )
-        ) == {300, 400}
+        variables = settings.to_environment_variables(include_secrets=include_secrets)
+        assert variables["PREFECT_SERVER_API_PORT"] == "3000"
+        assert variables["PREFECT_LOGGING_EXTRA_LOGGERS"] == "bar,foo"
+        assert variables["PREFECT_CLIENT_RETRY_EXTRA_CODES"] == "429,503"
+
+    def test_logging_config_with_quoted_extra_loggers(self, tmp_path: Path):
+        path = tmp_path / "logging.yml"
+        path.write_text('loggers: "${PREFECT_LOGGING_EXTRA_LOGGERS}"')
+        with temporary_settings({"logging.extra_loggers": ["foo"]}):
+            assert load_logging_config(path) == {"loggers": "foo"}
 
     @pytest.mark.parametrize("exclude_unset", [True, False])
     @pytest.mark.parametrize("include_secrets", [True, False])
@@ -3055,7 +3042,7 @@ class TestSettingValues:
                 env_value = current_settings.to_environment_variables(
                     exclude_unset=True
                 )[setting]
-                assert sorted(json.loads(env_value)) == to_jsonable_python(value)
+                assert sorted(env_value.split(",")) == to_jsonable_python(value)
             elif setting == "PREFECT_CLIENT_CUSTOM_HEADERS":
                 # this setting starts as a string and loads as a dictionary
                 assert settings_value == json.loads(value)

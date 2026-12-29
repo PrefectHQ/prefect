@@ -87,11 +87,16 @@ async def _report_startup_maintenance(directory: Path | None) -> AsyncIterator[N
         while not (directory / "ready").exists():
             total = maintenance_backoff_seconds()
             if total > allowance:
-                allowance = total
                 # Replace atomically so the parent never reads a partial number.
                 pending = directory / "maintenance.tmp"
-                pending.write_text(str(allowance))
-                pending.replace(directory / "maintenance")
+                try:
+                    pending.write_text(str(total))
+                    pending.replace(directory / "maintenance")
+                except PermissionError:
+                    # Windows sharing violations can clear before the next poll.
+                    pass
+                else:
+                    allowance = total
             await asyncio.sleep(0.1)
 
     task = asyncio.create_task(report())
