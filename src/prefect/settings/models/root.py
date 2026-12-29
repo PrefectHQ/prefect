@@ -103,6 +103,8 @@ class Settings(PrefectBaseSettings):
     home: Annotated[Path, BeforeValidator(lambda x: Path(x).expanduser())] = Field(
         default=Path("~") / ".prefect",
         description="The path to the Prefect home directory. Defaults to ~/.prefect",
+        # `str(Path)` uses backslashes on Windows; keep generated schemas portable.
+        json_schema_extra={"default": "~/.prefect"},
     )
 
     profiles_path: Annotated[Path, BeforeValidator(substitute_home_template)] = Field(
