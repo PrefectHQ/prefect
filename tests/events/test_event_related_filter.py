@@ -5,13 +5,13 @@ so it must apply the same related-resource criteria as the query path.
 from typing import Any
 
 import pytest
+from prefect.events.schemas.events import Event as ClientEvent
+from prefect.server.events.schemas.events import Event as ServerEvent
 
 from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
-from prefect.events.schemas.events import Event as ClientEvent
 from prefect.server.events.filters import (
     EventRelatedFilter as ServerEventRelatedFilter,
 )
-from prefect.server.events.schemas.events import Event as ServerEvent
 
 
 def make_event(
@@ -72,12 +72,14 @@ class TestEventRelatedFilterIncludes:
             ({"labels": {"hello": "!*orl*"}}, False),
             # An empty labels specification is absent in the query path.
             ({"labels": {}}, True),
-            # Empty id/role label lists are dropped by the query path,
-            # while an empty value list for other labels matches nothing.
+            # Empty id/role label lists are dropped by the query path, but
+            # an empty value list for any other label matches nothing.
             ({"labels": {"prefect.resource.id": []}}, True),
             ({"labels": {"prefect.resource.role": []}}, True),
             ({"labels": {"hello": []}}, False),
-            ({"labels": {"prefect.resource.id": "prefect.deployment.456"}}, True),
+            # The id label matches as SQL LIKE against the related id.
+            ({"labels": {"prefect.resource.id": "prefect.deployment.*"}}, True),
+            ({"labels": {"prefect.resource.id": "prefect.work-pool.*"}}, False),
             # All criteria must hold on the same related resource, as in the
             # query path where they constrain a single event_resources row.
             ({"id": ["prefect.deployment.456"], "role": ["flow"]}, False),
