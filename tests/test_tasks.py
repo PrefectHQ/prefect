@@ -11,6 +11,7 @@ import time
 import weakref
 from asyncio import Event, sleep
 from collections import defaultdict, deque
+from collections.abc import Callable
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -4212,12 +4213,14 @@ class TestTaskWithOptions:
         params=[task, partial(materialize, "s3://bucket/key")],
         ids=["task", "materialize"],
     )
-    def task_decorator(self, request):
+    def task_decorator(self, request: pytest.FixtureRequest) -> Callable[..., Any]:
         return request.param
 
     @pytest.mark.parametrize("cache_policy", [NO_CACHE, None])
     def test_with_options_cache_policy_replaces_inherited_cache_key_fn(
-        self, task_decorator, cache_policy
+        self,
+        task_decorator: Callable[..., Any],
+        cache_policy: CachePolicy | None,
     ):
         calls = []
 
@@ -4240,7 +4243,7 @@ class TestTaskWithOptions:
         assert calls == [1, 2]
 
     def test_with_options_cache_policy_replaces_inherited_cache_key_fn_with_policy(
-        self, task_decorator
+        self, task_decorator: Callable[..., Any]
     ):
         calls = []
         first, second = str(uuid4()), str(uuid4())
@@ -4266,7 +4269,9 @@ class TestTaskWithOptions:
         assert calls == [first, second]
 
     def test_with_options_cache_key_fn_replaces_inherited_cache_policy(
-        self, task_decorator, caplog: pytest.LogCaptureFixture
+        self,
+        task_decorator: Callable[..., Any],
+        caplog: pytest.LogCaptureFixture,
     ):
         calls = []
         key = str(uuid4())
@@ -4291,7 +4296,7 @@ class TestTaskWithOptions:
         assert calls == [1]
 
     def test_with_options_keeps_inherited_cache_key_fn_without_cache_options(
-        self, task_decorator
+        self, task_decorator: Callable[..., Any]
     ):
         def cache_key_fn(*_):
             return "same-key"
@@ -4306,7 +4311,7 @@ class TestTaskWithOptions:
         assert new_task.cache_policy.cache_key_fn is cache_key_fn
 
     def test_with_options_keeps_inherited_cache_policy_without_cache_options(
-        self, task_decorator
+        self, task_decorator: Callable[..., Any]
     ):
         @task_decorator(cache_policy=INPUTS)
         def initial_task():
@@ -4318,7 +4323,7 @@ class TestTaskWithOptions:
         assert new_task.cache_policy == INPUTS
 
     def test_with_options_explicit_cache_key_fn_wins_over_explicit_cache_policy(
-        self, task_decorator
+        self, task_decorator: Callable[..., Any]
     ):
         def cache_key_fn(*_):
             return "same-key"
@@ -4332,6 +4337,37 @@ class TestTaskWithOptions:
         )
 
         assert new_task.cache_key_fn is cache_key_fn
+
+    def test_materializing_task_with_options_can_clear_cache_key_fn(self):
+        calls: list[int] = []
+
+        @materialize("s3://bucket/key", cache_key_fn=lambda *_: "same-key")
+        def initial_task(x: int) -> int:
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_key_fn=None, persist_result=True)
+
+        assert new_task.cache_key_fn is None
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1, 2]
+
+    def test_materializing_task_with_options_cache_key_fn_none_keeps_cache_policy(self):
+        @materialize("s3://bucket/key", cache_policy=INPUTS)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(cache_key_fn=None)
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
 
     def test_tags_are_copied_from_original_task(self):
         "Ensure changes to the tags on the original task don't affect the new task"

@@ -798,9 +798,9 @@ class Task(Generic[P, R]):
             ```
 
         """
-        cache_policy, cache_key_fn = self._inherit_cache_options(
-            cache_policy, cache_key_fn
-        )
+        if cache_policy is NotSet and cache_key_fn is None:
+            cache_policy = self._user_cache_policy
+            cache_key_fn = self.cache_key_fn
 
         return Task(
             fn=self.fn,
@@ -872,21 +872,6 @@ class Task(Generic[P, R]):
             viz_return_value=viz_return_value or self.viz_return_value,
             asset_deps=asset_deps or self.asset_deps,
         )
-
-    def _inherit_cache_options(
-        self,
-        cache_policy: Union[CachePolicy, type[NotSet]],
-        cache_key_fn: Optional[
-            Callable[["TaskRunContext", dict[str, Any]], Optional[str]]
-        ],
-    ) -> tuple[
-        Union[CachePolicy, type[NotSet]],
-        Optional[Callable[["TaskRunContext", dict[str, Any]], Optional[str]]],
-    ]:
-        """Inherit this task's cache options only when the caller passed neither."""
-        if cache_policy is NotSet and cache_key_fn is None:
-            return self._user_cache_policy, self.cache_key_fn
-        return cache_policy, cache_key_fn
 
     def on_completion(self, fn: StateHookCallable) -> StateHookCallable:
         self.on_completion_hooks.append(fn)
@@ -2306,12 +2291,10 @@ class MaterializingTask(Task[P, R]):
                 value = copy(value)
             init_kwargs[param_name] = task_kwargs.get(param_name, value)
 
-        init_kwargs["cache_policy"], init_kwargs["cache_key_fn"] = (
-            self._inherit_cache_options(
-                task_kwargs.get("cache_policy", NotSet),
-                task_kwargs.get("cache_key_fn"),
-            )
-        )
+        if task_kwargs.get("cache_policy", NotSet) is not NotSet:
+            init_kwargs["cache_key_fn"] = task_kwargs.get("cache_key_fn")
+        elif task_kwargs.get("cache_key_fn"):
+            init_kwargs["cache_policy"] = NotSet
 
         return MaterializingTask(
             fn=self.fn,
