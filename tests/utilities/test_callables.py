@@ -1452,6 +1452,46 @@ class TestEntrypointToSchema:
         schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
         assert schema.model_dump_for_openapi()["properties"]["x"]["default"] == 10
 
+    def test_async_signature_preloads_postponed_annotation_dependencies(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from __future__ import annotations
+
+                async def sample(x: Alias):
+                    pass
+
+                ActualType = int
+                Alias = ActualType
+                """
+            )
+        )
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert schema.model_dump_for_openapi()["properties"]["x"]["type"] == "integer"
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 14), reason="Requires implicit deferred annotations"
+    )
+    def test_async_signature_preloads_implicit_deferred_annotation(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                async def sample(x: Number):
+                    pass
+
+                Number = int
+                """
+            )
+        )
+        schema = callables.parameter_schema_from_entrypoint(f"{path}:sample")
+        assert schema.model_dump_for_openapi()["properties"]["x"]["type"] == "integer"
+
     @pytest.mark.parametrize("values", ["[10]", "[10, 20]"])
     def test_async_function_default_is_evaluated_once(
         self, tmp_path: Path, values: str

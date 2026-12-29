@@ -493,9 +493,9 @@ def _safe_load_namespace(
             and handle_entrypoint is not None
             and _has_postponed_annotations(parsed_code)
         )
-        annotation_names = (
-            _annotation_names(async_entrypoint) if preload_postponed else set()
-        )
+        annotation_names: set[str] = set()
+        if preload_postponed and async_entrypoint is not None:
+            annotation_names = _annotation_names(async_entrypoint)
         preloaded: set[int] = set()
         for node in definitions:
             if id(node) in preloaded:
@@ -508,19 +508,9 @@ def _safe_load_namespace(
                 and handle_entrypoint is not None
             ):
                 if preload_postponed and annotation_names:
-                    for later in definitions:
-                        if (
-                            later.lineno <= node.lineno
-                            or id(later) in preloaded
-                            or not isinstance(
-                                later, (ast.ClassDef, ast.Assign, ast.AnnAssign)
-                            )
-                        ):
-                            continue
-                        if not _bound_names(later) & annotation_names:
-                            continue
-                        if _exec_definition(later, namespace):
-                            preloaded.add(id(later))
+                    preloaded |= _preload_annotations(
+                        definitions, node, annotation_names, namespace
+                    )
                 handle_entrypoint(namespace)
                 continue
             if isinstance(
@@ -543,7 +533,7 @@ def _safe_load_namespace(
     return namespace
 
 
-def _exec_definition(node: ast.AST, namespace: dict[str, Any]) -> bool:
+def _exec_definition(node: ast.stmt, namespace: dict[str, Any]) -> bool:
     try:
         code = compile(
             ast.Module(body=[node], type_ignores=[]),
@@ -557,13 +547,68 @@ def _exec_definition(node: ast.AST, namespace: dict[str, Any]) -> bool:
     return True
 
 
+def _preload_annotations(
+    definitions: list[ast.stmt],
+    entrypoint: ast.stmt,
+    annotation_names: set[str],
+    namespace: dict[str, Any],
+) -> set[int]:
+    """Load later definitions that deferred annotations of the entrypoint need.
+
+    The dependency closure is collected first so transitive dependencies such as
+    `Alias = ActualType; ActualType = int` are included, then the selected
+    definitions are executed in source order. A definition that reads a name a
+    later definition binds is retried after that definition runs.
+    """
+    candidates = [
+        node
+        for node in definitions
+        if node.lineno > entrypoint.lineno
+        and isinstance(node, (ast.ClassDef, ast.Assign, ast.AnnAssign))
+    ]
+    needed = set(annotation_names)
+    changed = True
+    while changed:
+        changed = False
+        for node in candidates:
+            if _bound_names(node) & needed:
+                refs = _referenced_names(node)
+                if not refs <= needed:
+                    needed |= refs
+                    changed = True
+    remaining = [node for node in candidates if _bound_names(node) & needed]
+    preloaded: set[int] = set()
+    progress = True
+    while progress:
+        progress = False
+        for node in remaining:
+            if id(node) in preloaded:
+                continue
+            if _exec_definition(node, namespace):
+                preloaded.add(id(node))
+                progress = True
+    return preloaded
+
+
 def _has_postponed_annotations(parsed_code: ast.Module) -> bool:
+    # Python 3.14 defers annotations implicitly (PEP 649), so no future import
+    # is required for annotations to resolve against the final module namespace.
+    if sys.version_info >= (3, 14):
+        return True
     return any(
         isinstance(node, ast.ImportFrom)
         and node.module == "__future__"
         and any(alias.name == "annotations" for alias in node.names)
         for node in parsed_code.body
     )
+
+
+def _referenced_names(node: ast.AST) -> set[str]:
+    return {
+        child.id
+        for child in ast.walk(node)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
+    }
 
 
 def _annotation_names(func_def: ast.AsyncFunctionDef) -> set[str]:
