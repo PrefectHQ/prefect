@@ -384,12 +384,12 @@ def test_event_resource_index_migration_supports_postgres_dry_run(
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.postgres_only(
+    reason="asyncpg prepared statement caches are PostgreSQL-specific"
+)
 async def test_schema_migrations_discard_stale_postgres_prepared_statements(
     db: PrefectDBInterface, database_engine: AsyncEngine
 ):
-    if db.dialect.name != "postgresql":
-        pytest.skip(reason="asyncpg prepared statement caches are PostgreSQL-specific")
-
     external_engine = create_async_engine(database_engine.url, pool_pre_ping=True)
     try:
         async with external_engine.begin() as connection:
@@ -624,13 +624,11 @@ def test_event_resources_occurred_index_repair_migration_rejects_postgres_dry_ru
 
 
 @pytest.mark.timeout(30)
+@pytest.mark.postgres_only(reason="invalid concurrent indexes are PostgreSQL-specific")
 async def test_event_resources_occurred_index_repair_migration_repairs_postgres(
     db: PrefectDBInterface,
     database_engine: AsyncEngine,
 ):
-    if db.dialect.name != "postgresql":
-        pytest.skip(reason="invalid concurrent indexes are PostgreSQL-specific")
-
     builder_engine = create_async_engine(database_engine.url, pool_pre_ping=True)
     blocker = await database_engine.connect()
     blocker_transaction = await blocker.begin()
@@ -872,20 +870,13 @@ def test_only_single_head_revision_in_migrations(orm_config):
     assert head is not None, "Head revision is missing"
 
 
+@pytest.mark.postgres_only(reason="Test is excessively slow on SQLite")
 async def test_backfill_state_name(db, flow):
     """
     Tests state_name is backfilled correctly for the flow_run
     and task_run tables by a specific migration
     """
-    connection_url = PREFECT_API_DATABASE_CONNECTION_URL.value()
-    dialect = get_dialect(connection_url)
-
-    # get the proper migration revisions
-    if dialect.name == "postgresql":
-        revisions = ("605ebb4e9155", "14dc68cc5853")
-    else:
-        pytest.skip(reason="Test is excessively slow on SQLite")
-        revisions = ("7f5f335cace3", "db6bde582447")
+    revisions = ("605ebb4e9155", "14dc68cc5853")
 
     flow_run_id = uuid4()
     null_state_flow_run_id = uuid4()
