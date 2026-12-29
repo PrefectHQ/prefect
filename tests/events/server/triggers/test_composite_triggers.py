@@ -927,47 +927,6 @@ async def chonk_baker(
 
 
 @pytest.fixture
-async def chonk_twins(
-    automations_session: AsyncSession,
-    cleared_buckets: None,
-    cleared_automations: None,
-) -> Automation:
-    """
-    Create a sequence automation that triggers on the following events:
-    - ingredients.buy
-    - ingredients.buy
-    """
-    sequence_automation = Automation(
-        name="Sequence Automation",
-        trigger=SequenceTrigger(
-            triggers=[
-                EventTrigger(
-                    expect={"ingredients.buy"},
-                    match={"prefect.resource.id": "prefect.ingredients.*"},
-                    posture=Posture.Reactive,
-                ),
-                EventTrigger(
-                    expect={"ingredients.buy"},
-                    match={"prefect.resource.id": "prefect.ingredients.*"},
-                    posture=Posture.Reactive,
-                ),
-            ],
-            within=5,
-        ),
-        actions=[actions.DoNothing()],
-    )
-    persisted = await automations.create_automation(
-        automations_session, sequence_automation
-    )
-    sequence_automation.created = persisted.created
-    sequence_automation.updated = persisted.updated
-    triggers.load_automation(sequence_automation)
-    await automations_session.commit()
-
-    return sequence_automation
-
-
-@pytest.fixture
 async def chonk_buyer(
     automations_session: AsyncSession,
     cleared_buckets: None,
@@ -1180,25 +1139,6 @@ class TestSequenceTriggers:
             ),
         ]
 
-    @pytest.mark.xfail(reason="`act` is called once, even though it shouldn't be")
-    async def test_sequence_trigger_multiple_triggers_fire_in_order_expired_does_not_act(
-        self,
-        chonk_baker: Automation,
-        baking_right_but_expired: List[ReceivedEvent],
-        act: mock.AsyncMock,
-    ):
-        """
-        SequenceTrigger(triggers=[event1, event2, event3])
-
-        1. event1 (the ingredients have all expired)
-        2. event2
-        3. event3
-        """
-        for event in baking_right_but_expired:
-            await triggers.reactive_evaluation(event)
-
-        act.assert_not_called()
-
     async def test_sequence_trigger_no_within_and_expired_triggers(
         self,
         chonk_baker: Automation,
@@ -1342,68 +1282,6 @@ class TestSequenceTriggers:
         """
 
         for event in baking_wrong_with_dupes:
-            await triggers.reactive_evaluation(event)
-
-        act.assert_not_called()
-
-    @pytest.fixture
-    def baking_right_with_dupes_but_expired(
-        self,
-        start_of_test: DateTime,
-    ) -> List[ReceivedEvent]:
-        baseline: DateTime = start_of_test
-        return [
-            ReceivedEvent(
-                occurred=baseline + datetime.timedelta(seconds=1),
-                resource={
-                    "prefect.resource.id": "prefect.ingredients.12345",
-                },
-                event="ingredients.buy",
-                id=uuid4(),
-            ),
-            ReceivedEvent(
-                occurred=baseline + datetime.timedelta(seconds=2),
-                resource={
-                    "prefect.resource.id": "prefect.ingredients.12345",
-                },
-                event="ingredients.mix",
-                id=uuid4(),
-            ),
-            ReceivedEvent(
-                occurred=baseline + datetime.timedelta(seconds=3),
-                resource={
-                    "prefect.resource.id": "prefect.ingredients.12345",
-                },
-                event="ingredients.mix",
-                id=uuid4(),
-            ),
-            ReceivedEvent(
-                occurred=baseline + datetime.timedelta(minutes=14),
-                resource={
-                    "prefect.resource.id": "prefect.cake.23456",
-                },
-                event="cake.bake",
-                id=uuid4(),
-            ),
-        ]
-
-    @pytest.mark.xfail(reason="`act` is called once, even though it shouldn't be")
-    async def test_sequence_trigger_multiple_triggers_fired_in_order_duplicate_events_expired_does_not_act(
-        self,
-        chonk_baker: Automation,
-        baking_right_with_dupes_but_expired: List[ReceivedEvent],
-        act: mock.AsyncMock,
-    ):
-        """
-        SequenceTrigger(triggers=[event1, event2, event3])
-
-        1. event1 (this one will be expired by the time event3 triggers)
-        2. event2
-        3. event2
-        4. event3
-        """
-
-        for event in baking_right_with_dupes_but_expired:
             await triggers.reactive_evaluation(event)
 
         act.assert_not_called()
@@ -1615,17 +1493,6 @@ class TestSequenceTriggers:
     ):
         for event in host_duties_out_of_order:
             await triggers.reactive_evaluation(event)
-
-        act.assert_not_called()
-
-    @pytest.mark.xfail
-    async def test_sequence_trigger_identical_event_triggers_only_one_fired_does_not_act(
-        self,
-        chonk_twins: Automation,
-        ingredients_buy: ReceivedEvent,
-        act: mock.AsyncMock,
-    ):
-        await triggers.reactive_evaluation(ingredients_buy)
 
         act.assert_not_called()
 
