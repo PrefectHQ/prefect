@@ -6,6 +6,10 @@ mode: "wide"
 keywords: ["integration", "library", "PyPI", "third-party", "plugin", "connector"]
 ---
 
+import AirflowOperatorMap from '/snippets/airflow-operator-map.mdx'
+
+Coming from Airflow? [Find the Prefect replacement for your operators](#map-airflow-operators-to-prefect).
+
 <CardGroup cols={4}  className="text-center">
 
     <Card title="AWS">
@@ -129,3 +133,67 @@ keywords: ["integration", "library", "PyPI", "third-party", "plugin", "connector
     </Card>
 
 </CardGroup>
+
+## Map Airflow operators to Prefect
+
+A Prefect flow is a Python function, so you don't need an operator for every system. Use an integration where one helps, and call the system's Python SDK from a `@task` everywhere else, such as for an internal API or a provider with no package here.
+
+<AirflowOperatorMap />
+
+### Examples
+
+Each example assumes you have installed the integration and saved the blocks it loads.
+
+<CodeGroup>
+
+{/* pmd-metadata: notest */}
+```python Snowflake
+from prefect import flow
+from prefect_snowflake import SnowflakeConnector
+
+
+@flow
+def refresh_orders():
+    with SnowflakeConnector.load("warehouse") as snowflake:
+        snowflake.execute("ALTER DYNAMIC TABLE orders_summary REFRESH")
+```
+
+{/* pmd-metadata: notest */}
+```python dbt
+from prefect import flow
+from prefect_dbt import PrefectDbtRunner
+
+
+@flow
+def build_models():
+    PrefectDbtRunner().invoke(["build"])
+```
+
+{/* pmd-metadata: notest */}
+```python S3
+from prefect import flow
+from prefect_aws.s3 import S3Bucket
+
+
+@flow
+def upload_report():
+    S3Bucket.load("reports").upload_from_path("report.csv", "daily/report.csv")
+```
+
+{/* pmd-metadata: notest */}
+```python Kubernetes
+from prefect_kubernetes import KubernetesJob, run_namespaced_job
+from prefect_kubernetes.credentials import KubernetesCredentials
+
+if __name__ == "__main__":
+    run_namespaced_job(
+        kubernetes_job=KubernetesJob.from_yaml_file(
+            credentials=KubernetesCredentials.load("cluster"),
+            manifest_path="job.yaml",
+        )
+    )
+```
+
+</CodeGroup>
+
+To choose where your flows run, see the guides for [local processes](/v3/how-to-guides/deployment_infra/run-flows-in-local-processes), [Docker](/v3/how-to-guides/deployment_infra/docker), [Kubernetes](/v3/how-to-guides/deployment_infra/kubernetes) and [serverless compute](/v3/how-to-guides/deployment_infra/serverless). To convert a whole DAG, follow [How to migrate from Airflow](/v3/how-to-guides/migrate/airflow).

@@ -1,0 +1,22 @@
+| Airflow | Use in Prefect | What changes |
+|---------|----------------|--------------|
+| `PythonOperator`, `@task` | [`@task`](/v3/concepts/tasks) | Pass return values as arguments instead of using XComs. |
+| `BranchPythonOperator`, `ShortCircuitOperator` | Python `if` statements in a [flow](/v3/concepts/flows) | A branch that isn't taken creates no task run. |
+| `BashOperator` | `ShellOperation` or `shell_run_command` from [`prefect-shell`](/integrations/prefect-shell) | A non-zero exit code raises an error. |
+| `KubernetesPodOperator` | `run_namespaced_job` from [`prefect-kubernetes`](/integrations/prefect-kubernetes) | Runs a Kubernetes Job from a manifest rather than a bare pod. To run the whole flow on Kubernetes, use a [Kubernetes work pool](/v3/how-to-guides/deployment_infra/kubernetes). |
+| `DockerOperator` | Container tasks from [`prefect-docker`](/integrations/prefect-docker) | Create, start and read logs are separate tasks. Starting a container doesn't wait for it, so call `wait()` on it and check the exit code. |
+| `BigQueryInsertJobOperator` | `bigquery_query` from [`prefect-gcp`](/integrations/prefect-gcp) | Returns rows to your flow. Set `dataset` and `table` to write results to a table. |
+| `GCSToBigQueryOperator` | `bigquery_load_cloud_storage` from [`prefect-gcp`](/integrations/prefect-gcp) | Takes a `gs://` URI. |
+| `LocalFilesystemToGCSOperator` | `GcsBucket.upload_from_path` from [`prefect-gcp`](/integrations/prefect-gcp) | Bucket and credentials are saved in a block. |
+| `LocalFilesystemToS3Operator` | `S3Bucket.upload_from_path` from [`prefect-aws`](/integrations/prefect-aws) | Bucket and credentials are saved in a block. |
+| `LambdaInvokeFunctionOperator` | `LambdaFunction.invoke` from [`prefect-aws`](/integrations/prefect-aws) | Returns the response. Check it for a function error. |
+| `SQLExecuteQueryOperator` with Snowflake | `SnowflakeConnector` from [`prefect-snowflake`](/integrations/prefect-snowflake) | Use `execute` for statements and `fetch_all` for rows. |
+| `SQLExecuteQueryOperator` with other databases | `SqlAlchemyConnector` from [`prefect-sqlalchemy`](/integrations/prefect-sqlalchemy) | The connector block replaces the Airflow connection. |
+| `DbtRunOperator`, Cosmos `DbtDag` | `PrefectDbtRunner` from [`prefect-dbt`](/integrations/prefect-dbt) | Runs dbt commands such as `build` from a flow, with a task for each node. |
+| `DbtCloudRunJobOperator` | `trigger_dbt_cloud_job_run_and_wait_for_completion` from [`prefect-dbt`](/integrations/prefect-dbt) | It's a flow, so it runs as a subflow of yours. |
+| `DatabricksSubmitRunOperator` | `jobs_runs_submit_and_wait_for_completion` from [`prefect-databricks`](/integrations/prefect-databricks) | It's a flow. It waits up to 900 seconds unless you raise `max_wait_seconds`. |
+| `SlackAPIPostOperator` | `send_chat_message` from [`prefect-slack`](/integrations/prefect-slack) | For alerts on run state, use an [automation](/v3/concepts/automations) instead. |
+| `EmailOperator` | `email_send_message` from [`prefect-email`](/integrations/prefect-email) | For alerts on run state, use an [automation](/v3/concepts/automations) instead. |
+| `TriggerDagRunOperator` | [`run_deployment`](/v3/concepts/deployments) | Waits for the run to finish by default. Set `timeout=0` to return right away. |
+| `ExternalTaskSensor` | A [deployment trigger](/v3/how-to-guides/automations/chaining-deployments-with-events) | The upstream run's event starts the downstream deployment, so nothing polls. |
+| `S3KeySensor` and other sensors | An [event trigger](/v3/how-to-guides/automations/creating-deployment-triggers), or a task with [retries](/v3/how-to-guides/workflows/retries) that checks the condition | A trigger needs the source system to send Prefect an event. A retrying task keeps the flow run open while it waits. |
