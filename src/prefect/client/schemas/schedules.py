@@ -410,11 +410,7 @@ def _normalize_rrule_dtstart(
     if effective_tz is not None and (
         target_timezone is None or source_tz == target_timezone
     ):
-        if (
-            _is_constant_offset_timezone(dtstart.tzinfo, dtstart)
-            and (until := _rrule_dt(r, "_until")) is not None
-            and until.tzinfo is not None
-        ):
+        if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
             target_tz = dateutil.tz.gettz(effective_tz)
             plain_until = datetime.datetime(
                 until.year,
@@ -428,6 +424,11 @@ def _normalize_rrule_dtstart(
                 fold=until.fold,
             )
             shifted_until = plain_until.astimezone(target_tz)
+            if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
+                raise ValueError(
+                    "Cannot serialize rrule with an ambiguous repeated-hour "
+                    f"UNTIL bound in timezone {effective_tz!r}"
+                )
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
                 plain_dtstart = datetime.datetime(
                     dtstart.year,
@@ -440,6 +441,11 @@ def _normalize_rrule_dtstart(
                     tzinfo=dtstart.tzinfo,
                     fold=dtstart.fold,
                 )
+                if not dateutil.tz.datetime_exists(plain_dtstart):
+                    raise ValueError(
+                        "Cannot serialize rrule with a nonexistent gap-time "
+                        f"DTSTART in timezone {effective_tz!r}"
+                    )
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if target_timezone is None:

@@ -2205,3 +2205,28 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="nonexistent gap-time DTSTART"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_named_zone_inclusion_and_exrule_until_both_normalize(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                until=datetime.datetime(
+                    2026, 1, 5, 15, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.HOURLY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                until=datetime.datetime(
+                    2026, 1, 5, 15, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert list(schedule.to_rrule()) == []
