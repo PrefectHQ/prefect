@@ -117,16 +117,23 @@ def _is_fixed_offset_timezone(tzinfo: datetime.tzinfo) -> bool:
     return False
 
 
-def _are_equivalent_iana_zones(tz_a: str, tz_b: str) -> bool:
-    """Return True when two IANA timezone names have identical transition tables."""
+def _are_equivalent_iana_zones(
+    tz_a: str,
+    tz_b: str,
+    *,
+    r: Optional[dateutil.rrule.rrule] = None,
+) -> bool:
+    """Return True when two IANA zones match globally or across *r*'s active span."""
     if tz_a == tz_b:
         return True
     a = dateutil.tz.gettz(tz_a)
     b = dateutil.tz.gettz(tz_b)
     if not (isinstance(a, dateutil.tz.tzfile) and isinstance(b, dateutil.tz.tzfile)):
         return False
-    return (
-        getattr(a, "_trans_list_utc", None) == getattr(b, "_trans_list_utc", None)
+    trans_a = getattr(a, "_trans_list_utc", None)
+    trans_b = getattr(b, "_trans_list_utc", None)
+    if (
+        trans_a == trans_b
         and getattr(a, "_trans_idx", None) == getattr(b, "_trans_idx", None)
         and [
             (t.offset, t.isdst, t.dstoffset)
@@ -136,7 +143,98 @@ def _are_equivalent_iana_zones(tz_a: str, tz_b: str) -> bool:
             (t.offset, t.isdst, t.dstoffset)
             for t in (getattr(b, "_ttinfo_list", None) or ())
         ]
+    ):
+        return True
+    if r is None or trans_a is None or trans_b is None:
+        return False
+    count = getattr(r, "_count", None)
+    if count == 0:
+        return True
+    dtstart = _rrule_dt(r)
+    if dtstart is None or dtstart.tzinfo is None:
+        return False
+    plain_dtstart = datetime.datetime(
+        dtstart.year,
+        dtstart.month,
+        dtstart.day,
+        dtstart.hour,
+        dtstart.minute,
+        dtstart.second,
+        dtstart.microsecond,
+        tzinfo=dtstart.tzinfo,
+        fold=dtstart.fold,
     )
+    start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
+    if start_utc.astimezone(a).utcoffset() != start_utc.astimezone(b).utcoffset():
+        return False
+    end_utc: Optional[datetime.datetime] = None
+    until_dt = _rrule_dt(r, "_until")
+    if until_dt is not None:
+        end_utc = (
+            until_dt.astimezone(datetime.timezone.utc)
+            if until_dt.tzinfo is not None
+            else until_dt.replace(tzinfo=dtstart.tzinfo).astimezone(
+                datetime.timezone.utc
+            )
+        )
+    elif (
+        count is not None
+        and count >= 1
+        and not any(
+            getattr(r, "_original_rule", {}).get(k) is not None
+            for k in (
+                "bymonthday",
+                "byweekday",
+                "byyearday",
+                "byweekno",
+                "bymonth",
+                "byeaster",
+                "byhour",
+                "byminute",
+                "bysecond",
+            )
+        )
+        and not getattr(r, "_bynweekday", None)
+        and not getattr(r, "_bysetpos", None)
+    ):
+        interval = int(getattr(r, "_interval", 1) or 1)
+        steps = (count - 1) * interval
+        freq = getattr(r, "_freq", None)
+        try:
+            if steps == 0:
+                end_utc = start_utc
+            elif freq == dateutil.rrule.SECONDLY:
+                end_utc = (
+                    plain_dtstart + datetime.timedelta(seconds=steps)
+                ).astimezone(datetime.timezone.utc)
+            elif freq == dateutil.rrule.MINUTELY:
+                end_utc = (
+                    plain_dtstart + datetime.timedelta(minutes=steps)
+                ).astimezone(datetime.timezone.utc)
+            elif freq == dateutil.rrule.HOURLY:
+                end_utc = (plain_dtstart + datetime.timedelta(hours=steps)).astimezone(
+                    datetime.timezone.utc
+                )
+            elif freq == dateutil.rrule.DAILY:
+                end_utc = (plain_dtstart + datetime.timedelta(days=steps)).astimezone(
+                    datetime.timezone.utc
+                )
+            elif freq == dateutil.rrule.WEEKLY:
+                end_utc = (plain_dtstart + datetime.timedelta(weeks=steps)).astimezone(
+                    datetime.timezone.utc
+                )
+        except OverflowError:
+            end_utc = None
+    if end_utc is None:
+        return False
+    start_ts = start_utc.timestamp()
+    end_ts = end_utc.timestamp()
+    for ts in (*trans_a, *trans_b):
+        if start_ts <= ts <= end_ts:
+            probe = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            if probe.astimezone(a).utcoffset() != probe.astimezone(b).utcoffset():
+                return False
+    return end_utc.astimezone(a).utcoffset() == end_utc.astimezone(b).utcoffset()
 
 
 def _iana_timezone_name(
@@ -1022,7 +1120,7 @@ class RRuleSchedule(PrefectBaseModel):
                     rr = norm_rr
                 elif shared_wall_key is None:
                     if ex_source_tz is None or not _are_equivalent_iana_zones(
-                        ex_source_tz, timezone
+                        ex_source_tz, timezone, r=rr
                     ):
                         raise ValueError(
                             "Cannot serialize EXRULE when its timezone differs from "
@@ -1035,7 +1133,7 @@ class RRuleSchedule(PrefectBaseModel):
                         "the rruleset DTSTART"
                     )
                 elif ex_source_tz is None or not _are_equivalent_iana_zones(
-                    ex_source_tz, timezone
+                    ex_source_tz, timezone, r=rr
                 ):
                     raise ValueError(
                         "Cannot serialize EXRULE when its timezone differs from "

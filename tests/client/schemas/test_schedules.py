@@ -2165,3 +2165,27 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="UTC offset changes"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_exrule_named_zone_equivalent_over_active_span_round_trips(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        paris = ZoneInfo("Europe/Paris")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=berlin),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=paris),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Europe/Berlin"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 8, 0, tzinfo=datetime.timezone.utc)
+        ]
