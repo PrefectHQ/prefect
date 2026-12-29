@@ -682,6 +682,8 @@ def test_shield_sync_in_worker_thread_nested():
 def test_cancel_sync_after_uses_watcher_scope_on_windows(monkeypatch):
     from prefect._internal.concurrency.cancellation import WatcherThreadCancelScope
 
-    monkeypatch.setattr("prefect._internal.concurrency.cancellation.sys.platform", "win32")
+    monkeypatch.setattr(
+        "prefect._internal.concurrency.cancellation.sys.platform", "win32"
+    )
     with cancel_sync_after(None) as scope:
         assert isinstance(scope, WatcherThreadCancelScope)
