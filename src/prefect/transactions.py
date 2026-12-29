@@ -255,10 +255,8 @@ class BaseTransaction(ContextModel, abc.ABC):
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-            try:
-                self.store.release_lock(self.key, holder=self._holder)
-            finally:
-                self._lock_held = False
+            self.store.release_lock(self.key, holder=self._holder)
+            self._lock_held = False
 
     @classmethod
     def get_active(cls: Type[Self]) -> Optional[Self]:

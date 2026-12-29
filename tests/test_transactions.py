@@ -1589,6 +1589,43 @@ class TestRollbackLockReleaseAndErrorIsolation:
             store.release_lock("k", holder="other-worker")
             assert not store.is_locked("k")
 
+        def test_manual_commit_retries_lock_release_after_transient_failure(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "k":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient lock release error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is False
+                assert release_calls == 2
+                assert not store.is_locked("k")
+
+            assert get_transaction() is None
+            assert release_calls == 2
+            assert not store.is_locked("k")
+            assert store.acquire_lock("k", holder="followup", timeout=0.2)
+            original_release_lock(store, "k", holder="followup")
+            assert not store.is_locked("k")
+
     class TestAsyncTransaction:
         async def test_existing_key_releases_lock_on_exception_rollback(
             self, tmp_path: Path
@@ -1792,4 +1829,41 @@ class TestRollbackLockReleaseAndErrorIsolation:
             assert get_transaction() is None
             assert store.is_locked("k")
             store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        async def test_manual_commit_retries_lock_release_after_transient_failure(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "k":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient lock release error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is False
+                assert release_calls == 2
+                assert not store.is_locked("k")
+
+            assert get_transaction() is None
+            assert release_calls == 2
+            assert not store.is_locked("k")
+            assert await store.aacquire_lock("k", holder="followup", timeout=0.2)
+            original_release_lock(store, "k", holder="followup")
             assert not store.is_locked("k")
