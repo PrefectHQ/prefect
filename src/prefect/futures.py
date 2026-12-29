@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import warnings
+from collections import deque
 from collections.abc import Generator, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Generic
@@ -787,7 +788,7 @@ def wait(
     registered_callback: Callable[[PrefectFuture[R]], None] | None = None
     finished_event = threading.Event()
     finished_lock = threading.Lock()
-    finished_futures: list[PrefectFuture[R]] = []
+    finished_futures: deque[PrefectFuture[R]] = deque()
 
     def mark_done(future: PrefectFuture[R]) -> None:
         with finished_lock:
@@ -795,15 +796,19 @@ def wait(
             finished_event.set()
 
     def drain_finished() -> None:
-        with finished_lock:
-            newly_done = finished_futures[:]
-            finished_futures.clear()
-            finished_event.clear()
+        while True:
+            with finished_lock:
+                if not finished_futures:
+                    finished_event.clear()
+                    return
+                future = finished_futures[0]
 
-        for future in newly_done:
             if future in not_done:
-                not_done.remove(future)
                 done.add(future)
+                not_done.discard(future)
+
+            with finished_lock:
+                finished_futures.popleft()
 
     try:
         with timeout_context(timeout or None, timeout_exc_type=_WaitTimeoutError):
