@@ -798,16 +798,18 @@ class Task(Generic[P, R]):
             ```
 
         """
+        cache_policy, cache_key_fn = self._inherit_cache_options(
+            cache_policy, cache_key_fn
+        )
+
         return Task(
             fn=self.fn,
             name=name or self.name,
             description=description or self.description,
             tags=tags if tags is not None else copy(self.tags),
             version=self.version,
-            cache_policy=cache_policy
-            if cache_policy is not NotSet
-            else self._user_cache_policy,
-            cache_key_fn=cache_key_fn or self.cache_key_fn,
+            cache_policy=cache_policy,
+            cache_key_fn=cache_key_fn,
             cache_expiration=cache_expiration or self.cache_expiration,
             task_run_name=task_run_name
             if task_run_name is not NotSet
@@ -870,6 +872,21 @@ class Task(Generic[P, R]):
             viz_return_value=viz_return_value or self.viz_return_value,
             asset_deps=asset_deps or self.asset_deps,
         )
+
+    def _inherit_cache_options(
+        self,
+        cache_policy: Union[CachePolicy, type[NotSet]],
+        cache_key_fn: Optional[
+            Callable[["TaskRunContext", dict[str, Any]], Optional[str]]
+        ],
+    ) -> tuple[
+        Union[CachePolicy, type[NotSet]],
+        Optional[Callable[["TaskRunContext", dict[str, Any]], Optional[str]]],
+    ]:
+        """Inherit this task's cache options only when the caller passed neither."""
+        if cache_policy is NotSet and cache_key_fn is None:
+            return self._user_cache_policy, self.cache_key_fn
+        return cache_policy, cache_key_fn
 
     def on_completion(self, fn: StateHookCallable) -> StateHookCallable:
         self.on_completion_hooks.append(fn)
@@ -2288,6 +2305,13 @@ class MaterializingTask(Task[P, R]):
             if attr_name.endswith("_hooks"):
                 value = copy(value)
             init_kwargs[param_name] = task_kwargs.get(param_name, value)
+
+        init_kwargs["cache_policy"], init_kwargs["cache_key_fn"] = (
+            self._inherit_cache_options(
+                task_kwargs.get("cache_policy", NotSet),
+                task_kwargs.get("cache_key_fn"),
+            )
+        )
 
         return MaterializingTask(
             fn=self.fn,

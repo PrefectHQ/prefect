@@ -25,6 +25,7 @@ import regex as re
 import prefect
 from prefect import flow, tags
 from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
+from prefect.assets import materialize
 from prefect.blocks.core import Block
 from prefect.cache_policies import (
     DEFAULT,
@@ -4206,6 +4207,131 @@ class TestTaskWithOptions:
         assert task_with_options.result_storage is None
         assert task_with_options.refresh_cache is None
         assert task_with_options.result_storage_key is None
+
+    @pytest.fixture(
+        params=[task, partial(materialize, "s3://bucket/key")],
+        ids=["task", "materialize"],
+    )
+    def task_decorator(self, request):
+        return request.param
+
+    @pytest.mark.parametrize("cache_policy", [NO_CACHE, None])
+    def test_with_options_cache_policy_replaces_inherited_cache_key_fn(
+        self, task_decorator, cache_policy
+    ):
+        calls = []
+
+        @task_decorator(cache_key_fn=lambda *_: "same-key")
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_policy=cache_policy)
+
+        assert new_task.cache_key_fn is None
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1, 2]
+
+    def test_with_options_cache_policy_replaces_inherited_cache_key_fn_with_policy(
+        self, task_decorator
+    ):
+        calls = []
+        first, second = str(uuid4()), str(uuid4())
+
+        @task_decorator(cache_key_fn=lambda *_: "same-key")
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_policy=INPUTS)
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
+
+        @flow
+        def my_flow():
+            new_task(first)
+            new_task(second)
+            new_task(first)
+
+        my_flow()
+
+        assert calls == [first, second]
+
+    def test_with_options_cache_key_fn_replaces_inherited_cache_policy(
+        self, task_decorator, caplog: pytest.LogCaptureFixture
+    ):
+        calls = []
+        key = str(uuid4())
+
+        @task_decorator(cache_policy=INPUTS)
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_key_fn=lambda *_: key)
+
+        assert new_task.cache_policy.cache_key_fn is new_task.cache_key_fn
+        assert "cache_key_fn` will be used" not in caplog.text
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1]
+
+    def test_with_options_keeps_inherited_cache_key_fn_without_cache_options(
+        self, task_decorator
+    ):
+        def cache_key_fn(*_):
+            return "same-key"
+
+        @task_decorator(cache_key_fn=cache_key_fn)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(name="renamed", persist_result=True)
+
+        assert new_task.cache_key_fn is cache_key_fn
+        assert new_task.cache_policy.cache_key_fn is cache_key_fn
+
+    def test_with_options_keeps_inherited_cache_policy_without_cache_options(
+        self, task_decorator
+    ):
+        @task_decorator(cache_policy=INPUTS)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(name="renamed")
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
+
+    def test_with_options_explicit_cache_key_fn_wins_over_explicit_cache_policy(
+        self, task_decorator
+    ):
+        def cache_key_fn(*_):
+            return "same-key"
+
+        @task_decorator(cache_key_fn=lambda *_: "old-key")
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(
+            cache_policy=INPUTS, cache_key_fn=cache_key_fn
+        )
+
+        assert new_task.cache_key_fn is cache_key_fn
 
     def test_tags_are_copied_from_original_task(self):
         "Ensure changes to the tags on the original task don't affect the new task"
