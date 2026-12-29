@@ -405,6 +405,27 @@ class TestFileSystemLockManager:
         with pytest.raises(ValueError, match="inside the lock files directory"):
             store.is_locked(key)
 
+    @pytest.mark.parametrize(
+        "key, other_key",
+        [
+            ("report.csv", "report.json"),
+            ("report", "report.lock"),
+            ("nested/report.csv", "nested/report.json"),
+        ],
+    )
+    def test_keys_differing_after_a_dot_lock_independently(
+        self, store: FileSystemLockManager, key: str, other_key: str
+    ):
+        (store.lock_files_directory / "nested").mkdir()
+
+        assert store.acquire_lock(key, holder="holder1")
+        assert not store.is_locked(other_key)
+        assert store.acquire_lock(other_key, holder="holder2", acquire_timeout=0.1)
+        assert store.is_lock_holder(key, holder="holder1")
+        assert store.is_lock_holder(other_key, holder="holder2")
+        store.release_lock(key, holder="holder1")
+        assert store.is_locked(other_key)
+
     def test_preserves_nested_lock_paths(self, store: FileSystemLockManager):
         (store.lock_files_directory / "nested").mkdir()
 

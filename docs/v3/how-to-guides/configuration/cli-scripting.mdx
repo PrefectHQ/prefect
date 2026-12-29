@@ -1,0 +1,42 @@
+---
+title: How to use Prefect CLI output in scripts
+sidebarTitle: Script the Prefect CLI
+description: Filter JSON output with jq and check for a deployment in a CI job.
+---
+
+Use `-o json` (or `--output json`) to read Prefect records in a script. For example, a CI job can check that a deployment appears in the target workspace after a release.
+
+These examples use Bash and [jq](https://jqlang.org/). Connect the CLI to [Prefect Cloud](/v3/how-to-guides/cloud/connect-to-cloud) or [your own server](/v3/how-to-guides/self-hosted/server-cli) before you start.
+
+## List variable names
+
+To see which variables have the `production` tag, filter the JSON array and print one name per line:
+
+```bash
+prefect variable ls -o json |
+  jq -r '.[] | select(.tags | index("production")) | .name'
+```
+
+`prefect variable ls` returns up to 100 variables by default. Use `--limit` to change that number. The CLI applies the limit before `jq` filters the results. The JSON includes variable values, so avoid logging the unfiltered output.
+
+## Check for a deployment in CI
+
+Deployment names can repeat across flows. Pass the flow name to `prefect deployment ls` to narrow the search, then use `jq` to check for an exact deployment name.
+
+```bash
+set -o pipefail
+
+flow="daily-report"
+deployment="production"
+
+prefect deployment ls "$flow" -o json |
+  jq -e --arg name "$deployment" 'any(.[]; .name == $name)'
+```
+
+Use this pipeline as the last command in a CI step. Replace `daily-report` and `production` with your flow and deployment names.
+
+- If a deployment matches, `jq` prints `true` and exits with status 0.
+- If the list is empty or no name matches, `jq` prints `false` and exits with status 1.
+- If the Prefect command fails, `pipefail` prevents a successful `jq` invocation from hiding the error.
+
+This checks only the deployments returned by the list command. To look up one deployment directly, use `prefect deployment inspect daily-report/production`.

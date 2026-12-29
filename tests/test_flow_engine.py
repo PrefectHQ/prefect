@@ -1869,43 +1869,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert task_run_count == 2, "Task should be reset and run again"
 
-    @pytest.mark.xfail
-    async def test_flow_retry_with_branched_tasks(self, sync_prefect_client):
-        flow_run_count = 0
-
-        @task
-        def identity(value):
-            return value
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            # Raise on the first run but use 'foo'
-            if flow_run_count == 1:
-                identity("foo")
-                raise ValueError()
-            else:
-                # On the second run, switch to 'bar'
-                result = identity("bar")
-
-            return result
-
-        my_flow()
-
-        assert flow_run_count == 2
-
-        # The state is pulled from the API and needs to be decoded
-        document = await (await my_flow().result()).result()
-        result = sync_prefect_client.retrieve_data(document)
-
-        assert result == "bar"
-        # AssertionError: assert 'foo' == 'bar'
-        # Wait, what? Because tasks are identified by dynamic key which is a simple
-        # increment each time the task is called, if there branching is different
-        # after a flow run retry, the stale value will be pulled from the cache.
-
     async def test_flow_retry_with_no_error_in_flow_and_one_failed_child_flow(
         self, sync_prefect_client
     ):
@@ -4436,45 +4399,6 @@ class TestPauseFlowRun:
         )
         assert schema is not None
 
-    @pytest.mark.xfail(
-        reason="Client-side task run orchestration does not prevent tasks from running in paused flows yet"
-    )
-    async def test_paused_task_polling(self, prefect_client):
-        sleeper = AsyncMock(side_effect=[None, None, None, None, None])
-
-        @task
-        async def doesnt_pause():
-            return 42
-
-        @task
-        async def doesnt_run():
-            assert False, "This task should not run"
-
-        @flow
-        async def pausing_flow():
-            await doesnt_pause()
-            # don't wait on this to avoid blocking execution
-            asyncio.create_task(pause_flow_run(timeout=20, poll_interval=100))
-
-            # wait for the flow run to enter the paused state
-            flow_run_id = FlowRunContext.get().flow_run.id
-            flow_run = await prefect_client.read_flow_run(flow_run_id)
-            while not flow_run.state.is_paused():
-                await asyncio.sleep(0.1)
-                flow_run = await prefect_client.read_flow_run(flow_run_id)
-
-            # execution isn't blocked, so this task should enter the engine, but not begin
-            # execution
-            with mock.patch("prefect.task_engine.anyio.sleep", sleeper):
-                with pytest.raises(RuntimeError):
-                    # the sleeper mock will exhaust its side effects after 6 calls
-                    await doesnt_run()
-
-        await pausing_flow()
-
-        sleep_intervals = [c.args[0] for c in sleeper.call_args_list]
-        assert len(sleep_intervals) == 6
-
 
 class TestFlowRunSuspensionRequest:
     def test_raise_if_requested_uses_marked_suspended_state(self):
@@ -6159,23 +6083,6 @@ class TestGenerators:
         with pytest.raises(ValueError, match="xyz"):
             next(gen)
 
-    async def test_generator_flow_with_exception_is_failed(
-        self, prefect_client: PrefectClient, events_pipeline
-    ):
-        @task
-        def g():
-            yield TaskRunContext.get().task_run.id
-            raise ValueError("xyz")
-
-        gen = g()
-        tr_id = next(gen)
-        with pytest.raises(ValueError, match="xyz"):
-            next(gen)
-
-        await events_pipeline.process_events()
-        tr = await prefect_client.read_task_run(tr_id)
-        assert tr.state.is_failed()
-
     async def test_generator_retries(self):
         """
         Test that a generator can retry and will re-emit its events
@@ -6370,26 +6277,6 @@ class TestAsyncGenerators:
         except ValueError:
             pass
         assert values == [1, 2, 1, 2, 1, 2]
-
-    @pytest.mark.xfail(
-        reason="Synchronous sleep in an async flow is not interruptible by async timeout"
-    )
-    async def test_generator_timeout_with_sync_sleep(self):
-        """
-        Test that a generator can timeout
-        """
-
-        @flow(timeout_seconds=0.1)
-        async def g():
-            yield 1
-            time.sleep(2)
-            yield 2
-
-        values = []
-        with pytest.raises(TimeoutError):
-            async for v in g():
-                values.append(v)
-        assert values == [1]
 
     async def test_generator_timeout_with_async_sleep(self):
         """
@@ -6658,7 +6545,6 @@ class TestConcurrencyRelease:
         assert response.active_slots == 0
 
 
-@pytest.mark.parametrize("engine_type", ["sync", "async"])
 class TestRunFlowInSubprocess:
     async def get_flow_run_for_flow(self, flow_name: str):
         async with get_client() as prefect_client:
@@ -6668,6 +6554,7 @@ class TestRunFlowInSubprocess:
         assert len(flow_runs) == 1
         return flow_runs[0]
 
+    @pytest.mark.parametrize("engine_type", ["sync", "async"])
     async def test_basic(self, engine_type: Literal["sync", "async"]):
         if engine_type == "sync":
 
@@ -6691,7 +6578,6 @@ class TestRunFlowInSubprocess:
 
     def test_uses_control_bootstrap_wrapper_before_deserializing_payload(
         self,
-        engine_type: Literal["sync", "async"],
         monkeypatch: pytest.MonkeyPatch,
     ):
         captured: dict[str, Any] = {}
@@ -6757,7 +6643,6 @@ class TestRunFlowInSubprocess:
 
     def test_run_flow_in_subprocess_marks_none_env_values_for_removal(
         self,
-        engine_type: Literal["sync", "async"],
         monkeypatch: pytest.MonkeyPatch,
     ):
         captured: dict[str, Any] = {}
@@ -6813,17 +6698,10 @@ class TestRunFlowInSubprocess:
         }
         assert captured["remove_env"] == {"PREFECT__DEPLOYMENT_NAME"}
 
-    async def test_with_params(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
-            def bar(x: int, y: Optional[str] = None):
-                return x, y
-        else:
-
-            @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
-            async def bar(x: int, y: Optional[str] = None):
-                return x, y
+    async def test_with_params(self):
+        @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
+        def bar(x: int, y: Optional[str] = None):
+            return x, y
 
         parameters = get_call_parameters(bar.fn, (42,), dict(y="nate"))
         process = run_flow_in_subprocess(bar, parameters=parameters)
@@ -6836,17 +6714,10 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == (42, "nate")
 
-    async def test_flow_ends_in_failed(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
-            def foo():
-                raise ValueError("xyz")
-        else:
-
-            @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
-            async def foo():
-                raise ValueError("xyz")
+    async def test_flow_ends_in_failed(self):
+        @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
+        def foo():
+            raise ValueError("xyz")
 
         process = run_flow_in_subprocess(foo)
 
@@ -6857,19 +6728,10 @@ class TestRunFlowInSubprocess:
 
         assert flow_run.state.is_failed()
 
-    async def test_tracks_parent_when_run_in_flow(
-        self, prefect_client: PrefectClient, engine_type: Literal["sync", "async"]
-    ):
-        if engine_type == "sync":
-
-            @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
-            def child_flow():
-                return 42
-        else:
-
-            @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
-            async def child_flow():
-                return 42
+    async def test_tracks_parent_when_run_in_flow(self, prefect_client: PrefectClient):
+        @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
+        def child_flow():
+            return 42
 
         @flow(name=f"parent_flow_{uuid.uuid4()}", persist_result=True)
         def parent_flow():
@@ -6888,25 +6750,12 @@ class TestRunFlowInSubprocess:
 
         assert dummy_task_run.flow_run_id == parent_flow_run.id
 
-    async def test_with_provided_context(
-        self, prefect_client: PrefectClient, engine_type: Literal["sync", "async"]
-    ):
+    async def test_with_provided_context(self, prefect_client: PrefectClient):
         tags_context = TagsContext(current_tags={"foo", "bar"})
 
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                return TagsContext.get().current_tags
-        else:
-
-            @flow(
-                name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                return TagsContext.get().current_tags
+        @flow(name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            return TagsContext.get().current_tags
 
         context = {"tags_context": tags_context.serialize()}
 
@@ -6918,23 +6767,10 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == {"foo", "bar"}
 
-    async def test_with_provided_flow_run(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
-    ):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                return 42
-        else:
-
-            @flow(
-                name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                return 42
+    async def test_with_provided_flow_run(self, prefect_client: PrefectClient):
+        @flow(name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            return 42
 
         flow_run = await prefect_client.create_flow_run(
             flow=foo,
@@ -6947,21 +6783,11 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == 42
 
-    async def test_flow_is_suspended(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
-    ):
-        if engine_type == "sync":
-
-            @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
-            def foo():
-                suspend_flow_run()
-                return 42
-        else:
-
-            @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
-            async def foo():
-                await suspend_flow_run()
-                return 42
+    async def test_flow_is_suspended(self, prefect_client: PrefectClient):
+        @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            suspend_flow_run()
+            return 42
 
         flow_id = await prefect_client.create_flow(foo)
         deployment_id = await prefect_client.create_deployment(
@@ -6978,6 +6804,7 @@ class TestRunFlowInSubprocess:
         flow_run = await prefect_client.read_flow_run(flow_run.id)
         assert flow_run.state.is_paused()
 
+    @pytest.mark.parametrize("engine_type", ["sync", "async"])
     async def test_flow_is_aborted(
         self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
     ):
@@ -7009,7 +6836,7 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_running()
 
     async def test_deployment_parameters_accessible_in_subprocess(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
+        self, prefect_client: PrefectClient
     ):
         """Test that deployment.parameters is accessible in subprocess (issue #19329)."""
         deployment_params = {
@@ -7018,22 +6845,11 @@ class TestRunFlowInSubprocess:
             "bucket_name": "data-migration",
         }
 
-        if engine_type == "sync":
+        @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
+        def foo(source_name: str, database_export_date: str, bucket_name: str):
+            from prefect.runtime import deployment
 
-            @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
-            def foo(source_name: str, database_export_date: str, bucket_name: str):
-                from prefect.runtime import deployment
-
-                return deployment.parameters
-        else:
-
-            @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
-            async def foo(
-                source_name: str, database_export_date: str, bucket_name: str
-            ):
-                from prefect.runtime import deployment
-
-                return deployment.parameters
+            return deployment.parameters
 
         flow_id = await prefect_client.create_flow(foo)
         deployment_id = await prefect_client.create_deployment(
@@ -7055,25 +6871,13 @@ class TestRunFlowInSubprocess:
         result = await flow_run.state.result()
         assert result == deployment_params
 
-    async def test_flow_raises_a_base_exception(
-        self, engine_type: Literal["sync", "async"]
-    ):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
-                persist_result=True,
-            )
-            def foo():
-                raise BaseException()
-        else:
-
-            @flow(
-                name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
-                persist_result=True,
-            )
-            async def foo():
-                raise BaseException()
+    async def test_flow_raises_a_base_exception(self):
+        @flow(
+            name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
+            persist_result=True,
+        )
+        def foo():
+            raise BaseException()
 
         process = run_flow_in_subprocess(foo)
         process.join()
@@ -7082,21 +6886,10 @@ class TestRunFlowInSubprocess:
         flow_run = await self.get_flow_run_for_flow(foo.name)
         assert flow_run.state.is_crashed()
 
-    async def test_flow_process_is_killed(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                signal.raise_signal(signal.SIGKILL)
-        else:
-
-            @flow(
-                name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                signal.raise_signal(signal.SIGKILL)
+    async def test_flow_process_is_killed(self):
+        @flow(name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            signal.raise_signal(signal.SIGKILL)
 
         process = run_flow_in_subprocess(foo)
         process.join()

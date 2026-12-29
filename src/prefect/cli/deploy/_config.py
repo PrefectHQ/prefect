@@ -187,11 +187,9 @@ def _extract_variable(variable: str) -> dict[str, Any]:
     Extracts a variable from a string. Variables can be in the format
     key=value or a JSON object.
     """
-    try:
-        key, value = variable.split("=", 1)
-    except ValueError:
-        pass
-    else:
+    key, separator, value = variable.partition("=")
+    # A JSON object may contain "=" inside its keys or values
+    if separator and not variable.lstrip().startswith("{"):
         try:
             value = json.loads(
                 value,

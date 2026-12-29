@@ -447,12 +447,10 @@ class TestVacuumOldFlowRuns:
             assert await _count(new_session, db, db.FlowRun) == 0
             assert await _count(new_session, db, db.Log) == 0
 
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
     async def test_locked_run_is_skipped(self, session, flow):
         """A locked state change prevents vacuum from selecting the run."""
         db = provide_database_interface()
-        if db.dialect.name != "postgresql":
-            pytest.skip("Row-level locking is PostgreSQL-only")
-
         flow_run = await _create_flow_run(session, flow, end_time=OLD)
         async with db.session_context(
             begin_transaction=True, with_for_update=True
@@ -961,14 +959,15 @@ class TestVacuumOrphanedLogs:
         assert len(remaining) == 10
         assert set(remaining) == set(live_ids) | {None}
 
+    @pytest.mark.sqlite_only(
+        reason="Maintenance statements on Postgres use a separate engine"
+    )
     async def test_large_configured_batch_bounds_query_parameters(
         self, session, flow, monkeypatch: pytest.MonkeyPatch
     ):
         """A batch size above the bind-parameter budget still keeps every
         statement within that budget."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Maintenance statements on Postgres use a separate engine")
         monkeypatch.setattr(
             get_current_settings().server.services.db_vacuum, "batch_size", 1_000
         )
@@ -1308,14 +1307,12 @@ class TestVacuumBatching:
         async with db.session_context() as new_session:
             assert await _count(new_session, db, db.FlowRun) == 0
 
+    @pytest.mark.sqlite_only(reason="SQLite query-parameter regression")
     async def test_large_configured_batch_chunks_delete_parameters(
         self, session, flow, monkeypatch
     ):
         """A configured batch over SQLite's legacy limit still bounds each DELETE."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("SQLite query-parameter regression")
-
         settings = get_current_settings()
         monkeypatch.setattr(settings.server.services.db_vacuum, "batch_size", 1_001)
         monkeypatch.setattr(db_vacuum, "get_max_query_parameters", lambda: 4)
@@ -1457,12 +1454,10 @@ class TestMaintenanceSession:
         async with _maintenance_session(db) as session:
             assert await session.execute(sa.select(sa.literal(1))) is not None
 
+    @pytest.mark.sqlite_only(reason="SQLite transaction-mode regression")
     async def test_flow_run_vacuum_uses_immediate_sqlite_transaction(self):
         """The selection lock requests an immediate SQLite write transaction."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("SQLite transaction-mode regression")
-
         begin_statements: list[str] = []
         engine = await db.engine()
 

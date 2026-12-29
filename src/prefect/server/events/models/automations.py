@@ -80,7 +80,7 @@ async def read_automations_for_workspace(
 ) -> Sequence[Automation]:
     query = sa.select(db.Automation)
 
-    query = query.order_by(db.Automation.sort_expression(sort))
+    query = query.order_by(db.Automation.sort_expression(sort), db.Automation.id.asc())
 
     if automation_filter:
         query = query.where(automation_filter.as_sql_filter())
@@ -249,7 +249,8 @@ async def update_automation(
             {
                 **automation.model_dump(mode="json"),
                 **automation_update.model_dump(mode="json"),
-            }
+            },
+            context={"from_db": True},
         )
 
     result = await session.execute(

@@ -75,9 +75,13 @@ Creating a domain object emits a lifecycle event: building a `flow`, `work_pool`
 ### Flaky Tests
 We have a workflow that identifies and fixes tests that flake after merging to main. Check CI test output to see which tests are currently slow or flaky.
 
-**Flow timeout tests**: `pytest-timeout` defaults to SIGALRM on Unix, which interferes with Prefect's own SIGALRM-based flow timeout mechanism. Any test that exercises flow timeouts must opt into thread-based timeouts:
+**Sync flow timeout tests**: the `pytest-timeout` method determines how Prefect enforces `timeout_seconds` on a sync flow that runs in the main thread. Async flows do not use this mechanism and need no marker.
+
+- `method="thread"`: Prefect uses `AlarmCancelScope`, which can interrupt a blocking call. Use this when the flow blocks in one long call, such as `time.sleep(10)`.
+- `method="signal"` (the default on Unix): `pytest-timeout` installs a SIGALRM handler, so Prefect uses `WatcherThreadCancelScope`. It raises the timeout only after the current blocking call returns, so the flow must loop over short calls. Set this method explicitly when the test must cover `WatcherThreadCancelScope`.
+
 ```python
-@pytest.mark.timeout(method="thread")  # alarm-based pytest-timeout will interfere
+@pytest.mark.timeout(method="thread")  # AlarmCancelScope interrupts the long sleep
 async def test_flows_fail_with_timeout(self): ...
 ```
 

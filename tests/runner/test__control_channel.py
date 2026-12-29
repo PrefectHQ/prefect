@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from prefect._internal.attempt_control import EngineOutcomeReceipt
+from prefect._internal.attempt_control import EngineOutcomeReceipt, Intent
 from prefect.runner._control_channel import ControlChannel, ControlSignalStatus
 
 pytestmark = pytest.mark.clear_db
@@ -167,8 +167,12 @@ class TestControlChannel:
             assert result is ControlSignalStatus.ALREADY_CONCLUDED
             assert not reg.intent_acked.is_set()
 
+    @pytest.mark.parametrize(
+        ("intent", "wire_byte"),
+        [("cancel", b"c"), ("reschedule", b"r"), ("relinquish", b"q")],
+    )
     async def test_full_handshake_after_connection(
-        self, channel: ControlChannel
+        self, channel: ControlChannel, intent: Intent, wire_byte: bytes
     ) -> None:
         flow_run_id = uuid4()
         port, token = channel.register(flow_run_id)
@@ -178,11 +182,11 @@ class TestControlChannel:
         async def fake_child() -> None:
             loop = asyncio.get_event_loop()
             data = await loop.run_in_executor(None, sock.recv, 1)
-            assert data == b"c"
+            assert data == wire_byte
             await loop.run_in_executor(None, sock.sendall, b"a")
 
         child_task = asyncio.create_task(fake_child())
-        result = await channel.signal(flow_run_id, "cancel")
+        result = await channel.signal(flow_run_id, intent)
         await child_task
         sock.close()
         assert result is ControlSignalStatus.ACKNOWLEDGED

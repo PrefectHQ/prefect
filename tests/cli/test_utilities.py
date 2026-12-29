@@ -136,3 +136,44 @@ def test_cli_serialized_output_uses_print_verbatim():
     assert not offenders, (
         "Print serialized CLI output with `print_verbatim`:\n" + "\n".join(offenders)
     )
+
+
+def test_cli_output_parameters_declare_short_alias():
+    """Check that each CLI output parameter declares its short alias."""
+    output_parameters = 0
+    offenders: list[str] = []
+
+    for path in sorted(CLI_SOURCE_DIR.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+
+            function_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else node.func.attr
+                if isinstance(node.func, ast.Attribute)
+                else ""
+            )
+            if (
+                not function_name.endswith("Parameter")
+                or not node.args
+                or not isinstance(node.args[0], ast.Constant)
+                or node.args[0].value != "--output"
+            ):
+                continue
+
+            output_parameters += 1
+            if not any(
+                keyword.arg == "alias"
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value == "-o"
+                for keyword in node.keywords
+            ):
+                offenders.append(f"{path.relative_to(CLI_SOURCE_DIR)}:{node.lineno}")
+
+    assert output_parameters > 0
+    assert not offenders, (
+        'Each `--output` parameter must declare `alias="-o"`:\n' + "\n".join(offenders)
+    )

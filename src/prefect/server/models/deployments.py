@@ -703,7 +703,7 @@ async def read_deployments(
         list[orm_models.Deployment]: deployments
     """
 
-    query = select(db.Deployment).order_by(*sort.as_sql_sort())
+    query = select(db.Deployment).order_by(*sort.as_sql_sort(), db.Deployment.id.asc())
 
     query = await _apply_deployment_filters(
         db,
@@ -1025,6 +1025,9 @@ async def _generate_scheduled_flow_runs(
 
     for deployment_schedule in active_deployment_schedules:
         dates: list[DateTime] = []
+        aware_start_time = schemas.schedules._make_start_aware(
+            start_time, deployment_schedule.schedule
+        )
 
         # generate up to `n` dates satisfying the min of `max_runs` and `end_time`
         for dt in deployment_schedule.schedule._get_dates_generator(
@@ -1033,7 +1036,7 @@ async def _generate_scheduled_flow_runs(
             dates.append(dt)
 
             # at any point, if we satisfy both of the minimums, we can stop
-            if len(dates) >= min_runs and dt >= (start_time + min_time):
+            if len(dates) >= min_runs and dt >= (aware_start_time + min_time):
                 break
 
         tags = deployment.tags

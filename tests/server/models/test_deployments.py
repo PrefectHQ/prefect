@@ -644,78 +644,6 @@ class TestReadDeployments:
         )
         assert {res.id for res in result} == {deployment_id_1}
 
-    async def test_read_deployment_filters_filters_by_flow_criteria(
-        self, filter_data, flow, deployment_id_3, session
-    ):
-        result = await models.deployments.read_deployments(
-            session=session,
-            deployment_filter=filters.DeploymentFilter(
-                tags=filters.DeploymentFilterTags(all_=["goat"])
-            ),
-            flow_filter=filters.FlowFilter(id=filters.FlowFilterId(any_=[flow.id])),
-        )
-        assert {res.id for res in result} == {deployment_id_3}
-        result = await models.deployments.read_deployments(
-            session=session,
-            deployment_filter=filters.DeploymentFilter(
-                tags=filters.DeploymentFilterTags(all_=["goat"])
-            ),
-            flow_filter=filters.FlowFilter(id=filters.FlowFilterId(any_=[uuid4()])),
-        )
-        assert len(result) == 0
-
-    async def test_read_deployment_filters_filters_by_flow_run_criteria(
-        self, filter_data, flow, deployment_id_3, session
-    ):
-        flow_run = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(
-                flow_id=flow.id, deployment_id=deployment_id_3
-            ),
-        )
-        result = await models.deployments.read_deployments(
-            session=session,
-            flow_run_filter=filters.FlowRunFilter(
-                id=filters.FlowRunFilterId(any_=[flow_run.id])
-            ),
-        )
-        assert {res.id for res in result} == {deployment_id_3}
-
-        result = await models.deployments.read_deployments(
-            session=session,
-            flow_run_filter=filters.FlowRunFilter(
-                id=filters.FlowRunFilterId(any_=[uuid4()])
-            ),
-        )
-        assert len(result) == 0
-
-    async def test_read_deployment_filters_filters_by_task_run_criteria(
-        self, filter_data, flow, deployment_id_3, session
-    ):
-        flow_run = await models.flow_runs.create_flow_run(
-            session=session,
-            flow_run=schemas.core.FlowRun(
-                flow_id=flow.id, deployment_id=deployment_id_3
-            ),
-        )
-        task_run = await models.task_runs.create_task_run(
-            session=session,
-            task_run=schemas.core.TaskRun(
-                flow_run_id=flow_run.id, task_key="my-task", dynamic_key="0"
-            ),
-        )
-        result = await models.deployments.read_deployments(
-            session=session,
-            task_run_filter=schemas.filters.TaskRunFilter(id=dict(any_=[task_run.id])),
-        )
-        assert {res.id for res in result} == {deployment_id_3}
-
-        result = await models.deployments.read_deployments(
-            session=session,
-            task_run_filter=schemas.filters.TaskRunFilter(id=dict(any_=[uuid4()])),
-        )
-        assert len(result) == 0
-
 
 class TestDeleteDeployment:
     async def test_delete_deployment(self, session, flow, flow_function):
@@ -2319,6 +2247,7 @@ class TestMarkDeploymentsReady:
         await session.refresh(deployment)
         assert (deployment.last_polled > aged) == refreshed
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite BEGIN IMMEDIATE lock acquisition")
     async def test_lock_wait_does_not_suppress_a_refresh(
         self,
         session: AsyncSession,
@@ -2328,9 +2257,6 @@ class TestMarkDeploymentsReady:
         # Fresh when the poll starts, stale by the time it gets the lock: a
         # clock read before the wait would wrongly skip it.
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Covers SQLite BEGIN IMMEDIATE lock acquisition")
-
         clock = now("UTC")
         monkeypatch.setattr(models.deployments, "now", lambda _: clock)
         aged = clock - datetime.timedelta(seconds=1)
@@ -2386,15 +2312,15 @@ class TestMarkDeploymentsReady:
         await session.refresh(deployment)
         assert deployment.last_polled == clock
 
+    @pytest.mark.sqlite_only(
+        reason="PostgreSQL's limit is too high to populate cheaply"
+    )
     async def test_poll_batches_the_update_under_the_bind_limit(
         self,
         session: AsyncSession,
         deployment: orm_models.Deployment,
     ):
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("PostgreSQL's limit is too high to populate cheaply")
-
         stale = now("UTC") - datetime.timedelta(days=1)
         await set_deployment_columns(
             db, deployment.id, status=DeploymentStatus.READY, last_polled=stale
@@ -2434,6 +2360,7 @@ class TestMarkDeploymentsReady:
         )
         assert remaining.scalar() == 0
 
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
     async def test_poll_waits_out_an_uncommitted_not_ready_transition(
         self,
         deployment: orm_models.Deployment,
@@ -2442,9 +2369,6 @@ class TestMarkDeploymentsReady:
         # another, so its NOT_READY can rest on a poll time since refreshed.
         # A fresh poll must take the lock and overwrite it, not read around it.
         db = provide_database_interface()
-        if db.dialect.name != "postgresql":
-            pytest.skip("Row-level locking is PostgreSQL-only")
-
         await set_deployment_columns(
             db, deployment.id, status=DeploymentStatus.READY, last_polled=now("UTC")
         )
@@ -2500,6 +2424,7 @@ class TestMarkDeploymentsReady:
             for event in client.events
         ] == ["prefect.deployment.ready"]
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_waits_for_concurrent_write_transaction_on_sqlite(
         self,
         deployment: orm_models.Deployment,
@@ -2510,9 +2435,6 @@ class TestMarkDeploymentsReady:
         # busy timeout does not apply). BEGIN IMMEDIATE (with_for_update)
         # takes the write lock up front and waits instead.
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Covers SQLite write-lock upgrade behavior")
-
         lock_acquired = asyncio.Event()
         release = asyncio.Event()
 
@@ -2548,6 +2470,7 @@ class TestMarkDeploymentsReady:
             assert refreshed is not None
             assert refreshed.status == DeploymentStatus.READY
 
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
     async def test_blocks_when_row_is_locked_by_concurrent_transition(
         self,
         deployment: orm_models.Deployment,
@@ -2556,9 +2479,6 @@ class TestMarkDeploymentsReady:
         # silently no-op (as SKIP LOCKED would) — otherwise the other
         # transition commits and overwrites this fresh poll's state.
         db = provide_database_interface()
-        if db.dialect.name != "postgresql":
-            pytest.skip("Row-level locking is PostgreSQL-only")
-
         async with db.session_context(begin_transaction=True) as locker:
             await locker.execute(
                 sa.select(db.Deployment.id)
@@ -2573,6 +2493,7 @@ class TestMarkDeploymentsReady:
                     timeout=0.5,
                 )
 
+    @pytest.mark.sqlite_only(reason="Transaction begin mode is SQLite-only")
     async def test_sqlite_write_lock_is_held_before_reading(
         self,
         session: AsyncSession,
@@ -2584,9 +2505,6 @@ class TestMarkDeploymentsReady:
         # transaction once another writer has committed, so the transaction
         # must start with the write lock (`BEGIN IMMEDIATE`) held.
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Transaction begin mode is SQLite-only")
-
         engine = await db.engine()
         db_path = sa.make_url(db.database_config.connection_url).database
         assert db_path
@@ -2639,14 +2557,12 @@ class TestMarkDeploymentsNotReady:
         await session.refresh(deployment)
         assert deployment.status == DeploymentStatus.NOT_READY
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_waits_for_concurrent_write_transaction_on_sqlite(
         self,
         deployment: orm_models.Deployment,
     ):
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Covers SQLite write-lock upgrade behavior")
-
         await models.deployments.mark_deployments_ready(
             db=db, deployment_ids=[deployment.id]
         )

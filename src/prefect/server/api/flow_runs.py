@@ -32,7 +32,10 @@ import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
 from prefect._internal.schemas.serializers import from_json
 from prefect.logging import get_logger
-from prefect.server.api.run_history import run_history
+from prefect.server.api.run_history import (
+    _history_interval_from_request,
+    run_history,
+)
 from prefect.server.api.validation import validate_job_variables_for_deployment_flow_run
 from prefect.server.api.workers import WorkerLookups, provide_worker_lookups
 from prefect.server.database import PrefectDBInterface, aprovide_database_interface
@@ -60,6 +63,7 @@ from prefect.server.services.cancellation_cleanup import (
 from prefect.server.utilities.server import PrefectRouter
 from prefect.types import DateTime
 from prefect.types._datetime import earliest_possible_datetime, now
+from prefect.types.names import LOWERCASE_LETTERS_NUMBERS_AND_DASHES_ONLY_REGEX
 from prefect.utilities import schema_tools
 
 if TYPE_CHECKING:
@@ -343,6 +347,7 @@ async def flow_run_history(
         description=(
             "The size of each history interval, in seconds. Must be at least 1 second."
         ),
+        allow_inf_nan=False,
         json_schema_extra={"format": "time-delta"},
     ),
     flows: Optional[schemas.filters.FlowFilter] = None,
@@ -356,13 +361,7 @@ async def flow_run_history(
     """
     Query for flow run history data across a given range and interval.
     """
-    history_interval = datetime.timedelta(seconds=history_interval_seconds)
-
-    if history_interval < datetime.timedelta(seconds=1):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="History interval must not be less than 1 second.",
-        )
+    history_interval = _history_interval_from_request(history_interval_seconds)
 
     async with db.session_context() as session:
         return await run_history(
@@ -416,7 +415,7 @@ async def read_flow_run_graph_v1(
 @router.get("/{id:uuid}/graph-v2", tags=["Flow Run Graph"])
 async def read_flow_run_graph_v2(
     flow_run_id: UUID = Path(..., description="The flow run id", alias="id"),
-    since: datetime.datetime = Query(
+    since: DateTime = Query(
         default=earliest_possible_datetime(),
         description="Only include runs that start or end after this time.",
     ),
@@ -896,7 +895,11 @@ async def set_flow_run_state(
 @router.post("/{id:uuid}/input", status_code=status.HTTP_201_CREATED)
 async def create_flow_run_input(
     flow_run_id: UUID = Path(..., description="The flow run id", alias="id"),
-    key: str = Body(..., description="The input key"),
+    key: str = Body(
+        ...,
+        description="The input key",
+        pattern=LOWERCASE_LETTERS_NUMBERS_AND_DASHES_ONLY_REGEX,
+    ),
     value: bytes = Body(..., description="The value of the input"),
     sender: Optional[str] = Body(None, description="The sender of the input"),
     db: PrefectDBInterface = Depends(aprovide_database_interface),

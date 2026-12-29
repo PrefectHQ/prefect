@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import OperationalError
 
 import prefect
 from prefect._internal.compatibility.starlette import status
@@ -39,6 +40,7 @@ from prefect.server.api.server import (
     create_app,
     create_ui_app,
     is_client_retryable_exception,
+    is_invalid_data_exception,
 )
 from prefect.server.database import PrefectDBInterface, orm_models
 from prefect.server.models.block_registration import (
@@ -51,9 +53,6 @@ from prefect.settings import (
     PREFECT_API_LOG_RETRYABLE_ERRORS,
     PREFECT_API_URL,
     PREFECT_MEMOIZE_BLOCK_AUTO_REGISTRATION,
-    PREFECT_SERVER_CORS_ALLOWED_HEADERS,
-    PREFECT_SERVER_CORS_ALLOWED_METHODS,
-    PREFECT_SERVER_CORS_ALLOWED_ORIGINS,
     PREFECT_SERVER_DOCKET_NAME,
     PREFECT_SERVER_UI_V2_ENABLED,
     PREFECT_UI_ENABLED,
@@ -312,48 +311,12 @@ async def test_validation_error_handler_409(client):
     assert "Data integrity conflict" in response.json()["detail"]
 
 
-@pytest.mark.parametrize("ephemeral", [True, False])
-@pytest.mark.parametrize("errorname", ["SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT", None])
-async def test_sqlite_database_locked_handler(errorname, ephemeral):
-    async def raise_busy_error():
-        if errorname is None:
-            orig = sqlite3.OperationalError(SQLITE_LOCKED_MSG)
-        else:
-            orig = sqlite3.OperationalError("db locked")
-            setattr(orig, "sqlite_errorname", errorname)
-        raise sa.exc.OperationalError(
-            "statement",
-            {"params": 1},
-            orig,
-            Exception,
-        )
-
-    async def raise_other_error():
-        orig = sqlite3.OperationalError("db locked")
-        setattr(orig, "sqlite_errorname", "FOO")
-        raise sa.exc.OperationalError(
-            "statement",
-            {"params": 1},
-            orig,
-            Exception,
-        )
-
-    with temporary_settings(
-        {PREFECT_SERVER_DOCKET_NAME: f"test-docket-{uuid4().hex[:8]}"}
-    ):
-        app = create_app(ephemeral=ephemeral, ignore_cache=True)
-    app.api_app.add_api_route("/raise_busy_error", raise_busy_error)
-    app.api_app.add_api_route("/raise_other_error", raise_other_error)
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="https://test",
-    ) as client:
-        response = await client.get("/api/raise_busy_error")
-        assert response.status_code == 503
-
-        response = await client.get("/api/raise_other_error")
-        assert response.status_code == 500
+def _sqlite_error(errorname: str | None) -> OperationalError:
+    """Simulate the SQLite lock message fallback when no error name is available."""
+    orig = sqlite3.OperationalError("db locked" if errorname else SQLITE_LOCKED_MSG)
+    if errorname is not None:
+        orig.sqlite_errorname = errorname
+    return OperationalError("statement", {"params": 1}, orig)
 
 
 def _log_record_for_sqlite_error(orig_exc, logger_name: str = "uvicorn.error"):
@@ -440,79 +403,10 @@ def test_sqlite_locked_log_filter_works_for_docket_worker_logger():
         assert filter_.filter(record) is True
 
 
-@pytest.mark.parametrize(
-    "exc",
-    (
-        sa.exc.DBAPIError("statement", {"params": 0}, ValueError("orig")),
-        asyncpg.exceptions.QueryCanceledError(),
-        asyncpg.exceptions.ConnectionDoesNotExistError(),
-        asyncpg.exceptions.CannotConnectNowError(),
-        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
-        ConnectionRefusedError(errno.ECONNREFUSED, "Connect call failed"),
-        sa.exc.InvalidRequestError(),
-        sa.orm.exc.DetachedInstanceError(),
-    ),
-)
-async def test_retryable_exception_handler(exc):
-    async def raise_retryable_error():
-        raise exc
-
-    async def raise_other_error():
-        raise ValueError()
-
-    with temporary_settings(
-        {PREFECT_SERVER_DOCKET_NAME: f"test-docket-{uuid4().hex[:8]}"}
-    ):
-        app = create_app(ephemeral=True, ignore_cache=True)
-    app.api_app.add_api_route("/raise_retryable_error", raise_retryable_error)
-    app.api_app.add_api_route("/raise_other_error", raise_other_error)
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="https://test",
-    ) as client:
-        response = await client.get("/api/raise_retryable_error")
-        assert response.status_code == 503
-
-        response = await client.get("/api/raise_other_error")
-        assert response.status_code == 500
-
-
 def _asyncpg_dbapi_error(sqlstate: str) -> sa.exc.DBAPIError:
     orig = Exception("orig")
     orig.sqlstate = orig.pgcode = sqlstate  # pyright: ignore[reportAttributeAccessIssue]
     return sa.exc.DBAPIError("statement", {}, orig)
-
-
-@pytest.mark.parametrize(
-    "exc",
-    (
-        _asyncpg_dbapi_error("22P05"),
-        _asyncpg_dbapi_error("22P02"),
-        _asyncpg_dbapi_error("22021"),
-        asyncpg.exceptions.UntranslatableCharacterError(),
-        asyncpg.exceptions.InvalidTextRepresentationError(),
-    ),
-)
-async def test_invalid_data_exception_handler(exc: Exception):
-    assert not is_client_retryable_exception(exc)
-
-    async def raise_invalid_data_error():
-        raise exc
-
-    with temporary_settings(
-        {PREFECT_SERVER_DOCKET_NAME: f"test-docket-{uuid4().hex[:8]}"}
-    ):
-        app = create_app(ephemeral=True, ignore_cache=True)
-    app.api_app.add_api_route("/raise_invalid_data_error", raise_invalid_data_error)
-
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="https://test",
-    ) as client:
-        response = await client.get("/api/raise_invalid_data_error")
-        assert response.status_code == 422
-        assert response.json()["exception_message"] == "Invalid request received."
 
 
 def test_non_data_database_errors_remain_retryable():
@@ -522,6 +416,65 @@ def test_non_data_database_errors_remain_retryable():
     assert is_client_retryable_exception(
         asyncpg.exceptions.PostgresConnectionError("connection failure")
     )
+
+    for exc in (
+        _sqlite_error("SQLITE_BUSY"),
+        _sqlite_error("SQLITE_BUSY_SNAPSHOT"),
+        _sqlite_error(None),
+        sa.exc.DBAPIError("statement", {"params": 0}, ValueError("orig")),
+        asyncpg.exceptions.QueryCanceledError(),
+        asyncpg.exceptions.ConnectionDoesNotExistError(),
+        asyncpg.exceptions.CannotConnectNowError(),
+        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+        ConnectionRefusedError(errno.ECONNREFUSED, "Connect call failed"),
+        sa.exc.InvalidRequestError(),
+        sa.orm.exc.DetachedInstanceError(),
+    ):
+        assert is_client_retryable_exception(exc)
+
+    assert not is_client_retryable_exception(_sqlite_error("FOO"))
+
+    for exc in (
+        _asyncpg_dbapi_error("22P05"),
+        _asyncpg_dbapi_error("22P02"),
+        _asyncpg_dbapi_error("22021"),
+        asyncpg.exceptions.UntranslatableCharacterError(),
+        asyncpg.exceptions.InvalidTextRepresentationError(),
+    ):
+        assert is_invalid_data_exception(exc)
+        assert not is_client_retryable_exception(exc)
+
+
+async def test_internal_exception_handler_maps_database_errors_to_status_codes():
+    """Check the HTTP responses for retryable, invalid data and unexpected errors."""
+    with temporary_settings(
+        {PREFECT_SERVER_DOCKET_NAME: f"test-docket-{uuid4().hex[:8]}"}
+    ):
+        app = create_app(ephemeral=True, ignore_cache=True)
+
+    def add_route(path: str, exc: Exception) -> None:
+        async def raise_error() -> None:
+            raise exc
+
+        app.api_app.add_api_route(path, raise_error)
+
+    add_route("/busy", _sqlite_error("SQLITE_BUSY"))
+    add_route("/other-sqlite", _sqlite_error("FOO"))
+    add_route("/canceled", asyncpg.exceptions.QueryCanceledError())
+    add_route("/invalid", _asyncpg_dbapi_error("22P05"))
+    add_route("/other", ValueError())
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="https://test",
+    ) as client:
+        assert (await client.get("/api/busy")).status_code == 503
+        assert (await client.get("/api/other-sqlite")).status_code == 500
+        assert (await client.get("/api/canceled")).status_code == 503
+        response = await client.get("/api/invalid")
+        assert response.status_code == 422
+        assert response.json()["exception_message"] == "Invalid request received."
+        assert (await client.get("/api/other")).status_code == 500
 
 
 def test_other_os_errors_are_not_retryable():
@@ -640,52 +593,6 @@ def test_create_ui_app_preserves_existing_v2_serve_base(
     assert settings_response.json()["v2_base_url"] == expected_v2_base
 
 
-@pytest.mark.parametrize(
-    ("serve_base", "request_path", "cookie_value", "expected_location"),
-    [
-        # Trailing slash matters: Starlette's `Mount` only routes paths
-        # that start with `{mount}/`. A bare `/v2` falls through to the V1
-        # SPA mount at "/" and serves V1's index.html under the wrong URL.
-        ("/", "/", "v2", "/v2/"),
-        ("/prefect", "/prefect", "v2", "/prefect/v2/"),
-        ("/v2", "/", "v2", "/v2/"),
-        ("/prefect/v2", "/prefect", "v2", "/prefect/v2/"),
-    ],
-)
-def test_create_ui_app_redirects_neutral_entrypoints_to_preferred_ui(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-    cookie_value: str,
-    expected_location: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", cookie_value)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    assert response.headers["location"].endswith(expected_location)
-
-
 def test_create_ui_app_preserves_root_path_in_redirects(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -717,53 +624,11 @@ def test_create_ui_app_preserves_root_path_in_redirects(
 
 
 @pytest.mark.parametrize(
-    ("serve_base", "request_path", "cookie_value", "expected_location"),
-    [
-        ("/", "/", "v2", "/v2/"),
-        ("/prefect", "/prefect", "v2", "/prefect/v2/"),
-    ],
-)
-def test_create_ui_app_redirect_uses_relative_location(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-    cookie_value: str,
-    expected_location: str,
-):
-    """The redirect Location must be a relative path so it works behind
-    reverse proxies that forward an internal Host header."""
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", cookie_value)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html", "host": "internal-host:4200"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    location = response.headers["location"]
-    assert location == expected_location
-    assert "://" not in location
-
-
-@pytest.mark.parametrize(
     ("serve_base", "request_path", "expected_location"),
     [
+        # Trailing slash matters: Starlette's `Mount` only routes paths
+        # that start with `{mount}/`. A bare `/v2` falls through to the V1
+        # SPA mount at "/" and serves V1's index.html under the wrong URL.
         ("/", "/", "/v2/"),
         ("/prefect", "/prefect", "/prefect/v2/"),
         ("/v2", "/", "/v2/"),
@@ -786,6 +651,8 @@ def test_create_ui_app_redirect_to_v2_lands_on_v2_bundle(
     and the V1 bundle was served at the `/v2` URL — leaving the browser
     running V1's SPA with no matching route. This test follows the
     redirect end-to-end and asserts the V2 bundle is actually returned.
+    It also guards the relative `Location` header required behind reverse
+    proxies (PrefectHQ/prefect#22406).
     """
     v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
@@ -806,11 +673,13 @@ def test_create_ui_app_redirect_to_v2_lands_on_v2_bundle(
 
     redirect_response = client.get(
         request_path,
-        headers={"accept": "text/html"},
+        headers={"accept": "text/html", "host": "internal-host:4200"},
         follow_redirects=False,
     )
     assert redirect_response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    assert redirect_response.headers["location"].endswith(expected_location)
+    location = redirect_response.headers["location"]
+    assert location == expected_location
+    assert "://" not in location
 
     followed_response = client.get(
         request_path,
@@ -1275,53 +1144,6 @@ def test_create_ui_app_does_not_reuse_unmarked_static_directory_root(
     assert (static_dir / "v2" / "index.html").exists()
 
 
-@pytest.mark.skip(reason="This test is flaky and needs to be fixed")
-async def test_cors_middleware_settings():
-    with SubprocessASGIServer() as server:
-        health_response = httpx.options(
-            f"{server.api_url}/health",
-            headers={
-                "Origin": "http://example.com",
-                "Access-Control-Request-Method": "GET",
-            },
-        )
-        assert health_response.status_code == 200
-        assert health_response.headers["Access-Control-Allow-Origin"] == "*"
-        assert (
-            health_response.headers["Access-Control-Allow-Methods"]
-            == "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT"
-        )
-        assert "Access-Control-Allow-Headers" not in health_response.headers
-
-    with temporary_settings(
-        {
-            PREFECT_SERVER_CORS_ALLOWED_ORIGINS: "http://example.com",
-            PREFECT_SERVER_CORS_ALLOWED_METHODS: "GET,POST",
-            PREFECT_SERVER_CORS_ALLOWED_HEADERS: "x-tra-header",
-        }
-    ):
-        with SubprocessASGIServer() as server:
-            health_response = httpx.options(
-                f"{server.api_url}/health",
-                headers={
-                    "Origin": "http://example.com",
-                    "Access-Control-Request-Method": "GET",
-                },
-            )
-            assert health_response.status_code == 200
-            assert (
-                health_response.headers["Access-Control-Allow-Origin"]
-                == "http://example.com"
-            )
-            assert (
-                health_response.headers["Access-Control-Allow-Methods"] == "GET, POST"
-            )
-            assert (
-                "x-tra-header"
-                in health_response.headers["Access-Control-Allow-Headers"]
-            )
-
-
 async def test_health_check_route(client):
     response = await client.get("/health")
     assert response.status_code == status.HTTP_200_OK
@@ -1601,43 +1423,6 @@ class TestSubprocessASGIServer:
     def test_address_returns_correct_api_url(self):
         server = SubprocessASGIServer(port=8000)
         assert server.api_url == "http://127.0.0.1:8000/api"
-
-    @pytest.mark.skip(reason="This test is flaky and needs to be fixed")
-    def test_start_and_stop_server(self):
-        server = SubprocessASGIServer()
-        server.start()
-        health_response = httpx.get(f"{server.address}/api/health")
-        assert health_response.status_code == 200
-
-        server.stop()
-        with pytest.raises(httpx.RequestError):
-            httpx.get(f"{server.api_url}/health")
-
-    @pytest.mark.skip(reason="This test is flaky and needs to be fixed")
-    def test_run_as_context_manager(self):
-        with SubprocessASGIServer() as server:
-            health_response = httpx.get(f"{server.api_url}/health")
-            assert health_response.status_code == 200
-
-        with pytest.raises(httpx.RequestError):
-            httpx.get(f"{server.api_url}/health")
-
-    @pytest.mark.skip(reason="This test is flaky and needs to be fixed")
-    def test_run_a_flow_against_subprocess_server(self):
-        @flow
-        def f():
-            return 42
-
-        server = SubprocessASGIServer()
-        server.start()
-
-        with temporary_settings({PREFECT_API_URL: server.api_url}):
-            assert f() == 42
-
-            client = get_client(sync_client=True)
-            assert len(client.read_flow_runs()) == 1
-
-        server.stop()
 
     def test_run_with_temp_db(self):
         """

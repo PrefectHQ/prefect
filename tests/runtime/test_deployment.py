@@ -29,7 +29,10 @@ class TestAttributeAccessPatterns:
             from prefect.runtime.deployment import boop  # noqa
 
     async def test_known_attributes_autocomplete(self):
-        assert "id" in dir(deployment)
+        missing = {"id", "name", "version", "flow_run_id", "parameters"} - set(
+            dir(deployment)
+        )
+        assert not missing
         assert "foo" not in dir(deployment)
 
     async def test_new_attribute_via_env_var(self, monkeypatch):
@@ -90,9 +93,6 @@ class TestID:
     feature set for each attribute.
     """
 
-    async def test_id_is_attribute(self):
-        assert "id" in dir(deployment)
-
     async def test_id_is_none_when_not_set(self, monkeypatch, prefect_client):
         assert deployment.id is None
 
@@ -113,9 +113,6 @@ class TestID:
 
 
 class TestName:
-    async def test_name_is_attribute(self):
-        assert "name" in dir(deployment)
-
     async def test_name_is_none_when_not_set(self, monkeypatch, prefect_client):
         assert deployment.name is None
 
@@ -136,9 +133,6 @@ class TestName:
 
 
 class TestVersion:
-    async def test_version_is_attribute(self):
-        assert "version" in dir(deployment)
-
     async def test_version_is_none_when_not_set(self, monkeypatch, prefect_client):
         assert deployment.version is None
 
@@ -160,9 +154,6 @@ class TestVersion:
 
 
 class TestFlowRunId:
-    async def test_run_id_is_attribute(self):
-        assert "flow_run_id" in dir(deployment)
-
     async def test_run_id_is_none_when_not_set(self):
         assert deployment.flow_run_id is None
 
@@ -172,9 +163,6 @@ class TestFlowRunId:
 
 
 class TestParameters:
-    async def test_parameters_is_attribute(self):
-        assert "parameters" in dir(deployment)
-
     async def test_parameters_is_empty_when_not_set(self):
         assert deployment.parameters == {}
 

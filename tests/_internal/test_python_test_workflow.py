@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -138,6 +139,77 @@ def test_sqlite_runs_only_the_server_test_selection(jobs: dict[str, Any]):
         "tests/server/",
         "tests/events/server",
     ]
+
+
+def test_database_jobs_exclude_tests_for_the_other_dialect(jobs: dict[str, Any]):
+    sqlite_step = get_step(jobs["run-tests"], step_id="group_tests")
+    postgres_step = get_step(jobs["run-canonical-tests"], step_id="group_tests")
+
+    assert '-m "not windows and not postgres_only"' in sqlite_step["run"]
+    assert '-m "not windows and not sqlite_only"' in postgres_step["run"]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+def test_collection_hook_skips_only_tests_for_the_other_dialect(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, dialect: str
+):
+    conftest = next(
+        plugin
+        for plugin in request.config.pluginmanager.get_plugins()
+        if Path(getattr(plugin, "__file__", "")).resolve()
+        == REPOSITORY_ROOT / "tests" / "conftest.py"
+    )
+
+    class CollectionItem:
+        def __init__(self, *marks: Any) -> None:
+            self.marks = list(marks)
+
+        def get_closest_marker(self, name: str) -> Any | None:
+            return next((mark for mark in self.marks if mark.name == name), None)
+
+        def add_marker(self, marker: Any, append: bool = True) -> None:
+            if not append:
+                self.marks.clear()
+            self.marks.append(getattr(marker, "mark", marker))
+
+    monkeypatch.setattr(
+        conftest, "get_dialect", lambda _: SimpleNamespace(name=dialect)
+    )
+    monkeypatch.setattr(conftest, "is_async_test", lambda _: False)
+    options = {
+        "--exclude-services": False,
+        "--exclude-service": [],
+        "--only-services": False,
+        "--only-service": [],
+    }
+    original_getoption = request.config.getoption
+
+    def getoption(option: str, *args: Any, **kwargs: Any) -> Any:
+        if option in options:
+            return options[option]
+        return original_getoption(option, *args, **kwargs)
+
+    monkeypatch.setattr(request.config, "getoption", getoption)
+
+    postgres_only = CollectionItem(
+        pytest.mark.postgres_only(reason="Requires PostgreSQL").mark
+    )
+    sqlite_only = CollectionItem(pytest.mark.sqlite_only(reason="Requires SQLite").mark)
+    unmarked = CollectionItem()
+
+    conftest.pytest_collection_modifyitems(
+        request.session, request.config, [postgres_only, sqlite_only, unmarked]
+    )
+
+    postgres_skip = postgres_only.get_closest_marker("skip")
+    sqlite_skip = sqlite_only.get_closest_marker("skip")
+    if dialect == "sqlite":
+        assert postgres_skip.kwargs["reason"] == "Requires PostgreSQL"
+        assert sqlite_skip is None
+    else:
+        assert postgres_skip is None
+        assert sqlite_skip.kwargs["reason"] == "Requires SQLite"
+    assert unmarked.get_closest_marker("skip") is None
 
 
 def test_duration_namespaces_are_isolated(jobs: dict[str, Any]):
