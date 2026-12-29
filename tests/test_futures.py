@@ -11,6 +11,7 @@ from typing import Any, List, Optional
 import pytest
 
 from prefect import flow, task
+from prefect._internal.concurrency.cancellation import CancelledError
 from prefect.client.orchestration import PrefectClient
 from prefect.context import FlowRunContext
 from prefect.exceptions import MissingResult, Pause
@@ -22,6 +23,7 @@ from prefect.futures import (
     PrefectFuture,
     PrefectFutureList,
     PrefectWrappedFuture,
+    _WaitTimeoutError,
     as_completed,
     resolve_futures_to_results,
     resolve_futures_to_states,
@@ -351,6 +353,111 @@ class TestUtilityFunctions:
 
         assert not_done == {future}
         assert future._prefect_done_callbacks == []
+
+    def test_wait_with_zero_timeout_returns_already_completed_futures(self):
+        raw_done = Future()
+        raw_done.set_result(Completed(data=1))
+        done_future = PrefectConcurrentFuture(uuid.uuid4(), raw_done)
+        assert done_future._final_state is None
+
+        done, not_done = wait([done_future], timeout=0)
+        assert done == {done_future}
+        assert not_done == set()
+        assert done_future.state.is_completed()
+        assert done_future.result() == 1
+
+        # Mixed pending and already-completed futures
+        raw_pending = Future()
+        raw_done_2 = Future()
+        raw_done_2.set_result(Completed(data=2))
+        pending_future = PrefectConcurrentFuture(uuid.uuid4(), raw_pending)
+        done_future_2 = PrefectConcurrentFuture(uuid.uuid4(), raw_done_2)
+
+        done, not_done = wait([pending_future, done_future_2], timeout=0)
+        assert done == {done_future_2}
+        assert not_done == {pending_future}
+        assert pending_future._prefect_done_callbacks == []
+
+        # Worker thread (where timeout_context(0) would arm WatcherThreadCancelScope(0))
+        worker_result: dict[str, set[PrefectFuture[Any]]] = {}
+
+        def run_on_worker() -> None:
+            raw_worker_done = Future()
+            raw_worker_done.set_result(Completed(data=3))
+            worker_future = PrefectConcurrentFuture(uuid.uuid4(), raw_worker_done)
+            worker_done, worker_not_done = wait([worker_future], timeout=0)
+            worker_result["done"] = worker_done
+            worker_result["not_done"] = worker_not_done
+            worker_result["expected"] = {worker_future}
+
+        thread = threading.Thread(target=run_on_worker)
+        thread.start()
+        thread.join()
+
+        assert worker_result["done"] == worker_result["expected"]
+        assert worker_result["not_done"] == set()
+
+    def test_wait_with_zero_timeout_does_not_swallow_enclosing_timeout(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        cancel_sync_calls: list[Any] = []
+
+        def spy_cancel_sync_after(*args: Any, **kwargs: Any) -> Any:
+            cancel_sync_calls.append((args, kwargs))
+            raise AssertionError("cancel_sync_after should not be called for timeout=0")
+
+        monkeypatch.setattr(
+            "prefect.utilities.timeout.cancel_sync_after", spy_cancel_sync_after
+        )
+
+        raw_pending = Future()
+        pending_future = PrefectConcurrentFuture(uuid.uuid4(), raw_pending)
+        done, not_done = wait([pending_future], timeout=0)
+        assert done == set()
+        assert not_done == {pending_future}
+        assert cancel_sync_calls == []
+
+        # An enclosing CancelledError during wait(..., timeout=0) must propagate
+        # to the enclosing timeout_context rather than being caught by wait().
+        class CancelledOnRegisterFuture(PrefectConcurrentFuture[Any]):
+            def _add_prefect_done_callback(self, fn: Any) -> None:
+                raise CancelledError()
+
+        monkeypatch.undo()
+        cancelled_future = CancelledOnRegisterFuture(uuid.uuid4(), Future())
+        with (
+            pytest.raises(TimeoutError, match="Scope timed out"),
+            timeout_context(1.0),
+        ):
+            wait([cancelled_future], timeout=0)
+
+    def test_wait_drains_queued_completions_on_timeout(self):
+        class TimeoutAfterCallbackFuture(PrefectConcurrentFuture[Any]):
+            def _add_prefect_done_callback(self, fn: Any) -> None:
+                fn(self)
+                raise _WaitTimeoutError("timed out")
+
+        done_on_timeout = TimeoutAfterCallbackFuture(uuid.uuid4(), Future())
+        pending = PrefectConcurrentFuture(uuid.uuid4(), Future())
+
+        done, not_done = wait([done_on_timeout, pending], timeout=0.5)
+
+        assert done == {done_on_timeout}
+        assert not_done == {pending}
+        assert pending._prefect_done_callbacks == []
+
+    def test_wait_propagates_unrelated_timeout_error(self):
+        class TimeoutRaisingFuture(PrefectConcurrentFuture[Any]):
+            def _add_prefect_done_callback(self, fn: Any) -> None:
+                raise TimeoutError("unrelated callback timeout")
+
+        pending = PrefectConcurrentFuture(uuid.uuid4(), Future())
+        failing = TimeoutRaisingFuture(uuid.uuid4(), Future())
+
+        with pytest.raises(TimeoutError, match="unrelated callback timeout"):
+            wait([pending, failing], timeout=1.0)
+
+        assert pending._prefect_done_callbacks == []
 
     @pytest.mark.timeout(method="thread")
     def test_as_completed_with_timeout_removes_callbacks_from_unfinished_futures(
