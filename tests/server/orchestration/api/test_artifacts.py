@@ -388,6 +388,36 @@ class TestReadArtifacts:
             ("row-counts", None),
         }
 
+    async def test_excluding_results_keeps_untyped_user_artifacts(
+        self, flow_run, task_run, client: AsyncClient
+    ):
+        # Persisted results and user artifacts can both lack a type and a key.
+        created = await client.post(
+            "/artifacts/",
+            json={"flow_run_id": str(flow_run.id), "data": {"orders": 120}},
+        )
+        assert created.status_code == status.HTTP_201_CREATED
+
+        for run_path in (f"task_runs/{task_run.id}", f"flow_runs/{flow_run.id}"):
+            state = await client.post(
+                f"/{run_path}/set_state",
+                json={"state": {"type": "COMPLETED", "data": {"storage_key": "abc"}}},
+            )
+            assert state.status_code == status.HTTP_201_CREATED
+
+        by_run = {"flow_run_id": {"any_": [str(flow_run.id)]}}
+        other = await client.post(
+            "/artifacts/count",
+            json={"artifacts": {**by_run, "type": {"not_any_": ["markdown"]}}},
+        )
+        assert other.json() == 3
+
+        filters = {"artifacts": {**by_run, "type": {"not_any_": ["result"]}}}
+        response = await client.post("/artifacts/filter", json=filters)
+        assert [item["id"] for item in response.json()] == [created.json()["id"]]
+        count = await client.post("/artifacts/count", json=filters)
+        assert count.json() == 1
+
     async def test_read_artifacts_with_artifact_type_filter_any_and_not_any(
         self, artifacts, client: AsyncClient
     ):
