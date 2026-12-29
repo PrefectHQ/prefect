@@ -1178,6 +1178,11 @@ class RRuleSchedule(PrefectBaseModel):
                             tzinfo=ex_dt.tzinfo,
                             fold=ex_dt.fold,
                         )
+                        if not dateutil.tz.datetime_exists(plain_ex_dt):
+                            raise ValueError(
+                                "Cannot serialize EXRULE with a nonexistent "
+                                f"gap-time DTSTART in timezone {timezone!r}"
+                            )
                         rr = rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
                             dtstart=plain_ex_dt,
                             until=shifted_until,

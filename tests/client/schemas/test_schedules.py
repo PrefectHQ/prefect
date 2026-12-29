@@ -2189,3 +2189,19 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             datetime.datetime(2026, 1, 6, 8, 0, tzinfo=datetime.timezone.utc)
         ]
+
+    def test_exrule_named_gap_time_dtstart_fails_closed(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 1, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.MINUTELY,
+                dtstart=datetime.datetime(2026, 3, 29, 2, 30, tzinfo=berlin),
+                until=datetime.datetime(
+                    2026, 3, 29, 1, 45, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="nonexistent gap-time DTSTART"):
+            RRuleSchedule.from_rrule(rset)
