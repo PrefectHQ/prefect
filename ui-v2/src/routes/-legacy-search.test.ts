@@ -141,3 +141,35 @@ describe("V1 deployments links", () => {
 		});
 	});
 });
+
+describe("V1 event links", () => {
+	it.each([
+		[
+			"type=range&startDate=2026-12-01T00:00:00Z&endDate=2026-12-02T00:00:00Z",
+			{
+				rangeType: "range",
+				start: "2026-12-01T00:00:00.000Z",
+				end: "2026-12-02T00:00:00.000Z",
+			},
+		],
+		[
+			"type=around&date=2026-12-01T12:00:00Z&quantity=1&unit=hour",
+			{
+				rangeType: "range",
+				start: "2026-12-01T11:00:00.000Z",
+				end: "2026-12-01T13:00:00.000Z",
+			},
+		],
+		["type=period&period=Today", { rangeType: "period", period: "Today" }],
+		["type=span&seconds=-7200", { rangeType: "span", seconds: -7200 }],
+		[
+			"type=period&period=Today&rangeType=span&seconds=-60",
+			{ rangeType: "span", seconds: -60 },
+		],
+		["type=range&startDate=nope", { rangeType: "span", seconds: -86400 }],
+	])("preserves the resource and dates for %s", async (query, expected) => {
+		expect(
+			await openLink(`/events?resource=prefect.flow.abc&${query}`),
+		).toMatchObject({ resource: ["prefect.flow.abc"], ...expected });
+	});
+});
