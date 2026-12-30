@@ -195,3 +195,12 @@ def test_star_label_patterns_do_not_backtrack(
     assert matches_like_expression("a" * 100_000, "a" * 100_000)
     assert matches_like_expression("*" + "a" * 100_000, "a" * 100_000)
     assert not matches_like_expression("*" + "a" * 99_999 + "b", "a" * 100_000)
+    # A `?` between two long literal runs must not make the second
+    # run be rechecked at every position where the first run matches.
+    assert not matches_like_expression(
+        "*" + "a" * 100_000 + "?" + "a" * 99_999 + "b*", "a" * 300_000
+    )
+    assert matches_like_expression(
+        "*" + "a" * 100_000 + "?" + "a" * 99_999 + "b*",
+        "a" * 200_000 + "b",
+    )
