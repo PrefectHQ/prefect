@@ -19,6 +19,8 @@ import {
 import { buildFLowDetailsQuery } from "@/api/flows";
 import type { components } from "@/api/prefect";
 import { StateBadge } from "@/components/ui/state-badge";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { getHourCycleOptions } from "@/utils/date";
 import { getStateColor, STATE_COLORS } from "@/utils/state-colors";
 import {
 	createXAxisTickFormatter,
@@ -85,10 +87,11 @@ type FlowRunTooltipProps = {
 	payload?: FlowRunTooltipPayload[];
 };
 
-const FlowRunTooltip = ({ active, payload }: FlowRunTooltipProps) => {
+export const FlowRunTooltip = ({ active, payload }: FlowRunTooltipProps) => {
 	const firstPayload = payload?.[0];
 	const data = firstPayload?.payload;
 	const flowRunId = data?.id;
+	const { timeFormat } = useTimeFormat();
 
 	// Fetch flow run details when tooltip is active
 	const { data: flowRun } = useQuery({
@@ -148,7 +151,7 @@ const FlowRunTooltip = ({ active, payload }: FlowRunTooltipProps) => {
 				</span>
 				<span className="flex items-center gap-2 text-sm text-muted-foreground">
 					<Calendar className="size-4" />
-					{startTime.toLocaleString()}
+					{startTime.toLocaleString(undefined, getHourCycleOptions(timeFormat))}
 				</span>
 			</div>
 		</div>
@@ -160,6 +163,8 @@ export const FlowRunsScatterPlot = ({
 	startDate,
 	endDate,
 }: FlowRunsScatterPlotProps) => {
+	const { timeFormat } = useTimeFormat();
+
 	const chartData = useMemo<ChartDataPoint[]>(() => {
 		return history.map((item) => ({
 			x: new Date(item.timestamp).getTime(),
@@ -189,8 +194,11 @@ export const FlowRunsScatterPlot = ({
 		return [min, max] as [number, number];
 	}, [startDate, endDate, chartData]);
 
-	// Create memoized X-axis formatter
-	const formatXAxisTick = useMemo(() => createXAxisTickFormatter(), []);
+	// Create memoized X-axis formatter; recreate it when the clock changes
+	const formatXAxisTick = useMemo(
+		() => createXAxisTickFormatter(timeFormat),
+		[timeFormat],
+	);
 
 	// Generate explicit tick values for X-axis aligned with nice time boundaries
 	const xAxisTicks = useMemo(() => {

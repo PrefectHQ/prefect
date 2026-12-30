@@ -1,8 +1,11 @@
 import { randUuid } from "@ngneat/falso";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import * as useIsOverflowingModule from "@/hooks/use-is-overflowing";
+import type { TimeFormat } from "@/utils/date";
 import { ScheduleBadge, ScheduleBadgeGroup } from ".";
 
 describe("ScheduleBadge", () => {
@@ -333,5 +336,76 @@ describe("ScheduleBadgeGroup", () => {
 			expect(screen.getByText("Paused")).toBeVisible();
 		});
 		spy.mockRestore();
+	});
+});
+
+describe("ScheduleBadge time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the interval anchor date when the time format changes", async () => {
+		const user = userEvent.setup();
+		const schedule = {
+			id: "test-id",
+			created: new Date().toISOString(),
+			updated: new Date().toISOString(),
+			active: true,
+			schedule: {
+				interval: 3600,
+				timezone: "UTC",
+				anchor_date: new Date(2024, 0, 15, 13, 30).toISOString(),
+			},
+		};
+		render(<ScheduleBadge schedule={schedule} />);
+
+		await user.hover(screen.getByText("Every 1 hour"));
+		await waitFor(() => {
+			expect(screen.getByRole("tooltip")).toBeVisible();
+		});
+		expect(screen.getByRole("tooltip")).toHaveTextContent(
+			"Jan 15th, 2024 at 01:30:00 PM",
+		);
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByRole("tooltip")).toHaveTextContent(
+			"Jan 15th, 2024 at 13:30:00",
+		);
+		expect(screen.getByRole("tooltip")).not.toHaveTextContent("PM");
+	});
+
+	it("describes cron execution times with the selected clock", () => {
+		const schedule = {
+			id: "test-id",
+			created: new Date().toISOString(),
+			updated: new Date().toISOString(),
+			active: true,
+			schedule: { cron: "0 0 * * *", timezone: "UTC", day_or: true },
+		};
+		render(<ScheduleBadge schedule={schedule} />);
+
+		expect(screen.getByText("At 12:00 AM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("At 00:00")).toBeVisible();
+		expect(screen.queryByText("At 12:00 AM")).not.toBeInTheDocument();
 	});
 });

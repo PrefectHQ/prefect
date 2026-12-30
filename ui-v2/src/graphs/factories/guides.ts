@@ -4,12 +4,13 @@ import { type GuideFactory, guideFactory } from "@/graphs/factories/guide";
 import type { FormatDate } from "@/graphs/models/guides";
 import { NonTemporalLayoutError } from "@/graphs/models/nonTemporalLayoutError";
 import { waitForViewport } from "@/graphs/objects";
+import { waitForConfig } from "@/graphs/objects/config";
 import { emitter } from "@/graphs/objects/events";
 import { waitForScale } from "@/graphs/objects/scale";
 import { waitForSettings } from "@/graphs/objects/settings";
 import { repeat } from "@/graphs/utilities/repeat";
 import {
-	formatDateFns,
+	getFormatDateFns,
 	labelFormats,
 	type TimeIncrement,
 	timeIncrements,
@@ -21,6 +22,7 @@ const visibleGuideBoundsMargin = 300;
 export async function guidesFactory() {
 	const viewport = await waitForViewport();
 	const settings = await waitForSettings();
+	const config = await waitForConfig();
 
 	const element = new Container();
 	const guides = new Map<number, GuideFactory>();
@@ -106,6 +108,10 @@ export async function guidesFactory() {
 	}
 
 	function getLabelFormat(labelFormat: string): FormatDate {
+		// read on every render so a `timeFormat` change via `setConfig` relabels
+		// the existing guides (guides re-render on "configUpdated")
+		const formatDateFns = getFormatDateFns(config.timeFormat);
+
 		switch (labelFormat) {
 			case labelFormats.minutes:
 				return formatDateFns.timeByMinutesWithDates;

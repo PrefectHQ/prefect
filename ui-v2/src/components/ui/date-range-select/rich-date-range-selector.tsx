@@ -1,5 +1,4 @@
 import { CalendarIcon } from "@radix-ui/react-icons";
-
 import {
 	addDays,
 	addSeconds,
@@ -44,8 +43,11 @@ import {
 	TooltipContent,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat, type TimeFormat } from "@/utils/date";
 import { mapValueToRange } from "./date-range-utils";
+import { TimeInput } from "./time-input";
 
 // Types mirrored from legacy Vue `prefect-design/src/types/dateRange.ts`
 export type DateRangeSelectSpanValue = { type: "span"; seconds: number };
@@ -150,10 +152,10 @@ function getDateSpanLabel({ seconds }: DateRangeSelectSpanValue): string {
 	return `${direction} ${parts.join(" ")}`;
 }
 
-function getDateRangeLabel({
-	startDate,
-	endDate,
-}: DateRangeSelectRangeValue): string {
+function getDateRangeLabel(
+	{ startDate, endDate }: DateRangeSelectRangeValue,
+	clock: TimeFormat,
+): string {
 	const dateFormat = "MMM do";
 	const dateAndYearFormat = "MMM do, yyyy";
 	const timeFormat = "hh:mm a";
@@ -183,21 +185,20 @@ function getDateRangeLabel({
 	const endDateFormat = isSameYear(endDate, new Date())
 		? dateTimeFormat
 		: dateTimeAndYearFormat;
-	return `${format(startDate, startDateFormat)} - ${format(endDate, endDateFormat)}`;
+	return `${formatWithTimeFormat(startDate, startDateFormat, clock)} - ${formatWithTimeFormat(endDate, endDateFormat, clock)}`;
 }
 
-function getDateAroundLabel({
-	date,
-	quantity,
-	unit,
-}: DateRangeSelectAroundValue): string {
+function getDateAroundLabel(
+	{ date, quantity, unit }: DateRangeSelectAroundValue,
+	clock: TimeFormat,
+): string {
 	const dateFormat = "MMM do, yyyy";
 	const timeFormat = "hh:mm a";
 	const fmt = isStartOfDay(date)
 		? dateFormat
 		: `${dateFormat} 'at' ${timeFormat}`;
 	const unitLabel = quantity === 1 ? unit : `${unit}s`;
-	return `${quantity} ${unitLabel} around ${format(date, fmt)}`;
+	return `${quantity} ${unitLabel} around ${formatWithTimeFormat(date, fmt, clock)}`;
 }
 
 function getPeriodLabel({ period }: DateRangeSelectPeriodValue): string {
@@ -206,15 +207,16 @@ function getPeriodLabel({ period }: DateRangeSelectPeriodValue): string {
 
 function getDateRangeSelectValueLabel(
 	value: DateRangeSelectValue,
+	clock: TimeFormat,
 ): string | null {
 	if (!value) return null;
 	switch (value.type) {
 		case "span":
 			return getDateSpanLabel(value);
 		case "range":
-			return getDateRangeLabel(value);
+			return getDateRangeLabel(value, clock);
 		case "around":
-			return getDateAroundLabel(value);
+			return getDateAroundLabel(value, clock);
 		case "period":
 			return getPeriodLabel(value);
 		default:
@@ -238,10 +240,11 @@ export function RichDateRangeSelector({
 }: RichDateRangeSelectorProps) {
 	const [open, setOpen] = React.useState(false);
 	const [mode, setMode] = React.useState<DateRangeSelectMode>(null);
+	const { timeFormat } = useTimeFormat();
 
 	const label = React.useMemo(
-		() => getDateRangeSelectValueLabel(value) ?? placeholder,
-		[value, placeholder],
+		() => getDateRangeSelectValueLabel(value, timeFormat) ?? placeholder,
+		[value, placeholder, timeFormat],
 	);
 	const isPlaceholder = label === placeholder;
 
@@ -803,17 +806,13 @@ function RangeView({
 							}))
 						}
 					/>
-					<Input
-						type="time"
-						step={60}
+					<TimeInput
+						label="From"
 						value={toTimeInputValue(range.from)}
-						onChange={(e) =>
+						onValueChange={(time) =>
 							setRange((prev) => ({
 								...prev,
-								from: setTimePart(
-									prev.from ?? startOfDay(new Date()),
-									e.target.value || toTimeInputValue(prev.from),
-								),
+								from: setTimePart(prev.from ?? startOfDay(new Date()), time),
 							}))
 						}
 					/>
@@ -846,17 +845,13 @@ function RangeView({
 							}))
 						}
 					/>
-					<Input
-						type="time"
-						step={60}
+					<TimeInput
+						label="To"
 						value={toTimeInputValue(range.to)}
-						onChange={(e) =>
+						onValueChange={(time) =>
 							setRange((prev) => ({
 								...prev,
-								to: setTimePart(
-									prev.to ?? endOfDay(new Date()),
-									e.target.value || toTimeInputValue(prev.to),
-								),
+								to: setTimePart(prev.to ?? endOfDay(new Date()), time),
 							}))
 						}
 					/>

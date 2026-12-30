@@ -1,3 +1,5 @@
+import { getHourCycleOptions, type TimeFormat } from "@/utils/date";
+
 /**
  * Utility functions for scatter plot axis formatting and tick generation.
  * These are separated from the component to avoid React Fast Refresh warnings.
@@ -180,8 +182,10 @@ export const generateNiceTimeTicks = (
  * Creates a formatter for X-axis tick labels based on time boundaries.
  * Uses V1's hierarchical approach: checks which time boundary the timestamp
  * crosses (millisecond, second, minute, hour, day, month, year) and formats accordingly.
+ *
+ * Hours are formatted with the given clock (from `useTimeFormat()`).
  */
-export const createXAxisTickFormatter = () => {
+export const createXAxisTickFormatter = (timeFormat: TimeFormat) => {
 	return (value: number): string => {
 		const date = new Date(value);
 
@@ -200,6 +204,7 @@ export const createXAxisTickFormatter = () => {
 			return date.toLocaleTimeString(undefined, {
 				hour: "numeric",
 				minute: "2-digit",
+				...getHourCycleOptions(timeFormat),
 			});
 		}
 
@@ -208,7 +213,7 @@ export const createXAxisTickFormatter = () => {
 		if (day.getTime() < date.getTime()) {
 			return date.toLocaleTimeString(undefined, {
 				hour: "numeric",
-				hour12: true,
+				...getHourCycleOptions(timeFormat),
 			});
 		}
 

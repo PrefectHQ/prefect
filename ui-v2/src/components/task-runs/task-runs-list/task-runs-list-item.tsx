@@ -24,6 +24,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 
 type TaskRunsListItemProps = {
@@ -160,18 +161,20 @@ const TaskRunStartTime = ({ taskRun }: TaskRunStartTimeProps) => {
 			? (taskRun.expected_start_time as string | null)
 			: null;
 
+	const { timeFormat } = useTimeFormat();
+
 	const { text, tooltipText } = useMemo(() => {
 		let text: string | undefined;
 		let tooltipText: string | undefined;
 		if (start_time) {
-			text = formatDate(start_time, "dateTimeNumeric");
+			text = formatDate(start_time, "dateTimeNumeric", timeFormat);
 			tooltipText = new Date(start_time).toString();
 		} else if (expected_start_time) {
-			text = formatDate(expected_start_time, "dateTimeNumeric");
+			text = formatDate(expected_start_time, "dateTimeNumeric", timeFormat);
 			tooltipText = new Date(expected_start_time).toString();
 		}
 		return { text, tooltipText };
-	}, [expected_start_time, start_time]);
+	}, [expected_start_time, start_time, timeFormat]);
 
 	return (
 		<TooltipProvider>

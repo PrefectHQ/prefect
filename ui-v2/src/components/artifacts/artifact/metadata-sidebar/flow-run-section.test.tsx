@@ -1,8 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
 import humanizeDuration from "humanize-duration";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeFlowRun } from "@/mocks";
-import { formatDate } from "@/utils/date";
+import { formatDate, type TimeFormat } from "@/utils/date";
 import { FlowRunSection } from "./flow-run-section";
 
 describe("FlowRunSection", () => {
@@ -14,7 +16,9 @@ describe("FlowRunSection", () => {
 
 		expect(screen.getByText("Flow Run")).toBeTruthy();
 		expect(screen.getByText("Start time")).toBeTruthy();
-		expect(screen.getByText(formatDate(startTime, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(startTime, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with duration", () => {
@@ -36,7 +40,9 @@ describe("FlowRunSection", () => {
 		render(<FlowRunSection flowRun={flowRun} />);
 
 		expect(screen.getByText("Created")).toBeTruthy();
-		expect(screen.getByText(formatDate(created, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(created, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with last updated date", () => {
@@ -46,7 +52,9 @@ describe("FlowRunSection", () => {
 		render(<FlowRunSection flowRun={flowRun} />);
 
 		expect(screen.getByText("Last Updated")).toBeTruthy();
-		expect(screen.getByText(formatDate(updated, "dateTime"))).toBeTruthy();
+		expect(
+			screen.getByText(formatDate(updated, "dateTime", "12h")),
+		).toBeTruthy();
 	});
 
 	it("renders flow run section with tags", () => {
@@ -140,5 +148,41 @@ describe("FlowRunSection", () => {
 		expect(screen.getByText("State Message")).toBeTruthy();
 		const noneElements = screen.getAllByText("None");
 		expect(noneElements.length).toBeGreaterThan(0);
+	});
+});
+
+describe("FlowRunSection time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("updates the start time when the time format changes", () => {
+		const flowRun = createFakeFlowRun({
+			start_time: new Date(2024, 0, 15, 13, 30).toISOString(),
+		});
+
+		render(<FlowRunSection flowRun={flowRun} />);
+
+		expect(screen.getByText("Jan 15th, 2024 at 01:30 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("Jan 15th, 2024 at 13:30")).toBeVisible();
 	});
 });

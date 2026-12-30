@@ -1,3 +1,6 @@
+import cronstrue from "cronstrue";
+import type { TimeFormat } from "@/utils/date";
+
 /**
  * Guards against croniter whole-cycle mismatches: low==high ranges, max-start
  * slash steps, and 6-field seconds-position parsing.
@@ -82,3 +85,12 @@ export const divergesFromServerCron = (cron: string): boolean => {
 		field.split(",").some((token) => tokenDiverges(token, index)),
 	);
 };
+
+/**
+ * Describes a cron expression in words, e.g. "At 13:00" or "At 01:00 PM",
+ * using the given 12/24-hour clock for execution times. Pass `timeFormat`
+ * from `useTimeFormat()` so the description updates when the preference
+ * changes.
+ */
+export const describeCron = (cron: string, timeFormat: TimeFormat): string =>
+	cronstrue.toString(cron, { use24HourTimeFormat: timeFormat === "24h" });

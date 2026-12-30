@@ -1,4 +1,5 @@
 import type { ArtifactWithFlowRunAndTaskRun } from "@/api/artifacts";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 import { ArtifactTimelineCard } from "./timelineCard";
 
@@ -7,9 +8,12 @@ export type TimelineRowProps = {
 };
 
 export const TimelineRow = ({ artifact }: TimelineRowProps) => {
-	const [date, time] = formatDate(artifact.created ?? "", "dateTime").split(
-		" at ",
-	);
+	const { timeFormat } = useTimeFormat();
+	const [date, time] = formatDate(
+		artifact.created ?? "",
+		"dateTime",
+		timeFormat,
+	).split(" at ");
 	return (
 		<div data-testid={`timeline-row-${artifact.id}`} className="flex">
 			<div

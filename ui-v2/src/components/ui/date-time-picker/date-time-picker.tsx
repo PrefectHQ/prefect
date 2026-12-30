@@ -1,5 +1,5 @@
 import { CalendarIcon } from "@radix-ui/react-icons";
-import { format, formatISO, parseISO } from "date-fns";
+import { formatISO, parseISO } from "date-fns";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -9,10 +9,23 @@ import {
 	PopoverTrigger,
 } from "@/components/ui/popover";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat } from "@/utils/date";
 
 const getInitialDate = (value: string | undefined) =>
 	value ? parseISO(value) : undefined;
+
+const DATE_TIME_FORMAT = "MM/dd/yyyy hh:mm aa";
+
+const PLACEHOLDERS = {
+	"12h": "MM/DD/YYYY hh:mm aa",
+	"24h": "MM/DD/YYYY HH:mm",
+} as const;
+
+// 12-hour clock: 12, 11, ..., 1 plus an AM/PM column. 24-hour clock: 0-23.
+const HOURS_12 = Array.from({ length: 12 }, (_, i) => 12 - i);
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => i);
 
 export type DateTimePickerProps = {
 	/** Expected as an ISO string */
@@ -30,13 +43,19 @@ export function DateTimePicker({
 	defaultMonth,
 }: DateTimePickerProps) {
 	const [date, setDate] = useState<Date | undefined>(getInitialDate(value));
+	const { timeFormat } = useTimeFormat();
+	const is24Hour = timeFormat === "24h";
 
 	function handleDateChange(date: Date | undefined) {
 		setDate(date);
 		onValueChange(date ? formatISO(date) : undefined);
 	}
 
-	const hours = Array.from({ length: 12 }, (_, i) => i + 1);
+	const hours = is24Hour ? HOURS_24 : HOURS_12;
+
+	const isSelectedHour = (hour: number) =>
+		date !== undefined &&
+		(is24Hour ? date.getHours() === hour : date.getHours() % 12 === hour % 12);
 
 	const handleTimeChange = (
 		type: "hour" | "minute" | "ampm",
@@ -44,7 +63,9 @@ export function DateTimePicker({
 	) => {
 		if (date) {
 			const newDate = new Date(date);
-			if (type === "hour") {
+			if (type === "hour" && is24Hour) {
+				newDate.setHours(Number.parseInt(value, 10));
+			} else if (type === "hour") {
 				newDate.setHours(
 					(Number.parseInt(value, 10) % 12) +
 						(newDate.getHours() >= 12 ? 12 : 0),
@@ -73,9 +94,9 @@ export function DateTimePicker({
 				>
 					<CalendarIcon className="mr-2 h-4 w-4" />
 					{date ? (
-						format(date, "MM/dd/yyyy hh:mm aa")
+						formatWithTimeFormat(date, DATE_TIME_FORMAT, timeFormat)
 					) : (
-						<span>MM/DD/YYYY hh:mm aa</span>
+						<span>{PLACEHOLDERS[timeFormat]}</span>
 					)}
 				</Button>
 			</PopoverTrigger>
@@ -91,15 +112,11 @@ export function DateTimePicker({
 					<div className="flex flex-col sm:flex-row sm:h-[300px] divide-y sm:divide-y-0 sm:divide-x">
 						<ScrollArea className="w-64 sm:w-auto">
 							<div className="flex sm:flex-col p-2">
-								{hours.reverse().map((hour) => (
+								{hours.map((hour) => (
 									<Button
 										key={hour}
 										size="icon"
-										variant={
-											date && date.getHours() % 12 === hour % 12
-												? "default"
-												: "ghost"
-										}
+										variant={isSelectedHour(hour) ? "default" : "ghost"}
 										className="sm:w-full shrink-0 aspect-square"
 										onClick={() => handleTimeChange("hour", hour.toString())}
 									>
@@ -129,27 +146,29 @@ export function DateTimePicker({
 							</div>
 							<ScrollBar orientation="horizontal" className="sm:hidden" />
 						</ScrollArea>
-						<ScrollArea className="">
-							<div className="flex sm:flex-col p-2">
-								{["AM", "PM"].map((ampm) => (
-									<Button
-										key={ampm}
-										size="icon"
-										variant={
-											date &&
-											((ampm === "AM" && date.getHours() < 12) ||
-												(ampm === "PM" && date.getHours() >= 12))
-												? "default"
-												: "ghost"
-										}
-										className="sm:w-full shrink-0 aspect-square"
-										onClick={() => handleTimeChange("ampm", ampm)}
-									>
-										{ampm}
-									</Button>
-								))}
-							</div>
-						</ScrollArea>
+						{!is24Hour && (
+							<ScrollArea className="">
+								<div className="flex sm:flex-col p-2">
+									{["AM", "PM"].map((ampm) => (
+										<Button
+											key={ampm}
+											size="icon"
+											variant={
+												date &&
+												((ampm === "AM" && date.getHours() < 12) ||
+													(ampm === "PM" && date.getHours() >= 12))
+													? "default"
+													: "ghost"
+											}
+											className="sm:w-full shrink-0 aspect-square"
+											onClick={() => handleTimeChange("ampm", ampm)}
+										>
+											{ampm}
+										</Button>
+									))}
+								</div>
+							</ScrollArea>
+						)}
 					</div>
 				</div>
 			</PopoverContent>

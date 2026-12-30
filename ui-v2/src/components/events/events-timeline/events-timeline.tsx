@@ -13,7 +13,9 @@ import {
 } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icons";
 import { JsonView } from "@/components/ui/json-view";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat } from "@/utils/date";
 import {
 	EventResourceDisplay,
 	EventResourceLink,
@@ -38,8 +40,9 @@ type EventTimelineItemProps = {
 };
 
 function EventTimestamp({ occurred }: { occurred: string }) {
+	const { timeFormat } = useTimeFormat();
 	const date = new Date(occurred);
-	const formattedTime = format(date, "h:mm:ss a");
+	const formattedTime = formatWithTimeFormat(date, "h:mm:ss a", timeFormat);
 	const formattedDate = format(date, "MMM do, yyyy");
 
 	return (

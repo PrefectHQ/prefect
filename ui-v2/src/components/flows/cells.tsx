@@ -23,12 +23,14 @@ import {
 import { FlowRunActivityBarChart } from "@/components/ui/flow-run-activity-bar-graph";
 import { Icon } from "@/components/ui/icons";
 import { StateIcon } from "@/components/ui/state-badge";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { pluralize } from "@/utils";
 import { formatDate } from "@/utils/date";
 
 type Flow = components["schemas"]["Flow"];
 
 export const FlowName = ({ row }: { row: { original: Flow } }) => {
+	const { timeFormat } = useTimeFormat();
 	if (!row.original.id) return null;
 
 	return (
@@ -43,7 +45,8 @@ export const FlowName = ({ row }: { row: { original: Flow } }) => {
 			</Link>
 			<span className="text-xs text-muted-foreground">
 				Created{" "}
-				{row.original?.created && formatDate(row.original.created, "dateTime")}
+				{row.original?.created &&
+					formatDate(row.original.created, "dateTime", timeFormat)}
 			</span>
 		</div>
 	);

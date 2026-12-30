@@ -15,6 +15,7 @@ import type { SchemaFormValues } from "@/components/schemas/types/values";
 import { isArray, isRecord } from "@/components/schemas/utilities/guards";
 import { removePrefectKindValues } from "@/components/schemas/utilities/removePrefectKindValues";
 import { Button } from "@/components/ui/button";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 import { createFakeFlowRunName } from "./create-fake-flow-run-name";
 
@@ -154,6 +155,7 @@ export const useCreateFlowRunForm = (
 	overrideAdditionalOptions?: AdditionalOptionsOverrides,
 ) => {
 	const navigate = useNavigate();
+	const { timeFormat } = useTimeFormat();
 	// Capture initial form values once so subsequent deployment refetches
 	// (driven by `refetchInterval` / `refetchOnWindowFocus`) do not overwrite
 	// in-flight user edits. See OSS-7952.
@@ -282,7 +284,7 @@ export const useCreateFlowRunForm = (
 			},
 			{
 				onSuccess: (res) => {
-					const message = `${values.name} scheduled to start ${values.state.state_details?.scheduled_time ? formatDate(values.state.state_details.scheduled_time, "dateTime") : "now"}`;
+					const message = `${values.name} scheduled to start ${values.state.state_details?.scheduled_time ? formatDate(values.state.state_details.scheduled_time, "dateTime", timeFormat) : "now"}`;
 					toast.success(message, {
 						action: (
 							<Link to="/runs/flow-run/$id" params={{ id: res.id }}>

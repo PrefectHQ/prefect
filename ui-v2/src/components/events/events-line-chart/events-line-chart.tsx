@@ -1,9 +1,10 @@
-import { format } from "date-fns";
 import { forwardRef, useImperativeHandle, useMemo, useRef } from "react";
 import { Area, AreaChart, XAxis, YAxis } from "recharts";
 import type { EventsCount } from "@/api/events";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
+import { formatWithTimeFormat } from "@/utils/date";
 
 type ChartDataPoint = {
 	time: number;
@@ -17,6 +18,7 @@ type EventsTooltipProps = {
 };
 
 const EventsTooltipContent = ({ active, payload }: EventsTooltipProps) => {
+	const { timeFormat } = useTimeFormat();
 	if (!active || !payload?.length) return null;
 
 	const firstPayloadItem = payload[0];
@@ -34,7 +36,7 @@ const EventsTooltipContent = ({ active, payload }: EventsTooltipProps) => {
 		<div className="bg-popover border rounded-lg p-2 shadow-md">
 			<div className="text-sm font-medium">{point.count} events</div>
 			<div className="text-xs text-muted-foreground">
-				{format(new Date(point.time), "PPp")}
+				{formatWithTimeFormat(point.time, "PPp", timeFormat)}
 			</div>
 		</div>
 	);
@@ -71,6 +73,7 @@ export const EventsLineChart = forwardRef<
 	{ data, className, showAxis = true, startDate, endDate, onCursorChange },
 	ref,
 ) {
+	const { timeFormat } = useTimeFormat();
 	const containerRef = useRef<HTMLDivElement>(null);
 
 	useImperativeHandle(ref, () => ({
@@ -150,7 +153,9 @@ export const EventsLineChart = forwardRef<
 					</defs>
 					<XAxis
 						dataKey="time"
-						tickFormatter={(value: number) => format(new Date(value), "HH:mm")}
+						tickFormatter={(value: number) =>
+							formatWithTimeFormat(value, "hh:mm a", timeFormat)
+						}
 						tick={{ fontSize: 12 }}
 						axisLine={false}
 						tickLine={false}

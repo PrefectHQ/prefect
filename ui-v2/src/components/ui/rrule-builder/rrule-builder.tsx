@@ -7,6 +7,7 @@ import {
 	CollapsibleContent,
 	CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { TimeInput } from "@/components/ui/date-range-select";
 import {
 	Form,
 	FormControl,
@@ -232,7 +233,7 @@ function BuilderFields({
 			initializeFrequency(current.frequency, start, current.position === -1);
 	};
 	const input = (
-		key: "start" | "time" | "interval" | "day" | "month" | "until",
+		key: "start" | "interval" | "day" | "month" | "until",
 		label: string,
 		type: string,
 		min?: number,
@@ -385,7 +386,25 @@ function BuilderFields({
 					))}
 				<div className="flex flex-wrap gap-3">
 					{input("start", "Start date", "date")}
-					{input("time", `Time (${timezone})`, "time")}
+					<FormField
+						control={control}
+						name="time"
+						render={({ field }) => (
+							<FormItem>
+								<Label asChild>
+									<span>{`Time (${timezone})`}</span>
+								</Label>
+								<TimeInput
+									label={`Time (${timezone})`}
+									value={field.value}
+									onValueChange={(time) => {
+										field.onChange(time);
+										emit();
+									}}
+								/>
+							</FormItem>
+						)}
+					/>
 				</div>
 				<FormField
 					control={control}

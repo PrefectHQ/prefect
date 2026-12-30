@@ -24,7 +24,7 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "Every 1 hour, UTC";
@@ -42,7 +42,7 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "At 1 minutes past the hour, UTC";
@@ -59,7 +59,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("0 0 * * SAT/2, UTC");
 	});
@@ -74,7 +74,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("59/15 * * * * *, UTC");
 	});
@@ -89,7 +89,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toBe("0 23/6 * * *, UTC");
 	});
@@ -104,7 +104,7 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		expect(RESULT).toMatch(/every 6 hours/i);
 		expect(RESULT).not.toBe("0 */6 * * *, UTC");
@@ -120,11 +120,29 @@ describe("getScheduleTitle()", () => {
 		};
 
 		// TEST
-		const RESULT = getScheduleTitle(mockDeploymentSchedule);
+		const RESULT = getScheduleTitle(mockDeploymentSchedule, "12h");
 
 		// ASSERT
 		const EXPECTED = "every day for 5 times, UTC";
 		expect(RESULT).toEqual(EXPECTED);
+	});
+
+	it("describes cron execution times with the given clock", () => {
+		const mockDeploymentSchedule: DeploymentSchedule = {
+			...baseDeploymentSchedule,
+			schedule: {
+				cron: "0 13 * * *",
+				timezone: "UTC",
+				day_or: true,
+			},
+		};
+
+		expect(getScheduleTitle(mockDeploymentSchedule, "12h")).toBe(
+			"At 01:00 PM, UTC",
+		);
+		expect(getScheduleTitle(mockDeploymentSchedule, "24h")).toBe(
+			"At 13:00, UTC",
+		);
 	});
 
 	it("distinguishes identical cron schedules by timezone", () => {
@@ -133,10 +151,10 @@ describe("getScheduleTitle()", () => {
 			schedule: { cron: "30 2 * * 1-5", timezone, day_or: true },
 		});
 
-		expect(getScheduleTitle(cronIn("Europe/Berlin"))).toBe(
+		expect(getScheduleTitle(cronIn("Europe/Berlin"), "12h")).toBe(
 			"At 02:30 AM, Monday through Friday, Europe/Berlin",
 		);
-		expect(getScheduleTitle(cronIn("America/New_York"))).toBe(
+		expect(getScheduleTitle(cronIn("America/New_York"), "12h")).toBe(
 			"At 02:30 AM, Monday through Friday, America/New_York",
 		);
 	});
@@ -147,8 +165,11 @@ describe("getScheduleTitle()", () => {
 			schedule: { cron: "30 2 * * 1-5", timezone: null, day_or: true },
 		};
 
-		expect(getScheduleTitle(mockDeploymentSchedule)).toBe(
+		expect(getScheduleTitle(mockDeploymentSchedule, "12h")).toBe(
 			"At 02:30 AM, Monday through Friday",
+		);
+		expect(getScheduleTitle(mockDeploymentSchedule, "24h")).toBe(
+			"At 02:30, Monday through Friday",
 		);
 	});
 
@@ -169,6 +190,8 @@ describe("getScheduleTitle()", () => {
 			},
 		};
 
-		expect(getScheduleTitle(mockDeploymentSchedule)).toBe(`${rrule}, UTC`);
+		expect(getScheduleTitle(mockDeploymentSchedule, "12h")).toBe(
+			`${rrule}, UTC`,
+		);
 	});
 });

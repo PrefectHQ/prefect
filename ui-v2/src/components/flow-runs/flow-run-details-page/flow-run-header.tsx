@@ -47,6 +47,7 @@ import {
 import { Icon } from "@/components/ui/icons";
 import { StateBadge } from "@/components/ui/state-badge";
 import { TagBadgeGroup } from "@/components/ui/tag-badge-group";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate, secondsToApproximateString } from "@/utils";
 
 type FlowRunHeaderProps = {
@@ -56,6 +57,7 @@ type FlowRunHeaderProps = {
 
 export function FlowRunHeader({ flowRun, onDeleteClick }: FlowRunHeaderProps) {
 	const [dialogState, confirmDelete] = useDeleteConfirmationDialog();
+	const { timeFormat } = useTimeFormat();
 	const {
 		open: isChangeStateOpen,
 		onOpenChange: setChangeStateOpen,
@@ -200,7 +202,9 @@ export function FlowRunHeader({ flowRun, onDeleteClick }: FlowRunHeaderProps) {
 					{flowRun.start_time && (
 						<div className="flex items-center gap-1">
 							<Icon id="Calendar" className="size-4" />
-							<span>{formatDate(flowRun.start_time, "dateTimeNumeric")}</span>
+							<span>
+								{formatDate(flowRun.start_time, "dateTimeNumeric", timeFormat)}
+							</span>
 						</div>
 					)}
 					<div className="flex items-center gap-1">

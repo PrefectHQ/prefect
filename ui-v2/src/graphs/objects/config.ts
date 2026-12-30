@@ -13,6 +13,7 @@ const defaults: Omit<RequiredGraphConfig, "runId" | "fetch" | "styles"> = {
 	fetchEvents: () => [],
 	fetchEventsInterval: 30000,
 	theme: "dark",
+	timeFormat: "12h",
 };
 
 function withDefaults(config: RunGraphConfig): RequiredGraphConfig {

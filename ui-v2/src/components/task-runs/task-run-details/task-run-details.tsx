@@ -5,12 +5,16 @@ import type { TaskRun } from "@/api/task-runs";
 import { Icon } from "@/components/ui/icons";
 import { LazyMarkdown } from "@/components/ui/lazy-markdown";
 import { TagBadge } from "@/components/ui/tag-badge";
-import { formatDate } from "@/utils/date";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { formatDate, type TimeFormat } from "@/utils/date";
 import { secondsToApproximateString } from "@/utils/seconds";
 
-function formatTaskDate(dateString: string | null | undefined): string {
+function formatTaskDate(
+	dateString: string | null | undefined,
+	timeFormat: TimeFormat,
+): string {
 	if (!dateString) return "None";
-	return formatDate(dateString, "dateTimeNumeric");
+	return formatDate(dateString, "dateTimeNumeric", timeFormat);
 }
 
 function formatTaskDuration(seconds: number | null | undefined): string {
@@ -23,6 +27,7 @@ export type TaskRunDetailsProps = {
 };
 
 export const TaskRunDetails = ({ taskRun }: TaskRunDetailsProps) => {
+	const { timeFormat } = useTimeFormat();
 	const { data: resultArtifact } = useQuery({
 		...buildGetTaskRunResultQuery(taskRun?.id ?? ""),
 		enabled: !!taskRun?.id,
@@ -64,7 +69,9 @@ export const TaskRunDetails = ({ taskRun }: TaskRunDetailsProps) => {
 			<dl className="flex flex-col gap-1 mb-2">
 				<dt className="text-muted-foreground">Start Time</dt>
 				<dd className="font-mono">
-					{taskRun.start_time ? formatTaskDate(taskRun.start_time) : "None"}
+					{taskRun.start_time
+						? formatTaskDate(taskRun.start_time, timeFormat)
+						: "None"}
 				</dd>
 			</dl>
 
@@ -99,14 +106,18 @@ export const TaskRunDetails = ({ taskRun }: TaskRunDetailsProps) => {
 			<dl className="flex flex-col gap-1 mb-2">
 				<dt className="text-muted-foreground">Created</dt>
 				<dd className="font-mono">
-					{taskRun.created ? formatTaskDate(taskRun.created) : "None"}
+					{taskRun.created
+						? formatTaskDate(taskRun.created, timeFormat)
+						: "None"}
 				</dd>
 			</dl>
 
 			<dl className="flex flex-col gap-1 mb-2">
 				<dt className="text-muted-foreground">Last Updated</dt>
 				<dd className="font-mono">
-					{taskRun.updated ? formatTaskDate(taskRun.updated) : "None"}
+					{taskRun.updated
+						? formatTaskDate(taskRun.updated, timeFormat)
+						: "None"}
 				</dd>
 			</dl>
 
@@ -119,7 +130,7 @@ export const TaskRunDetails = ({ taskRun }: TaskRunDetailsProps) => {
 				<dt className="text-muted-foreground">Cache Expiration</dt>
 				<dd className="font-mono">
 					{taskRun.cache_expiration
-						? formatTaskDate(taskRun.cache_expiration)
+						? formatTaskDate(taskRun.cache_expiration, timeFormat)
 						: "None"}
 				</dd>
 			</dl>

@@ -12,6 +12,7 @@ import {
 } from "@/api/deployments";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
+import { TimeInput } from "@/components/ui/date-range-select";
 import { DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import {
 	Form,
@@ -38,6 +39,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { TimezoneSelect } from "@/components/ui/timezone-select";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn, intervalToSeconds } from "@/utils";
 import { formatDate } from "@/utils/date";
 import { ScheduleParameterOverridesFormSection } from "./schedule-parameter-overrides-form-section";
@@ -90,7 +92,7 @@ const parseIntervalToTime = (
 
 const TIME_INPUT_FORMAT = "HH:mm";
 
-/** Applies the time of day from an `<input type="time">` value to a date */
+/** Applies an `HH:mm` time of day to a date */
 const setTimeOfDay = (date: Date, time: string): Date => {
 	const [hours, minutes] = time.split(":").map(Number);
 	if (Number.isNaN(hours) || Number.isNaN(minutes)) {
@@ -149,6 +151,7 @@ export const IntervalScheduleForm = ({
 	onSubmit,
 	parameterOverrides,
 }: IntervalScheduleFormProps) => {
+	const { timeFormat } = useTimeFormat();
 	const { createDeploymentSchedule, isPending: createPending } =
 		useCreateDeploymentSchedule();
 	const { updateDeploymentSchedule, isPending: updatePending } =
@@ -351,7 +354,7 @@ export const IntervalScheduleForm = ({
 													!field.value && "text-muted-foreground",
 												)}
 											>
-												{formatDate(field.value, "dateTime")}
+												{formatDate(field.value, "dateTime", timeFormat)}
 												<Icon
 													id="Calendar"
 													className="ml-auto size-4 opacity-50"
@@ -370,16 +373,14 @@ export const IntervalScheduleForm = ({
 											}}
 										/>
 										<div className="flex flex-col gap-2 border-t p-3">
-											<Label htmlFor="anchor-time">Time</Label>
-											<Input
-												id="anchor-time"
-												type="time"
-												step={60}
+											<Label asChild>
+												<span>Time</span>
+											</Label>
+											<TimeInput
+												label="Anchor"
 												value={format(field.value, TIME_INPUT_FORMAT)}
-												onChange={(e) =>
-													field.onChange(
-														setTimeOfDay(field.value, e.target.value),
-													)
+												onValueChange={(time) =>
+													field.onChange(setTimeOfDay(field.value, time))
 												}
 											/>
 										</div>

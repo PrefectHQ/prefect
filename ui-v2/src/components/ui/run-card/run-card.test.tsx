@@ -5,10 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { components } from "@/api/prefect";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
 import { createFakeTaskRun } from "@/mocks";
+import type { TimeFormat } from "@/utils/date";
 import { RunCard } from "./run-card";
 
 const RunCardRouter = ({
@@ -40,5 +43,40 @@ describe("RunCard", () => {
 		await waitFor(() => {
 			expect(screen.getByText("11h 53m")).toBeVisible();
 		});
+	});
+});
+
+describe("RunCard time format", () => {
+	let restoreLocalStorage: () => void;
+
+	beforeEach(() => {
+		restoreLocalStorage = mockInMemoryLocalStorage();
+	});
+
+	afterEach(() => {
+		restoreLocalStorage();
+	});
+
+	// Simulates the preference being saved in another tab.
+	const changeTimeFormat = (timeFormat: TimeFormat) => {
+		act(() => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+			window.dispatchEvent(
+				new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+			);
+		});
+	};
+
+	it("shows the start time with the selected clock", async () => {
+		const taskRun = createFakeTaskRun({
+			start_time: new Date(2024, 0, 15, 13, 30, 45).toISOString(),
+		});
+		render(<RunCardRouter taskRun={taskRun} />);
+
+		expect(await screen.findByText("2024/01/15 1:30:45 PM")).toBeVisible();
+
+		changeTimeFormat("24h");
+
+		expect(screen.getByText("2024/01/15 13:30:45")).toBeVisible();
 	});
 });

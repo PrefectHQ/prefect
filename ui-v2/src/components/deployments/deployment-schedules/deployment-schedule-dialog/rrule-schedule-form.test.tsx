@@ -41,6 +41,21 @@ function setup(
 	return onSubmit;
 }
 
+const timeSelect = (timezone: string, part: "hour" | "minute" | "AM/PM") =>
+	screen.getByRole("combobox", { name: `Time (${timezone}) ${part}` });
+
+/** Asserts the time shown by the 12-hour time selects */
+const expectTime = (
+	timezone: string,
+	hour: string,
+	minute: string,
+	period: string,
+) => {
+	expect(timeSelect(timezone, "hour")).toHaveDisplayValue(hour);
+	expect(timeSelect(timezone, "minute")).toHaveDisplayValue(minute);
+	expect(timeSelect(timezone, "AM/PM")).toHaveDisplayValue(period);
+};
+
 describe("RRuleScheduleForm", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -69,7 +84,7 @@ describe("RRuleScheduleForm", () => {
 			validate: vi.fn().mockResolvedValue(true),
 		};
 		const onSubmit = setup(undefined, overrides);
-		expect(screen.getByLabelText("Time (UTC)")).toHaveValue("09:00");
+		expectTime("UTC", "09", "00", "AM");
 		await userEvent.click(screen.getByRole("switch", { name: "Active" }));
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
@@ -97,9 +112,8 @@ describe("RRuleScheduleForm", () => {
 			),
 		);
 		const onSubmit = setup(existing);
-		fireEvent.change(screen.getByLabelText("Time (UTC)"), {
-			target: { value: "10:30" },
-		});
+		await userEvent.selectOptions(timeSelect("UTC", "hour"), "10");
+		await userEvent.selectOptions(timeSelect("UTC", "minute"), "30");
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
 		expect(body).toEqual({
@@ -169,16 +183,15 @@ describe("RRuleScheduleForm", () => {
 			),
 		);
 		const onSubmit = setup(existing);
-		fireEvent.change(screen.getByLabelText("Time (UTC)"), {
-			target: { value: "10:30" },
-		});
+		await userEvent.selectOptions(timeSelect("UTC", "hour"), "10");
+		await userEvent.selectOptions(timeSelect("UTC", "minute"), "30");
 		await userEvent.click(screen.getByRole("button", { name: "Save" }));
 		expect(await screen.findByRole("alert")).toHaveTextContent(
 			"Could not update",
 		);
 		expect(onSubmit).not.toHaveBeenCalled();
 		expect(errorToast).toHaveBeenCalledWith("Could not update");
-		expect(screen.getByLabelText("Time (UTC)")).toHaveValue("10:30");
+		expectTime("UTC", "10", "30", "AM");
 		expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
 	});
 	it.each([false, true])(
@@ -252,8 +265,6 @@ describe("RRuleScheduleForm", () => {
 			await screen.findByRole("option", { name: /Chicago/i }),
 		);
 		expect(screen.getByLabelText("Start date")).toHaveValue("2026-03-01");
-		expect(screen.getByLabelText("Time (America/Chicago)")).toHaveValue(
-			"09:00",
-		);
+		expectTime("America/Chicago", "09", "00", "AM");
 	});
 });

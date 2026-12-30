@@ -3,6 +3,8 @@ import humanizeDuration from "humanize-duration";
 import type { FlowRun } from "@/api/flow-runs";
 import { Icon } from "@/components/ui/icons";
 import { StateBadge } from "@/components/ui/state-badge";
+import { useTimeFormat } from "@/hooks/use-time-format";
+import { getHourCycleOptions } from "@/utils/date";
 
 export type PopoverProps = {
 	name: string;
@@ -10,6 +12,7 @@ export type PopoverProps = {
 };
 
 export const Popover = ({ name, flowRun }: PopoverProps) => {
+	const { timeFormat } = useTimeFormat();
 	return (
 		<div
 			data-testid="popover"
@@ -40,7 +43,7 @@ export const Popover = ({ name, flowRun }: PopoverProps) => {
 					<Icon id="Calendar" width="16" className="mr-2" />{" "}
 					{new Date(
 						flowRun?.start_time ?? flowRun?.expected_start_time ?? "",
-					).toLocaleString()}
+					).toLocaleString(undefined, getHourCycleOptions(timeFormat))}
 				</p>
 			</div>
 		</div>

@@ -7,6 +7,7 @@ import {
 	TooltipProvider,
 	TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 import { secondsToApproximateString } from "@/utils/seconds";
 
@@ -14,19 +15,20 @@ type FlowRunStartTimeProps = { flowRun: FlowRunCardData };
 export const FlowRunStartTime = ({ flowRun }: FlowRunStartTimeProps) => {
 	const { start_time, expected_start_time, estimated_start_time_delta } =
 		flowRun;
+	const { timeFormat } = useTimeFormat();
 
 	const { text, tooltipText } = useMemo(() => {
 		let text: string | undefined;
 		let tooltipText: string | undefined;
 		if (start_time) {
-			text = `${formatDate(start_time, "dateTimeNumeric")} ${getDelta(estimated_start_time_delta)}`;
+			text = `${formatDate(start_time, "dateTimeNumeric", timeFormat)} ${getDelta(estimated_start_time_delta)}`;
 			tooltipText = new Date(start_time).toString();
 		} else if (expected_start_time) {
-			text = `${formatDate(expected_start_time, "dateTimeNumeric")} ${getDelta(estimated_start_time_delta)}`;
+			text = `${formatDate(expected_start_time, "dateTimeNumeric", timeFormat)} ${getDelta(estimated_start_time_delta)}`;
 			tooltipText = new Date(expected_start_time).toString();
 		}
 		return { text, tooltipText };
-	}, [estimated_start_time_delta, expected_start_time, start_time]);
+	}, [estimated_start_time_delta, expected_start_time, start_time, timeFormat]);
 
 	return (
 		<TooltipProvider>

@@ -1,7 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { mockInMemoryLocalStorage } from "@tests/utils/browser";
+import { format } from "date-fns";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TIME_FORMAT_STORAGE_KEY } from "@/hooks/time-format-store";
+import type { TimeFormat } from "@/utils/date";
 import {
 	type DateRangeSelectValue,
 	RichDateRangeSelector,
@@ -26,6 +30,16 @@ function Controlled({
 	);
 }
 
+// Simulates the preference being saved in another tab.
+const changeTimeFormat = (timeFormat: TimeFormat) => {
+	act(() => {
+		localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify(timeFormat));
+		window.dispatchEvent(
+			new StorageEvent("storage", { key: TIME_FORMAT_STORAGE_KEY }),
+		);
+	});
+};
+
 // Type guard to satisfy type-aware lint rules
 function isRange(
 	value: DateRangeSelectValue,
@@ -40,6 +54,30 @@ function isRange(
 
 describe("RichDateRangeSelector", () => {
 	let user: ReturnType<typeof userEvent.setup>;
+
+	async function openDateRangeEditor() {
+		await user.click(
+			screen.getByRole("button", { name: /select a time span/i }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: /Date range/i }),
+		);
+	}
+
+	async function typeDates(from: string, to: string) {
+		const [fromDate, toDate] = Array.from(
+			document.querySelectorAll<HTMLInputElement>('input[type="date"]'),
+		);
+		await user.clear(fromDate);
+		await user.type(fromDate, from);
+		await user.clear(toDate);
+		await user.type(toDate, to);
+	}
+
+	async function selectTimePart(name: string, option: string) {
+		await user.selectOptions(screen.getByRole("combobox", { name }), option);
+	}
+
 	beforeEach(() => {
 		// Use fake timers that auto-advance so Radix + userEvent don't stall
 		vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -125,29 +163,22 @@ describe("RichDateRangeSelector", () => {
 			await screen.findByRole("button", { name: /Date range/i }),
 		);
 
-		const dateInputs = Array.from(
-			document.querySelectorAll<HTMLInputElement>('input[type="date"]'),
-		);
-		const timeInputs = Array.from(
-			document.querySelectorAll<HTMLInputElement>('input[type="time"]'),
-		);
-		const [fromDate, toDate] = dateInputs;
-		const [fromTime, toTime] = timeInputs;
-
-		await user.clear(fromDate);
-		await user.type(fromDate, "2025-01-01");
-		await user.clear(fromTime);
-		await user.type(fromTime, "10:30");
-
-		await user.clear(toDate);
-		await user.type(toDate, "2025-01-02");
-		await user.clear(toTime);
-		await user.type(toTime, "12:00");
+		await typeDates("2025-01-01", "2025-01-02");
+		await selectTimePart("From hour", "10");
+		await selectTimePart("From minute", "30");
+		await selectTimePart("To hour", "12");
+		await selectTimePart("To minute", "00");
+		await selectTimePart("To AM/PM", "PM");
 
 		await user.click(screen.getByRole("button", { name: /^Apply$/ }));
 		expect(onChange).toHaveBeenCalled();
 		const value = applied;
 		if (!isRange(value)) throw new Error("Expected range value");
+		expect(onChange).toHaveBeenLastCalledWith({
+			type: "range",
+			startDate: new Date(2025, 0, 1, 10, 30),
+			endDate: new Date(2025, 0, 2, 12, 0),
+		});
 		// Applied; popover closed and placeholder removed
 		expect(screen.queryByText("Select a time span")).not.toBeInTheDocument();
 	});
@@ -191,15 +222,18 @@ describe("RichDateRangeSelector", () => {
 		await user.click(nowButtons[0]);
 		await user.click(nowButtons[1]);
 
-		const timeInputs = Array.from(
-			document.querySelectorAll<HTMLInputElement>('input[type="time"]'),
-		);
-		const expected = new Date();
-		const expectedTime = `${String(expected.getHours()).padStart(2, "0")}:${String(
-			expected.getMinutes(),
-		).padStart(2, "0")}`;
-		expect(timeInputs[0].value).toBe(expectedTime);
-		expect(timeInputs[1].value).toBe(expectedTime);
+		const now = new Date();
+		for (const label of ["From", "To"]) {
+			expect(
+				screen.getByRole("combobox", { name: `${label} hour` }),
+			).toHaveDisplayValue(format(now, "hh"));
+			expect(
+				screen.getByRole("combobox", { name: `${label} minute` }),
+			).toHaveDisplayValue(format(now, "mm"));
+			expect(
+				screen.getByRole("combobox", { name: `${label} AM/PM` }),
+			).toHaveDisplayValue(format(now, "a"));
+		}
 	});
 
 	it("clear button clears value when clearable", async () => {
@@ -250,5 +284,148 @@ describe("RichDateRangeSelector", () => {
 		} else {
 			throw new Error("Expected range value");
 		}
+	});
+
+	describe("time format", () => {
+		let restoreLocalStorage: () => void;
+
+		beforeEach(() => {
+			restoreLocalStorage = mockInMemoryLocalStorage();
+		});
+
+		afterEach(() => {
+			restoreLocalStorage();
+		});
+
+		it("updates a date range label when the time format changes", () => {
+			render(
+				<RichDateRangeSelector
+					value={{
+						type: "range",
+						startDate: new Date(2025, 0, 10, 13, 30),
+						endDate: new Date(2025, 0, 11, 15, 45),
+					}}
+					onValueChange={vi.fn()}
+				/>,
+			);
+
+			expect(
+				screen.getByText("Jan 10th at 01:30 PM - Jan 11th at 03:45 PM"),
+			).toBeVisible();
+
+			changeTimeFormat("24h");
+
+			expect(
+				screen.getByText("Jan 10th at 13:30 - Jan 11th at 15:45"),
+			).toBeVisible();
+
+			changeTimeFormat("12h");
+
+			expect(
+				screen.getByText("Jan 10th at 01:30 PM - Jan 11th at 03:45 PM"),
+			).toBeVisible();
+		});
+
+		it("updates an around label when the time format changes", () => {
+			render(
+				<RichDateRangeSelector
+					value={{
+						type: "around",
+						date: new Date(2025, 0, 10, 13, 30),
+						quantity: 2,
+						unit: "hour",
+					}}
+					onValueChange={vi.fn()}
+				/>,
+			);
+
+			expect(
+				screen.getByText("2 hours around Jan 10th, 2025 at 01:30 PM"),
+			).toBeVisible();
+
+			changeTimeFormat("24h");
+
+			expect(
+				screen.getByText("2 hours around Jan 10th, 2025 at 13:30"),
+			).toBeVisible();
+		});
+
+		it("shows and edits times on a 24-hour clock when preferred", async () => {
+			localStorage.setItem(TIME_FORMAT_STORAGE_KEY, JSON.stringify("24h"));
+			render(<Controlled />);
+			await openDateRangeEditor();
+			await typeDates("2025-01-10", "2025-01-11");
+
+			await selectTimePart("From hour", "13");
+			await selectTimePart("From minute", "30");
+			await selectTimePart("To hour", "15");
+			await selectTimePart("To minute", "45");
+
+			expect(
+				screen.getByRole("combobox", { name: "From hour" }),
+			).toHaveDisplayValue("13");
+			expect(
+				screen.getByRole("combobox", { name: "To hour" }),
+			).toHaveDisplayValue("15");
+			expect(
+				screen.queryByRole("combobox", { name: "From AM/PM" }),
+			).not.toBeInTheDocument();
+			expect(
+				screen.queryByRole("combobox", { name: "To AM/PM" }),
+			).not.toBeInTheDocument();
+
+			await user.click(screen.getByRole("button", { name: /^Apply$/ }));
+
+			expect(
+				screen.getByText("Jan 10th at 13:30 - Jan 11th at 15:45"),
+			).toBeVisible();
+		});
+
+		it("shows and edits times on a 12-hour clock by default", async () => {
+			render(<Controlled />);
+			await openDateRangeEditor();
+			await typeDates("2025-01-10", "2025-01-11");
+
+			await selectTimePart("From hour", "01");
+			await selectTimePart("From minute", "30");
+			await selectTimePart("From AM/PM", "PM");
+			await selectTimePart("To hour", "03");
+			await selectTimePart("To minute", "45");
+			await selectTimePart("To AM/PM", "PM");
+
+			expect(
+				screen.getByRole("combobox", { name: "From hour" }),
+			).toHaveDisplayValue("01");
+			expect(
+				screen.getByRole("combobox", { name: "From AM/PM" }),
+			).toHaveDisplayValue("PM");
+
+			await user.click(screen.getByRole("button", { name: /^Apply$/ }));
+
+			expect(
+				screen.getByText("Jan 10th at 01:30 PM - Jan 11th at 03:45 PM"),
+			).toBeVisible();
+		});
+
+		it("switches the editor's clock when the time format changes", async () => {
+			render(<Controlled />);
+			await openDateRangeEditor();
+			await typeDates("2025-01-10", "2025-01-11");
+			await selectTimePart("From hour", "01");
+			await selectTimePart("From AM/PM", "PM");
+
+			expect(
+				screen.getByRole("combobox", { name: "From hour" }),
+			).toHaveDisplayValue("01");
+
+			changeTimeFormat("24h");
+
+			expect(
+				screen.getByRole("combobox", { name: "From hour" }),
+			).toHaveDisplayValue("13");
+			expect(
+				screen.queryByRole("combobox", { name: "From AM/PM" }),
+			).not.toBeInTheDocument();
+		});
 	});
 });

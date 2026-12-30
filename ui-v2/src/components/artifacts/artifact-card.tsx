@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import type { Artifact, ArtifactCollection } from "@/api/artifacts";
 import { LazyMarkdown } from "@/components/ui/lazy-markdown";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { cn } from "@/utils";
 import { formatDate } from "@/utils/date";
 import { Card, CardContent, CardHeader } from "../ui/card";
@@ -26,9 +27,10 @@ export const ArtifactCard = ({
 	artifact,
 	compact = false,
 }: ArtifactsCardProps) => {
+	const { timeFormat } = useTimeFormat();
 	const createdAtDate = useMemo(() => {
-		return formatDate(new Date(artifact.created ?? ""), "dateTime");
-	}, [artifact.created]);
+		return formatDate(new Date(artifact.created ?? ""), "dateTime", timeFormat);
+	}, [artifact.created, timeFormat]);
 
 	// A collection represents every version of a key, so it links to the key
 	// page. An individual artifact (e.g. one produced by a specific flow or task

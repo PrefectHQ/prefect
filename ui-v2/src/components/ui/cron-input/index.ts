@@ -1,2 +1,2 @@
 export { CronInput } from "./cron-input";
-export { divergesFromServerCron } from "./utils";
+export { describeCron, divergesFromServerCron } from "./utils";

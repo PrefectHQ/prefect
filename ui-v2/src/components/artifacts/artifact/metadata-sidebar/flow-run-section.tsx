@@ -4,6 +4,7 @@ import type { FlowRun } from "@/api/flow-runs";
 import { Icon } from "@/components/ui/icons";
 import { KeyValue } from "@/components/ui/key-value";
 import { TagBadge } from "@/components/ui/tag-badge";
+import { useTimeFormat } from "@/hooks/use-time-format";
 import { formatDate } from "@/utils/date";
 
 type FlowRunSectionProps = {
@@ -11,10 +12,11 @@ type FlowRunSectionProps = {
 };
 
 export const FlowRunSection = ({ flowRun }: FlowRunSectionProps) => {
+	const { timeFormat } = useTimeFormat();
 	const startTime = useMemo(() => {
 		if (!flowRun.start_time) return null;
-		return formatDate(flowRun.start_time, "dateTime");
-	}, [flowRun.start_time]);
+		return formatDate(flowRun.start_time, "dateTime", timeFormat);
+	}, [flowRun.start_time, timeFormat]);
 
 	const duration = useMemo(() => {
 		if (!flowRun.estimated_run_time) return null;
@@ -23,13 +25,13 @@ export const FlowRunSection = ({ flowRun }: FlowRunSectionProps) => {
 
 	const createdDate = useMemo(() => {
 		if (!flowRun.created) return null;
-		return formatDate(flowRun.created, "dateTime");
-	}, [flowRun.created]);
+		return formatDate(flowRun.created, "dateTime", timeFormat);
+	}, [flowRun.created, timeFormat]);
 
 	const updatedDate = useMemo(() => {
 		if (!flowRun.updated) return null;
-		return formatDate(flowRun.updated, "dateTime");
-	}, [flowRun.updated]);
+		return formatDate(flowRun.updated, "dateTime", timeFormat);
+	}, [flowRun.updated, timeFormat]);
 
 	return (
 		<div className="mt-4">
