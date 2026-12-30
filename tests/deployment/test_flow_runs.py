@@ -1,6 +1,6 @@
 import inspect
 import re
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 from uuid import uuid4
@@ -9,6 +9,7 @@ import pytest
 import respx
 from httpx import Response
 from opentelemetry import trace
+from pydantic import BaseModel, NaiveDatetime
 
 from prefect import flow
 from prefect.client.orchestration import PrefectClient
@@ -147,6 +148,48 @@ class TestRunDeployment:
                     timeout=0,
                     client=prefect_client,
                 )
+
+    async def test_run_deployment_with_naive_datetime_time_and_nested_model(
+        self, prefect_client: PrefectClient
+    ):
+        class NestedParams(BaseModel):
+            naive_dt: NaiveDatetime
+
+        @flow
+        async def flow_with_temporal_params(
+            dt: datetime,
+            t: time,
+            nested: NestedParams,
+        ):
+            return dt, t, nested
+
+        flow_id = await prefect_client.create_flow(flow_with_temporal_params)
+        deployment_id = await prefect_client.create_deployment(
+            name=f"foo-deployment-{uuid4()}",
+            flow_id=flow_id,
+            parameter_openapi_schema=(
+                flow_with_temporal_params.parameters.model_dump_for_openapi()
+            ),
+            enforce_parameter_schema=True,
+        )
+
+        dt_val = datetime(2025, 10, 24, 11, 5, 30, 123456)
+        t_val = time(11, 5, 30, 123456)
+        nested_val = NestedParams(naive_dt=dt_val)
+
+        flow_run = await run_deployment(
+            deployment_id,
+            parameters={"dt": dt_val, "t": t_val, "nested": nested_val},
+            timeout=0,
+            poll_interval=0,
+            client=prefect_client,
+        )
+        assert flow_run.deployment_id == deployment_id
+        assert flow_run.parameters == {
+            "dt": "2025-10-24T11:05:30.123456",
+            "t": "11:05:30.123456",
+            "nested": {"naive_dt": "2025-10-24T11:05:30.123456"},
+        }
 
     async def test_returns_flow_run_on_timeout(
         self,

@@ -2386,6 +2386,9 @@ class TestValidateRaiseOnErrorFormatChecker:
             ("uuid", "not-a-uuid", "12345678-1234-5678-1234-567812345678"),
             ("date", "not-a-date", "2026-12-27"),
             ("date-time", "not-a-datetime", "2026-12-27T12:00:00Z"),
+            ("date-time", "2025-10-24", "2025-10-24T11:05:30.123456"),
+            ("time", "not-a-time", "11:05:30.123456"),
+            ("time", "25:00:00", "11:05:30Z"),
         ],
     )
     def test_raise_on_error_enforces_format_checks(
@@ -2403,4 +2406,33 @@ class TestValidateRaiseOnErrorFormatChecker:
         ):
             validate({"field": invalid_value}, schema, raise_on_error=True)
 
+        assert validate({"field": valid_value}, schema) == []
         assert validate({"field": valid_value}, schema, raise_on_error=True) == []
+
+    def test_nested_naive_datetime_and_time_valid_in_both_modes(self):
+        schema = {
+            "type": "object",
+            "$defs": {
+                "Nested": {
+                    "type": "object",
+                    "properties": {
+                        "naive_dt": {"type": "string", "format": "date-time"}
+                    },
+                    "required": ["naive_dt"],
+                }
+            },
+            "properties": {
+                "dt": {"type": "string", "format": "date-time"},
+                "t": {"type": "string", "format": "time"},
+                "nested": {"$ref": "#/$defs/Nested"},
+            },
+            "required": ["dt", "t", "nested"],
+        }
+        obj = {
+            "dt": "2025-10-24T11:05:30.123456",
+            "t": "11:05:30.123456",
+            "nested": {"naive_dt": "2025-10-24T11:05:30.123456"},
+        }
+
+        assert validate(obj, schema) == []
+        assert validate(obj, schema, raise_on_error=True) == []

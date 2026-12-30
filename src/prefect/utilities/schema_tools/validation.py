@@ -1,10 +1,12 @@
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
+from datetime import datetime, time
 from typing import TYPE_CHECKING, Any, cast
 
 import jsonschema
 import referencing.exceptions
+from jsonschema.exceptions import FormatError
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
 from jsonschema.validators import Draft202012Validator, create
 from referencing.jsonschema import ObjectSchema, Schema
@@ -44,6 +46,43 @@ def _build_validator() -> type["_Validator"]:
     validators = dict(Draft202012Validator.VALIDATORS)
     validators.update({PLACEHOLDERS_VALIDATOR_NAME: _placeholders})
 
+    format_checker = deepcopy(Draft202012Validator.FORMAT_CHECKER)
+
+    @format_checker.checks("date-time")
+    def _is_datetime(instance: object) -> bool:
+        if not isinstance(instance, str):
+            return True
+        try:
+            Draft202012Validator.FORMAT_CHECKER.check(instance, "date-time")
+            return True
+        except FormatError:
+            pass
+        # Pydantic/SDK serialize naive datetimes without a timezone offset,
+        # which RFC 3339 rejects. Require a date/time separator so bare dates
+        # are not accepted as date-times.
+        if "T" not in instance and "t" not in instance and " " not in instance:
+            return False
+        try:
+            datetime.fromisoformat(instance)
+            return True
+        except ValueError:
+            return False
+
+    @format_checker.checks("time")
+    def _is_time(instance: object) -> bool:
+        if not isinstance(instance, str):
+            return True
+        try:
+            Draft202012Validator.FORMAT_CHECKER.check(instance, "time")
+            return True
+        except FormatError:
+            pass
+        try:
+            time.fromisoformat(instance)
+            return True
+        except ValueError:
+            return False
+
     # It is necessary to `create` a new validator instead of using `extend` because
     # the `extend` method does not accept an `application_validators` parameter.
     # We want `_placeholders` to be applicable always, without needing to modify
@@ -53,7 +92,7 @@ def _build_validator() -> type["_Validator"]:
         validators=validators,
         version="prefect",
         type_checker=Draft202012Validator.TYPE_CHECKER,
-        format_checker=Draft202012Validator.FORMAT_CHECKER,
+        format_checker=format_checker,
         id_of=cast(  # the stub for create() is wrong here; id_of accepts (Schema) -> str | None
             Callable[[Schema], str], Draft202012Validator.ID_OF
         ),
