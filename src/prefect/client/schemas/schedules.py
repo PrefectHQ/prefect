@@ -2,6 +2,7 @@
 Schedule schemas
 """
 
+import calendar
 import datetime
 import math
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional, Union
@@ -392,11 +393,11 @@ def _convert_until_to_target_tz(
     target_tz: Optional[datetime.tzinfo],
 ) -> datetime.datetime:
     """Convert *plain_until* into *target_tz*, rejecting gap times and clamping."""
-    if not dateutil.tz.datetime_exists(plain_until):
-        raise ValueError(
-            "Cannot serialize rrule with a nonexistent gap-time UNTIL bound"
-        )
     try:
+        if not dateutil.tz.datetime_exists(plain_until):
+            raise ValueError(
+                "Cannot serialize rrule with a nonexistent gap-time UNTIL bound"
+            )
         return plain_until.astimezone(target_tz)
     except OverflowError:
         bound = (
@@ -541,6 +542,27 @@ def _normalize_rrule_dtstart(
                         or bool(getattr(r, "_bynweekday", None))
                         or bool(getattr(r, "_bysetpos", None))
                     )
+                    allowed_months: Optional[set[int]] = (
+                        set(getattr(r, "_bymonth", ()) or ())
+                        if orig_rule.get("bymonth") is not None
+                        else None
+                    )
+                    allowed_weekdays: Optional[set[int]] = (
+                        set(getattr(r, "_byweekday", ()) or ())
+                        if orig_rule.get("byweekday") is not None
+                        and not getattr(r, "_bynweekday", None)
+                        else None
+                    )
+                    allowed_monthdays: set[int] = (
+                        set(getattr(r, "_bymonthday", ()) or ())
+                        if orig_rule.get("bymonthday") is not None
+                        else set()
+                    )
+                    allowed_nmonthdays: set[int] = (
+                        set(getattr(r, "_bynmonthday", ()) or ())
+                        if orig_rule.get("bymonthday") is not None
+                        else set()
+                    )
                     naive_dtstart = plain_dtstart.replace(tzinfo=None)
                     naive_until = shifted_until.replace(tzinfo=None)
                     naive_rule = None
@@ -574,6 +596,31 @@ def _normalize_rrule_dtstart(
                                 cursor += datetime.timedelta(hours=1)
                             if allowed_hours is not None and allowed_hours.isdisjoint(
                                 gap_hours
+                            ):
+                                continue
+                            gap_last = gap_end - datetime.timedelta(microseconds=1)
+                            gap_dates = {
+                                gap_start.date() + datetime.timedelta(days=offset)
+                                for offset in range(
+                                    (gap_last.date() - gap_start.date()).days + 1
+                                )
+                            }
+                            if allowed_months is not None and allowed_months.isdisjoint(
+                                d.month for d in gap_dates
+                            ):
+                                continue
+                            if (
+                                allowed_weekdays is not None
+                                and allowed_weekdays.isdisjoint(
+                                    d.weekday() for d in gap_dates
+                                )
+                            ):
+                                continue
+                            if (allowed_monthdays or allowed_nmonthdays) and not any(
+                                d.day in allowed_monthdays
+                                or (d.day - calendar.monthrange(d.year, d.month)[1] - 1)
+                                in allowed_nmonthdays
+                                for d in gap_dates
                             ):
                                 continue
                             if (

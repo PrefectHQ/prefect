@@ -2446,6 +2446,44 @@ class TestRRuleScheduleFromRRule:
             assert schedule.timezone == "America/New_York"
             assert len(list(schedule.to_rrule())) == 65
 
+    def test_daily_until_datetime_max_negative_offset_clamped(self):
+        tz = ZoneInfo("Etc/GMT+5")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(9999, 12, 30, 9, 0, tzinfo=tz),
+            until=datetime.datetime.max.replace(tzinfo=tz),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Etc/GMT+5"
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert actual == [
+            datetime.datetime(9999, 12, 30, 14, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(9999, 12, 31, 14, 0, tzinfo=datetime.timezone.utc),
+        ]
+
+    def test_hourly_byhour_byday_weekday_disjoint_from_sunday_gap_allowed(self):
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            byhour=2,
+            byweekday=(
+                dateutil.rrule.MO,
+                dateutil.rrule.TU,
+                dateutil.rrule.WE,
+                dateutil.rrule.TH,
+                dateutil.rrule.FR,
+            ),
+            dtstart=datetime.datetime(2026, 1, 5, 2, 0, tzinfo=ny),
+            until=datetime.datetime(2026, 3, 10, 23, 59, tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert len(actual) == 47
+        assert actual == expected
+
+
 class TestIsValidTimezone:
     @pytest.mark.skipif(
         "America/Coyhaique" not in available_timezones(),
