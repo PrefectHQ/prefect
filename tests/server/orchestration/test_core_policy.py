@@ -5516,7 +5516,12 @@ class TestFlowConcurrencyLimits:
 
         # Move to Cancelled state (should release the slot)
         ctx3 = await initialize_orchestration(
-            session, "flow", *cancelled_transition, deployment_id=deployment.id
+            session,
+            "flow",
+            *cancelled_transition,
+            deployment_id=deployment.id,
+            run_override=ctx1.run,
+            initial_details=ctx1.validated_state.state_details,
         )
         async with contextlib.AsyncExitStack() as stack:
             ctx3 = await stack.enter_async_context(
@@ -5584,7 +5589,12 @@ class TestFlowConcurrencyLimits:
 
         # Now move to completed
         ctx2 = await initialize_orchestration(
-            session, "flow", *completed_transition, deployment_id=deployment.id
+            session,
+            "flow",
+            *completed_transition,
+            deployment_id=deployment.id,
+            run_override=ctx1.run,
+            initial_details=ctx1.validated_state.state_details,
         )
         async with contextlib.AsyncExitStack() as stack:
             ctx2 = await stack.enter_async_context(

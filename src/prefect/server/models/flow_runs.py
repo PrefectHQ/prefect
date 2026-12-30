@@ -36,6 +36,7 @@ from prefect.server.orchestration.core_policy import (
     MinimalFlowPolicy,
     _is_leased_blocking_pause,
     _release_concurrency_lease_on_commit,
+    read_held_deployment_concurrency_limit_id,
 )
 from prefect.server.orchestration.global_policy import GlobalFlowPolicy
 from prefect.server.orchestration.policies import (
@@ -356,34 +357,36 @@ async def cleanup_flow_run_concurrency_slots(
     IMPORTANT: This run may no longer exist in the database when this operation occurs.
     """
 
-    # A blocking pause holds its slot only through a live lease. A missing
-    # lease was released when the run paused or when the lease expired.
-    state = flow_run.state.as_state() if flow_run.state else None
-    if flow_run.deployment_id and state and _is_leased_blocking_pause(state):
-        lease_id = state.state_details.deployment_concurrency_lease_id
-        if lease_id is not None:
-            await _release_concurrency_lease_on_commit(
-                session=session, lease_id=lease_id
-            )
+    if not flow_run.deployment_id or not flow_run.state:
         return
 
-    if (
-        flow_run.deployment_id
-        and flow_run.state
-        and flow_run.state.type
-        in (
-            schemas.states.StateType.PENDING,
-            schemas.states.StateType.RUNNING,
-            schemas.states.StateType.CANCELLING,
-        )
+    state = flow_run.state.as_state()
+    is_leased_pause = _is_leased_blocking_pause(state)
+    if not is_leased_pause and state.type not in (
+        schemas.states.StateType.PENDING,
+        schemas.states.StateType.RUNNING,
+        schemas.states.StateType.CANCELLING,
     ):
-        deployment = await models.deployments.read_deployment(
-            session, flow_run.deployment_id
-        )
-        if deployment and deployment.concurrency_limit_id:
-            await models.concurrency_limits_v2.bulk_decrement_active_slots(
-                session, [deployment.concurrency_limit_id], 1
-            )
+        return
+
+    limit_id = await read_held_deployment_concurrency_limit_id(
+        session=session,
+        deployment_id=flow_run.deployment_id,
+        state_details=state.state_details,
+    )
+    if not limit_id:
+        return
+
+    # A blocking pause holds its slot only through a live lease. A missing
+    # lease was released when the run paused or when the lease expired.
+    lease_id = state.state_details.deployment_concurrency_lease_id
+    if is_leased_pause and lease_id is not None:
+        await _release_concurrency_lease_on_commit(session=session, lease_id=lease_id)
+        return
+
+    await models.concurrency_limits_v2.bulk_decrement_active_slots(
+        session, [limit_id], 1
+    )
 
 
 class DependencyResult(PrefectBaseModel):

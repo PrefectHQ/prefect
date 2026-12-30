@@ -23,6 +23,7 @@ from prefect.server import models, schemas
 from prefect.server.api.server import create_app
 from prefect.server.concurrency.lease_storage import get_concurrency_lease_storage
 from prefect.server.concurrency.lease_storage.filesystem import ConcurrencyLeaseStorage
+from prefect.server.database import provide_database_interface
 from prefect.server.database.orm_models import (
     Deployment,
     Flow,
@@ -35,6 +36,7 @@ from prefect.server.schemas.actions import LogCreate
 from prefect.server.schemas.core import TaskRunResult
 from prefect.server.schemas.responses import FlowRunResponse, OrchestrationResult
 from prefect.server.schemas.states import StateType
+from prefect.server.services.repossessor import revoke_expired_lease
 from prefect.settings import (
     PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE,
     PREFECT_SERVER_DOCKET_NAME,
@@ -1433,6 +1435,9 @@ class TestDeleteFlowRuns:
                 deployment_id=deployment_with_concurrency_limit.id,
                 state=schemas.states.State(
                     type=state_type,
+                    state_details=schemas.states.StateDetails(
+                        deployment_concurrency_limit_id=deployment_with_concurrency_limit.concurrency_limit_id
+                    ),
                 ),
             ),
         )
@@ -3021,6 +3026,371 @@ class TestSetFlowRunState:
             )
             assert concurrency_limit.status_code == 200
             assert concurrency_limit.json()["active_slots"] == 0
+
+
+class TestDeploymentConcurrencySlotRelease:
+    """A flow run only gives back a slot that it took, on the limit it took it from."""
+
+    @pytest.fixture
+    async def shared_limit(
+        self, session: AsyncSession
+    ) -> schemas.core.ConcurrencyLimitV2:
+        return await self.create_limit(session)
+
+    async def create_limit(
+        self, session: AsyncSession
+    ) -> schemas.core.ConcurrencyLimitV2:
+        limit = await models.concurrency_limits_v2.create_concurrency_limit(
+            session=session,
+            concurrency_limit=schemas.core.ConcurrencyLimitV2(
+                name=f"shared-{uuid4()}", limit=1
+            ),
+        )
+        await session.commit()
+        return schemas.core.ConcurrencyLimitV2.model_validate(
+            limit, from_attributes=True
+        )
+
+    async def create_deployment(
+        self, client: AsyncClient, flow: Flow, limit_id: UUID | None = None
+    ) -> str:
+        response = await client.post(
+            "/deployments/",
+            json={
+                "name": f"deployment-{uuid4()}",
+                "flow_id": str(flow.id),
+                "global_concurrency_limit_id": str(limit_id) if limit_id else None,
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    async def link_limit(
+        self, client: AsyncClient, deployment_id: str, limit_id: UUID | None
+    ) -> None:
+        response = await client.patch(
+            f"/deployments/{deployment_id}",
+            json={"global_concurrency_limit_id": str(limit_id) if limit_id else None},
+        )
+        assert response.status_code == 204, response.text
+
+    async def create_run(self, client: AsyncClient, deployment_id: str) -> str:
+        response = await client.post(
+            f"/deployments/{deployment_id}/create_flow_run", json={}
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    async def set_state(
+        self,
+        client: AsyncClient,
+        flow_run_id: str,
+        *state_types: StateType,
+        client_version: str = "3.4.11",
+        **state: Any,
+    ) -> OrchestrationResult:
+        for state_type in state_types:
+            response = await client.post(
+                f"/flow_runs/{flow_run_id}/set_state",
+                json={"state": {"type": state_type.value, **state}},
+                headers={"User-Agent": f"prefect/{client_version} (API 0.8.4)"},
+            )
+            assert response.status_code == 201, response.text
+        return OrchestrationResult.model_validate(response.json())
+
+    async def start_run(
+        self,
+        client: AsyncClient,
+        deployment_id: str,
+        client_version: str = "3.4.11",
+    ) -> str:
+        flow_run_id = await self.create_run(client, deployment_id)
+        result = await self.set_state(
+            client,
+            flow_run_id,
+            StateType.PENDING,
+            StateType.RUNNING,
+            client_version=client_version,
+        )
+        assert result.status == responses.SetStateStatus.ACCEPT
+        return flow_run_id
+
+    async def read_active_slots(self, client: AsyncClient, limit_id: UUID) -> int:
+        response = await client.get(f"/v2/concurrency_limits/{limit_id}")
+        assert response.status_code == 200, response.text
+        return response.json()["active_slots"]
+
+    @pytest.mark.parametrize("delete_run", [False, True])
+    async def test_run_started_without_limit_does_not_release_slot_of_other_run(
+        self,
+        ephemeral_client_with_lifespan: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        delete_run: bool,
+    ):
+        client = ephemeral_client_with_lifespan
+        deployment_a = await self.create_deployment(client, flow)
+        deployment_b = await self.create_deployment(client, flow, shared_limit.id)
+        run_a = await self.start_run(client, deployment_a)
+        run_b = await self.start_run(client, deployment_b)
+        await self.link_limit(client, deployment_a, shared_limit.id)
+
+        if delete_run:
+            response = await client.delete(f"/flow_runs/{run_a}")
+            assert response.status_code == 204, response.text
+        else:
+            await self.set_state(client, run_a, StateType.COMPLETED)
+
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+        waiting_run = await self.create_run(client, deployment_b)
+        result = await self.set_state(client, waiting_run, StateType.PENDING)
+        assert result.status == responses.SetStateStatus.REJECT
+
+        await self.set_state(client, run_b, StateType.COMPLETED)
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+
+    # Clients before 3.4.11 don't renew leases, so the server revokes theirs
+    @pytest.mark.parametrize("client_version", ["3.4.10", "3.4.11"])
+    async def test_run_releases_slot_after_its_deployment_was_deleted(
+        self,
+        client: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        client_version: str,
+    ):
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run = await self.start_run(client, deployment, client_version)
+        response = await client.delete(f"/deployments/{deployment}")
+        assert response.status_code == 204, response.text
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+
+        await self.set_state(
+            client, run, StateType.COMPLETED, client_version=client_version
+        )
+
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+
+    @pytest.mark.parametrize("client_version", ["3.4.10", "3.4.11"])
+    async def test_run_finishes_after_its_limit_was_deleted(
+        self,
+        client: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        client_version: str,
+    ):
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run = await self.start_run(client, deployment, client_version)
+        response = await client.delete(f"/v2/concurrency_limits/{shared_limit.id}")
+        assert response.status_code == 204, response.text
+
+        result = await self.set_state(
+            client, run, StateType.COMPLETED, client_version=client_version
+        )
+
+        assert result.status == responses.SetStateStatus.ACCEPT
+
+    @pytest.mark.parametrize("client_version", ["3.4.10", "3.4.11"])
+    async def test_run_releases_slot_of_the_limit_it_started_with(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        client_version: str,
+    ):
+        other_limit = await self.create_limit(session)
+        deployment_a = await self.create_deployment(client, flow, shared_limit.id)
+        deployment_b = await self.create_deployment(client, flow, other_limit.id)
+        run_a = await self.start_run(client, deployment_a, client_version)
+        await self.start_run(client, deployment_b)
+        await self.link_limit(client, deployment_a, other_limit.id)
+
+        await self.set_state(
+            client, run_a, StateType.COMPLETED, client_version=client_version
+        )
+
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+        assert await self.read_active_slots(client, other_limit.id) == 1
+
+    async def test_retried_run_does_not_release_slot_of_its_earlier_attempt_again(
+        self,
+        client: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+    ):
+        deployment_a = await self.create_deployment(client, flow, shared_limit.id)
+        deployment_b = await self.create_deployment(client, flow, shared_limit.id)
+        run_a = await self.start_run(client, deployment_a)
+        await self.set_state(client, run_a, StateType.FAILED)
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+
+        await self.link_limit(client, deployment_a, None)
+        await self.set_state(
+            client,
+            run_a,
+            StateType.SCHEDULED,
+            StateType.PENDING,
+            StateType.RUNNING,
+        )
+        await self.start_run(client, deployment_b)
+        await self.link_limit(client, deployment_a, shared_limit.id)
+        await self.set_state(client, run_a, StateType.COMPLETED)
+
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+
+    @pytest.mark.parametrize("move_to_other_limit", [False, True])
+    async def test_run_that_lost_its_slot_does_not_release_slot_of_other_run(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        move_to_other_limit: bool,
+    ):
+        deployment_a = await self.create_deployment(client, flow, shared_limit.id)
+        deployment_b = await self.create_deployment(client, flow, shared_limit.id)
+        run_a = await self.start_run(client, deployment_a)
+        await self.expire_lease(client, run_a)
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+        await self.start_run(client, deployment_b)
+        new_limit = await self.create_limit(session) if move_to_other_limit else None
+        await self.link_limit(client, deployment_a, new_limit.id if new_limit else None)
+
+        await self.set_state(client, run_a, StateType.CRASHED)
+
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+
+    async def expire_lease(self, client: AsyncClient, flow_run_id: str) -> None:
+        response = await client.get(f"/flow_runs/{flow_run_id}")
+        lease_id = UUID(
+            response.json()["state"]["state_details"]["deployment_concurrency_lease_id"]
+        )
+        lease_storage = get_concurrency_lease_storage()
+        await lease_storage.renew_lease(lease_id, ttl=datetime.timedelta(seconds=-1))
+        await revoke_expired_lease(
+            lease_id, db=provide_database_interface(), lease_storage=lease_storage
+        )
+        assert await lease_storage.read_lease(lease_id) is None
+
+    @pytest.mark.parametrize(
+        "client_version, state_type, state",
+        [
+            # Without a lease, the slot is released when the run pauses
+            pytest.param("3.4.10", StateType.PAUSED, {}, id="paused-without-lease"),
+            pytest.param(
+                "3.4.11",
+                StateType.PAUSED,
+                {"state_details": {"pause_reschedule": True}},
+                id="suspended",
+            ),
+            pytest.param("3.4.11", StateType.FAILED, {}, id="failed"),
+        ],
+    )
+    async def test_run_releases_its_slot_only_once(
+        self,
+        client: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        client_version: str,
+        state_type: StateType,
+        state: dict[str, Any],
+    ):
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run_a = await self.start_run(client, deployment, client_version)
+        await self.set_state(
+            client, run_a, state_type, client_version=client_version, **state
+        )
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+        await self.start_run(client, deployment)
+
+        result = await self.set_state(
+            client, run_a, StateType.RUNNING, client_version=client_version
+        )
+        assert result.status == responses.SetStateStatus.ACCEPT
+        await self.set_state(
+            client, run_a, StateType.COMPLETED, client_version=client_version
+        )
+
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+
+    @pytest.mark.parametrize("client_version", ["3.4.10", "3.4.11"])
+    async def test_run_rescheduled_during_in_process_retry_releases_its_slot(
+        self,
+        client: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+        client_version: str,
+    ):
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run = await self.start_run(client, deployment, client_version)
+        response = await client.patch(
+            f"/flow_runs/{run}",
+            json={"empirical_policy": {"retries": 1, "retry_delay": 0}},
+        )
+        assert response.status_code == 204, response.text
+        result = await self.set_state(
+            client, run, StateType.FAILED, client_version=client_version
+        )
+        assert result.status == responses.SetStateStatus.REJECT
+        assert await self.read_active_slots(client, shared_limit.id) == 1
+
+        await self.set_state(
+            client,
+            run,
+            StateType.SCHEDULED,
+            StateType.RUNNING,
+            StateType.COMPLETED,
+            client_version=client_version,
+        )
+
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+
+    async def test_run_started_before_the_limit_was_recorded_releases_its_slot(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+    ):
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run = await self.start_run(client, deployment)
+        db = provide_database_interface()
+        flow_run = await models.flow_runs.read_flow_run(session, UUID(run))
+        assert flow_run and flow_run.state
+        # Servers without the field also kept the ID of a revoked lease
+        state_details = flow_run.state.state_details.model_copy(
+            update={"deployment_concurrency_limit_id": None}
+        )
+        await session.execute(
+            sa.update(db.FlowRunState)
+            .where(db.FlowRunState.id == flow_run.state_id)
+            .values(state_details=state_details)
+        )
+        await session.commit()
+        await get_concurrency_lease_storage().revoke_lease(
+            state_details.deployment_concurrency_lease_id
+        )
+
+        await self.set_state(client, run, StateType.COMPLETED)
+
+        assert await self.read_active_slots(client, shared_limit.id) == 0
+
+    async def test_paused_run_can_be_deleted_after_its_limit_was_deleted(
+        self,
+        ephemeral_client_with_lifespan: AsyncClient,
+        flow: Flow,
+        shared_limit: schemas.core.ConcurrencyLimitV2,
+    ):
+        client = ephemeral_client_with_lifespan
+        deployment = await self.create_deployment(client, flow, shared_limit.id)
+        run = await self.start_run(client, deployment)
+        await self.set_state(client, run, StateType.PAUSED)
+        response = await client.delete(f"/v2/concurrency_limits/{shared_limit.id}")
+        assert response.status_code == 204, response.text
+
+        response = await client.delete(f"/flow_runs/{run}")
+
+        assert response.status_code == 204, response.text
 
 
 class TestPreventResultDataLossAPI:
