@@ -2348,3 +2348,40 @@ class TestRRuleScheduleFromRRule:
         assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
             datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc)
         ]
+
+    def test_rdate_only_adopting_exrule_zone_checks_all_exrules(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 1, 30, tzinfo=ny),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 1, 30, tzinfo=ny),
+                count=400,
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_secondly_byhour_long_span_does_not_replay_full_history(self):
+        import time
+
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.SECONDLY,
+            byhour=9,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+            until=datetime.datetime(2028, 1, 5, 15, 0, tzinfo=datetime.timezone.utc),
+        )
+        t0 = time.monotonic()
+        schedule = RRuleSchedule.from_rrule(r)
+        elapsed = time.monotonic() - t0
+        assert schedule.timezone == "America/New_York"
+        assert elapsed < 1.0, f"from_rrule took {elapsed:.2f}s"

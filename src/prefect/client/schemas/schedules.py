@@ -470,29 +470,77 @@ def _normalize_rrule_dtstart(
                         datetime.timezone.utc
                     ).timestamp()
                     end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
+                    freq = getattr(r, "_freq", None)
+                    orig_rule: dict[str, Any] = getattr(r, "_original_rule", {})
+                    allowed_hours: Optional[set[int]] = None
+                    raw_byhour = orig_rule.get("byhour")
+                    if raw_byhour is not None:
+                        allowed_hours = (
+                            {raw_byhour}
+                            if isinstance(raw_byhour, int)
+                            else set(raw_byhour)
+                        )
+                    elif freq in (
+                        dateutil.rrule.YEARLY,
+                        dateutil.rrule.MONTHLY,
+                        dateutil.rrule.WEEKLY,
+                        dateutil.rrule.DAILY,
+                    ):
+                        allowed_hours = {plain_dtstart.hour}
+                    naive_dtstart = plain_dtstart.replace(tzinfo=None)
+                    naive_until = shifted_until.replace(tzinfo=None)
+                    naive_rule = None
                     for ts in trans:
                         if start_ts < ts <= end_ts:
+                            before_local = datetime.datetime.fromtimestamp(
+                                ts - 1, tz=datetime.timezone.utc
+                            ).astimezone(target_tz)
                             probe_local = datetime.datetime.fromtimestamp(
                                 ts, tz=datetime.timezone.utc
                             ).astimezone(target_tz)
-                            day_start = datetime.datetime.combine(
-                                probe_local.date(), datetime.time.min
-                            )
-                            day_end = datetime.datetime.combine(
-                                probe_local.date(), datetime.time.max
-                            )
-                            naive_rule = r.replace(
-                                dtstart=plain_dtstart.replace(tzinfo=None),
-                                until=shifted_until.replace(tzinfo=None),
-                            )
-                            if any(
-                                not dateutil.tz.datetime_exists(
-                                    occ.replace(tzinfo=target_tz)
-                                )
-                                for occ in naive_rule.between(
-                                    day_start, day_end, inc=True
-                                )
+                            before_off = before_local.utcoffset()
+                            after_off = probe_local.utcoffset()
+                            if (
+                                before_off is None
+                                or after_off is None
+                                or after_off <= before_off
                             ):
+                                continue
+                            gap_seconds = int((after_off - before_off).total_seconds())
+                            gap_end = probe_local.replace(tzinfo=None)
+                            gap_start = gap_end - datetime.timedelta(
+                                seconds=gap_seconds
+                            )
+                            gap_hours: set[int] = set()
+                            cursor = gap_start
+                            while cursor < gap_end:
+                                gap_hours.add(cursor.hour)
+                                cursor += datetime.timedelta(hours=1)
+                            if allowed_hours is not None and allowed_hours.isdisjoint(
+                                gap_hours
+                            ):
+                                continue
+                            if freq is not None and freq <= dateutil.rrule.DAILY:
+                                if naive_rule is None:
+                                    naive_rule = r.replace(
+                                        dtstart=naive_dtstart,
+                                        until=naive_until,
+                                    )
+                                if any(
+                                    not dateutil.tz.datetime_exists(
+                                        occ.replace(tzinfo=target_tz)
+                                    )
+                                    for occ in naive_rule.between(
+                                        gap_start,
+                                        gap_end - datetime.timedelta(microseconds=1),
+                                        inc=True,
+                                    )
+                                ):
+                                    raise ValueError(
+                                        "Cannot normalize rrule UNTIL across a generated "
+                                        f"DST gap in timezone {effective_tz!r}"
+                                    )
+                            else:
                                 raise ValueError(
                                     "Cannot normalize rrule UNTIL across a generated "
                                     f"DST gap in timezone {effective_tz!r}"
@@ -1169,37 +1217,6 @@ class RRuleSchedule(PrefectBaseModel):
                             f"ambiguous repeated-hour DTSTART: {ex_source_tz!r}"
                         )
                     adopted_tz = dateutil.tz.gettz(ex_source_tz)
-                    ex_start_utc = plain_ex_dt.astimezone(datetime.timezone.utc)
-                    ex_end_utc: Optional[datetime.datetime] = None
-                    ex_count = getattr(rr, "_count", None)
-                    if ex_until is not None:
-                        ex_end_utc = (
-                            ex_until.astimezone(datetime.timezone.utc)
-                            if ex_until.tzinfo is not None
-                            else ex_until.replace(tzinfo=ex_dt.tzinfo).astimezone(
-                                datetime.timezone.utc
-                            )
-                        )
-                    elif (
-                        ex_count == 1
-                        and not any(
-                            getattr(rr, "_original_rule", {}).get(k) is not None
-                            for k in (
-                                "bymonthday",
-                                "byweekday",
-                                "byyearday",
-                                "byweekno",
-                                "bymonth",
-                                "byeaster",
-                                "byhour",
-                                "byminute",
-                                "bysecond",
-                            )
-                        )
-                        and not getattr(rr, "_bynweekday", None)
-                        and not getattr(rr, "_bysetpos", None)
-                    ):
-                        ex_end_utc = ex_start_utc
                     if ex_until is not None and ex_until.tzinfo is not None:
                         _u = _convert_until_to_target_tz(
                             datetime.datetime(
@@ -1220,12 +1237,63 @@ class RRuleSchedule(PrefectBaseModel):
                                 "Cannot serialize EXRULE with an ambiguous "
                                 f"repeated-hour UNTIL bound in timezone {ex_source_tz!r}"
                             )
-                    adopted_tz = dateutil.tz.gettz(ex_source_tz)
+                    ex_spans: list[
+                        tuple[Optional[datetime.datetime], Optional[datetime.datetime]]
+                    ] = []
+                    for _er in _rrule(rrule, "_exrule"):
+                        _er_dt = _rrule_dt(_er)
+                        if _er_dt is None or _er_dt.tzinfo is None:
+                            ex_spans.append((None, None))
+                            continue
+                        _er_start = datetime.datetime(
+                            _er_dt.year,
+                            _er_dt.month,
+                            _er_dt.day,
+                            _er_dt.hour,
+                            _er_dt.minute,
+                            _er_dt.second,
+                            _er_dt.microsecond,
+                            tzinfo=_er_dt.tzinfo,
+                            fold=_er_dt.fold,
+                        ).astimezone(datetime.timezone.utc)
+                        _er_until = _rrule_dt(_er, "_until")
+                        _er_end: Optional[datetime.datetime] = None
+                        if _er_until is not None:
+                            _er_end = (
+                                _er_until.astimezone(datetime.timezone.utc)
+                                if _er_until.tzinfo is not None
+                                else _er_until.replace(tzinfo=_er_dt.tzinfo).astimezone(
+                                    datetime.timezone.utc
+                                )
+                            )
+                        elif (
+                            getattr(_er, "_count", None) == 1
+                            and not any(
+                                getattr(_er, "_original_rule", {}).get(k) is not None
+                                for k in (
+                                    "bymonthday",
+                                    "byweekday",
+                                    "byyearday",
+                                    "byweekno",
+                                    "bymonth",
+                                    "byeaster",
+                                    "byhour",
+                                    "byminute",
+                                    "bysecond",
+                                )
+                            )
+                            and not getattr(_er, "_bynweekday", None)
+                            and not getattr(_er, "_bysetpos", None)
+                        ):
+                            _er_end = _er_start
+                        ex_spans.append((_er_start, _er_end))
                     for rd in _rrule(rrule, "_rdate"):
                         if isinstance(rd, datetime.datetime) and rd.tzinfo is not None:
                             rd_utc = rd.astimezone(datetime.timezone.utc)
-                            if rd_utc < ex_start_utc or (
-                                ex_end_utc is not None and rd_utc > ex_end_utc
+                            if not any(
+                                (_s is None or rd_utc >= _s)
+                                and (_e is None or rd_utc <= _e)
+                                for _s, _e in ex_spans
                             ):
                                 continue
                             rd_plain = datetime.datetime(
