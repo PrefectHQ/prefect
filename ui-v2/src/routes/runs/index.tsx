@@ -675,13 +675,14 @@ export const Route = createFileRoute("/runs/")({
 		void tab;
 		return rest;
 	},
-	beforeLoad: ({ search, cause }) => {
+	beforeLoad: ({ search, cause, location }) => {
 		if (cause === "stay") return;
 		const defaults = defaultFilterSearch(search);
 		if (defaults) {
 			redirect({
 				to: "/runs",
 				search: { ...search, ...defaults },
+				hash: location.hash,
 				replace: true,
 				throw: true,
 			});
