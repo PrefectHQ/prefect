@@ -419,9 +419,7 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
             for run_offset, run in other_runs:
                 work += len(run) + 1
                 if work > budget:
-                    return find_segment_by_occurrence(
-                        runs, segment, start, limit
-                    )
+                    return find_segment_by_occurrence(runs, segment, start, limit)
                 if not value.startswith(run, candidate + run_offset):
                     matched = False
                     break
