@@ -434,6 +434,7 @@ async def run(
     `--watch` flag.
     """
     import dateparser
+    from dateparser.timezone_parser import pop_tz_offset_from_string
 
     import prefect.types._datetime
 
@@ -470,14 +471,17 @@ async def run(
         scheduled_start_time = now
         human_dt_diff = " (now)"
     else:
+        relative_base = datetime.fromtimestamp(now.timestamp(), tz=timezone.utc)
         if start_in:
             start_time_raw = "in " + start_in
-            relative_base = datetime.fromtimestamp(now.timestamp(), tz=timezone.utc)
         elif start_at:
             start_time_raw = "at " + start_at
-            # Times without a timezone are read as local time, so "today",
+            # A time without a timezone is read as local time, so "today",
             # "tomorrow" and "5:30pm" need the local wall-clock time as the base.
-            relative_base = datetime.fromtimestamp(now.timestamp())
+            # A time that names its timezone keeps the UTC base.
+            if pop_tz_offset_from_string(start_time_raw)[1] is None:
+                local_now = in_local_tz(now)
+                relative_base = datetime.combine(local_now.date(), local_now.time())
         else:
             exit_with_error("No start time specified")
 

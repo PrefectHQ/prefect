@@ -55,15 +55,16 @@ def tashkent_local_time(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None
     Makes Asia/Tashkent (UTC+5, no DST) the local timezone and freezes the current
     time at 01:00 on 16 January 2030 there, which is still 15 January in UTC.
     """
+    tashkent = ZoneInfo("Asia/Tashkent")
     now = create_datetime_instance(datetime(2030, 1, 15, 20, 0, tzinfo=ZoneInfo("UTC")))
-    # `in_local_tz` caches the local timezone the first time it is used, so let it
-    # cache the real one before the change below.
-    in_local_tz(now)
     with monkeypatch.context() as patch:
         patch.setenv("TZ", "Asia/Tashkent")
         patch.setattr("prefect.types._datetime.now", lambda *_: now)  # type: ignore
+        patch.setattr(
+            "prefect.cli.deployment.in_local_tz", lambda dt: dt.astimezone(tashkent)
+        )
         time.tzset()
-        # dateparser reads the local timezone from tzlocal, which caches it too.
+        # dateparser reads the local timezone from tzlocal, which caches it.
         tzlocal.reload_localzone()
         yield
     time.tzset()
@@ -276,9 +277,11 @@ async def test_start_at_option_with_tz_schedules_flow_run(
     [
         ("tomorrow 10:00", "2030-01-17T10:00:00+05:00"),
         ("11:30pm", "2030-01-16T23:30:00+05:00"),
+        # a time that names its timezone is not read as local time
+        ("10:00pm UTC", "2030-01-15T22:00:00+00:00"),
     ],
 )
-async def test_start_at_option_reads_relative_times_as_local_time(
+async def test_start_at_option_reads_relative_times_in_their_timezone(
     deployment_name: str,
     tashkent_local_time: None,
     start_at: str,
