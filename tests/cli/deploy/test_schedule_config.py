@@ -112,7 +112,7 @@ class TestIntervalScheduleFormats:
         ],
     )
     def test_interval_schedule_accepts_yaml_anchor_date(
-        self, anchor_yaml, expected_anchor
+        self, anchor_yaml: str, expected_anchor: str | date | datetime
     ):
         raw = yaml.safe_load(
             f"""
