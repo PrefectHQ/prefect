@@ -40,6 +40,7 @@ api-ref-all:
     uvx --with-editable . \
         --python 3.12 \
         --isolated \
+        --with 'pytest>=9,<10' \
         'mdxify>=0.2.47' \
         --all \
         --root-module prefect \
@@ -56,6 +57,7 @@ api-ref-all:
 api-ref *MODULES:
     uvx --with-editable . \
         --refresh-package mdxify \
+        --with 'pytest>=9,<10' \
         'mdxify>=0.2.47' \
         {{MODULES}} \
         --root-module prefect \
