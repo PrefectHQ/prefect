@@ -216,3 +216,16 @@ def test_star_label_patterns_do_not_backtrack(
         "*" + "?".join(["a"] * 20_000 + ["b"]) + "*",
         "ax" * 20_000 + "b",
     )
+    # One repeated run at irregular offsets beside many distinct
+    # single-occurrence runs must not make ordering the candidate
+    # intersections scan every distinct run once per repeated offset:
+    # alternating `?` gaps keep the repeated run out of regular-run
+    # compression, and the value matches every run except the last.
+    distinct = "?".join(chr(0x1000 + i) for i in range(15_000))
+    repeated = "aa" + "".join(
+        ("?" if i % 2 == 0 else "??") + "aa" for i in range(14_999)
+    )
+    segment = distinct + "?" + repeated
+    value = segment.replace("?", "x")
+    assert matches_like_expression("*" + segment + "*", value)
+    assert not matches_like_expression("*" + segment + "*", value[:-2] + "bb")
