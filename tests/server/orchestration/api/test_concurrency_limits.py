@@ -731,6 +731,33 @@ class TestV1ToV2Adapter:
 
         assert await self._active_slots(client, "two-servers") == 1
 
+    async def test_reset_while_a_deployment_run_holds_the_limit(
+        self, client: AsyncClient, flow: orm_models.Flow
+    ):
+        """Test that a deployment's run doesn't release a slot acquired after a reset."""
+        await self._create_limits(client, "shared")
+        limit = (await client.get("/v2/concurrency_limits/tag:shared")).json()
+        deployment = await client.post(
+            "/deployments/",
+            json={
+                "name": "shared",
+                "flow_id": str(flow.id),
+                "global_concurrency_limit_id": limit["id"],
+            },
+        )
+        flow_run = await client.post(
+            f"/deployments/{deployment.json()['id']}/create_flow_run", json={}
+        )
+        set_state = f"/flow_runs/{flow_run.json()['id']}/set_state"
+        await client.post(set_state, json={"state": {"type": "PENDING"}})
+        assert await self._active_slots(client, "shared") == 1
+
+        await client.post("/concurrency_limits/tag/shared/reset")
+        await self._acquire_with_lease(client, "shared")
+        await client.post(set_state, json={"state": {"type": "CRASHED"}})
+
+        assert await self._active_slots(client, "shared") == 1
+
     async def test_reset_with_an_expired_lease(self, client: AsyncClient):
         """Test that reclaiming a lease that expired before a reset is a no-op."""
         await self._create_limits(client, "expired")
@@ -749,14 +776,18 @@ class TestV1ToV2Adapter:
     async def test_resetting_every_limit_on_a_lease_revokes_it(
         self, client: AsyncClient
     ):
-        """Test that a lease is revoked once no limit counts it."""
+        """Test that a task run's lease is revoked once no limit counts it."""
         await self._create_limits(client, "both-one", "both-two")
-        lease_id = await self._acquire_with_lease(client, "both-one", "both-two")
+        await client.post(
+            "/concurrency_limits/increment",
+            json={"names": ["both-one", "both-two"], "task_run_id": str(uuid4())},
+        )
         lease_storage = get_concurrency_lease_storage()
 
         await client.post("/concurrency_limits/tag/both-one/reset")
+        assert len(await lease_storage.read_active_lease_ids()) == 1
         await client.post("/concurrency_limits/tag/both-two/reset")
-        assert await lease_storage.read_lease(lease_id) is None
+        assert await lease_storage.read_active_lease_ids() == []
 
     @pytest.mark.parametrize(
         "path, body",

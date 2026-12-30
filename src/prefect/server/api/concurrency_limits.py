@@ -282,20 +282,17 @@ async def reset_concurrency_limit_by_tag(
                 session=session, concurrency_limit_id=model.id
             )
 
-            # Revoke existing leases, except those another limit still counts
+            # Revoke the leases of task runs, except those another limit still counts.
+            # Other leases expire on their own, and a deployment's run needs its lease
+            # to know that its slot was reset.
             lease_storage = get_concurrency_lease_storage()
-            lease_ids: list[UUID] = []
-            batch_size = 100
-            while batch := await lease_storage.read_active_lease_ids(
-                limit=batch_size, offset=len(lease_ids)
+            for lease_id, holder in await lease_storage.list_holders_for_limit(
+                model.id
             ):
-                lease_ids.extend(batch)
-
-            for lease_id in lease_ids:
                 lease = await lease_storage.read_lease(lease_id)
                 if (
                     lease
-                    and model.id in lease.resource_ids
+                    and holder.type == "task_run"
                     and not await cl_v2_models.is_lease_counted(
                         session=session,
                         concurrency_limit_ids=lease.resource_ids,
