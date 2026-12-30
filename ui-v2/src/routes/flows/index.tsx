@@ -48,25 +48,20 @@ const buildPaginationBody = (search?: SearchParams): FlowsPaginateFilter => {
 	const hasNameFilter = Boolean(search?.name);
 	const hasTagsFilter = Boolean(search?.tags?.length);
 
-	if (!hasNameFilter && !hasTagsFilter) {
-		return {
-			page: search?.page ?? 1,
-			limit: search?.limit ?? 10,
-			sort: search?.sort ?? "NAME_ASC",
-		};
-	}
-
 	return {
 		page: search?.page ?? 1,
 		limit: search?.limit ?? 10,
 		sort: search?.sort ?? "NAME_ASC",
-		flows: {
-			operator: "and_",
-			...(hasNameFilter && { name: { like_: search?.name } }),
-			...(hasTagsFilter && {
+		...(hasNameFilter && {
+			flows: { operator: "and_", name: { like_: search?.name } },
+		}),
+		// Match the tags on a flow's runs, because the SDK never sets tags on flows.
+		...(hasTagsFilter && {
+			flow_runs: {
+				operator: "and_",
 				tags: { operator: "and_", all_: search?.tags },
-			}),
-		},
+			},
+		}),
 	};
 };
 
