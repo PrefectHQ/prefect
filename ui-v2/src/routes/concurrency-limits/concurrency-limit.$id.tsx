@@ -14,7 +14,12 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
  * the details are rendered in a sidebar well.
  */
 const searchParams = z.object({
-	tab: z.enum(["details", "active-task-runs"]).default("active-task-runs"),
+	tab: z
+		.string()
+		.toLowerCase()
+		.transform((value) => value.replaceAll(" ", "-"))
+		.pipe(z.enum(["details", "active-task-runs"]))
+		.default("active-task-runs"),
 });
 
 export type TabOptions = z.infer<typeof searchParams>["tab"];

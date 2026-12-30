@@ -1,0 +1,29 @@
+import { describe, expect, it } from "vitest";
+import { Route as Limit } from "./concurrency-limits/concurrency-limit.$id";
+import { Route as Limits } from "./concurrency-limits/index";
+import { Route as Flow } from "./flows/flow.$id";
+import { Route as FlowRun } from "./runs/flow-run.$id";
+import { Route as TaskRun } from "./runs/task-run.$id";
+
+describe("legacy bookmark tabs", () => {
+	it.each([
+		[Limits, "Global", "global"],
+		[Limits, "Task Run", "task-run"],
+		[Limit, "Details", "details"],
+		[Limit, "Active Task Runs", "active-task-runs"],
+		[Flow, "Deployments", "deployments"],
+		[FlowRun, "Task Runs", "TaskRuns"],
+		[FlowRun, "Subflow Runs", "SubflowRuns"],
+		[FlowRun, "Job Variables", "JobVariables"],
+		[TaskRun, "Task Inputs", "TaskInputs"],
+	] as const)(
+		"accepts legacy and current tab values (case %#)",
+		(route, legacy, tab) => {
+			const schema = route.options.validateSearch;
+			if (!schema || !("parse" in schema))
+				throw new Error("Expected a search schema");
+			expect(schema.parse({ tab: legacy })).toMatchObject({ tab });
+			expect(schema.parse({ tab })).toMatchObject({ tab });
+		},
+	);
+});
