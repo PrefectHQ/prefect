@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import pytest
 
 from prefect.types.names import (
@@ -16,7 +18,9 @@ from prefect.types.names import (
     ],
 )
 @pytest.mark.parametrize("value", ["", "abc\n", "\n"])
-def test_name_validators_reject_empty_and_trailing_newline(validator, value):
+def test_name_validators_reject_empty_and_trailing_newline(
+    validator: Callable[[str], str], value: str
+):
     with pytest.raises(ValueError, match="must only contain lowercase letters"):
         validator(value)
 
@@ -44,6 +48,8 @@ def test_dashes_underscores_validator_accepts_valid():
         (raise_on_name_alphanumeric_dashes_underscores_only, "my var"),
     ],
 )
-def test_name_validators_still_reject_disallowed_characters(validator, value):
+def test_name_validators_still_reject_disallowed_characters(
+    validator: Callable[[str], str], value: str
+):
     with pytest.raises(ValueError, match="must only contain lowercase letters"):
         validator(value)
