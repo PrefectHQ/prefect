@@ -10,7 +10,6 @@ from email.mime.base import MIMEBase
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from functools import partial
 from typing import TYPE_CHECKING, List, Optional, Union
 
 from anyio import to_thread
@@ -137,8 +136,11 @@ async def email_send_message(
             img.add_header("Content-Disposition", "inline")
             message.attach(img)
 
-    with email_server_credentials.get_server() as server:
-        partial_send_message = partial(server.send_message, message)
-        await to_thread.run_sync(partial_send_message)
+    def send() -> None:
+        with email_server_credentials.get_server() as server:
+            server.send_message(message)
+
+    # connecting and logging in also wait for the server, so run all of it in the thread
+    await to_thread.run_sync(send)
 
     return message

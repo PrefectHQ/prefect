@@ -1,10 +1,13 @@
+import asyncio
 import base64
 import email
 import email.policy
 import pathlib
+import socket
 from unittest.mock import MagicMock
 
 import pytest
+from prefect_email import EmailServerCredentials
 from prefect_email.message import email_send_message
 
 from prefect import flow
@@ -188,3 +191,27 @@ async def test_email_send_message_omits_recipient_headers_that_are_not_given(
     received = email.message_from_bytes(message.as_bytes(), policy=email.policy.default)
     assert [key for key in received.keys() if key in ("To", "Cc", "Bcc")] == [header]
     assert received[header] == "someone_else@email.com"
+
+
+@pytest.mark.parametrize("smtp_type", ["SSL", "STARTTLS", "INSECURE"])
+async def test_email_send_message_server_never_answers(smtp_type, monkeypatch):
+    monkeypatch.setattr("prefect_email.credentials.SMTP_TIMEOUT", 0.5)
+
+    # The kernel accepts the connection, but nothing ever answers on it.
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        sending = asyncio.create_task(
+            email_send_message.fn(
+                email_server_credentials=EmailServerCredentials(
+                    smtp_server="127.0.0.1",
+                    smtp_type=smtp_type,
+                    smtp_port=server.getsockname()[1],
+                ),
+                subject="subject",
+                msg="message",
+                email_to="someone@email.com",
+            )
+        )
+        await asyncio.sleep(0.1)
+        assert not sending.done(), "the event loop should not wait for the server"
+        with pytest.raises(OSError, match="timed out"):
+            await sending
