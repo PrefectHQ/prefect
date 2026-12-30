@@ -6,7 +6,7 @@ Integrations with the AWS Glue Job.
 import time
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect.blocks.abstract import JobBlock, JobRun
@@ -42,8 +42,27 @@ class GlueJobRun(BaseModel, JobRun):
     _error_states = ["FAILED", "STOPPED", "ERROR", "TIMEOUT"]
 
     # Kept off the public model so a serialized/repr'd run does not embed secrets
-    # (including session tokens) or a non-serializable boto3 client.
+    # (including session tokens) or a non-serializable boto3 client. Optional
+    # `client=` / `aws_credentials=` constructor kwargs are accepted for callers
+    # that monitor an already-started job, then stored here privately.
+    _client: Optional[_GlueJobClient] = PrivateAttr(default=None)
     _aws_credentials: AwsCredentials = PrivateAttr(default_factory=AwsCredentials)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _capture_private_runtime_state(cls, values: Any, handler: Any) -> "GlueJobRun":
+        client = None
+        aws_credentials = None
+        if isinstance(values, dict):
+            values = dict(values)
+            client = values.pop("client", None)
+            aws_credentials = values.pop("aws_credentials", None)
+        run = handler(values)
+        if client is not None:
+            run._client = client
+        if aws_credentials is not None:
+            run._aws_credentials = aws_credentials
+        return run
 
     async def fetch_result(self) -> str:
         """fetch glue job state"""
@@ -69,7 +88,9 @@ class GlueJobRun(BaseModel, JobRun):
             time.sleep(self.job_watch_poll_interval)
 
     def _get_client(self) -> _GlueJobClient:
-        """Create a Glue client on demand from stored credentials."""
+        """Prefer an explicit client; otherwise create one from credentials."""
+        if self._client is not None:
+            return self._client
         return self._aws_credentials.get_boto3_session().client("glue")
 
     def _get_job_run(self):
@@ -150,13 +171,12 @@ class GlueJobBlock(JobBlock):
     )
 
     def _build_job_run(self, job_run_id: str) -> GlueJobRun:
-        run = GlueJobRun(
+        return GlueJobRun(
             job_name=self.job_name,
             job_id=job_run_id,
             job_watch_poll_interval=self.job_watch_poll_interval,
+            aws_credentials=self.aws_credentials,
         )
-        run._aws_credentials = self.aws_credentials
-        return run
 
     async def atrigger(self) -> GlueJobRun:
         """Async trigger for GlueJobRun."""

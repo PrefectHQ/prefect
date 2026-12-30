@@ -21,8 +21,9 @@ async def test_fetch_result(aws_credentials, glue_job_client):
         JobName="test_job_name",
         Arguments={},
     )["JobRunId"]
-    glue_job_run = GlueJobRun(job_name="test_job_name", job_id=job_run_id)
-    glue_job_run._aws_credentials = aws_credentials
+    glue_job_run = GlueJobRun(
+        job_name="test_job_name", job_id=job_run_id, client=glue_job_client
+    )
     result = await glue_job_run.fetch_result()
     assert result == "SUCCEEDED"
 
@@ -41,28 +42,24 @@ def test_wait_for_completion(aws_credentials, glue_job_client):
             job_name="test_job_name",
             job_id=job_run_id,
             job_watch_poll_interval=0.1,
+            client=glue_job_client,
         )
-        glue_job_run._aws_credentials = aws_credentials
 
-        glue_job_run._get_client = MagicMock(
-            return_value=MagicMock(
-                get_job_run=MagicMock(
-                    side_effect=[
-                        {
-                            "JobRun": {
-                                "JobName": "test_job_name",
-                                "JobRunState": "RUNNING",
-                            }
-                        },
-                        {
-                            "JobRun": {
-                                "JobName": "test_job_name",
-                                "JobRunState": "SUCCEEDED",
-                            }
-                        },
-                    ]
-                )
-            )
+        glue_job_client.get_job_run = MagicMock(
+            side_effect=[
+                {
+                    "JobRun": {
+                        "JobName": "test_job_name",
+                        "JobRunState": "RUNNING",
+                    }
+                },
+                {
+                    "JobRun": {
+                        "JobName": "test_job_name",
+                        "JobRunState": "SUCCEEDED",
+                    }
+                },
+            ]
         )
         glue_job_run.wait_for_completion()
 
@@ -77,22 +74,19 @@ def test_wait_for_completion_fail(aws_credentials, glue_job_client):
             Arguments={},
         )["JobRunId"]
 
-        glue_job_run = GlueJobRun(job_name="test_job_name", job_id=job_run_id)
-        glue_job_run._aws_credentials = aws_credentials
-        glue_job_run._get_client = MagicMock(
-            return_value=MagicMock(
-                get_job_run=MagicMock(
-                    side_effect=[
-                        {
-                            "JobRun": {
-                                "JobName": "test_job_name",
-                                "JobRunState": "FAILED",
-                                "ErrorMessage": "err",
-                            }
-                        },
-                    ]
-                )
-            )
+        glue_job_client.get_job_run = MagicMock(
+            side_effect=[
+                {
+                    "JobRun": {
+                        "JobName": "test_job_name",
+                        "JobRunState": "FAILED",
+                        "ErrorMessage": "err",
+                    }
+                },
+            ]
+        )
+        glue_job_run = GlueJobRun(
+            job_name="test_job_name", job_id=job_run_id, client=glue_job_client
         )
         with pytest.raises(RuntimeError):
             glue_job_run.wait_for_completion()
@@ -108,8 +102,9 @@ def test__get_job_run(aws_credentials, glue_job_client):
             Arguments={},
         )["JobRunId"]
 
-        glue_job_run = GlueJobRun(job_name="test_job_name", job_id=job_run_id)
-        glue_job_run._aws_credentials = aws_credentials
+        glue_job_run = GlueJobRun(
+            job_name="test_job_name", job_id=job_run_id, client=glue_job_client
+        )
         response = glue_job_run._get_job_run()
         assert response["JobRun"]["JobRunState"] == "SUCCEEDED"
 
@@ -129,6 +124,7 @@ async def test_trigger_async(aws_credentials, glue_job_client):
     assert isinstance(glue_job_run, GlueJobRun)
     assert glue_job_run.job_id == "test_job_id"
     assert glue_job_run._aws_credentials is aws_credentials
+    assert glue_job_run._client is None
     assert "client" not in GlueJobRun.model_fields
     assert "aws_credentials" not in glue_job_run.model_dump()
 
@@ -255,8 +251,8 @@ def test_restored_run_can_poll(aws_credentials):
             job_name="test_job_name",
             job_id=job_run_id,
             job_watch_poll_interval=0.01,
+            aws_credentials=aws_credentials,
         )
-        original._aws_credentials = aws_credentials
 
         dumped = original.model_dump()
         assert "aws_credentials" not in dumped
@@ -278,3 +274,23 @@ def test_restored_run_can_poll(aws_credentials):
             )
         )
         restored.wait_for_completion()
+
+
+def test_explicit_client_constructor_path(aws_credentials, glue_job_client):
+    """Callers monitoring an already-started job may pass client= (kept private)."""
+    glue_job_client.create_job(
+        Name="test_job_name", Role="test-role", Command={}, DefaultArguments={}
+    )
+    job_run_id = glue_job_client.start_job_run(JobName="test_job_name")["JobRunId"]
+
+    glue_job_run = GlueJobRun(
+        job_name="test_job_name",
+        job_id=job_run_id,
+        client=glue_job_client,
+    )
+
+    assert glue_job_run._client is glue_job_client
+    assert "client" not in GlueJobRun.model_fields
+    assert "client" not in glue_job_run.model_dump()
+    assert glue_job_run._get_client() is glue_job_client
+    assert glue_job_run._get_job_run()["JobRun"]["JobRunState"] == "SUCCEEDED"
