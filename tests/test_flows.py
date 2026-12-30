@@ -12,6 +12,7 @@ import time
 import uuid
 import warnings
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from functools import partial
 from pathlib import Path
 from textwrap import dedent
@@ -1054,7 +1055,10 @@ class TestFlowCall:
         methods = [Foo(x=x).instance_method for x in range(4)]
 
         with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(lambda method: method(), methods))
+            futures = [
+                executor.submit(copy_context().run, method) for method in methods
+            ]
+            results = [future.result() for future in futures]
 
         assert results == [0, 1, 2, 3]
 
