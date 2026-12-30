@@ -288,38 +288,52 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
     wildcards anywhere in the expression (translated to SQL LIKE `%`/`_`),
     and a leading `!` negates the match.
 
-    This is a two-pointer glob match rather than a translated regex:
-    a pattern with many `*` segments (which a subscriber can supply)
-    would otherwise backtrack catastrophically in `re.fullmatch`.
+    Matching simulates the pattern as a bit-parallel NFA instead of
+    translating it to a regex or rescanning after each `*`: a
+    subscriber-supplied pattern must not stall the stream dispatch path
+    with backtracking (many `*` segments) or quadratic rescans (one `*`
+    followed by a long literal that never matches). Each character of
+    the value is processed once, updating the set of pattern positions
+    that can be active, held as a bitmask.
     """
     if value is None:
         return False
 
-    pattern = expected.removeprefix("!")
-    pattern_index = value_index = 0
-    star_index = -1
-    star_value_index = 0
-    while value_index < len(value):
-        if pattern_index < len(pattern) and pattern[pattern_index] == "*":
-            star_index = pattern_index
-            star_value_index = value_index
-            pattern_index += 1
-        elif pattern_index < len(pattern) and (
-            pattern[pattern_index] == "?"
-            or pattern[pattern_index] == value[value_index]
-        ):
-            pattern_index += 1
-            value_index += 1
-        elif star_index != -1:
-            pattern_index = star_index + 1
-            star_value_index += 1
-            value_index = star_value_index
+    negated = expected.startswith("!")
+    # Consecutive `*`s match the same values as one.
+    collapsed: list[str] = []
+    for character in expected.removeprefix("!"):
+        if character != "*" or not collapsed or collapsed[-1] != "*":
+            collapsed.append(character)
+    pattern = "".join(collapsed)
+
+    star_positions = 0
+    any_positions = 0
+    literal_positions: dict[str, int] = {}
+    for position, character in enumerate(pattern):
+        if character == "*":
+            star_positions |= 1 << position
+        elif character == "?":
+            any_positions |= 1 << position
         else:
-            return expected.startswith("!")
-    while pattern_index < len(pattern) and pattern[pattern_index] == "*":
-        pattern_index += 1
-    match = pattern_index == len(pattern)
-    return match if not expected.startswith("!") else not match
+            literal_positions[character] = (
+                literal_positions.get(character, 0) | 1 << position
+            )
+
+    # Bit i set means pattern position i can be next; position
+    # len(pattern) is acceptance. A `*` can also match nothing, so the
+    # position after an active `*` is active too (collapsing `*`s makes
+    # one such step enough).
+    active = 1
+    active |= (active & star_positions) << 1
+    for character in value:
+        matching = literal_positions.get(character, 0) | any_positions
+        active = ((active & matching) << 1) | (active & star_positions)
+        active |= (active & star_positions) << 1
+        if not active:
+            break
+    match = bool(active & (1 << len(pattern)))
+    return not match if negated else match
 
 
 def _is_like_match_expression(
