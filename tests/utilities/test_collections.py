@@ -969,10 +969,26 @@ class TestGetFromDict:
             ({"a": [1, 2, 3]}, "a[-1]", 3, None),
             ({"a": [1, 2, 3]}, "a.-1", 3, None),
             ({"a": [{"b": 1}]}, "a[0].b", 1, None),
+            ({"a": (1, 2, 3)}, "a.1", 2, None),
+            ({"a": "hello"}, "a", "hello", None),
+            ({"a": b"xy"}, "a", b"xy", None),
+            ({"a": ["hello"]}, "a.0", "hello", None),
         ],
     )
     def test_get_from_dict(self, dct, keys, expected, default):
         assert get_from_dict(dct, keys, default) == expected
+
+    @pytest.mark.parametrize("default", [None, "default_value"])
+    @pytest.mark.parametrize("keys", ["a.0", "a.1", "a[1]", "a.-1", ["a", 1], "a.0.0"])
+    @pytest.mark.parametrize(
+        "value",
+        ["hello", b"hello", bytearray(b"hello"), memoryview(b"hello")],
+        ids=["str", "bytes", "bytearray", "memoryview"],
+    )
+    def test_get_from_dict_does_not_index_into_string_or_bytes(
+        self, value, keys, default
+    ):
+        assert get_from_dict({"a": value}, keys, default) == default
 
 
 class TestSetInDict:
