@@ -1,6 +1,6 @@
 """Tests for schedule configuration in deployment YAML."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import yaml
@@ -91,29 +91,47 @@ class TestIntervalScheduleFormats:
         assert schedule.interval.total_seconds() == expected_seconds
 
     @pytest.mark.parametrize(
-        "anchor_yaml,expected_anchor",
+        "anchor_yaml,timezone,expected_anchor",
         [
             (
                 "2025-01-01T00:00:00Z",
+                None,
                 datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC),
             ),
             (
                 "2025-01-01",
+                None,
                 date(2025, 1, 1),
             ),
             (
+                "2025-01-01",
+                "America/New_York",
+                date(2025, 1, 1),
+            ),
+            (
+                "2025-01-01T00:00:00",
+                "America/New_York",
+                datetime(2025, 1, 1, 0, 0, 0),
+            ),
+            (
                 '"2025-01-01T00:00:00Z"',
+                None,
                 "2025-01-01T00:00:00Z",
             ),
             (
                 '"{{ prefect.variables.anchor }}"',
+                None,
                 "{{ prefect.variables.anchor }}",
             ),
         ],
     )
     def test_interval_schedule_accepts_yaml_anchor_date(
-        self, anchor_yaml: str, expected_anchor: str | date | datetime
+        self,
+        anchor_yaml: str,
+        timezone: str | None,
+        expected_anchor: str | date | datetime,
     ):
+        tz_line = f"\n                    timezone: {timezone}" if timezone else ""
         raw = yaml.safe_load(
             f"""
             deployments:
@@ -121,7 +139,7 @@ class TestIntervalScheduleFormats:
                 entrypoint: flows/etl.py:etl
                 schedules:
                   - interval: 3600
-                    anchor_date: {anchor_yaml}
+                    anchor_date: {anchor_yaml}{tz_line}
                     active: false
             """
         )
@@ -137,7 +155,9 @@ class TestIntervalScheduleFormats:
             schedule_config = dumped["deployments"][0]["schedules"][0]
             result = _schedule_config_to_deployment_schedule(schedule_config)
             assert result["active"] is False
-            assert isinstance(result["schedule"], IntervalSchedule)
-            assert result["schedule"].anchor_date.year == 2025
-            assert result["schedule"].anchor_date.month == 1
-            assert result["schedule"].anchor_date.day == 1
+            schedule = result["schedule"]
+            assert isinstance(schedule, IntervalSchedule)
+            # Naive YAML dates and datetimes use UTC even when timezone is set.
+            assert schedule.anchor_date == datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)
+            assert schedule.anchor_date.utcoffset() == timedelta(0)
+            assert schedule.timezone == (timezone or "UTC")
