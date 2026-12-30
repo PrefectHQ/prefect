@@ -630,6 +630,7 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
         match = position <= limit and segment_matches_at(last, limit)
     return not match if negated else match
 
+
 def _is_like_match_expression(
     column: orm.InstrumentedAttribute,
     match_expression: str,
