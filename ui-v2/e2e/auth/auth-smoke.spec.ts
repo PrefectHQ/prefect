@@ -15,7 +15,8 @@ test.describe("Auth Smoke Test", () => {
 			test.skip(!authRequired, "Auth is not enabled on this server");
 
 			// Navigate directly to login page with redirect parameter
-			await page.goto(`/login?${param}=/flows`);
+			const bookmark = encodeURIComponent("/flows?name=demo#saved-view");
+			await page.goto(`/login?${param}=${bookmark}`);
 
 			// Verify login form is visible by checking for the password input
 			await expect(page.getByPlaceholder("admin:pass")).toBeVisible();
@@ -27,7 +28,13 @@ test.describe("Auth Smoke Test", () => {
 			await page.getByRole("button", { name: /login/i }).click();
 
 			// Verify redirect to flows after successful login
-			await expect(page).toHaveURL((url) => url.pathname === "/flows");
+			await expect(page).toHaveURL(
+				(url) =>
+					url.pathname === "/flows" &&
+					url.searchParams.get("name") === "demo" &&
+					url.hash === "#saved-view" &&
+					url.searchParams.has("limit"),
+			);
 		});
 	}
 });
