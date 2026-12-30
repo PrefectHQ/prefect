@@ -3,6 +3,7 @@ import {
 	dateRangeValueToUrlState,
 	SORT_FILTERS,
 } from "@/components/flow-runs/flow-runs-list";
+import { serializeStateNames as serializeNames } from "@/components/flow-runs/flow-runs-list/flow-runs-filters/state-filter-utils";
 import { legacyDateRange } from "../-legacy-search";
 
 const LEGACY_KEYS = [
@@ -26,20 +27,26 @@ const joinValues = (value: unknown) => [value].flat().join(",");
 export function convertLegacyRunsSearch(search: Record<string, unknown>) {
 	if (!LEGACY_KEYS.some((key) => key in search)) return undefined;
 
-	const dateRange = legacyDateRange.safeParse(search);
+	const { data } = legacyDateRange.safeParse(search);
+	// V1 showed the past week when a link had no date range.
+	const dates = data
+		? dateRangeValueToUrlState(data)
+		: { range: "past-7-days" as const };
+	const tags = search.tag === undefined ? [] : [search.tag].flat().map(String);
 	return {
 		flows: joinValues(search.flow),
 		deployments: joinValues(search.deployment),
 		"work-pools": joinValues(search.workPool),
-		tags: joinValues(search.tag),
+		legacyRuns: true,
+		tags: serializeNames(tags),
 		sort: z
 			.enum(SORT_FILTERS)
 			.catch("START_TIME_DESC")
 			.parse(search["flow-runs-sort"]),
 		page: z.number().int().positive().catch(1).parse(search["flow-runs-page"]),
-		// V1 showed the past week when a link had no date range.
-		...(dateRange.success
-			? dateRangeValueToUrlState(dateRange.data)
-			: { range: "past-7-days" as const }),
+		// Keep non-preset spans relative instead of using the fixed dates from the V2 picker.
+		...(data?.type === "span" && !dates.range
+			? { spanSeconds: data.seconds }
+			: dates),
 	};
 }

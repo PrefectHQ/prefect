@@ -26,7 +26,9 @@ export function urlParamsToFilterValues(search: {
 	flows?: string;
 	deployments?: string;
 	"work-pools"?: string;
-	tags?: string;
+	tags?: string | string[];
+	legacyRuns?: boolean;
+	spanSeconds?: number;
 	range?: string;
 	start?: string;
 	end?: string;
@@ -40,7 +42,7 @@ export function urlParamsToFilterValues(search: {
 	const flowsArray = parseCommaSeparated(search.flows);
 	const deploymentsArray = parseCommaSeparated(search.deployments);
 	const workPoolsArray = parseCommaSeparated(search["work-pools"]);
-	const tagsArray = parseCommaSeparated(search.tags);
+	const tagsArray = parseStateNames(search.tags);
 
 	return {
 		...(stateArray.length > 0 && {
@@ -51,6 +53,10 @@ export function urlParamsToFilterValues(search: {
 		...(deploymentsArray.length > 0 && { deployments: deploymentsArray }),
 		...(workPoolsArray.length > 0 && { workPools: workPoolsArray }),
 		...(tagsArray.length > 0 && { tags: tagsArray }),
+		...(search.legacyRuns && { legacyRuns: true }),
+		...(search.spanSeconds !== undefined && {
+			spanSeconds: search.spanSeconds,
+		}),
 		...(search.range && { range: search.range as SavedFilterValues["range"] }),
 		...(search.start && { start: search.start }),
 		...(search.end && { end: search.end }),
@@ -67,7 +73,9 @@ export function filterValuesToUrlParams(filters: SavedFilterValues): {
 	flows: string;
 	deployments: string;
 	"work-pools": string;
-	tags: string;
+	tags: string | string[];
+	legacyRuns: boolean | undefined;
+	spanSeconds: number | undefined;
 	range: DateRangePreset | undefined;
 	start: string | undefined;
 	end: string | undefined;
@@ -78,7 +86,9 @@ export function filterValuesToUrlParams(filters: SavedFilterValues): {
 		flows: filters.flows?.join(",") ?? "",
 		deployments: filters.deployments?.join(",") ?? "",
 		"work-pools": filters.workPools?.join(",") ?? "",
-		tags: filters.tags?.join(",") ?? "",
+		tags: serializeStateNames(filters.tags ?? []),
+		legacyRuns: filters.legacyRuns,
+		spanSeconds: filters.spanSeconds,
 		range: filters.range,
 		start: filters.start,
 		end: filters.end,
@@ -177,6 +187,7 @@ export function useRunsSavedFilters(): UseRunsSavedFiltersReturn {
 			currentFilterValues.deployments?.length ||
 			currentFilterValues.workPools?.length ||
 			currentFilterValues.tags?.length ||
+			currentFilterValues.spanSeconds !== undefined ||
 			currentFilterValues.range ||
 			currentFilterValues.start ||
 			currentFilterValues.end;

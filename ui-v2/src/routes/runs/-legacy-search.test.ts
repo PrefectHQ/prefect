@@ -1,7 +1,17 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import {
+	filterValuesToUrlParams,
+	urlParamsToFilterValues,
+} from "@/components/runs/use-runs-saved-filters";
 import { createAppRouter } from "@/router";
+import {
+	buildHistoryFilter,
+	buildPaginationBody,
+	buildTaskRunsPaginationBody,
+	searchParams,
+} from "./index";
 
 const openRuns = async (url: string) => {
 	const router = createAppRouter({
@@ -71,5 +81,77 @@ describe("V1 runs links", () => {
 	it("leaves current links unchanged", async () => {
 		const { search } = await openRuns("/runs?flows=flow-1&range=today");
 		expect(search).toEqual({ flows: "flow-1", range: "today" });
+	});
+});
+
+describe("V1 run query semantics", () => {
+	it("keeps all-tag matching and applies dates to the selected run type", async () => {
+		const { search } = await openRuns(
+			"/runs?tag=prod&tag=east%2Cwest&type=range&startDate=2026-12-01T00:00:00Z&endDate=2026-12-02T00:00:00Z",
+		);
+		const dates = {
+			after_: "2026-12-01T00:00:00.000Z",
+			before_: "2026-12-02T00:00:00.000Z",
+		};
+		const tags = { all_: ["prod", "east,west"] };
+		const params = searchParams.parse(search);
+		const saved = filterValuesToUrlParams(urlParamsToFilterValues(params));
+		for (const filters of [params, saved]) {
+			for (const body of [
+				buildPaginationBody(filters),
+				buildHistoryFilter(filters),
+			]) {
+				expect(body.flow_runs).toMatchObject({ start_time: dates, tags });
+				expect(body.flow_runs?.expected_start_time).toBeUndefined();
+				expect(body.flow_runs?.tags?.any_).toBeUndefined();
+			}
+			const tasks = buildTaskRunsPaginationBody(filters);
+			expect(tasks.flow_runs).toBeUndefined();
+			expect(tasks.task_runs).toMatchObject({
+				expected_start_time: dates,
+				tags,
+			});
+		}
+	});
+
+	it("recomputes non-preset spans for each list and chart refresh", async () => {
+		const params = searchParams.parse(
+			(await openRuns("/flow-runs?type=span&seconds=-7200")).search,
+		);
+		vi.useFakeTimers();
+		try {
+			for (const hour of [12, 13]) {
+				vi.setSystemTime(new Date(`2026-12-01T${hour}:00:00Z`));
+				const dates = {
+					after_: `2026-12-01T${hour - 2}:00:00.000Z`,
+					before_: `2026-12-01T${hour}:00:00.000Z`,
+				};
+				expect(buildPaginationBody(params).flow_runs?.start_time).toEqual(
+					dates,
+				);
+				expect(buildHistoryFilter(params).flow_runs?.start_time).toEqual(dates);
+				expect(
+					buildTaskRunsPaginationBody(params).task_runs?.expected_start_time,
+				).toEqual(dates);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps native V2 matching on the parent flow", () => {
+		const params = searchParams.parse({
+			tags: "prod,test",
+			range: "past-hour",
+		});
+		for (const body of [
+			buildPaginationBody(params),
+			buildHistoryFilter(params),
+			buildTaskRunsPaginationBody(params),
+		]) {
+			expect(body.flow_runs?.tags?.any_).toEqual(["prod", "test"]);
+			expect(body.flow_runs?.expected_start_time).toBeDefined();
+			expect(body.flow_runs?.start_time).toBeUndefined();
+		}
 	});
 });
