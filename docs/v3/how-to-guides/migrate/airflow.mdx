@@ -7,6 +7,10 @@ keywords: ["Airflow", "migration", "DAG", "migrate from Airflow", "comparison"]
 
 Start with one Airflow DAG. Convert each operator to a Prefect task, pass results between tasks in a flow, and move the schedule to a deployment.
 
+<Note>
+Prefect fits agent workflows and other Python that decides its next step at runtime. If a DAG mainly builds tables, dbt models, or context for AI applications, consider [Dagster](https://docs.dagster.io/migration/airflow-to-dagster), which is also part of Prefect and models each output as an asset.
+</Note>
+
 ## Convert a DAG with an AI assistant
 
 [Airflow Unfactor](https://github.com/prefectlabs/airflow-unfactor#convert-your-first-dag) is an optional MCP server that helps your coding assistant draft a Prefect flow.
