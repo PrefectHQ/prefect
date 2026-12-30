@@ -40,6 +40,13 @@ class SMTPMock(MagicMock):
         self.username = username
         self.password = password
 
+    def ehlo_or_helo_if_needed(self):
+        pass
+
+    def auth(self, mechanism, authobject):
+        self.auth_mechanism = mechanism
+        self.auth_initial_response = authobject()
+
     def starttls(self, context=None):
         self.context = context
 
