@@ -793,6 +793,38 @@ def test_create_ui_app_does_not_redirect_non_html_requests(
     assert "location" not in response.headers
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize(
+    ("serve_base", "path"),
+    [("/", "/"), ("/v2", "/"), ("/prefect", "/prefect/"), ("/prefect/v2", "/prefect/")],
+)
+def test_create_ui_app_root_returns_200_to_non_browser_requests(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    serve_base: str,
+    path: str,
+    method: str,
+):
+    """Load balancers commonly probe the root and treat a redirect as a failure."""
+    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
+    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
+
+    with temporary_settings(
+        {
+            PREFECT_UI_ENABLED: True,
+            PREFECT_UI_SERVE_BASE: serve_base,
+            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
+        }
+    ):
+        client = TestClient(create_ui_app(ephemeral=False))
+
+    response = client.request(
+        method, path, headers={"accept": "*/*"}, follow_redirects=False
+    )
+
+    assert response.status_code == 200
+
+
 def test_create_ui_app_does_not_fallback_for_missing_static_assets(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,

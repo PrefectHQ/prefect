@@ -43,7 +43,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from packaging.version import Version
 from typing_extensions import Self
@@ -804,6 +804,16 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
             fallback="index.html",
         )
         mounted = True
+
+        # Browsers never reach this route because the middleware redirects them.
+        # Load balancers often probe the root path and expect a 200.
+        @ui_app.api_route(
+            _join_ui_path(base_url, "/"),
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def ui_root() -> FileResponse:  # type: ignore[reportUnusedFunction]
+            return FileResponse(os.path.join(bundle.static_dir, "index.html"))
 
     return ui_app
 

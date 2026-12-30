@@ -81,7 +81,7 @@ alembic_revision("description")      # Create a new migration
 
 ## UI Serving Architecture
 
-The server serves the React UI at `{PREFECT_UI_SERVE_BASE}/v2` (default `/v2`). Older HTML links redirect to the same path under that mount. Build the bundle with `prefect dev build-ui` before packaging. **The version-redirect `Location` header must be a relative path** — using `request.url.replace(...)` builds an absolute URL that embeds the internal Host behind a reverse proxy and leaks it to the client.
+The server serves the React UI at `{PREFECT_UI_SERVE_BASE}/v2` (default `/v2`). Older HTML links redirect to the same path under that mount. The root path still returns 200 to non-HTML requests because load balancers probe it. Build the bundle with `prefect dev build-ui` before packaging. **The version-redirect `Location` header must be a relative path** — using `request.url.replace(...)` builds an absolute URL that embeds the internal Host behind a reverse proxy and leaks it to the client.
 
 ## Main Subsystems
 
