@@ -143,6 +143,23 @@ describe("V1 deployments links", () => {
 });
 
 describe("V1 event links", () => {
+	it("validates the historical range before login builds the return URL", async () => {
+		const { Route } = await import("./events");
+		const schema = Route.options.validateSearch;
+		if (!schema || !("parse" in schema))
+			throw new Error("Missing event schema");
+		expect(
+			schema.parse({
+				type: "range",
+				startDate: "2026-12-01",
+				endDate: "2026-12-02",
+			}),
+		).toEqual({
+			rangeType: "range",
+			start: "2026-12-01T00:00:00.000Z",
+			end: "2026-12-02T00:00:00.000Z",
+		});
+	});
 	it.each([
 		[
 			"type=range&startDate=2026-12-01T00:00:00Z&endDate=2026-12-02T00:00:00Z",

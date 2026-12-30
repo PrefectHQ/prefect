@@ -1,5 +1,5 @@
 import type { ErrorComponentProps } from "@tanstack/react-router";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { Suspense } from "react";
 import { z } from "zod";
 import { categorizeError } from "@/api/error-utils";
@@ -67,32 +67,24 @@ const eventsPageSkeleton = () => {
 };
 
 export const Route = createFileRoute("/events/")({
-	validateSearch: searchParams,
-	loaderDeps: ({ search }) => search,
-	beforeLoad: ({ search, location }) => {
-		if ("rangeType" in location.search) return;
+	// Login builds its return URL from validated search before beforeLoad runs.
+	validateSearch: z.preprocess((search: Record<string, unknown>) => {
+		if ("rangeType" in search) return search;
 		const { data } = legacyDateRange.safeParse(search);
-		if (!data) return;
+		if (!data) return search;
+		if (data.type === "period" || data.type === "span")
+			return { ...search, rangeType: data.type };
 		const range = mapValueToRange(data);
-		if (!range) return;
-		const dates =
-			data.type === "span"
-				? { rangeType: data.type, seconds: data.seconds }
-				: data.type === "period"
-					? { rangeType: data.type, period: data.period }
-					: {
-							rangeType: "range" as const,
-							start: range.startDate.toISOString(),
-							end: range.endDate.toISOString(),
-						};
-		redirect({
-			to: "/events",
-			search: { ...searchParams.parse(search), seconds: undefined, ...dates },
-			hash: location.hash,
-			replace: true,
-			throw: true,
-		});
-	},
+		return range
+			? {
+					...search,
+					rangeType: "range",
+					start: range.startDate.toISOString(),
+					end: range.endDate.toISOString(),
+				}
+			: search;
+	}, searchParams),
+	loaderDeps: ({ search }) => search,
 	wrapInSuspense: true,
 	pendingComponent: eventsPageSkeleton,
 	loader: ({ deps: search, context: { queryClient } }) => {
