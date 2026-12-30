@@ -1,5 +1,6 @@
 import type { ReferenceObject, SchemaObject } from "openapi-typescript";
 import { describe, expect, test } from "vitest";
+import type { PrefectSchemaObject } from "../types/schemas";
 import { getIndexForAnyOfPropertyValue } from "./getIndexForAnyOfPropertyValue";
 
 describe("getIndexForAnyOfPropertyValue", () => {
@@ -190,6 +191,7 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			{ kind: "names", items: null, exclude: null },
 			{ kind: "names", version: 1, names: ["alice"] },
 			{ kind: "names", version: 1, items: null, exclude: null },
+			{ kind: "names", version: 2, items: null },
 			{ kind: { __prefect_kind: "json", value: '"names"' }, names: ["alice"] },
 			{ kind: { __prefect_kind: "json", value: '"names"' }, items: null },
 			{ kind: { __prefect_kind: "json", value: '"nam' }, names: ["alice"] },
@@ -201,6 +203,7 @@ describe("getIndexForAnyOfPropertyValue", () => {
 		])("selects the names branch for %j", (value) => {
 			const property: SchemaObject = {
 				type: "object",
+				discriminator: { propertyName: "kind" },
 				anyOf: [
 					{
 						type: "object",
@@ -216,6 +219,77 @@ describe("getIndexForAnyOfPropertyValue", () => {
 						properties: {
 							kind: { type: "string", const: "names" },
 							version: { type: "integer", const: 1 },
+							names: { type: "array" },
+						},
+					},
+				],
+			};
+			expect(getIndexForAnyOfPropertyValue({ value, property, schema })).toBe(
+				1,
+			);
+		});
+
+		test.each([
+			[{ source: "false", flag: true }, 0],
+			[{ source: false }, 1],
+		] as const)(
+			"preserves the type of a mapped discriminator %j",
+			(value, index) => {
+				const property: SchemaObject = {
+					type: "object",
+					discriminator: {
+						propertyName: "source",
+						mapping: {
+							false: "#/definitions/Text",
+							False: "#/definitions/Flag",
+						},
+					},
+					anyOf: [
+						{ $ref: "#/definitions/Text" },
+						{ $ref: "#/definitions/Flag" },
+					],
+				};
+				const root: PrefectSchemaObject = {
+					type: "object",
+					definitions: {
+						Text: {
+							type: "object",
+							properties: { source: { type: "string" } },
+						},
+						Flag: {
+							type: "object",
+							properties: {
+								source: { type: "boolean", const: false },
+								flag: { type: "boolean" },
+							},
+						},
+					},
+				};
+				expect(
+					getIndexForAnyOfPropertyValue({ value, property, schema: root }),
+				).toBe(index);
+			},
+		);
+
+		test.each([
+			{ kind: "names", items: null },
+			{ kind: "shared", names: ["alice"] },
+		])("uses only unambiguous discriminator enum values for %j", (value) => {
+			const property: SchemaObject = {
+				type: "object",
+				discriminator: { propertyName: "kind" },
+				anyOf: [
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", enum: ["items", "shared"] },
+							items: { type: "array" },
+						},
+					},
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", enum: ["names", "shared"] },
 							names: { type: "array" },
 						},
 					},
@@ -254,21 +328,30 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			);
 		});
 
-		test("rules out a conflicting kind even when no other branch matches a constant", () => {
+		test("uses shared keys for untagged branches with nested JSON inputs", () => {
 			const property: SchemaObject = {
 				type: "object",
 				anyOf: [
 					{
 						type: "object",
 						properties: {
-							kind: { type: "string", const: "items" },
-							version: { type: "integer", const: 1 },
+							tag: { type: "object", const: { meta: { kind: "items" } } },
+							items: { type: "array" },
 						},
 					},
-					{ type: "object", properties: { names: { type: "array" } } },
+					{
+						type: "object",
+						properties: {
+							tag: { type: "object", const: { meta: { kind: "names" } } },
+							names: { type: "array" },
+						},
+					},
 				],
 			};
-			const value = { kind: "names", version: 1 };
+			const value = {
+				tag: { meta: { __prefect_kind: "json", value: '{"kind":"names"}' } },
+				names: ["alice"],
+			};
 			expect(getIndexForAnyOfPropertyValue({ value, property, schema })).toBe(
 				1,
 			);
