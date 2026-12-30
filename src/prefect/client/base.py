@@ -317,7 +317,7 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
             if request.method == "POST" and request.url.path.endswith("/set_state")
             else None
         )
-        only_maintenance_rejections = True
+        only_definitive_rejections = True
 
         while try_count <= PREFECT_CLIENT_MAX_RETRIES.value():
             retry_seconds = None
@@ -332,23 +332,29 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
                 stop is not None
                 and stop.is_set()
                 and response is not None
-                and only_maintenance_rejections
+                and only_definitive_rejections
+                and response.headers.get("Prefect-Maintenance") == "true"
             ):
                 return response
 
             try:
                 response = await send(request, *send_args, **send_kwargs)
-            except retry_exceptions:  # type: ignore
-                only_maintenance_rejections = False
+            except retry_exceptions as exc:  # type: ignore
+                # Pool timeouts happen before the request acquires a connection.
+                if not isinstance(exc, httpx.PoolTimeout):
+                    only_definitive_rejections = False
                 try_count += 1
                 if try_count > PREFECT_CLIENT_MAX_RETRIES.value():
                     raise
                 # Otherwise, we will ignore this error but capture the info for logging
                 exc_info = sys.exc_info()
             else:
-                only_maintenance_rejections &= (
-                    response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
-                    and response.headers.get("Prefect-Maintenance") == "true"
+                only_definitive_rejections &= (
+                    response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+                    or (
+                        response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+                        and response.headers.get("Prefect-Maintenance") == "true"
+                    )
                 )
                 if response.headers.get("Prefect-Maintenance") != "true":
                     try_count += 1
@@ -405,7 +411,12 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
                 exc_info=exc_info,
             )
             _record_if_maintenance_backoff(response, exc_info, retry_seconds)
-            if stop is not None and only_maintenance_rejections:
+            if (
+                stop is not None
+                and only_definitive_rejections
+                and response is not None
+                and response.headers.get("Prefect-Maintenance") == "true"
+            ):
                 with anyio.move_on_after(retry_seconds):
                     await stop.wait()
                 if stop.is_set():
