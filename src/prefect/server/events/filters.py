@@ -300,9 +300,21 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
         return False
 
     negated = expected.startswith("!")
+    expression = expected.removeprefix("!")
+    # Bound the work below by the value, not the pattern: every non-`*`
+    # character must consume one character of the value, so a pattern
+    # whose minimum match length exceeds the value cannot match, and a
+    # pattern without `*` must match the value's length exactly. Without
+    # this, a subscriber could force quadratic bitmask preparation with
+    # a very long literal pattern against a short label value. `count`
+    # keeps this check a single linear scan.
+    star_count = expression.count("*")
+    minimum_length = len(expression) - star_count
+    if minimum_length > len(value) or (not star_count and minimum_length != len(value)):
+        return negated
     # Consecutive `*`s match the same values as one.
     collapsed: list[str] = []
-    for character in expected.removeprefix("!"):
+    for character in expression:
         if character != "*" or not collapsed or collapsed[-1] != "*":
             collapsed.append(character)
     pattern = "".join(collapsed)
