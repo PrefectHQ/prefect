@@ -242,10 +242,22 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
         # while a few spread runs from each distinct literal
         # constrain the whole segment at once.
         ordered: list[tuple[int, str]] = []
-        for index in range(max(len(offsets) for offsets in spread_offsets)):
-            for (run, _), offsets in zip(groups, spread_offsets):
-                if index < len(offsets):
-                    ordered.append((offsets[index], run))
+        # Only groups with offsets left stay in the rotation, so
+        # building the order costs one step per run. Scanning every
+        # group once per offset of the largest group would be
+        # quadratic when one irregular repeated run (which regular-run
+        # compression above cannot fold) sits beside many distinct
+        # single-occurrence runs.
+        active = [(run, offsets) for (run, _), offsets in zip(groups, spread_offsets)]
+        round_index = 0
+        while active:
+            ordered.extend((offsets[round_index], run) for run, offsets in active)
+            active = [
+                (run, offsets)
+                for run, offsets in active
+                if round_index + 1 < len(offsets)
+            ]
+            round_index += 1
 
         intersected: set[tuple[int, str]] = set()
         intersections = 0
