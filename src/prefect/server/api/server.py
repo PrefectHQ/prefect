@@ -11,7 +11,6 @@ import contextlib
 import gc
 import hmac
 import importlib.metadata
-import ipaddress
 import json
 import logging
 import math
@@ -30,7 +29,6 @@ from datetime import timedelta
 from functools import wraps
 from hashlib import sha256
 from typing import Any, AsyncGenerator, Awaitable, Callable, Optional
-from urllib.parse import urlsplit
 
 import anyio
 import asyncpg
@@ -274,175 +272,6 @@ def _is_html_navigation(request: Request) -> bool:
 
     accept = request.headers.get("accept", "").lower()
     return "text/html" in accept
-
-
-_LOCAL_UI_API_URL_ENV_VAR = "PREFECT__SERVER_LOCAL_UI_API_URL"
-_PROXY_FORWARDING_HEADERS = (
-    "forwarded",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-port",
-    "x-forwarded-proto",
-    "x-forwarded-scheme",
-    "x-real-ip",
-)
-
-
-def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return ip.is_loopback or (
-        isinstance(ip, ipaddress.IPv6Address)
-        and ip.ipv4_mapped is not None
-        and ip.ipv4_mapped.is_loopback
-    )
-
-
-def _is_loopback_host(host: str) -> bool:
-    if host.isascii() and host.removesuffix(".").lower() == "localhost":
-        return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return _is_loopback_ip(ip)
-
-
-def _parse_host_port(value: str) -> tuple[str, int | None] | None:
-    """Strictly parse a host[:port] value and return `(host, port)`, or None."""
-    stripped = value.strip()
-    if not stripped or any(ch.isspace() or ch in "/?#@\\" for ch in stripped):
-        return None
-
-    port_str: str | None = None
-    if stripped.startswith("["):
-        end_bracket = stripped.find("]")
-        if end_bracket == -1:
-            return None
-        host = stripped[1:end_bracket]
-        remainder = stripped[end_bracket + 1 :]
-        if remainder:
-            if not remainder.startswith(":"):
-                return None
-            port_str = remainder[1:]
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            return None
-        if ip.version != 6:
-            return None
-    else:
-        if "]" in stripped or stripped.count(":") > 1:
-            return None
-        if ":" in stripped:
-            host, port_str = stripped.split(":", 1)
-            if not host:
-                return None
-        else:
-            host = stripped
-
-    if port_str is None:
-        return host, None
-    if not port_str or not port_str.isascii() or not port_str.isdigit():
-        return None
-    port = int(port_str)
-    if not 1 <= port <= 65535:
-        return None
-    return host, port
-
-
-def _parse_loopback_http_url(
-    value: str, *, allow_path_or_query: bool
-) -> tuple[str, int] | None:
-    stripped = value.strip()
-    if not stripped:
-        return None
-    if not allow_path_or_query and any(ch.isspace() for ch in stripped):
-        return None
-    try:
-        parsed = urlsplit(stripped)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() != "http":
-        return None
-    if not allow_path_or_query and (
-        parsed.path
-        or parsed.query
-        or parsed.fragment
-        or "?" in stripped
-        or "#" in stripped
-    ):
-        return None
-    parsed_host = _parse_host_port(parsed.netloc)
-    if parsed_host is None or not _is_loopback_host(parsed_host[0]):
-        return None
-    return parsed_host[0], parsed_host[1] or 80
-
-
-def _is_local_ui_request(request: Request, local_ui_api_url: str) -> bool:
-    """Return True only for direct local HTTP loopback UI requests with local origin evidence."""
-    try:
-        parsed_local = urlsplit(local_ui_api_url)
-        expected_port = parsed_local.port or 80
-    except ValueError:
-        return False
-    if parsed_local.scheme.lower() != "http" or parsed_local.hostname is None:
-        return False
-
-    if str(request.scope.get("scheme", "")).lower() != "http":
-        return False
-
-    if any(header in request.headers for header in _PROXY_FORWARDING_HEADERS):
-        return False
-
-    if request.client is not None and request.client.host:
-        try:
-            client_ip = ipaddress.ip_address(request.client.host)
-        except ValueError:
-            pass
-        else:
-            if not _is_loopback_ip(client_ip):
-                return False
-
-    host_headers = request.headers.getlist("host")
-    if len(host_headers) != 1:
-        return False
-    parsed_host = _parse_host_port(host_headers[0])
-    if parsed_host is None:
-        return False
-    host, port = parsed_host
-    if not _is_loopback_host(host) or (port or 80) != expected_port:
-        return False
-
-    origin_headers = request.headers.getlist("origin")
-    referer_headers = request.headers.getlist("referer")
-    if not origin_headers and not referer_headers:
-        return False
-
-    for origin in origin_headers:
-        if _parse_loopback_http_url(origin, allow_path_or_query=False) is None:
-            return False
-
-    for referer in referer_headers:
-        parsed_referer = _parse_loopback_http_url(referer, allow_path_or_query=True)
-        if parsed_referer is None:
-            return False
-        if not origin_headers and parsed_referer[1] != expected_port:
-            return False
-
-    return True
-
-
-def _resolve_request_ui_api_url(request: Request) -> str:
-    settings = get_current_settings()
-    local_ui_api_url = os.environ.get(_LOCAL_UI_API_URL_ENV_VAR)
-    if (
-        local_ui_api_url
-        and "api_url" not in settings.server.ui.model_fields_set
-        and _is_local_ui_request(request, local_ui_api_url)
-    ):
-        return local_ui_api_url
-    api_url = settings.server.ui.api_url
-    assert api_url is not None
-    return api_url
 
 
 class RequestLimitMiddleware:
@@ -922,10 +751,10 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
     ]
 
     @ui_app.get(ui_settings_path)
-    def ui_settings(request: Request) -> UISettings:  # type: ignore[reportUnusedFunction]
+    def ui_settings() -> UISettings:  # type: ignore[reportUnusedFunction]
         scheduler_settings = get_current_settings().server.services.scheduler
         return UISettings(
-            api_url=_resolve_request_ui_api_url(request),
+            api_url=prefect.settings.PREFECT_UI_API_URL.value(),
             csrf_enabled=prefect.settings.PREFECT_SERVER_CSRF_PROTECTION_ENABLED.value(),
             auth="BASIC"
             if prefect.settings.PREFECT_SERVER_API_AUTH_STRING.value()
