@@ -204,3 +204,15 @@ def test_star_label_patterns_do_not_backtrack(
         "*" + "a" * 100_000 + "?" + "a" * 99_999 + "b*",
         "a" * 200_000 + "b",
     )
+    # A segment made of many short `?`-separated runs must not make
+    # candidate narrowing shave positions one offset at a time: the
+    # `a` runs almost match throughout the first half of the value
+    # and the final `b` run almost matches throughout the second.
+    assert not matches_like_expression(
+        "*" + "?".join(["a"] * 20_000 + ["b"]) + "*",
+        "a" * 60_000 + "xx" + "b" * 60_100,
+    )
+    assert matches_like_expression(
+        "*" + "?".join(["a"] * 20_000 + ["b"]) + "*",
+        "ax" * 20_000 + "b",
+    )
