@@ -143,16 +143,31 @@ class BlocksTypeClient(BaseClient):
             else:
                 raise
 
-    def read_block_types(self) -> "list[BlockType]":
+    def read_block_types(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> "list[BlockType]":
         """
-        Read all block types
+        Read all block types.
+
+        Args:
+            limit: The maximum number of block types to return.
+            offset: An offset for pagination.
+
         Raises:
             httpx.RequestError: if the block types were not found
 
         Returns:
             List of BlockTypes.
         """
-        response = self.request("POST", "/block_types/filter", json={})
+        body: dict[str, int] = {}
+        if limit is not None:
+            body["limit"] = limit
+        if offset is not None:
+            body["offset"] = offset
+        response = self.request("POST", "/block_types/filter", json=body)
         from prefect.client.schemas.objects import BlockType
 
         return BlockType.model_validate_list(response.json())
@@ -323,16 +338,31 @@ class BlocksTypeAsyncClient(BaseAsyncClient):
             else:
                 raise
 
-    async def read_block_types(self) -> "list[BlockType]":
+    async def read_block_types(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> "list[BlockType]":
         """
-        Read all block types
+        Read all block types.
+
+        Args:
+            limit: The maximum number of block types to return.
+            offset: An offset for pagination.
+
         Raises:
             httpx.RequestError: if the block types were not found
 
         Returns:
             List of BlockTypes.
         """
-        response = await self.request("POST", "/block_types/filter", json={})
+        body: dict[str, int] = {}
+        if limit is not None:
+            body["limit"] = limit
+        if offset is not None:
+            body["offset"] = offset
+        response = await self.request("POST", "/block_types/filter", json=body)
         from prefect.client.schemas.objects import BlockType
 
         return BlockType.model_validate_list(response.json())

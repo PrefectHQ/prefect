@@ -37,6 +37,7 @@ from prefect.client.orchestration import (
 )
 from prefect.client.schemas.actions import (
     ArtifactCreate,
+    BlockTypeCreate,
     DeploymentScheduleCreate,
     GlobalConcurrencyLimitCreate,
     GlobalConcurrencyLimitUpdate,
@@ -2762,6 +2763,106 @@ class TestVariables:
 
         empty = sync_prefect_client.read_variables(offset=len(names))
         assert empty == []
+
+
+class TestBlockTypes:
+    async def test_read_block_types_with_limit_and_offset(
+        self, prefect_client: PrefectClient
+    ):
+        specs = [
+            ("Shared Name", "shared-c"),
+            ("Shared Name", "shared-a"),
+            ("Alpha Type", "alpha-type"),
+            ("Shared Name", "shared-b"),
+        ]
+        for name, slug in specs:
+            await prefect_client.create_block_type(
+                BlockTypeCreate(name=name, slug=slug)
+            )
+
+        expected = [
+            slug for _, slug in sorted(specs, key=lambda spec: (spec[0], spec[1]))
+        ]
+
+        all_types = await prefect_client.read_block_types()
+        assert [bt.slug for bt in all_types] == expected
+
+        limited = await prefect_client.read_block_types(limit=2)
+        assert [bt.slug for bt in limited] == expected[:2]
+
+        offset_only = await prefect_client.read_block_types(offset=2)
+        assert [bt.slug for bt in offset_only] == expected[2:]
+
+        page = await prefect_client.read_block_types(limit=2, offset=1)
+        assert [bt.slug for bt in page] == expected[1:3]
+
+        empty = await prefect_client.read_block_types(offset=len(expected))
+        assert empty == []
+
+    def test_sync_read_block_types_with_limit_and_offset(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        specs = [
+            ("Shared Name", "sync-shared-b"),
+            ("Shared Name", "sync-shared-a"),
+            ("Alpha Type", "sync-alpha"),
+        ]
+        for name, slug in specs:
+            sync_prefect_client.create_block_type(BlockTypeCreate(name=name, slug=slug))
+
+        expected = [
+            slug for _, slug in sorted(specs, key=lambda spec: (spec[0], spec[1]))
+        ]
+
+        all_types = sync_prefect_client.read_block_types()
+        assert [bt.slug for bt in all_types] == expected
+
+        limited = sync_prefect_client.read_block_types(limit=2)
+        assert [bt.slug for bt in limited] == expected[:2]
+
+        page = sync_prefect_client.read_block_types(limit=1, offset=1)
+        assert [bt.slug for bt in page] == [expected[1]]
+
+        empty = sync_prefect_client.read_block_types(offset=len(expected))
+        assert empty == []
+
+    async def test_read_block_types_omits_unset_pagination_fields(self):
+        recorded_bodies: list[dict[str, Any]] = []
+
+        def handle_filter(request: httpx.Request) -> httpx.Response:
+            recorded_bodies.append(json.loads(request.content))
+            return httpx.Response(200, json=[])
+
+        with (
+            temporary_settings(
+                {
+                    PREFECT_CLIENT_CSRF_SUPPORT_ENABLED: False,
+                    PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED: False,
+                }
+            ),
+            respx.mock(base_url="https://api.prefect.test/api") as respx_mock,
+        ):
+            respx_mock.post("/block_types/filter").mock(side_effect=handle_filter)
+
+            async with PrefectClient("https://api.prefect.test/api") as async_client:
+                await async_client.read_block_types()
+                await async_client.read_block_types(limit=10)
+                await async_client.read_block_types(offset=20)
+                await async_client.read_block_types(limit=10, offset=20)
+
+            with SyncPrefectClient("https://api.prefect.test/api") as sync_client:
+                sync_client.read_block_types()
+                sync_client.read_block_types(limit=10)
+                sync_client.read_block_types(offset=20)
+                sync_client.read_block_types(limit=10, offset=20)
+
+        expected_bodies = [
+            {},
+            {"limit": 10},
+            {"offset": 20},
+            {"limit": 10, "offset": 20},
+        ]
+        assert recorded_bodies == expected_bodies * 2
 
 
 class TestAutomations:
