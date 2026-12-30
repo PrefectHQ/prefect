@@ -78,6 +78,17 @@ describe("V1 runs links", () => {
 		expect(search).not.toHaveProperty("start");
 	});
 
+	it("keeps the exact text of filters that look like numbers", async () => {
+		const { search } = await openRuns(
+			"/runs?tag=1.0&workPool=1.0&flow-run-search=1.0",
+		);
+		expect(search).toMatchObject({
+			tags: "1.0",
+			"work-pools": "1.0",
+			"flow-run-search": "1.0",
+		});
+	});
+
 	it("leaves current links unchanged", async () => {
 		const { search } = await openRuns("/runs?flows=flow-1&range=today");
 		expect(search).toEqual({ flows: "flow-1", range: "today" });

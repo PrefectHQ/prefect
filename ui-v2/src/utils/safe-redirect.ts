@@ -1,4 +1,4 @@
-import { defaultParseSearch } from "@tanstack/react-router";
+import { parseSearch } from "./parse-search";
 
 const PLACEHOLDER_ORIGINS = [
 	"http://redirect-check-a.invalid",
@@ -36,7 +36,7 @@ export function loginDestination(path = "/dashboard") {
 	if (!isSafeRedirectPath(url.pathname)) return { to: "/dashboard" };
 	return {
 		to: url.pathname,
-		...(url.search && { search: defaultParseSearch(url.search) }),
+		...(url.search && { search: parseSearch(url.search) }),
 		...(url.hash && { hash: url.hash.slice(1) }),
 	};
 }

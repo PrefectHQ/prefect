@@ -134,11 +134,10 @@ type FlowRunStateTab = (typeof FLOW_RUN_STATE_TABS)[number];
 // Search params for dashboard filters (flat structure)
 const searchParams = z.object({
 	hideSubflows: z.boolean().optional().catch(false),
-	// V1 links repeat the key for each tag, so one tag parses as a scalar and
-	// numeric tags parse as numbers.
+	// V1 links repeat the key for each tag, so a single tag is not in an array.
 	tags: z
-		.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
-		.transform((tags) => [tags].flat().map(String))
+		.union([z.string(), z.array(z.string())])
+		.transform((tags) => [tags].flat())
 		.optional()
 		.catch(undefined),
 	// Flow run state tab selection (defaults to FAILED-CRASHED)

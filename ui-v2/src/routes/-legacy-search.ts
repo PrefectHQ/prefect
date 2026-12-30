@@ -11,7 +11,8 @@ export const legacyDateRange = z.discriminatedUnion("type", [
 	z.object({
 		type: z.literal("around"),
 		date: z.coerce.date(),
-		quantity: z.number(),
+		// V1 treated a negative duration as positive.
+		quantity: z.number().transform(Math.abs),
 		unit: z.enum(["second", "minute", "hour", "day"]),
 	}),
 	z.object({ type: z.literal("period"), period: z.literal("Today") }),
@@ -30,7 +31,7 @@ type LegacySearch = Record<string, unknown>;
 const hasAnyKey = (search: LegacySearch, keys: string[]) =>
 	keys.some((key) => key in search);
 
-// The router parses numeric text into numbers and a repeated key into an array.
+// The router parses a repeated key into an array.
 const legacyText = z.coerce.string().optional();
 const toTextList = (value: unknown) =>
 	value === undefined ? undefined : [value].flat().map(String);

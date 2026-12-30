@@ -32,7 +32,10 @@ describe("V1 dashboard links", () => {
 	it.each([
 		["tags=prod", ["prod"]],
 		["tags=2024", ["2024"]],
-	])("keeps the single tag in %s", async (query, tags) => {
+		["tags=1.0", ["1.0"]],
+		["tags=true", ["true"]],
+		["tags=true&tags=1.0", ["true", "1.0"]],
+	])("keeps the exact tags in %s", async (query, tags) => {
 		expect(await openLink(`/dashboard?${query}`)).toMatchObject({ tags });
 	});
 
@@ -48,6 +51,15 @@ describe("V1 dashboard links", () => {
 		],
 		[
 			"type=around&date=2026-12-01T12:00:00.000Z&quantity=1&unit=hour",
+			{
+				rangeType: "around",
+				aroundDate: "2026-12-01T12:00:00.000Z",
+				aroundQuantity: 1,
+				aroundUnit: "hour",
+			},
+		],
+		[
+			"type=around&date=2026-12-01T12:00:00.000Z&quantity=-1&unit=hour",
 			{
 				rangeType: "around",
 				aroundDate: "2026-12-01T12:00:00.000Z",
@@ -96,6 +108,8 @@ describe("V1 flows links", () => {
 
 	it.each([
 		["flows.nameLike=2024", { name: "2024" }],
+		["flows.nameLike=1.0", { name: "1.0" }],
+		["flowRuns.tags.name=1.0", { tags: ["1.0"] }],
 		["flowRuns.tags.name=prod", { tags: ["prod"] }],
 	])("keeps the single filter in %s", async (query, expected) => {
 		expect(await openLink(`/flows?${query}`)).toMatchObject(expected);
@@ -126,6 +140,11 @@ describe("V1 deployments links", () => {
 			"deployments.flowOrDeploymentNameLike=2024",
 			{ flowOrDeploymentName: "2024" },
 		],
+		[
+			"deployments.flowOrDeploymentNameLike=1.0",
+			{ flowOrDeploymentName: "1.0" },
+		],
+		["deployments.tags.name=1.0", { tags: ["1.0"] }],
 		["deployments.tags.name=prod", { tags: ["prod"] }],
 	])("keeps the single filter in %s", async (query, expected) => {
 		expect(await openLink(`/deployments?${query}`)).toMatchObject(expected);

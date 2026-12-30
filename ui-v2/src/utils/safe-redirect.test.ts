@@ -49,3 +49,10 @@ it("keeps the custom run query separate from the path", () => {
 		to: "/dashboard",
 	});
 });
+
+it("keeps the exact text of V1 filters", () => {
+	expect(loginDestination("/flows?flows.nameLike=1.0&page=2")).toEqual({
+		to: "/flows",
+		search: { "flows.nameLike": "1.0", page: 2 },
+	});
+});
