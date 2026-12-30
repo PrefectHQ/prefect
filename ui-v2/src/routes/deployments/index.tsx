@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { ErrorComponentProps } from "@tanstack/react-router";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import type {
 	ColumnFiltersState,
 	PaginationState,
@@ -26,6 +26,7 @@ import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageSizePreference } from "@/hooks/use-page-size-preference";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { convertLegacyDeploymentsSearch } from "../-legacy-search";
 
 /**
  * Schema for validating URL search parameters for the variables page.
@@ -201,6 +202,18 @@ export const Route = createFileRoute("/deployments/")({
 		);
 	},
 	loaderDeps: ({ search }) => buildListOptions(search),
+	beforeLoad: ({ search }) => {
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyDeploymentsSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/deployments",
+				search: { ...searchParams.parse(search), ...legacy },
+				replace: true,
+				throw: true,
+			});
+		}
+	},
 	loader: ({ deps, context }) => {
 		// Prefetch without blocking the loader. The list queries use
 		// keepPreviousData so the search/filter UI stays interactive and focused

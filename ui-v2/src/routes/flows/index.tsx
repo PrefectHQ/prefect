@@ -4,7 +4,7 @@ import {
 	useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ErrorComponentProps } from "@tanstack/react-router";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import type {
 	ColumnFiltersState,
 	PaginationState,
@@ -25,6 +25,7 @@ import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageSizePreference } from "@/hooks/use-page-size-preference";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { convertLegacyFlowsSearch } from "../-legacy-search";
 
 // Route for /flows/
 
@@ -233,6 +234,18 @@ export const Route = createFileRoute("/flows/")({
 		);
 	},
 	loaderDeps: ({ search }) => buildPaginationBody(search),
+	beforeLoad: ({ search }) => {
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyFlowsSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/flows",
+				search: { ...searchParams.parse(search), ...legacy },
+				replace: true,
+				throw: true,
+			});
+		}
+	},
 	loader: ({ deps, context }) => {
 		// Prefetch current page queries without blocking the loader
 		void context.queryClient.prefetchQuery(

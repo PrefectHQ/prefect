@@ -3,6 +3,7 @@ import {
 	dateRangeValueToUrlState,
 	SORT_FILTERS,
 } from "@/components/flow-runs/flow-runs-list";
+import { legacyDateRange } from "../-legacy-search";
 
 const LEGACY_KEYS = [
 	"flow",
@@ -14,22 +15,6 @@ const LEGACY_KEYS = [
 	"flow-runs-page",
 	"type",
 ];
-
-const legacyDateRange = z.discriminatedUnion("type", [
-	z.object({ type: z.literal("span"), seconds: z.number() }),
-	z.object({
-		type: z.literal("range"),
-		startDate: z.coerce.date(),
-		endDate: z.coerce.date(),
-	}),
-	z.object({
-		type: z.literal("around"),
-		date: z.coerce.date(),
-		quantity: z.number(),
-		unit: z.enum(["second", "minute", "hour", "day"]),
-	}),
-	z.object({ type: z.literal("period"), period: z.literal("Today") }),
-]);
 
 // V1 repeated a key for each value, which the router parses into an array.
 const joinValues = (value: unknown) => [value].flat().join(",");
