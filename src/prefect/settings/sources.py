@@ -384,7 +384,7 @@ class PyprojectTomlConfigSettingsSource(TomlConfigSettingsSourceBase):
             self.toml_data: dict[str, Any] = self.toml_data.get(key, {})
 
 
-_FALSY_ENV_VALUES = frozenset({"", "0", "false", "no", "off"})
+_FALSY_ENV_VALUES = frozenset({"", "0", "f", "false", "n", "no", "off"})
 
 
 def _is_truthy_env_var(name: str) -> bool:

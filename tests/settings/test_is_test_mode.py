@@ -19,7 +19,7 @@ def clear_test_mode_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("var", TEST_MODE_VARS)
-@pytest.mark.parametrize("value", ["false", "False", "0", "no", "off", ""])
+@pytest.mark.parametrize("value", ["false", "False", "f", "0", "no", "n", "off", ""])
 def test_is_test_mode_false_like_values(
     clear_test_mode_env: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -63,6 +63,8 @@ def test_profiles_path_and_loader_respect_false_test_mode(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
+    from prefect.settings import Settings
+
     default_profiles = tmp_path / "default_profiles.toml"
     custom_profiles = tmp_path / "custom_profiles.toml"
     default_profiles.write_text(
@@ -78,24 +80,8 @@ def test_profiles_path_and_loader_respect_false_test_mode(
     monkeypatch.setenv("PREFECT_TEST_MODE", "false")
 
     assert sources._get_profiles_path() == custom_profiles
-
-    class FakeField:
-        validation_alias = None
-
-    class FakeSettingsCls:
-        model_fields = {"api_url": FakeField()}
-
-    loader = sources.ProfileSettingsTomlLoader.__new__(
-        sources.ProfileSettingsTomlLoader
-    )
-    loader.settings_cls = FakeSettingsCls
-    loader.config = {"env_prefix": "PREFECT_"}
-    loader.profile_settings = {"PREFECT_API_URL": "https://example.invalid/api"}
-    loader.field_is_complex = lambda f: False
-    loader.prepare_field_value = lambda n, f, v, c: v
-
-    assert loader() == {"api_url": "https://example.invalid/api"}
+    assert Settings().api.url == "https://example.invalid/api"
 
     monkeypatch.setenv("PREFECT_TEST_MODE", "true")
     assert sources._get_profiles_path() == default_profiles
-    assert loader() == {}
+    assert Settings().api.url is None
