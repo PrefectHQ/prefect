@@ -1111,6 +1111,22 @@ class TestDeepMerge:
         assert isinstance(merged["nested"], CustomDict)
         assert merged["nested"] == {"a": 1}
 
+    def test_deep_merge_handles_a_self_referential_dict(self):
+        dct: dict[str, Any] = {}
+        dct["self"] = dct
+
+        merged = deep_merge(dct, {})
+
+        assert merged["self"] is merged
+
+    def test_deep_merge_copies_a_shared_dict_once(self):
+        shared = {"a": 1}
+
+        merged = deep_merge({"x": shared, "y": shared}, {})
+
+        assert merged["x"] is merged["y"]
+        assert merged["x"] is not shared
+
 
 class TestDeepMergeDicts:
     @pytest.mark.parametrize(
