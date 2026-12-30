@@ -2,7 +2,7 @@
 title: How to use assets to track workflow outputs
 description: Use the @materialize decorator to track the data, files, and models your workflows produce as assets, and declare dependencies between them.
 sidebarTitle: Use assets to track workflow outputs
-keywords: ["asset", "track", "workflow output", "data lineage", "materializer"]
+keywords: ["data lineage", "materializer", "freshness", "stale data", "alert"]
 ---
 <span class="badge cloud"></span>
 
@@ -185,7 +185,85 @@ def environment_specific_pipeline(env: str):
 
 This pattern enables you to reuse the same processing logic across different environments, time periods, or data partitions while maintaining proper asset lineage tracking.
 
+## Alert when an asset goes stale
+
+A flow run that never starts doesn't fail, so failure alerts miss it. To catch data that has stopped updating, create an [automation](/v3/concepts/automations) that expects each materialization to be followed by another one in time.
+
+This automation sends a notification when any asset under `postgres://warehouse/marts/` goes 26 hours without a successful materialization:
+
+```yaml stale-assets.yaml
+name: Stale marts
+description: Notify when a mart has not been materialized for 26 hours
+enabled: true
+trigger:
+  type: event
+  posture: Proactive
+  match:
+    prefect.resource.id: "postgres://warehouse/marts/*"
+  after:
+    - prefect.asset.materialization.succeeded
+  expect:
+    - prefect.asset.materialization.succeeded
+  for_each:
+    - prefect.resource.id
+  threshold: 1
+  within: 93600  # 26 hours: a daily schedule plus 2 hours of slack
+actions:
+  - type: send-notification
+    block_document_id: <notification-block-id>
+    subject: "Stale asset: {{ event.resource.id }}"
+    body: "Last materialized at {{ event.occurred }}."
+```
+
+```bash
+prefect automation create --from-file stale-assets.yaml
+```
+
+Listing the same event in `after` and `expect` restarts the 26-hour window every time the asset is materialized. `for_each` gives each asset its own window. The automation fires once when a window runs out, then waits for the next successful materialization before it starts another.
+
+Some behavior to plan for:
+
+- The first window starts at the first materialization after you create the automation. An asset that has never been materialized doesn't trigger it.
+- A cached task run emits no asset events, so it doesn't restart the window.
+- A failed materialization doesn't restart the window either.
+- The automation checks when the asset was last materialized, not what's in it. To check the contents, validate the data in the task and raise an exception if it's wrong.
+
+<Note>
+On a self-hosted server, this pattern requires Prefect 3.4.15 or later.
+</Note>
+
+<Tip>
+To alert on how often a deployment completes instead of when an asset was last updated, use a [Frequency SLA](/v3/concepts/slas#frequency-sla). SLAs are experimental and only available in Prefect Cloud.
+</Tip>
+
+## Alert on failures downstream of an asset
+
+A materialization event lists its upstream assets as related resources with the role `asset`. Match on that role to be notified when anything built from a given asset fails to materialize:
+
+```yaml downstream-failures.yaml
+name: Failures downstream of raw orders
+enabled: true
+trigger:
+  type: event
+  posture: Reactive
+  match_related:
+    prefect.resource.id: "postgres://warehouse/raw/orders"
+    prefect.resource.role: asset
+  expect:
+    - prefect.asset.materialization.failed
+  threshold: 1
+  within: 0
+actions:
+  - type: send-notification
+    block_document_id: <notification-block-id>
+    subject: "Failed to materialize {{ event.resource.id }}"
+    body: "This asset is built from postgres://warehouse/raw/orders."
+```
+
+Within a flow run, the event lists direct and inherited upstream assets, so this also matches assets several steps downstream. Across flows, it lists only the assets named in `asset_deps`. Add the original source to `asset_deps` in the downstream flow if you want the alert to reach it.
+
 ## Further Reading
 
 - [How to customize asset metadata](/v3/advanced/assets)
 - [Learn about asset health and asset events](/v3/concepts/assets)
+- [Learn about automation triggers](/v3/concepts/event-triggers)

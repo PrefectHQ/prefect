@@ -93,6 +93,8 @@ Currently asset health provides a _visual_ indicator of the operational status o
 
 This health model enables data teams to quickly identify problematic data pipelines at the artifact level, complementing traditional task-level monitoring with data-centric observability. Soon these statuses will be backed by a corresponding event.
 
+Asset health reflects the result of the last materialization, not its age. An asset that last succeeded a week ago is still green. To be notified when an asset stops updating, [create an automation that alerts on stale assets](/v3/how-to-guides/workflows/assets#alert-when-an-asset-goes-stale).
+
 ## Event emission and integration
 
 Assets integrate deeply with Prefect's event system, automatically emitting structured events that enable downstream automation and monitoring:
