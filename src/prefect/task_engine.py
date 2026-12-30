@@ -104,6 +104,7 @@ from prefect.states import (
 from prefect.telemetry.run_telemetry import RunTelemetry
 from prefect.transactions import (
     AsyncTransaction,
+    CommitMode,
     IsolationLevel,
     Transaction,
     atransaction,
@@ -1045,8 +1046,10 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             try:
                 yield txn
                 if self.is_running():
+                    txn.commit_mode = CommitMode.OFF
                     txn.rollback()
                 elif self.state.is_failed():
+                    txn.commit_mode = CommitMode.OFF
                     txn._attach_to_parent = True
                     txn.rollback()
                 else:
@@ -1750,8 +1753,10 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             try:
                 yield txn
                 if self.is_running():
+                    txn.commit_mode = CommitMode.OFF
                     await txn.rollback()
                 elif self.state.is_failed():
+                    txn.commit_mode = CommitMode.OFF
                     txn._attach_to_parent = True
                     await txn.rollback()
                 else:
