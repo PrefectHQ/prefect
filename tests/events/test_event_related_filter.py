@@ -7,12 +7,14 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+import sqlalchemy as sa
 
 from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
 from prefect.events.schemas.events import Event as ClientEvent
 from prefect.server.events.filters import (
     EventRelatedFilter as ServerEventRelatedFilter,
 )
+from prefect.server.events.filters import _is_like_match_expression
 from prefect.server.events.schemas.events import Event as ServerEvent
 
 
@@ -134,3 +136,27 @@ class TestEventRelatedFilterIncludes:
             resource={"prefect.resource.id": "prefect.flow-run.123"},
         )
         assert filter_class(labels={}).includes(event)
+
+
+def test_related_label_query_path_is_case_sensitive_on_sqlite():
+    """Query-path counterpart to the `includes()` case above: on SQLite
+    the related-label expression must not match `world` for `WORLD`."""
+    table = sa.table("label_values", sa.column("value", sa.String))
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE label_values (value TEXT)"))
+        connection.execute(sa.text("INSERT INTO label_values VALUES ('world')"))
+        for match_expression, expected in [
+            ("world", True),
+            ("WORLD", False),
+            ("wo*", True),
+            ("WO*", False),
+            ("!WORLD", True),
+        ]:
+            clause = _is_like_match_expression(
+                table.c.value, match_expression, case_sensitive=True
+            )
+            found = connection.execute(
+                sa.select(sa.func.count()).select_from(table).where(clause)
+            ).scalar()
+            assert bool(found) is expected, match_expression
