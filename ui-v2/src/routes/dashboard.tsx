@@ -259,7 +259,7 @@ function buildFlowRunsFilterFromSearch(
 	if (tags && tags.length > 0) {
 		flowRunsFilterObj.tags = {
 			operator: "and_",
-			all_: tags,
+			any_: tags,
 		};
 	}
 
@@ -642,7 +642,7 @@ export const Route = createFileRoute("/dashboard")({
 			if (deps.tags && deps.tags.length > 0) {
 				workPoolFlowRunsObj.tags = {
 					operator: "and_",
-					all_: deps.tags,
+					any_: deps.tags,
 				};
 			}
 
