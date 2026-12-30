@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import uuid
 from datetime import datetime
 from functools import partial
@@ -9,6 +10,7 @@ from unittest.mock import ANY, AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
+import tzlocal
 from whenever import ItemizedDateDelta, ItemizedDelta, TimeDelta, ZonedDateTime
 
 import prefect
@@ -20,6 +22,7 @@ from prefect.testing.cli import invoke_and_assert
 from prefect.types._datetime import (
     DateTime,
     Duration,
+    create_datetime_instance,
     in_local_tz,
     parse_datetime,
     to_datetime_string,
@@ -44,6 +47,27 @@ def frozen_now(monkeypatch: pytest.MonkeyPatch) -> Generator[DateTime, None, Non
     now = now_fn("UTC")
     monkeypatch.setattr("prefect.types._datetime.now", lambda *_: now)  # type: ignore
     yield now
+
+
+@pytest.fixture
+def tashkent_local_time(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """
+    Makes Asia/Tashkent (UTC+5, no DST) the local timezone and freezes the current
+    time at 01:00 on 16 January 2030 there, which is still 15 January in UTC.
+    """
+    now = create_datetime_instance(datetime(2030, 1, 15, 20, 0, tzinfo=ZoneInfo("UTC")))
+    # `in_local_tz` caches the local timezone the first time it is used, so let it
+    # cache the real one before the change below.
+    in_local_tz(now)
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "Asia/Tashkent")
+        patch.setattr("prefect.types._datetime.now", lambda *_: now)  # type: ignore
+        time.tzset()
+        # dateparser reads the local timezone from tzlocal, which caches it too.
+        tzlocal.reload_localzone()
+        yield
+    time.tzset()
+    tzlocal.reload_localzone()
 
 
 def completed_flow_run():
@@ -245,6 +269,41 @@ async def test_start_at_option_with_tz_schedules_flow_run(
     scheduled_time = flow_run.state.state_details.scheduled_time
 
     assert scheduled_time == expected_start_time.replace(microsecond=0)
+
+
+@pytest.mark.parametrize(
+    "start_at,expected_start_time",
+    [
+        ("tomorrow 10:00", "2030-01-17T10:00:00+05:00"),
+        ("11:30pm", "2030-01-16T23:30:00+05:00"),
+    ],
+)
+async def test_start_at_option_reads_relative_times_as_local_time(
+    deployment_name: str,
+    tashkent_local_time: None,
+    start_at: str,
+    expected_start_time: str,
+    prefect_client: prefect.client.orchestration.PrefectClient,
+):
+    await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=[
+            "deployment",
+            "run",
+            deployment_name,
+            "--start-at",
+            start_at,
+        ],
+    )
+
+    flow_runs = await prefect_client.read_flow_runs()
+    assert len(flow_runs) == 1
+    flow_run = flow_runs[0]
+
+    assert flow_run.state.is_scheduled()
+    scheduled_time = flow_run.state.state_details.scheduled_time
+
+    assert scheduled_time == datetime.fromisoformat(expected_start_time)
 
 
 @pytest.mark.parametrize(

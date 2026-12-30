@@ -472,8 +472,12 @@ async def run(
     else:
         if start_in:
             start_time_raw = "in " + start_in
+            relative_base = datetime.fromtimestamp(now.timestamp(), tz=timezone.utc)
         elif start_at:
             start_time_raw = "at " + start_at
+            # Times without a timezone are read as local time, so "today",
+            # "tomorrow" and "5:30pm" need the local wall-clock time as the base.
+            relative_base = datetime.fromtimestamp(now.timestamp())
         else:
             exit_with_error("No start time specified")
 
@@ -487,9 +491,7 @@ async def run(
                         "TO_TIMEZONE": "UTC",
                         "RETURN_AS_TIMEZONE_AWARE": False,
                         "PREFER_DATES_FROM": "future",
-                        "RELATIVE_BASE": datetime.fromtimestamp(
-                            now.timestamp(), tz=timezone.utc
-                        ),
+                        "RELATIVE_BASE": relative_base,
                     },
                 )
             except Exception as exc:
