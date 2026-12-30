@@ -431,7 +431,7 @@ def _normalize_rrule_dtstart(
         target_timezone is None or source_tz == target_timezone
     ):
         if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
-            target_tz = dateutil.tz.gettz(effective_tz)
+            target_tz = _get_tzinfo(effective_tz)
             plain_until = datetime.datetime(
                 until.year,
                 until.month,
@@ -519,11 +519,15 @@ def _normalize_rrule_dtstart(
                             (plain_dtstart.hour + k * hour_step) % 24
                             for k in range(24 // hour_step)
                         }
-                    unit_seconds = {
-                        dateutil.rrule.HOURLY: 3600,
-                        dateutil.rrule.MINUTELY: 60,
-                        dateutil.rrule.SECONDLY: 1,
-                    }.get(freq)
+                    unit_seconds = (
+                        {
+                            dateutil.rrule.HOURLY: 3600,
+                            dateutil.rrule.MINUTELY: 60,
+                            dateutil.rrule.SECONDLY: 1,
+                        }.get(freq)
+                        if isinstance(freq, int)
+                        else None
+                    )
                     has_subdaily_filters = (
                         any(
                             orig_rule.get(k) is not None
@@ -583,6 +587,8 @@ def _normalize_rrule_dtstart(
                             ):
                                 continue
                             gap_seconds = int((after_off - before_off).total_seconds())
+                            if end_ts >= ts + gap_seconds:
+                                continue
                             gap_end = probe_local.replace(tzinfo=None)
                             gap_start = gap_end - datetime.timedelta(
                                 seconds=gap_seconds
@@ -686,7 +692,7 @@ def _normalize_rrule_dtstart(
     if target_timezone is None:
         target_timezone = "UTC"
 
-    target_tz = dateutil.tz.gettz(target_timezone)
+    target_tz = _get_tzinfo(target_timezone)
     # Convert to plain stdlib datetime so Pendulum-backed DateTime subclasses
     # never drop tzinfo on astimezone() or emit deprecated .replace() warnings.
     plain_dtstart = datetime.datetime(
@@ -1362,7 +1368,7 @@ class RRuleSchedule(PrefectBaseModel):
                             "Cannot adopt timezone from an EXRULE with an "
                             f"ambiguous repeated-hour DTSTART: {ex_source_tz!r}"
                         )
-                    adopted_tz = dateutil.tz.gettz(ex_source_tz)
+                    adopted_tz = _get_tzinfo(ex_source_tz)
                     if ex_until is not None and ex_until.tzinfo is not None:
                         _u = _convert_until_to_target_tz(
                             datetime.datetime(
@@ -1517,7 +1523,7 @@ class RRuleSchedule(PrefectBaseModel):
                     and ex_until is not None
                     and ex_until.tzinfo is not None
                 ):
-                    target_tz = dateutil.tz.gettz(timezone)
+                    target_tz = _get_tzinfo(timezone)
                     plain_until = datetime.datetime(
                         ex_until.year,
                         ex_until.month,

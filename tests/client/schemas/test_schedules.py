@@ -2423,7 +2423,7 @@ class TestRRuleScheduleFromRRule:
             dateutil.rrule.HOURLY,
             interval=24,
             dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
-            until=datetime.datetime(2026, 3, 8, 8, 0, tzinfo=datetime.timezone.utc),
+            until=datetime.datetime(2026, 3, 8, 7, 15, tzinfo=datetime.timezone.utc),
         )
         with pytest.raises(ValueError, match="generated DST gap"):
             RRuleSchedule.from_rrule(r)
@@ -2481,6 +2481,35 @@ class TestRRuleScheduleFromRRule:
         expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
         actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
         assert len(actual) == 47
+        assert actual == expected
+
+    def test_daily_0230_with_december_until_preserves_roundtrip(self):
+        ny = dateutil.tz.gettz("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 1, 5, 2, 30, tzinfo=ny),
+            until=datetime.datetime(2026, 12, 31, 9, 0, tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert actual == expected
+
+    def test_from_rrule_normalization_preserves_zoneinfo_fallback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        kolkata = ZoneInfo("Asia/Kolkata")
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda name: None)
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=kolkata),
+            until=datetime.datetime(2026, 1, 5, 10, 0, tzinfo=kolkata),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Asia/Kolkata"
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
         assert actual == expected
 
 
