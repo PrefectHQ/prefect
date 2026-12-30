@@ -288,63 +288,101 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
     wildcards anywhere in the expression (translated to SQL LIKE `%`/`_`),
     and a leading `!` negates the match.
 
-    Matching simulates the pattern as a bit-parallel NFA instead of
-    translating it to a regex or rescanning after each `*`: a
-    subscriber-supplied pattern must not stall the stream dispatch path
-    with backtracking (many `*` segments) or quadratic rescans (one `*`
-    followed by a long literal that never matches). Each character of
-    the value is processed once, updating the set of pattern positions
-    that can be active, held as a bitmask.
+    Matching splits the expression into the literal segments between
+    `*`s instead of translating it to a regex or simulating it position
+    by position: a subscriber-supplied pattern must not stall the stream
+    dispatch path with backtracking (many `*` segments), quadratic
+    rescans (one `*` before a long literal that never matches), or
+    preparation that grows with the pattern length (a long literal
+    against an equally long value). Anchored segments are checked with
+    `startswith` and unanchored segments are located with `str.find`,
+    so the scanning happens in C string operations rather than a
+    Python loop over pattern positions.
     """
     if value is None:
         return False
 
     negated = expected.startswith("!")
     expression = expected.removeprefix("!")
-    # Bound the work below by the value, not the pattern: every non-`*`
-    # character must consume one character of the value, so a pattern
-    # whose minimum match length exceeds the value cannot match, and a
-    # pattern without `*` must match the value's length exactly. Without
-    # this, a subscriber could force quadratic bitmask preparation with
-    # a very long literal pattern against a short label value. `count`
-    # keeps this check a single linear scan.
+    # Every non-`*` character must consume one character of the value,
+    # so a pattern whose minimum match length exceeds the value cannot
+    # match, and a pattern without `*` must match the value's length
+    # exactly. `count` keeps this check a single linear scan.
     star_count = expression.count("*")
     minimum_length = len(expression) - star_count
     if minimum_length > len(value) or (not star_count and minimum_length != len(value)):
         return negated
-    # Consecutive `*`s match the same values as one.
-    collapsed: list[str] = []
-    for character in expression:
-        if character != "*" or not collapsed or collapsed[-1] != "*":
-            collapsed.append(character)
-    pattern = "".join(collapsed)
 
-    star_positions = 0
-    any_positions = 0
-    literal_positions: dict[str, int] = {}
-    for position, character in enumerate(pattern):
-        if character == "*":
-            star_positions |= 1 << position
-        elif character == "?":
-            any_positions |= 1 << position
-        else:
-            literal_positions[character] = (
-                literal_positions.get(character, 0) | 1 << position
-            )
+    def segment_matches_at(segment: str, start: int) -> bool:
+        # The caller guarantees the segment fits at `start`; only the
+        # literal runs between `?` wildcards need checking.
+        if "?" not in segment:
+            return value.startswith(segment, start)
+        if not segment.strip("?"):
+            return True
+        offset = start
+        for run in segment.split("?"):
+            if run and not value.startswith(run, offset):
+                return False
+            offset += len(run) + 1
+        return True
 
-    # Bit i set means pattern position i can be next; position
-    # len(pattern) is acceptance. A `*` can also match nothing, so the
-    # position after an active `*` is active too (collapsing `*`s makes
-    # one such step enough).
-    active = 1
-    active |= (active & star_positions) << 1
-    for character in value:
-        matching = literal_positions.get(character, 0) | any_positions
-        active = ((active & matching) << 1) | (active & star_positions)
-        active |= (active & star_positions) << 1
-        if not active:
-            break
-    match = bool(active & (1 << len(pattern)))
+    def find_segment(segment: str, start: int, limit: int) -> int | None:
+        # Earliest match of `segment` at or after `start` that ends by
+        # `limit`, returned as its end offset. The segment's longest
+        # literal run anchors the search via `str.find`; the remaining
+        # runs are then verified at their fixed offsets.
+        runs: list[tuple[int, str]] = []
+        offset = 0
+        for run in segment.split("?"):
+            if run:
+                runs.append((offset, run))
+            offset += len(run) + 1
+        if not runs:
+            end = start + len(segment)
+            return end if end <= limit else None
+        anchor_offset, anchor = max(runs, key=lambda item: len(item[1]))
+        search_from = start + anchor_offset
+        search_until = limit - (len(segment) - anchor_offset - len(anchor))
+        while True:
+            found = value.find(anchor, search_from, search_until)
+            if found == -1:
+                return None
+            candidate = found - anchor_offset
+            if all(
+                value.startswith(run, candidate + run_offset)
+                for run_offset, run in runs
+                if run_offset != anchor_offset
+            ):
+                return candidate + len(segment)
+            search_from = found + 1
+
+    segments = expression.split("*")
+    if len(segments) == 1:
+        match = segment_matches_at(segments[0], 0)
+        return not match if negated else match
+
+    # The last segment is anchored to the end of the value unless the
+    # expression ends with `*`; everything before it must end by then.
+    last = segments[-1]
+    limit = len(value) - len(last)
+    match = limit >= 0
+    position = 0
+    first = segments[0]
+    if match and first:
+        match = len(first) <= limit and segment_matches_at(first, 0)
+        position = len(first)
+    if match:
+        for segment in segments[1:-1]:
+            if not segment:
+                continue
+            end = find_segment(segment, position, limit)
+            if end is None:
+                match = False
+                break
+            position = end
+    if match and last:
+        match = position <= limit and segment_matches_at(last, limit)
     return not match if negated else match
 
 
