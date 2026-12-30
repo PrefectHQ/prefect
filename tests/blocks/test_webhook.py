@@ -1,5 +1,8 @@
+import asyncio
 import json
+import threading
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock
 
 import pytest
@@ -29,13 +32,13 @@ class TestWebhook:
         insecure_webhook = Webhook(method="GET", url="http://google.com", verify=False)
         assert not getattr(insecure_webhook, "verify")
         assert (
-            insecure_webhook._client._transport._pool._ssl_context.verify_mode.name
+            insecure_webhook._get_client()._transport._pool._ssl_context.verify_mode.name
             == "CERT_NONE"
         )
 
         secure_webhook = Webhook(method="GET", url="http://google.com")
         assert (
-            secure_webhook._client._transport._pool._ssl_context.verify_mode.name
+            secure_webhook._get_client()._transport._pool._ssl_context.verify_mode.name
             == "CERT_REQUIRED"
         )
 
@@ -100,6 +103,41 @@ class TestWebhook:
         send_mock.assert_called_with(
             method="GET", url="http://google.com", headers={"foo": "bar"}, json=None
         )
+
+    def test_webhook_can_be_called_repeatedly(self):
+        received: list[int] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # keeps connections alive between calls
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["content-length"]))
+                received.append(json.loads(body)["call"])
+                self.send_response(200)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        webhook = Webhook(url=f"http://127.0.0.1:{server.server_port}")
+
+        async def call_twice(first: int):
+            await asyncio.gather(
+                webhook.call({"call": first}), webhook.call({"call": first + 1})
+            )
+
+        try:
+            # each `asyncio.run` uses a new event loop
+            asyncio.run(call_twice(0))
+            asyncio.run(call_twice(2))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert sorted(received) == [0, 1, 2, 3]
 
     async def test_save_and_load_webhook(self):
         secure_block_name = f"secure-webhook-test-{uuid.uuid4()}"

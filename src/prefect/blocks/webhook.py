@@ -13,17 +13,6 @@ from prefect.utilities.urls import (
     validate_restricted_url,
 )
 
-# Use a global HTTP transport to maintain a process-wide connection pool for
-# interservice requests
-_http_transport = AsyncHTTPTransport()
-_insecure_http_transport = AsyncHTTPTransport(verify=False)
-# Separate pools for calls that must be protected from DNS-rebinding SSRF.  The
-# protected transport validates the resolved IP at connection time and connects
-# to the pre-resolved address, closing the TOCTOU window exploited by DNS
-# rebinding attacks.
-_safe_http_transport = SSRFProtectedAsyncHTTPTransport()
-_safe_insecure_http_transport = SSRFProtectedAsyncHTTPTransport(verify=False)
-
 
 class Webhook(Block):
     """
@@ -61,14 +50,19 @@ class Webhook(Block):
         description="Whether or not to enforce a secure connection to the webhook.",
     )
 
-    def block_initialization(self) -> None:
+    def _get_client(self) -> AsyncClient:
+        """
+        Create a client for a single call. A closed client can't be reopened, and
+        pooled connections can't be used from another event loop.
+        """
         if self.allow_private_urls:
-            transport = _http_transport if self.verify else _insecure_http_transport
+            transport = AsyncHTTPTransport(verify=self.verify)
         else:
-            transport = (
-                _safe_http_transport if self.verify else _safe_insecure_http_transport
-            )
-        self._client = AsyncClient(transport=transport)
+            # Validates the resolved IP at connection time and connects to the
+            # pre-resolved address, closing the TOCTOU window exploited by DNS
+            # rebinding attacks.
+            transport = SSRFProtectedAsyncHTTPTransport(verify=self.verify)
+        return AsyncClient(transport=transport)
 
     async def call(self, payload: dict[str, Any] | str | None = None) -> Response:
         """
@@ -80,16 +74,16 @@ class Webhook(Block):
         if not self.allow_private_urls:
             validate_restricted_url(self.url.get_secret_value())
 
-        async with self._client:
+        async with self._get_client() as client:
             if isinstance(payload, str):
-                return await self._client.request(
+                return await client.request(
                     method=self.method,
                     url=self.url.get_secret_value(),
                     headers=self.headers.get_secret_value(),
                     content=payload,
                 )
             else:
-                return await self._client.request(
+                return await client.request(
                     method=self.method,
                     url=self.url.get_secret_value(),
                     headers=self.headers.get_secret_value(),
