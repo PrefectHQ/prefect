@@ -21,6 +21,7 @@ from rich.pretty import Pretty
 from rich.table import Table
 
 import prefect.cli._app as _cli
+from prefect._internal.schemas.validators import validate_cron_schedule_not_random
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
@@ -832,6 +833,12 @@ async def create_schedule(
             cron_schedule["timezone"] = timezone
 
         schedule = CronSchedule(**cron_schedule)
+        # The server rejects these on write too, but `--replace` deletes the
+        # existing schedules first, so check before anything is deleted.
+        try:
+            validate_cron_schedule_not_random(schedule)
+        except ValueError as exc:
+            return exit_with_error(str(exc))
 
     if rrule_string is not None:
         if "TZID" in rrule_string and not timezone:
