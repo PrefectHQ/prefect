@@ -1379,3 +1379,67 @@ class TestHooks:
 
             assert txn is not None
             spy.assert_called_once_with(txn)
+
+
+class TestDetachedChildRollback:
+    def test_detached_child_rollback_does_not_roll_back_parent(self):
+        events: list[str] = []
+
+        with transaction() as parent:
+            parent.stage(
+                None,
+                on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                on_rollback_hooks=[lambda txn: events.append("parent_rollback")],
+            )
+            with transaction() as child:
+                child.stage(
+                    None,
+                    on_rollback_hooks=[lambda txn: events.append("child_rollback")],
+                )
+                with transaction() as grandchild:
+                    grandchild.stage(
+                        None,
+                        on_rollback_hooks=[
+                            lambda txn: events.append("grandchild_rollback")
+                        ],
+                    )
+                child._attach_to_parent = False
+                child.rollback()
+
+            assert get_transaction() is parent
+            assert not parent.is_rolled_back()
+            assert child not in parent.children
+
+        assert parent.is_committed()
+        assert events == ["child_rollback", "grandchild_rollback", "parent_commit"]
+
+    async def test_detached_child_rollback_does_not_roll_back_parent_async(self):
+        events: list[str] = []
+
+        async with atransaction() as parent:
+            parent.stage(
+                None,
+                on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                on_rollback_hooks=[lambda txn: events.append("parent_rollback")],
+            )
+            async with atransaction() as child:
+                child.stage(
+                    None,
+                    on_rollback_hooks=[lambda txn: events.append("child_rollback")],
+                )
+                async with atransaction() as grandchild:
+                    grandchild.stage(
+                        None,
+                        on_rollback_hooks=[
+                            lambda txn: events.append("grandchild_rollback")
+                        ],
+                    )
+                child._attach_to_parent = False
+                await child.rollback()
+
+            assert get_transaction() is parent
+            assert not parent.is_rolled_back()
+            assert child not in parent.children
+
+        assert parent.is_committed()
+        assert events == ["child_rollback", "grandchild_rollback", "parent_commit"]

@@ -36,6 +36,7 @@ from prefect.filesystems import LocalFileSystem
 from prefect.flow_engine import run_flow_async, run_flow_sync
 from prefect.flow_runs import suspend_flow_run
 from prefect.futures import PrefectConcurrentFuture
+from prefect.locking.memory import MemoryLockManager
 from prefect.logging import get_run_logger
 from prefect.results import ResultRecord, ResultStore
 from prefect.server.schemas.core import ConcurrencyLimitV2
@@ -61,6 +62,7 @@ from prefect.testing.utilities import exceptions_equal
 from prefect.transactions import (
     AsyncTransaction,
     CommitMode,
+    IsolationLevel,
     Transaction,
     atransaction,
     get_transaction,
@@ -4035,6 +4037,656 @@ class TestTransactionHooks:
         if has_parent:
             expected.append("parent_commit" if recover else "parent_rollback")
         assert events == expected
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize("retries,recover", [(0, False), (1, False), (1, True)])
+    async def test_raised_exception_retry_transaction_hooks(
+        self,
+        is_async: bool,
+        retries: int,
+        recover: bool,
+    ):
+        attempts = 0
+        events: list[str] = []
+
+        def write_report() -> str:
+            return "42 rows"
+
+        async def async_write_report() -> str:
+            return write_report()
+
+        writer = task(
+            async_write_report if is_async else write_report,
+            persist_result=False,
+        )
+
+        @writer.on_rollback
+        def undo_report(txn: Transaction) -> None:
+            events.append("writer_rollback")
+
+        @writer.on_commit
+        def commit_report(txn: Transaction) -> None:
+            events.append("writer_commit")
+
+        def notify() -> str:
+            nonlocal attempts
+            attempts += 1
+            if recover and attempts > 1:
+                return "notified"
+            raise ConnectionError("temporary")
+
+        async def async_notify() -> str:
+            return notify()
+
+        notifier = task(
+            async_notify if is_async else notify,
+            retries=retries,
+            persist_result=False,
+        )
+
+        @notifier.on_commit
+        def commit_notify(txn: Transaction) -> None:
+            events.append("notifier_commit")
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> str:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    await writer()
+                    return await notifier()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @flow
+            def pipeline() -> str:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    writer()
+                    return notifier()
+
+            state = pipeline(return_state=True)
+
+        assert attempts == retries + 1
+        if recover:
+            assert state.is_completed()
+            assert await state.result() == "notified"
+            assert events == ["writer_commit", "notifier_commit", "parent_commit"]
+        else:
+            assert state.is_failed()
+            assert events == ["parent_rollback", "writer_rollback"]
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_retry_condition_fn_false_rolls_back_parent(self, is_async: bool):
+        attempts = 0
+        events: list[str] = []
+
+        def setup_step() -> str:
+            return "done"
+
+        async def async_setup_step() -> str:
+            return setup_step()
+
+        setup_task = task(
+            async_setup_step if is_async else setup_step,
+            persist_result=False,
+        )
+
+        @setup_task.on_rollback
+        def undo_setup(txn: Transaction) -> None:
+            events.append("setup_rollback")
+
+        def fail_once() -> str:
+            nonlocal attempts
+            attempts += 1
+            raise ValueError("non-retryable")
+
+        async def async_fail_once() -> str:
+            return fail_once()
+
+        failing_task = task(
+            async_fail_once if is_async else fail_once,
+            retries=2,
+            retry_condition_fn=lambda t, tr, s: False,
+            persist_result=False,
+        )
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> None:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    await setup_task()
+                    await failing_task()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @flow
+            def pipeline() -> None:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    setup_task()
+                    failing_task()
+
+            state = pipeline(return_state=True)
+
+        assert attempts == 1
+        assert state.is_failed()
+        assert events == ["parent_rollback", "setup_rollback"]
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_keyed_transaction_commits_after_task_retry(self, is_async: bool):
+        key = f"keyed-retry-txn-{uuid4()}"
+        work_runs = 0
+        flaky_attempts = 0
+
+        def do_work() -> str:
+            nonlocal work_runs
+            work_runs += 1
+            return f"work-{work_runs}"
+
+        async def async_do_work() -> str:
+            return do_work()
+
+        worker = task(async_do_work if is_async else do_work)
+
+        def flaky() -> str:
+            nonlocal flaky_attempts
+            flaky_attempts += 1
+            if flaky_attempts == 1:
+                raise RuntimeError("transient")
+            return "ok"
+
+        async def async_flaky() -> str:
+            return flaky()
+
+        flaky_task = task(async_flaky if is_async else flaky, retries=1)
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> bool:
+                async with atransaction(key=key) as txn:
+                    if txn.is_committed():
+                        return True
+                    await worker()
+                    await flaky_task()
+                    return False
+
+            assert await pipeline() is False
+            assert await pipeline() is True
+        else:
+
+            @flow
+            def pipeline() -> bool:
+                with transaction(key=key) as txn:
+                    if txn.is_committed():
+                        return True
+                    worker()
+                    flaky_task()
+                    return False
+
+            assert pipeline() is False
+            assert pipeline() is True
+
+        assert flaky_attempts == 2
+        assert work_runs == 1
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_later_failure_rolls_back_recovered_task(self, is_async: bool):
+        attempts = 0
+        recovered_rollback_ran = False
+
+        def recoverable() -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient")
+            return "recovered"
+
+        async def async_recoverable() -> str:
+            return recoverable()
+
+        recoverable_task = task(
+            async_recoverable if is_async else recoverable,
+            retries=1,
+            persist_result=False,
+        )
+
+        @recoverable_task.on_rollback
+        def undo_recoverable(txn: Transaction) -> None:
+            nonlocal recovered_rollback_ran
+            recovered_rollback_ran = True
+
+        def fail_later() -> None:
+            raise ValueError("permanent")
+
+        async def async_fail_later() -> None:
+            fail_later()
+
+        later_task = task(
+            async_fail_later if is_async else fail_later,
+            persist_result=False,
+        )
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> None:
+                async with atransaction():
+                    await recoverable_task()
+                    await later_task()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @flow
+            def pipeline() -> None:
+                with transaction():
+                    recoverable_task()
+                    later_task()
+
+            state = pipeline(return_state=True)
+
+        assert attempts == 2
+        assert state.is_failed()
+        assert recovered_rollback_ran is True
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_outer_cached_task_with_inner_retrying_task(self, is_async: bool):
+        inner_attempts = 0
+        outer_runs = 0
+        outer_rollback_ran = False
+
+        def inner() -> str:
+            nonlocal inner_attempts
+            inner_attempts += 1
+            if inner_attempts == 1:
+                raise RuntimeError("transient inner")
+            return "inner-ok"
+
+        async def async_inner() -> str:
+            return inner()
+
+        inner_task = task(async_inner if is_async else inner, retries=1)
+
+        if is_async:
+
+            @task(cache_policy=INPUTS)
+            async def outer(x: str) -> str:
+                nonlocal outer_runs
+                outer_runs += 1
+                return await inner_task()
+
+            @outer.on_rollback
+            def undo_outer(txn: Transaction) -> None:
+                nonlocal outer_rollback_ran
+                outer_rollback_ran = True
+
+            @flow
+            async def pipeline() -> tuple[str, str]:
+                key = str(uuid4())
+                return await outer(key), await outer(key)
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @task(cache_policy=INPUTS)
+            def outer(x: str) -> str:
+                nonlocal outer_runs
+                outer_runs += 1
+                return inner_task()
+
+            @outer.on_rollback
+            def undo_outer(txn: Transaction) -> None:
+                nonlocal outer_rollback_ran
+                outer_rollback_ran = True
+
+            @flow
+            def pipeline() -> tuple[str, str]:
+                key = str(uuid4())
+                return outer(key), outer(key)
+
+            state = pipeline(return_state=True)
+
+        assert state.is_completed()
+        assert await state.result() == ("inner-ok", "inner-ok")
+        assert inner_attempts == 2
+        assert outer_runs == 1
+        assert outer_rollback_ran is False
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_retrying_task_rolls_back_own_child_without_rolling_back_parent(
+        self,
+        is_async: bool,
+    ):
+        attempts = 0
+        events: list[str] = []
+
+        def child_step(attempt: int) -> str:
+            return f"child-{attempt}"
+
+        async def async_child_step(attempt: int) -> str:
+            return child_step(attempt)
+
+        child_task = task(
+            async_child_step if is_async else child_step,
+            persist_result=False,
+        )
+
+        @child_task.on_rollback
+        def undo_child(txn: Transaction) -> None:
+            events.append("child_rollback")
+
+        @child_task.on_commit
+        def commit_child(txn: Transaction) -> None:
+            events.append("child_commit")
+
+        if is_async:
+
+            @task(retries=1, persist_result=False)
+            async def retrying_parent_step() -> str:
+                nonlocal attempts
+                attempts += 1
+                await child_task(attempts)
+                if attempts == 1:
+                    raise RuntimeError("transient")
+                return "ok"
+
+            @flow
+            async def pipeline() -> str:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return await retrying_parent_step()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @task(retries=1, persist_result=False)
+            def retrying_parent_step() -> str:
+                nonlocal attempts
+                attempts += 1
+                child_task(attempts)
+                if attempts == 1:
+                    raise RuntimeError("transient")
+                return "ok"
+
+            @flow
+            def pipeline() -> str:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return retrying_parent_step()
+
+            state = pipeline(return_state=True)
+
+        assert state.is_completed()
+        assert attempts == 2
+        assert events == ["child_rollback", "child_commit", "parent_commit"]
+
+    @pytest.mark.timeout(method="thread")
+    @pytest.mark.parametrize("is_async", [False, True])
+    @pytest.mark.parametrize("retries,recover", [(0, False), (1, True)])
+    async def test_timeout_retry_transaction_rollback(
+        self,
+        is_async: bool,
+        retries: int,
+        recover: bool,
+    ):
+        attempts = 0
+        events: list[str] = []
+
+        def setup_step() -> str:
+            return "setup"
+
+        async def async_setup_step() -> str:
+            return setup_step()
+
+        setup_task = task(
+            async_setup_step if is_async else setup_step,
+            persist_result=False,
+        )
+
+        @setup_task.on_rollback
+        def undo_setup(txn: Transaction) -> None:
+            events.append("setup_rollback")
+
+        if is_async:
+
+            @task(retries=retries, timeout_seconds=0.1, persist_result=False)
+            async def slow_task() -> str:
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    await anyio.sleep(2)
+                return "fast"
+
+            @flow
+            async def pipeline() -> str:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    await setup_task()
+                    return await slow_task()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @task(retries=retries, timeout_seconds=0.1, persist_result=False)
+            def slow_task() -> str:
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    time.sleep(2)
+                return "fast"
+
+            @flow
+            def pipeline() -> str:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    setup_task()
+                    return slow_task()
+
+            state = pipeline(return_state=True)
+
+        assert attempts == retries + 1
+        if recover:
+            assert state.is_completed()
+            assert await state.result() == "fast"
+            assert events == ["parent_commit"]
+        else:
+            assert state.is_failed()
+            assert events == ["parent_rollback", "setup_rollback"]
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_generator_task_retry_in_transaction(self, is_async: bool):
+        attempts = 0
+        events: list[str] = []
+
+        def setup_step() -> str:
+            return "setup"
+
+        async def async_setup_step() -> str:
+            return setup_step()
+
+        setup_task = task(
+            async_setup_step if is_async else setup_step,
+            persist_result=False,
+        )
+
+        @setup_task.on_rollback
+        def undo_setup(txn: Transaction) -> None:
+            events.append("setup_rollback")
+
+        if is_async:
+
+            @task(retries=1, persist_result=False)
+            async def flaky_gen():
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("transient gen error")
+                yield 1
+                yield 2
+
+            @flow
+            async def pipeline() -> list[int]:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    await setup_task()
+                    return [item async for item in flaky_gen()]
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @task(retries=1, persist_result=False)
+            def flaky_gen():
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise RuntimeError("transient gen error")
+                yield 1
+                yield 2
+
+            @flow
+            def pipeline() -> list[int]:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    setup_task()
+                    return list(flaky_gen())
+
+            state = pipeline(return_state=True)
+
+        assert state.is_completed()
+        assert await state.result() == [1, 2]
+        assert attempts == 2
+        assert events == ["parent_commit"]
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_serializable_retrying_task_releases_lock_between_attempts(
+        self,
+        is_async: bool,
+    ):
+        attempts = 0
+        events: list[str] = []
+        lock_manager = MemoryLockManager()
+        policy = INPUTS.configure(
+            isolation_level=IsolationLevel.SERIALIZABLE,
+            lock_manager=lock_manager,
+        )
+
+        def flaky(x: str) -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient")
+            return f"ok-{x}"
+
+        async def async_flaky(x: str) -> str:
+            return flaky(x)
+
+        flaky_task = task(
+            async_flaky if is_async else flaky,
+            retries=1,
+            cache_policy=policy,
+        )
+        key = str(uuid4())
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> str:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return await flaky_task(key)
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @flow
+            def pipeline() -> str:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return flaky_task(key)
+
+            state = pipeline(return_state=True)
+
+        assert state.is_completed()
+        assert await state.result() == f"ok-{key}"
+        assert attempts == 2
+        assert events == ["parent_commit"]
 
     async def test_task_transitions_to_rolled_back_on_transaction_rollback(
         self,
