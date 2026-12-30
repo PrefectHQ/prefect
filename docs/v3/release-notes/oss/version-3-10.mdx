@@ -1,0 +1,77 @@
+---
+title: 3.10
+description: Prefect 3.10.0 changes to tasks, schedules, concurrency, and container images.
+keywords: ["changelog", "filesystem locks", "task options", "container signing"]
+---
+
+## 3.10.0 - A room without a Vue
+
+*Released on December 30, 2026*
+
+The new Prefect UI is now the only Prefect UI. It has been the default since 3.8, and this release completes the move by removing the V1 UI. Your old bookmarks still work: they redirect to the same page in the new UI, and the main list pages keep your filters. If you set `PREFECT_SERVER_UI_V2_ENABLED=false` to stay on V1, that setting no longer has any effect.
+
+**New Features 🎉**
+
+* Sign published Prefect container image digests with Cosign v3 or later; verify newly published images with the documented `cosign verify` command by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24573](https://github.com/PrefectHQ/prefect/pull/24573)
+* Render a UI URL for `DeploymentResponse` values in automation templates by [@parabol123654](https://github.com/parabol123654) in [#24558](https://github.com/PrefectHQ/prefect/pull/24558)
+
+**Enhancements ➕➕**
+
+* Complete the move to the new UI by removing the V1 UI and redirecting old links by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24776](https://github.com/PrefectHQ/prefect/pull/24776)
+* Find flows by the tags on their runs from the Flows page, instead of by tags set on the flow through the API by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24776](https://github.com/PrefectHQ/prefect/pull/24776)
+* Show runs with any of the selected tags on every Dashboard card by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24776](https://github.com/PrefectHQ/prefect/pull/24776)
+* Warn when blocks receive unexpected fields by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#22772](https://github.com/PrefectHQ/prefect/pull/22772)
+* Default an omitted or null `collision_strategy` to `ENQUEUE` in `prefect deploy`; invalid values still fail validation by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24569](https://github.com/PrefectHQ/prefect/pull/24569)
+* Let `Task.with_options` override inherited `cache_key_fn` and `cache_policy` values by [@kunalgoesbyken](https://github.com/kunalgoesbyken) in [#24715](https://github.com/PrefectHQ/prefect/pull/24715)
+* Accept seconds for `PREFECT_SERVER_EVENTS_RELATED_RESOURCE_CACHE_TTL` by [@AHKSammich](https://github.com/AHKSammich) in [#24562](https://github.com/PrefectHQ/prefect/pull/24562)
+* Jitter the wait between flow-run polls in `run_deployment` by [@longbuivan](https://github.com/longbuivan) in [#24446](https://github.com/PrefectHQ/prefect/pull/24446)
+* Forward `run_shell_script` output to the active run logger by [@yeshen246800-source](https://github.com/yeshen246800-source) in [#24473](https://github.com/PrefectHQ/prefect/pull/24473)
+* Parse `--job-variable` JSON values that contain `=` in `prefect deploy` by [@z4forzubair](https://github.com/z4forzubair) in [#24609](https://github.com/PrefectHQ/prefect/pull/24609)
+* List all global concurrency limits in `prefect gcl ls` by [@zain2983](https://github.com/zain2983) in [#24631](https://github.com/PrefectHQ/prefect/pull/24631)
+* Paginate all resource reads in `prefect transfer` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24679](https://github.com/PrefectHQ/prefect/pull/24679)
+* Group block schema references by parent ID to reduce repeated work per query by [@sandy-sachin7](https://github.com/sandy-sachin7) in [#24669](https://github.com/PrefectHQ/prefect/pull/24669)
+* Remove the deprecated `prefect.utilities.pydantic.JsonPatch` import. The upstream `jsonpatch.JsonPatch` class does not include Prefect’s Pydantic hooks, so it is not a drop-in replacement for code that relies on them; preserve the required hooks when choosing a replacement by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24593](https://github.com/PrefectHQ/prefect/pull/24593)
+
+**Bug Fixes 🐞**
+
+* Handle `default_factory` parameter defaults for tasks and flows by [@kingsley-123](https://github.com/kingsley-123) in [#23811](https://github.com/PrefectHQ/prefect/pull/23811)
+* Keep Custom Run parameter forms on the branch matching their discriminator so submissions do not fall back to the first option by [@yaar-trail](https://github.com/yaar-trail) in [#24426](https://github.com/PrefectHQ/prefect/pull/24426)
+* Validate `source` and `work_pool_id` combinations for client-side `WorkPoolAction` models by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24572](https://github.com/PrefectHQ/prefect/pull/24572)
+* Match multi-word state names in `prefect task-run ls --state` by [@parabol123654](https://github.com/parabol123654) in [#24560](https://github.com/PrefectHQ/prefect/pull/24560)
+* Reject empty variable names and report a readable error from `prefect variable set` by [@DanShinde](https://github.com/DanShinde) in [#24043](https://github.com/PrefectHQ/prefect/pull/24043) and [#24044](https://github.com/PrefectHQ/prefect/pull/24044)
+* Return `422` instead of `500` for oversized run-history and event-count intervals by [@Ajitsharmas](https://github.com/Ajitsharmas) in [#24313](https://github.com/PrefectHQ/prefect/pull/24313)
+* Report server errors from `prefect gcl update` by [@arturict](https://github.com/arturict) in [#24577](https://github.com/PrefectHQ/prefect/pull/24577)
+* Return `422` for flow-run input keys with invalid characters by [@Krish231204](https://github.com/Krish231204) in [#24600](https://github.com/PrefectHQ/prefect/pull/24600)
+* Deduplicate actions when event-triggered automation events are redelivered by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24441](https://github.com/PrefectHQ/prefect/pull/24441)
+* Return hydration errors for non-string Jinja templates and variable names by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24623](https://github.com/PrefectHQ/prefect/pull/24623)
+* Return `422` for tag concurrency limits with invalid characters by [@Krish231204](https://github.com/Krish231204) in [#24566](https://github.com/PrefectHQ/prefect/pull/24566)
+* Reuse the transition ID when re-proposing a flow-run state after `WAIT` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24587](https://github.com/PrefectHQ/prefect/pull/24587)
+* Emit flow-run state events after the transaction commits by [@neelamsanthoshkumar](https://github.com/neelamsanthoshkumar) in [#24498](https://github.com/PrefectHQ/prefect/pull/24498)
+* Accept timezone-less datetimes in flow-run graph and deployment-schedule endpoints by [@Krish231204](https://github.com/Krish231204) in [#24602](https://github.com/PrefectHQ/prefect/pull/24602)
+* Release concurrency slots correctly when a global concurrency limit is lowered to zero by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24622](https://github.com/PrefectHQ/prefect/pull/24622)
+* Keep paginated `task-run logs --tail --reverse` output in the correct order by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24639](https://github.com/PrefectHQ/prefect/pull/24639)
+* Preserve a subflow’s final state when its parent flow is cancelled by [@SpiliosDimakopoulos](https://github.com/SpiliosDimakopoulos) in [#24681](https://github.com/PrefectHQ/prefect/pull/24681)
+* Validate schedule timezones with `zoneinfo`, preserve explicit `Schedule.active` values, and handle UTC-offset day boundaries on Python 3.13 and later by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24652](https://github.com/PrefectHQ/prefect/pull/24652), [#24638](https://github.com/PrefectHQ/prefect/pull/24638), and [#24629](https://github.com/PrefectHQ/prefect/pull/24629)
+* Defer authenticated UI API requests until authentication has resolved by [@possibleall11](https://github.com/possibleall11) in [#24659](https://github.com/PrefectHQ/prefect/pull/24659)
+* Include untyped artifacts when filtering with `type.not_any_` by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24660](https://github.com/PrefectHQ/prefect/pull/24660)
+* Encode names in client request paths by [@Krish231204](https://github.com/Krish231204) in [#24733](https://github.com/PrefectHQ/prefect/pull/24733)
+* Let workers pick up manual flow retries after an in-process retry ends by [@RohithReddy20](https://github.com/RohithReddy20) in [#24584](https://github.com/PrefectHQ/prefect/pull/24584)
+* Terminate `run_flow_in_subprocess` children when the parent exits by [@shivanshjain456](https://github.com/shivanshjain456) in [#24641](https://github.com/PrefectHQ/prefect/pull/24641)
+* Return an absolute path from `to_display_path` when a path is outside the reference directory by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24672](https://github.com/PrefectHQ/prefect/pull/24672)
+* Convert `CancelledError` only when the timeout scope itself expires by [@Pooria82](https://github.com/Pooria82) in [#24722](https://github.com/PrefectHQ/prefect/pull/24722)
+* Merge duplicate schema error nodes and preserve required property names in `build_error_obj` by [@Jake-Jiahao-Pan](https://github.com/Jake-Jiahao-Pan) in [#24712](https://github.com/PrefectHQ/prefect/pull/24712)
+* Keep filesystem locks for dotted keys distinct by appending `.lock` rather than replacing the key suffix. Coordinate upgrades for workers sharing a lock directory because old and new versions use different filenames for dotted keys by [@hassaanch23](https://github.com/hassaanch23) in [#24645](https://github.com/PrefectHQ/prefect/pull/24645)
+* Preserve IPv6 brackets when stripping credentials from URLs by [@kamalbuilds](https://github.com/kamalbuilds) in [#24724](https://github.com/PrefectHQ/prefect/pull/24724)
+* Preserve internal `.git` segments in default `GitRepository` checkout names. Update hardcoded checkout paths for repository names containing `.git` by [@kamalbuilds](https://github.com/kamalbuilds) in [#24725](https://github.com/PrefectHQ/prefect/pull/24725)
+* Fix `wait(futures, timeout=0)` classification and drain completed futures on timeout; unrelated `TimeoutError` exceptions now propagate to the caller by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24727](https://github.com/PrefectHQ/prefect/pull/24727)
+
+**Documentation 📓**
+
+* Add an Airflow operator migration map to the integrations page by [@C00ldudeNoonan](https://github.com/C00ldudeNoonan) in [#24693](https://github.com/PrefectHQ/prefect/pull/24693)
+* Document how to filter Prefect CLI JSON and check deployments in CI by [@Musaab1103](https://github.com/Musaab1103) in [#24612](https://github.com/PrefectHQ/prefect/pull/24612)
+* Add setup steps for the rate-limit examples by [@himanshuchawla0807-gif](https://github.com/himanshuchawla0807-gif) in [#24582](https://github.com/PrefectHQ/prefect/pull/24582)
+* Import the flow in the remote daemonization example by [@Lushiyao5](https://github.com/Lushiyao5) in [#24613](https://github.com/PrefectHQ/prefect/pull/24613)
+* Make the sender and GreeterInput snippets self-contained by [@Lushiyao5](https://github.com/Lushiyao5) in [#24614](https://github.com/PrefectHQ/prefect/pull/24614)
+* Correct ECS secret policy and work-pool environment examples to valid JSON by [@luxiaoyu070](https://github.com/luxiaoyu070) in [#24640](https://github.com/PrefectHQ/prefect/pull/24640)
+
+**Full Changelog**: https://github.com/PrefectHQ/prefect/compare/3.9.9...3.10.0
