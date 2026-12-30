@@ -475,10 +475,24 @@ def _normalize_rrule_dtstart(
                             probe_local = datetime.datetime.fromtimestamp(
                                 ts, tz=datetime.timezone.utc
                             ).astimezone(target_tz)
-                            cand = datetime.datetime.combine(
-                                probe_local.date(), plain_dtstart.timetz()
+                            day_start = datetime.datetime.combine(
+                                probe_local.date(), datetime.time.min
                             )
-                            if not dateutil.tz.datetime_exists(cand):
+                            day_end = datetime.datetime.combine(
+                                probe_local.date(), datetime.time.max
+                            )
+                            naive_rule = r.replace(
+                                dtstart=plain_dtstart.replace(tzinfo=None),
+                                until=shifted_until.replace(tzinfo=None),
+                            )
+                            if any(
+                                not dateutil.tz.datetime_exists(
+                                    occ.replace(tzinfo=target_tz)
+                                )
+                                for occ in naive_rule.between(
+                                    day_start, day_end, inc=True
+                                )
+                            ):
                                 raise ValueError(
                                     "Cannot normalize rrule UNTIL across a generated "
                                     f"DST gap in timezone {effective_tz!r}"
@@ -1155,6 +1169,37 @@ class RRuleSchedule(PrefectBaseModel):
                             f"ambiguous repeated-hour DTSTART: {ex_source_tz!r}"
                         )
                     adopted_tz = dateutil.tz.gettz(ex_source_tz)
+                    ex_start_utc = plain_ex_dt.astimezone(datetime.timezone.utc)
+                    ex_end_utc: Optional[datetime.datetime] = None
+                    ex_count = getattr(rr, "_count", None)
+                    if ex_until is not None:
+                        ex_end_utc = (
+                            ex_until.astimezone(datetime.timezone.utc)
+                            if ex_until.tzinfo is not None
+                            else ex_until.replace(tzinfo=ex_dt.tzinfo).astimezone(
+                                datetime.timezone.utc
+                            )
+                        )
+                    elif (
+                        ex_count == 1
+                        and not any(
+                            getattr(rr, "_original_rule", {}).get(k) is not None
+                            for k in (
+                                "bymonthday",
+                                "byweekday",
+                                "byyearday",
+                                "byweekno",
+                                "bymonth",
+                                "byeaster",
+                                "byhour",
+                                "byminute",
+                                "bysecond",
+                            )
+                        )
+                        and not getattr(rr, "_bynweekday", None)
+                        and not getattr(rr, "_bysetpos", None)
+                    ):
+                        ex_end_utc = ex_start_utc
                     if ex_until is not None and ex_until.tzinfo is not None:
                         _u = _convert_until_to_target_tz(
                             datetime.datetime(
@@ -1178,6 +1223,11 @@ class RRuleSchedule(PrefectBaseModel):
                     adopted_tz = dateutil.tz.gettz(ex_source_tz)
                     for rd in _rrule(rrule, "_rdate"):
                         if isinstance(rd, datetime.datetime) and rd.tzinfo is not None:
+                            rd_utc = rd.astimezone(datetime.timezone.utc)
+                            if rd_utc < ex_start_utc or (
+                                ex_end_utc is not None and rd_utc > ex_end_utc
+                            ):
+                                continue
                             rd_plain = datetime.datetime(
                                 rd.year,
                                 rd.month,

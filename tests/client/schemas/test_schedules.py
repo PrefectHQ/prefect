@@ -2318,3 +2318,33 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="ambiguous repeated-hour"):
             RRuleSchedule.from_rrule(rset)
+
+    def test_yearly_until_spanning_unrelated_dst_gap_round_trips(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.YEARLY,
+            dtstart=datetime.datetime(2026, 1, 5, 2, 30, tzinfo=berlin),
+            until=datetime.datetime(2027, 1, 5, 12, 0, tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Europe/Berlin"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            dt.astimezone(datetime.timezone.utc) for dt in r
+        ]
+
+    def test_rdate_only_adopting_exrule_zone_ignores_non_overlapping_rdate(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 11, 1, 5, 30, tzinfo=datetime.timezone.utc)
+        ]
