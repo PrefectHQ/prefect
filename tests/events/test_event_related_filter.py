@@ -190,3 +190,8 @@ def test_star_label_patterns_do_not_backtrack(
     assert matches_like_expression("!" + "a" * 100_000, "a" * 10)
     assert not matches_like_expression("*a" * 50_000, "a" * 10)
     assert not matches_like_expression("?" * 100_000, "a" * 10)
+    # Equally long pattern and value must not make preparation or
+    # matching grow with the product of the two lengths.
+    assert matches_like_expression("a" * 100_000, "a" * 100_000)
+    assert matches_like_expression("*" + "a" * 100_000, "a" * 100_000)
+    assert not matches_like_expression("*" + "a" * 99_999 + "b", "a" * 100_000)
