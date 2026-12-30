@@ -16,6 +16,7 @@ from uuid import UUID
 import cyclopts
 import yaml
 from rich.table import Table
+from rich.text import Text
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
@@ -518,7 +519,7 @@ async def list_types(
         for blocktype in sorted(block_types, key=lambda x: (x.name, x.slug)):
             table.add_row(
                 str(blocktype.slug),
-                (
+                Text(
                     str(blocktype.description.splitlines()[0].partition(".")[0])
                     if blocktype.description
                     else ""
