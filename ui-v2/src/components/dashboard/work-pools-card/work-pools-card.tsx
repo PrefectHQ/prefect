@@ -59,7 +59,7 @@ function buildWorkPoolFlowRunsObj(
 	if (filter.tags && filter.tags.length > 0) {
 		obj.tags = {
 			operator: "and_",
-			all_: filter.tags,
+			any_: filter.tags,
 		};
 	}
 

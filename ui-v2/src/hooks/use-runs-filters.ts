@@ -82,17 +82,18 @@ export function useRunsFilters(): RunsFilters {
 	);
 
 	const tags = useMemo(
-		() => new Set<string>(parseCommaSeparatedFilter(search.tags ?? "")),
+		() => new Set<string>(parseStateNames(search.tags)),
 		[search.tags],
 	);
 
 	const dateRange: DateRangeUrlState = useMemo(
 		() => ({
+			spanSeconds: search.spanSeconds,
 			range: search.range,
 			start: search.start,
 			end: search.end,
 		}),
-		[search.range, search.start, search.end],
+		[search.spanSeconds, search.range, search.start, search.end],
 	);
 
 	const onStatesChange = useCallback(
@@ -172,7 +173,7 @@ export function useRunsFilters(): RunsFilters {
 				to: ".",
 				search: (prev) => ({
 					...prev,
-					tags: tagsArray.length > 0 ? tagsArray.join(",") : "",
+					tags: serializeStateNames(tagsArray),
 					page: 1,
 					"task-runs-page": 1,
 				}),
@@ -188,6 +189,7 @@ export function useRunsFilters(): RunsFilters {
 				to: ".",
 				search: (prev) => ({
 					...prev,
+					spanSeconds: newDateRange.spanSeconds,
 					range: newDateRange.range,
 					start: newDateRange.start,
 					end: newDateRange.end,
@@ -208,6 +210,7 @@ export function useRunsFilters(): RunsFilters {
 			deployments.size > 0 ||
 			workPools.size > 0 ||
 			tags.size > 0 ||
+			dateRange.spanSeconds !== undefined ||
 			dateRange.range !== undefined ||
 			dateRange.start !== undefined ||
 			dateRange.end !== undefined
@@ -225,6 +228,8 @@ export function useRunsFilters(): RunsFilters {
 				deployments: "",
 				"work-pools": "",
 				tags: "",
+				spanSeconds: undefined,
+				legacyRuns: undefined,
 				range: undefined,
 				start: undefined,
 				end: undefined,

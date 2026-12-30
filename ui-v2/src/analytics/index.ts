@@ -1,5 +1,4 @@
 import * as amplitude from "@amplitude/analytics-browser";
-import type { UiSwitchReason, UiVersion } from "@/utils/ui-version";
 
 const SESSION_STORAGE_KEY = "prefect-web-app-loaded";
 
@@ -53,46 +52,4 @@ export function trackWebAppLoaded(
 
 	amplitude.track("Web App Loaded", properties);
 	sessionStorage.setItem(SESSION_STORAGE_KEY, "true");
-}
-
-type UiVersionSwitchedEventProperties = {
-	from_ui: UiVersion;
-	to_ui: UiVersion;
-	current_path: string;
-};
-
-type UiSwitchFeedbackSubmittedEventProperties =
-	UiVersionSwitchedEventProperties & {
-		reason: UiSwitchReason;
-		has_notes: boolean;
-	};
-
-function trackAnalyticsEvent(
-	analyticsEnabled: boolean,
-	eventName: string,
-	properties: Record<string, unknown>,
-): void {
-	if (!getAmplitudeApiKey() || !analyticsEnabled) {
-		return;
-	}
-
-	amplitude.track(eventName, properties);
-}
-
-export function trackUiVersionSwitched(
-	analyticsEnabled: boolean,
-	properties: UiVersionSwitchedEventProperties,
-): void {
-	trackAnalyticsEvent(analyticsEnabled, "UI Version Switched", properties);
-}
-
-export function trackUiSwitchFeedbackSubmitted(
-	analyticsEnabled: boolean,
-	properties: UiSwitchFeedbackSubmittedEventProperties,
-): void {
-	trackAnalyticsEvent(
-		analyticsEnabled,
-		"UI Switch Feedback Submitted",
-		properties,
-	);
 }

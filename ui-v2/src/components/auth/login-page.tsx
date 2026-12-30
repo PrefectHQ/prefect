@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PrefectLogo } from "@/components/ui/prefect-logo";
+import { loginDestination } from "@/utils/safe-redirect";
 
 interface LoginPageProps {
 	redirectTo?: string;
@@ -26,7 +27,7 @@ export function LoginPage({ redirectTo = "/dashboard" }: LoginPageProps) {
 
 		void login(password).then((result) => {
 			if (result.success) {
-				void navigate({ to: redirectTo });
+				void navigate(loginDestination(redirectTo));
 			} else {
 				setError(result.error ?? "Authentication failed");
 				setIsSubmitting(false);

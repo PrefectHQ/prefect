@@ -316,7 +316,7 @@ describe("FlowRunsCard", () => {
 				operator: "and_",
 				tags: {
 					operator: "and_",
-					all_: ["production", "critical"],
+					any_: ["production", "critical"],
 				},
 			},
 		};
@@ -400,7 +400,7 @@ describe("FlowRunsCard", () => {
 				},
 				tags: {
 					operator: "and_",
-					all_: ["production"],
+					any_: ["production"],
 				},
 				parent_task_run_id: {
 					operator: "and_",

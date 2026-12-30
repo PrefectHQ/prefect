@@ -1,5 +1,5 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { Suspense, useCallback, useMemo } from "react";
 import { z } from "zod";
 import { buildGetSettingsQuery } from "@/api/admin";
@@ -54,6 +54,7 @@ import { PrefectLoading } from "@/components/ui/loading";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { convertLegacyDashboardSearch } from "./-legacy-search";
 
 function FlowRunsCardSkeleton() {
 	return (
@@ -133,7 +134,12 @@ type FlowRunStateTab = (typeof FLOW_RUN_STATE_TABS)[number];
 // Search params for dashboard filters (flat structure)
 const searchParams = z.object({
 	hideSubflows: z.boolean().optional().catch(false),
-	tags: z.array(z.string()).optional().catch(undefined),
+	// V1 links repeat the key for each tag, so a single tag is not in an array.
+	tags: z
+		.union([z.string(), z.array(z.string())])
+		.transform((tags) => [tags].flat())
+		.optional()
+		.catch(undefined),
 	// Flow run state tab selection (defaults to FAILED-CRASHED)
 	tab: z.enum(FLOW_RUN_STATE_TABS).optional().catch(undefined),
 	// Derived normalized range for downstream queries
@@ -252,7 +258,7 @@ function buildFlowRunsFilterFromSearch(
 	if (tags && tags.length > 0) {
 		flowRunsFilterObj.tags = {
 			operator: "and_",
-			all_: tags,
+			any_: tags,
 		};
 	}
 
@@ -403,6 +409,18 @@ export const Route = createFileRoute("/dashboard")({
 		void flow;
 		void tab;
 		return rest;
+	},
+	beforeLoad: ({ search }) => {
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyDashboardSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/dashboard",
+				search: { ...searchParams.parse(search), ...legacy },
+				replace: true,
+				throw: true,
+			});
+		}
 	},
 	loader: async ({ deps, context: { queryClient } }) => {
 		void queryClient.prefetchQuery(buildGetSettingsQuery());
@@ -623,7 +641,7 @@ export const Route = createFileRoute("/dashboard")({
 			if (deps.tags && deps.tags.length > 0) {
 				workPoolFlowRunsObj.tags = {
 					operator: "and_",
-					all_: deps.tags,
+					any_: deps.tags,
 				};
 			}
 

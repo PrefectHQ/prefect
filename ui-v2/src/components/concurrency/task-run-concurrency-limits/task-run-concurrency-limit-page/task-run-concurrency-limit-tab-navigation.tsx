@@ -50,7 +50,7 @@ export const TaskRunConcurrencyLimitTabNavigation = ({
 	const handleTabChange = (value: string) => {
 		void navigate({
 			to: "/concurrency-limits/concurrency-limit/$id",
-			search: { tab: value as TabOptions },
+			search: { tab: value },
 		});
 	};
 

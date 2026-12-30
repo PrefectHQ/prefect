@@ -1,28 +1,8 @@
-# The version used to build the V1 UI distributable.
-ARG NODE_VERSION=26.15.1
 # The version used to build the V2 UI distributable (requires Node 22+).
-ARG NODE_V2_VERSION=26.15.1
-
-# Build the V1 UI distributable.
-FROM node:${NODE_VERSION}-bookworm-slim AS ui-builder
-
-WORKDIR /opt/ui
-
-# Retry transient network errors during package downloads
-RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries && \
-    apt-get update && \
-    apt-get install --no-install-recommends -y \
-    chromium \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
-
-COPY ./ui/package*.json ./
-RUN npm ci --legacy-peer-deps
-
-COPY ./ui .
-RUN npm run build
+ARG NODE_VERSION=26.15.1
 
 # Build the V2 UI distributable.
-FROM node:${NODE_V2_VERSION}-bookworm-slim AS ui-v2-builder
+FROM node:${NODE_VERSION}-bookworm-slim AS ui-v2-builder
 
 ARG VITE_AMPLITUDE_API_KEY=""
 ENV VITE_AMPLITUDE_API_KEY=$VITE_AMPLITUDE_API_KEY
@@ -58,8 +38,7 @@ RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries && \
 # Copy the repository for version calculation
 COPY . .
 
-# Package both UI bundles into the Python distributable.
-COPY --from=ui-builder /opt/ui/dist ./src/prefect/server/ui
+# Package the UI bundle into the Python distributable.
 COPY --from=ui-v2-builder /opt/ui-v2/dist ./src/prefect/server/ui-v2
 
 # Copy uv from official image - pin to specific version for build caching
