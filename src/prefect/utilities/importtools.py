@@ -62,19 +62,34 @@ def from_qualified_name(name: str) -> Any:
         # True
         ```
     """
-    # Try importing it first so we support "module" or "module.sub_module"
-    try:
-        module = importlib.import_module(name)
-        return module
-    except ImportError:
-        # If no subitem was included raise the import error
-        if "." not in name:
-            raise
+    # The longest importable prefix is the module and any remaining parts are
+    # attributes of it, so nested objects such as "module.Outer.Inner" (the
+    # qualified name `to_qualified_name` produces for a nested class) resolve
+    # as well as "module", "module.sub_module", and "module.attribute".
+    parts = name.split(".")
+    for split in range(len(parts), 0, -1):
+        mod_name = ".".join(parts[:split])
+        try:
+            module = importlib.import_module(mod_name)
+        except ModuleNotFoundError as exc:
+            # Only fall back to a shorter prefix when the missing module is
+            # the prefix itself or one of its parents. A missing dependency
+            # imported by an existing module is a real error, not a sign
+            # that the remaining parts are attributes.
+            if split == 1 or (
+                exc.name is not None
+                and mod_name != exc.name
+                and not mod_name.startswith(f"{exc.name}.")
+            ):
+                raise
+            continue
 
-    # Otherwise, we'll try to load it as an attribute of a module
-    mod_name, attr_name = name.rsplit(".", 1)
-    module = importlib.import_module(mod_name)
-    return getattr(module, attr_name)
+        obj: Any = module
+        for attr_name in parts[split:]:
+            obj = getattr(obj, attr_name)
+        return obj
+
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def load_script_as_module(path: str) -> ModuleType:

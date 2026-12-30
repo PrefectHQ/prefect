@@ -45,6 +45,12 @@ class Foo:
     pass
 
 
+class Outer:
+    class Inner:
+        def method(self):
+            pass
+
+
 # Note we use the hosted API to avoid Postgres engine caching errors
 pytest.mark.usefixtures("hosted_orion")
 
@@ -63,9 +69,41 @@ def test_to_qualified_name(obj, expected):
     assert to_qualified_name(obj) == expected
 
 
-@pytest.mark.parametrize("obj", [to_qualified_name, prefect.tasks.Task, my_fn, Foo])
+@pytest.mark.parametrize(
+    "obj",
+    [
+        to_qualified_name,
+        prefect.tasks.Task,
+        prefect.tasks.Task.__call__,
+        my_fn,
+        Foo,
+        Outer.Inner,
+        Outer.Inner.method,
+    ],
+)
 def test_to_and_from_qualified_name_roundtrip(obj):
     assert from_qualified_name(to_qualified_name(obj)) == obj
+
+
+def test_from_qualified_name_missing_module():
+    with pytest.raises(ModuleNotFoundError, match="no_such_module_xyz"):
+        from_qualified_name("no_such_module_xyz.Outer.Inner")
+
+
+def test_from_qualified_name_missing_nested_attribute():
+    with pytest.raises(AttributeError, match="Missing"):
+        from_qualified_name(f"{__name__}.Outer.Missing")
+
+
+def test_from_qualified_name_does_not_mask_missing_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "brokenmod_xyz.py").write_text("import missing_dep_xyz\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "brokenmod_xyz", raising=False)
+
+    with pytest.raises(ModuleNotFoundError, match="missing_dep_xyz"):
+        from_qualified_name("brokenmod_xyz.thing")
 
 
 @pytest.fixture
