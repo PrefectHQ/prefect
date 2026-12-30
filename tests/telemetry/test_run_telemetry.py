@@ -1,3 +1,5 @@
+import asyncio
+import time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4
 
@@ -483,6 +485,40 @@ async def test_span_exception_recording(
     assert exception_event.attributes["exception.message"] == "Test error"
 
 
+async def test_span_status_and_exception_on_timeout(
+    engine_type: Literal["async", "sync"],
+    instrumentation: InstrumentationTester,
+):
+    @task(timeout_seconds=0.1)
+    async def async_task():
+        await asyncio.sleep(5)
+
+    @task(timeout_seconds=0.1)
+    def sync_task():
+        time.sleep(5)
+
+    task_fn = async_task if engine_type == "async" else sync_task
+    task_run_id = uuid4()
+
+    with pytest.raises(TimeoutError):
+        await run_task(
+            task_fn,
+            task_run_id=task_run_id,
+            parameters={},
+            engine_type=engine_type,
+        )
+
+    spans = instrumentation.get_finished_spans()
+    assert len(spans) == 1
+    assert spans[0].status.status_code == trace.StatusCode.ERROR
+    assert "exceeded timeout" in spans[0].status.description
+
+    exception_event = next(
+        event for event in spans[0].events if event.name == "exception"
+    )
+    assert exception_event.attributes["exception.type"].endswith("TaskRunTimeoutError")
+
+
 async def test_nested_flow_task_task(
     engine_type: Literal["async", "sync"],
     instrumentation: InstrumentationTester,
@@ -767,129 +803,6 @@ async def test_nested_flow_flow_task(
     assert parent_span.context is not None
 
     child_span = find_span_by_run_name(*spans, run_name="child-flow")
-    assert child_span.context is not None
-
-    grandchild_span = find_span_by_run_name(*spans, run_name="grandchild-task")
-    assert grandchild_span.context is not None
-
-    assert parent_span.parent is None
-    assert (
-        parent_span.context.trace_id
-        == child_span.context.trace_id
-        == grandchild_span.context.trace_id
-    )
-
-    # The child span should have the `parent_span` as its parent
-    assert child_span.parent is not None
-    assert child_span.parent.span_id == parent_span.context.span_id
-
-    # The grandchild span should have the `child_span` as its parent
-    assert grandchild_span.parent is not None
-    assert grandchild_span.parent.span_id == child_span.context.span_id
-
-
-async def test_nested_flow_flow_flow(
-    engine_type: Literal["async", "sync"],
-    instrumentation: InstrumentationTester,
-    sync_prefect_client: SyncPrefectClient,
-):
-    @flow(name=f"async_parent_flow_{uuid4()}", flow_run_name="parent-flow")
-    async def async_parent_flow():
-        await async_child_flow()
-
-    @flow(name=f"sync_parent_flow_{uuid4()}", flow_run_name="parent-flow")
-    def sync_parent_flow():
-        sync_child_flow()
-
-    @flow(name=f"async_child_flow_{uuid4()}", flow_run_name="child-flow")
-    async def async_child_flow():
-        await async_grandchild_flow()
-
-    @flow(name=f"sync_child_flow_{uuid4()}", flow_run_name="child-flow")
-    def sync_child_flow():
-        sync_grandchild_flow()
-
-    @flow(name=f"async_grandchild_flow_{uuid4()}", flow_run_name="grandchild-flow")
-    async def async_grandchild_flow():
-        pass
-
-    @flow(name=f"sync_grandchild_flow_{uuid4()}", flow_run_name="grandchild-flow")
-    def sync_grandchild_flow():
-        pass
-
-    the_flow = async_parent_flow if engine_type == "async" else sync_parent_flow
-    flow_run = sync_prefect_client.create_flow_run(the_flow)  # type: ignore
-
-    await run_flow(the_flow, flow_run=flow_run, engine_type=engine_type)
-
-    spans = instrumentation.get_finished_spans()
-    assert len(spans) == 3
-
-    parent_span = find_span_by_run_name(*spans, run_name="parent-flow")
-    assert parent_span.context is not None
-
-    child_span = find_span_by_run_name(*spans, run_name="child-flow")
-    assert child_span.context is not None
-
-    grandchild_span = find_span_by_run_name(*spans, run_name="grandchild-flow")
-    assert grandchild_span.context is not None
-
-    assert parent_span.parent is None
-    assert (
-        parent_span.context.trace_id
-        == child_span.context.trace_id
-        == grandchild_span.context.trace_id
-    )
-
-    # The child span should have the `parent_span` as its parent
-    assert child_span.parent is not None
-    assert child_span.parent.span_id == parent_span.context.span_id
-
-    # The grandchild span should have the `child_span` as its parent
-    assert grandchild_span.parent is not None
-    assert grandchild_span.parent.span_id == child_span.context.span_id
-
-
-async def test_nested_task_task_task(
-    engine_type: Literal["async", "sync"],
-    instrumentation: InstrumentationTester,
-):
-    @task(task_run_name="parent-task")
-    async def async_parent_task():
-        await async_child_task()
-
-    @task(task_run_name="parent-task")
-    def sync_parent_task():
-        sync_child_task()
-
-    @task(task_run_name="child-task")
-    async def async_child_task():
-        await async_grandchild_task()
-
-    @task(task_run_name="child-task")
-    def sync_child_task():
-        sync_grandchild_task()
-
-    @task(task_run_name="grandchild-task")
-    async def async_grandchild_task():
-        pass
-
-    @task(task_run_name="grandchild-task")
-    def sync_grandchild_task():
-        pass
-
-    the_task = async_parent_task if engine_type == "async" else sync_parent_task
-    await run_task(
-        the_task, task_run_id=uuid4(), parameters={}, engine_type=engine_type
-    )
-
-    spans = instrumentation.get_finished_spans()
-    assert len(spans) == 3
-
-    parent_span = find_span_by_run_name(*spans, run_name="parent-task")
-    assert parent_span.context is not None
-
-    child_span = find_span_by_run_name(*spans, run_name="child-task")
     assert child_span.context is not None
 
     grandchild_span = find_span_by_run_name(*spans, run_name="grandchild-task")

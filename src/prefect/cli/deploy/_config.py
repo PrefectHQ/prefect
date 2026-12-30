@@ -187,11 +187,9 @@ def _extract_variable(variable: str) -> dict[str, Any]:
     Extracts a variable from a string. Variables can be in the format
     key=value or a JSON object.
     """
-    try:
-        key, value = variable.split("=", 1)
-    except ValueError:
-        pass
-    else:
+    key, separator, value = variable.partition("=")
+    # A JSON object may contain "=" inside its keys or values
+    if separator and not variable.lstrip().startswith("{"):
         try:
             value = json.loads(
                 value,
@@ -271,7 +269,9 @@ def _apply_cli_options_to_deploy_config(
             elif cli_option == "variables":
                 for variable in cli_value or []:
                     variable_overrides.update(**_extract_variable(variable))
-                if not isinstance(deploy_config["work_pool"].get("variables"), dict):
+                if not isinstance(
+                    deploy_config["work_pool"].get("job_variables"), dict
+                ):
                     deploy_config["work_pool"]["job_variables"] = {}
                 deploy_config["work_pool"]["job_variables"].update(variable_overrides)
             else:

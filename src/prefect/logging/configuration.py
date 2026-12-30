@@ -93,13 +93,11 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
 
     # If the user has specified a logging path and it exists we will ignore the
     # default entirely rather than dealing with complex merging
-    config = load_logging_config(
-        (
-            PREFECT_LOGGING_SETTINGS_PATH.value()
-            if PREFECT_LOGGING_SETTINGS_PATH.value().exists()
-            else DEFAULT_LOGGING_SETTINGS_PATH
-        )
+    settings_path = PREFECT_LOGGING_SETTINGS_PATH.value()
+    config_path = (
+        settings_path if settings_path.exists() else DEFAULT_LOGGING_SETTINGS_PATH
     )
+    config = load_logging_config(config_path)
 
     incremental = (
         incremental if incremental is not None else bool(PROCESS_LOGGING_CONFIG)
@@ -123,11 +121,27 @@ def setup_logging(incremental: bool | None = None) -> dict[str, Any]:
         if has_user_handlers:
             config.pop("root", None)
 
+    retry_non_incremental = False
+    warning_message: str | None = None
     try:
         logging.config.dictConfig(config)
-    except ValueError:
+    except ValueError as exc:
         if incremental:
-            setup_logging(incremental=False)
+            retry_non_incremental = True
+        else:
+            warning_message = f"Failed to configure logging from {config_path}: {exc}."
+
+    if retry_non_incremental:
+        return setup_logging(incremental=False)
+
+    if warning_message is not None:
+        PROCESS_LOGGING_CONFIG.update(config)
+        warnings.warn(
+            warning_message,
+            UserWarning,
+            stacklevel=2,
+        )
+        return config
 
     # Copy configuration of the 'prefect.extra' logger to the extra loggers
     extra_config = logging.getLogger("prefect.extra")

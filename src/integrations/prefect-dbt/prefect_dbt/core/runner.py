@@ -66,7 +66,12 @@ from prefect_dbt.core._hooks import DbtHookContext, DbtHookMixin
 from prefect_dbt.core._invoke import invoke_dbt
 from prefect_dbt.core._tracker import NodeTaskTracker
 from prefect_dbt.core.settings import PrefectDbtSettings
-from prefect_dbt.utilities import format_asset_name, format_resource_id, kwargs_to_args
+from prefect_dbt.utilities import (
+    _open_dbt_file,
+    format_asset_name,
+    format_resource_id,
+    kwargs_to_args,
+)
 
 FAILURE_STATUSES = [
     RunStatus.Error,
@@ -248,15 +253,13 @@ class PrefectDbtRunner(DbtHookMixin):
         self._graph = Graph(linker.graph)
 
     def _set_manifest_from_project_dir(self):
+        path = self.project_dir / self.target_path / "manifest.json"
         try:
-            with open(
-                os.path.join(self.project_dir, self.target_path, "manifest.json"), "r"
-            ) as f:
-                self._manifest = Manifest.from_dict(json.load(f))  # type: ignore[reportUnknownMemberType]
-        except FileNotFoundError:
-            raise ValueError(
-                f"Manifest file not found in {os.path.join(self.project_dir, self.target_path, 'manifest.json')}"
-            )
+            with _open_dbt_file(path) as f:
+                data = json.load(f)
+        except FileNotFoundError as exc:
+            raise ValueError(f"Manifest file not found in {path}") from exc
+        self._manifest = Manifest.from_dict(data)  # type: ignore[reportUnknownMemberType]
 
     def _get_node_prefect_config(
         self, manifest_node: ManifestNode | UnitTestDefinition | SourceDefinition

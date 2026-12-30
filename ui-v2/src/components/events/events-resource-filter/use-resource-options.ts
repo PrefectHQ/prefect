@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { buildListAutomationsQuery } from "@/api/automations";
 import { buildListFilterBlockDocumentsQuery } from "@/api/block-documents";
@@ -25,7 +25,7 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		{ data: automations },
 		{ data: blocks },
 		{ data: deployments },
-		{ data: flows },
+		{ data: flows, isFetched: flowsFetched },
 		{ data: workPools },
 		{ data: workQueues },
 	] = useQueries({
@@ -38,6 +38,32 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 			buildFilterWorkQueuesQuery(),
 		],
 	});
+
+	// Deployments and flows are paged independently by creation time.
+	const missingFlowIds = useMemo(() => {
+		if (!deployments || !flows) return [];
+		const ids = new Set(deployments.map((d) => d.flow_id));
+		for (const flow of flows) ids.delete(flow.id);
+		return [...ids].sort();
+	}, [deployments, flows]);
+	const needsLookup = missingFlowIds.length > 0;
+
+	// The names are optional, so a slow or failed lookup must not suspend or
+	// throw and take the surrounding form down with it.
+	const { data: missingFlows, isFetched: lookupFetched } = useQuery(
+		buildListFlowsQuery(
+			{
+				flows: { operator: "and_", id: { any_: missingFlowIds } },
+				offset: 0,
+				sort: "NAME_ASC",
+			},
+			{ enabled: needsLookup },
+		),
+	);
+
+	// Unlike `isPending`, `isFetched` is false for placeholder data and stays true
+	// when a failed query refetches.
+	const waitingForFlows = !flowsFetched || (needsLookup && !lookupFetched);
 
 	const resourceOptions = useMemo(() => {
 		const options: ResourceOption[] = [];
@@ -60,10 +86,25 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 			});
 		}
 
+		const flowNames = new Map(
+			[...(missingFlows ?? []), ...(flows ?? [])].map((flow) => [
+				flow.id,
+				flow.name,
+			]),
+		);
+		const nameCounts = new Map<string, number>();
 		for (const d of deployments ?? []) {
+			nameCounts.set(d.name, (nameCounts.get(d.name) ?? 0) + 1);
+		}
+		for (const d of deployments ?? []) {
+			const flowName = flowNames.get(d.flow_id);
+			if (!flowName && waitingForFlows) continue;
+			// Without a flow name, only the ID can tell same-named deployments apart.
+			const fallbackName =
+				nameCounts.get(d.name) === 1 ? d.name : `${d.name} (${d.id})`;
 			options.push({
 				id: d.id,
-				name: d.name,
+				name: flowName ? `${flowName}/${d.name}` : fallbackName,
 				type: "deployment",
 				resourceId: `prefect.deployment.${d.id}`,
 			});
@@ -97,7 +138,16 @@ export const useResourceOptions = (): { resourceOptions: ResourceOption[] } => {
 		}
 
 		return options;
-	}, [automations, blocks, deployments, flows, workPools, workQueues]);
+	}, [
+		automations,
+		blocks,
+		deployments,
+		flows,
+		missingFlows,
+		waitingForFlows,
+		workPools,
+		workQueues,
+	]);
 
 	return { resourceOptions };
 };

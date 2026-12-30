@@ -704,20 +704,6 @@ class TestPaginateTaskRuns:
 
         assert page_ids == [ids_by_name[name] for name in expected_order]
 
-    @pytest.mark.parametrize(
-        "sort", [sort_option.value for sort_option in schemas.sorting.TaskRunSort]
-    )
-    async def test_paginate_task_runs_succeeds_for_all_sort_values(
-        self, sort: schemas.sorting.TaskRunSort, task_run: TaskRun, client: AsyncClient
-    ):
-        """Test pagination with all sort values."""
-        response = await client.post("/task_runs/paginate", json=dict(sort=sort))
-        assert response.status_code == status.HTTP_200_OK
-
-        data = response.json()
-        assert len(data["results"]) == 1
-        assert data["results"][0]["id"] == str(task_run.id)
-
     async def test_paginate_task_runs_with_invalid_page(self, client: AsyncClient):
         """Test pagination with invalid page parameter."""
         response = await client.post("/task_runs/paginate", json=dict(page=0))

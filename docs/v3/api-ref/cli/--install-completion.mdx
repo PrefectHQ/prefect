@@ -1,0 +1,53 @@
+---
+title: prefect --install-completion
+sidebarTitle: prefect --install-completion
+---
+
+
+
+
+
+```command
+prefect --install-completion [OPTIONS] [SHELL]
+```
+
+
+
+<Info>
+Install shell completion for this application.
+
+This command generates and installs the completion script to the appropriate
+location for your shell. After installation, you may need to restart your
+shell or source your shell configuration file.
+
+Parameters
+----------
+shell : Literal["zsh", "bash", "fish", "powershell"] \| None
+    Shell type for completion. If not specified, attempts to auto-detect current shell.
+output : Path \| None
+    Output path for the completion script. If not specified, uses shell-specific default.
+</Info>
+
+
+
+
+
+
+<AccordionGroup>
+
+
+<Accordion title="Arguments" defaultOpen>
+<ResponseField name="SHELL" type="string">
+</ResponseField>
+</Accordion>
+
+
+
+<Accordion title="Options" defaultOpen>
+
+<ResponseField name="-o">
+</ResponseField>
+
+</Accordion>
+
+</AccordionGroup>

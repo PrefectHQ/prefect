@@ -3,6 +3,7 @@ import time
 from unittest import mock
 from uuid import UUID, uuid4
 
+import anyio
 import pytest
 
 from prefect.client.orchestration import PrefectClient, SyncPrefectClient, get_client
@@ -11,7 +12,7 @@ from prefect.concurrency.context import ConcurrencyContext
 from prefect.concurrency.sync import concurrency
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.utilities.asyncutils import run_coro_as_sync
-from prefect.utilities.timeout import timeout, timeout_async
+from prefect.utilities.timeout import timeout
 
 pytestmark = pytest.mark.clear_db
 
@@ -19,20 +20,25 @@ pytestmark = pytest.mark.clear_db
 async def test_concurrency_context_releases_slots_async(
     concurrency_limit: ConcurrencyLimitV2, prefect_client: PrefectClient
 ):
-    async def expensive_task():
+    async def expensive_task(cancel_scope: anyio.CancelScope):
         async with aconcurrency(concurrency_limit.name):
             response = await prefect_client.read_global_concurrency_limit_by_name(
                 concurrency_limit.name
             )
             assert response.active_slots == 1
 
-            # Occupy the slot for longer than the timeout
-            await asyncio.sleep(1)
+            # Cancel only once the slot is held. A wall-clock timeout can fire
+            # while acquisition is still in flight on a slow runner, after the
+            # server has granted the slot but before the lease is registered
+            # for cleanup.
+            cancel_scope.cancel()
+            await asyncio.sleep(10)
 
-    with pytest.raises(TimeoutError):
-        with timeout_async(seconds=0.5):
-            with ConcurrencyContext():
-                await expensive_task()
+    with anyio.CancelScope() as cancel_scope:
+        with ConcurrencyContext():
+            await expensive_task(cancel_scope)
+
+    assert cancel_scope.cancelled_caught
 
     response = await prefect_client.read_global_concurrency_limit_by_name(
         concurrency_limit.name

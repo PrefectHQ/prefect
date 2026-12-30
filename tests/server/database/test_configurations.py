@@ -19,15 +19,13 @@ def _add_query_param(url: str, key: str, value: str) -> str:
 
 
 @pytest.mark.parametrize("stronger_default", ["repeatable read", "serializable"])
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
 async def test_postgres_engine_enforces_read_committed(
     stronger_default: str,
     test_database_connection_url: str,
 ):
     """Prefect PostgreSQL engines override stronger database or role defaults and
     execute transactions at READ COMMITTED."""
-    if not test_database_connection_url.startswith("postgresql+asyncpg"):
-        pytest.skip("Test requires PostgreSQL")
-
     url = _add_query_param(
         test_database_connection_url,
         "default_transaction_isolation",

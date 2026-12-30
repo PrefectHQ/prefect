@@ -118,19 +118,20 @@ async def email_send_message(
         body.attach(MIMEText(msg, "html"))
 
     for filepath in attachments or []:
-        with open(filepath, "rb") as attachment:
+        attachment_path = os.fspath(filepath)
+        with open(attachment_path, "rb") as attachment:
             part = MIMEBase("application", "octet-stream")
             part.set_payload(attachment.read())
 
         encoders.encode_base64(part)
-        filename = os.path.basename(filepath)
+        filename = os.path.basename(attachment_path)
         # pass filename as a parameter so it is quoted, and RFC 2231 encoded
         # when it is not ASCII
         part.add_header("Content-Disposition", "attachment", filename=filename)
         message.attach(part)
 
     for cid, filepath in (inline_images or {}).items():
-        with open(filepath, "rb") as img_file:
+        with open(os.fspath(filepath), "rb") as img_file:
             img = MIMEImage(img_file.read())
             img.add_header("Content-ID", f"<{cid}>")
             img.add_header("Content-Disposition", "inline")

@@ -4,10 +4,11 @@ import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeTaskRun } from "@/mocks";
-import type { TaskRun } from ".";
+import type { TaskRun, TaskRunsPaginateFilter } from ".";
 import {
 	buildGetFlowRunsTaskRunsCountQuery,
 	buildPaginateTaskRunsQuery,
+	buildPaginateTaskRunsRelativeQuery,
 	queryKeyFactory,
 	useDeleteTaskRun,
 	useSetTaskRunState,
@@ -88,6 +89,92 @@ describe("task runs api", () => {
 			const { refetchInterval } = buildPaginateTaskRunsQuery();
 
 			expect(refetchInterval).toBe(30_000);
+		});
+	});
+
+	describe("buildPaginateTaskRunsRelativeQuery", () => {
+		it("keys on the range label, evaluates getFilter on each fetch, and invalidates under lists()", async () => {
+			const receivedBodies: TaskRunsPaginateFilter[] = [];
+			const mockTaskRuns = [createFakeTaskRun()];
+			server.use(
+				http.post(buildApiUrl("/task_runs/paginate"), async ({ request }) => {
+					receivedBodies.push((await request.json()) as TaskRunsPaginateFilter);
+					return HttpResponse.json({
+						limit: 10,
+						page: 1,
+						pages: 1,
+						results: mockTaskRuns,
+						count: mockTaskRuns.length,
+					});
+				}),
+			);
+
+			const baseFilter: TaskRunsPaginateFilter = {
+				page: 1,
+				limit: 100,
+				sort: "EXPECTED_START_TIME_DESC",
+			};
+			let fetchCount = 0;
+			const getFilter = (): TaskRunsPaginateFilter => {
+				fetchCount += 1;
+				return {
+					...baseFilter,
+					flow_runs: {
+						operator: "and_",
+						expected_start_time: {
+							after_: `2026-12-09T12:00:0${fetchCount}.000Z`,
+							before_: `2026-12-16T12:00:0${fetchCount}.000Z`,
+						},
+					},
+				};
+			};
+
+			const options = buildPaginateTaskRunsRelativeQuery(
+				baseFilter,
+				"past-7-days",
+				getFilter,
+			);
+			expect(options.queryKey).toEqual(
+				queryKeyFactory.paginateRelative(baseFilter, "past-7-days"),
+			);
+			expect(options.refetchInterval).toBe(30_000);
+
+			const queryClient = new QueryClient();
+			const { result } = renderHook(() => useSuspenseQuery(options), {
+				wrapper: createWrapper({ queryClient }),
+			});
+
+			await waitFor(() => expect(result.current.isSuccess).toBe(true));
+			expect(result.current.data.results).toEqual(mockTaskRuns);
+
+			await act(async () => {
+				await queryClient.invalidateQueries({
+					queryKey: queryKeyFactory.lists(),
+				});
+			});
+
+			await waitFor(() => expect(receivedBodies).toHaveLength(2));
+			expect(receivedBodies[0].flow_runs?.expected_start_time?.before_).toBe(
+				"2026-12-16T12:00:01.000Z",
+			);
+			expect(receivedBodies[1].flow_runs?.expected_start_time?.before_).toBe(
+				"2026-12-16T12:00:02.000Z",
+			);
+		});
+
+		it("uses the provided refetch interval", () => {
+			const baseFilter: TaskRunsPaginateFilter = {
+				page: 1,
+				sort: "EXPECTED_START_TIME_DESC",
+			};
+			const { refetchInterval } = buildPaginateTaskRunsRelativeQuery(
+				baseFilter,
+				"past-24-hours",
+				() => baseFilter,
+				60_000,
+			);
+
+			expect(refetchInterval).toBe(60_000);
 		});
 	});
 

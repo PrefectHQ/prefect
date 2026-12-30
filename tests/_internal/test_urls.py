@@ -41,6 +41,16 @@ from prefect._internal.urls import strip_auth_from_url, strip_auth_from_urls_in_
             "https://user:pass@example.com/path#section",
             "https://example.com/path#section",
         ),
+        # IPv6 literal keeps its brackets
+        (
+            "https://user:pass@[2001:db8::1]/org/repo.git",
+            "https://[2001:db8::1]/org/repo.git",
+        ),
+        # IPv6 literal with port keeps its brackets
+        (
+            "http://user:pass@[::1]:8080/path",
+            "http://[::1]:8080/path",
+        ),
         # Empty/malformed URL - returned as-is
         ("", ""),
         ("not-a-url", "not-a-url"),

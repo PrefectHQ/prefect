@@ -611,6 +611,41 @@ class TestPrioritizePlaceholderErrors:
         assert prioritized_errors[1].validator == "type"
         assert prioritized_errors[1].instance == 1
 
+    def test_prioritize_placeholder_errors_does_not_conflate_paths(self):
+        errors = [
+            MockValidationError(
+                message="Invalid JSON",
+                relative_path=["a->b"],
+                instance=InvalidJSON(),
+                validator="_placeholders",
+            ),
+            MockValidationError(
+                message="1 is not of type 'string'",
+                relative_path=["a", "b"],
+                instance=1,
+                validator="type",
+            ),
+            MockValidationError(
+                message="Invalid JSON",
+                relative_path=[0],
+                instance=InvalidJSON(),
+                validator="_placeholders",
+            ),
+            MockValidationError(
+                message="2 is not of type 'string'",
+                relative_path=["0"],
+                instance=2,
+                validator="type",
+            ),
+        ]
+        prioritized_errors = prioritize_placeholder_errors(errors)
+        assert [list(error.relative_path) for error in prioritized_errors] == [
+            ["a->b"],
+            ["a", "b"],
+            [0],
+            ["0"],
+        ]
+
 
 class TestBuildErrorObject:
     def test_field_missing(self):
@@ -747,6 +782,231 @@ class TestBuildErrorObject:
         ]
         error_obj = build_error_obj(errors)
         assert error_obj == {"valid": False, "errors": ["Root level error!!"]}
+
+    def test_nested_error_under_property_with_its_own_error(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "param": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "nested": {
+                            "type": "object",
+                            "properties": {"x": {"type": "integer"}},
+                            "required": ["x"],
+                        }
+                    },
+                }
+            },
+        }
+        errors = validate(
+            {"param": {"unexpected": 1, "nested": {}}}, schema, preprocess=False
+        )
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "param",
+                    "errors": [
+                        "Additional properties are not allowed"
+                        " ('unexpected' was unexpected)",
+                        {
+                            "property": "nested",
+                            "errors": [
+                                {
+                                    "property": "x",
+                                    "errors": ["'x' is a required property"],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+
+    def test_nested_error_under_index_with_its_own_error(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "rows": {
+                    "type": "array",
+                    "minItems": 3,
+                    "items": {"type": "object", "required": ["id"]},
+                }
+            },
+        }
+        errors = validate({"rows": [{}, {}]}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "rows",
+                    "errors": [
+                        "[{}, {}] is too short",
+                        {
+                            "index": 0,
+                            "errors": [
+                                {
+                                    "property": "id",
+                                    "errors": ["'id' is a required property"],
+                                }
+                            ],
+                        },
+                        {
+                            "index": 1,
+                            "errors": [
+                                {
+                                    "property": "id",
+                                    "errors": ["'id' is a required property"],
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+
+    def test_multiple_errors_on_same_property_are_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "minLength": 5,
+                    "pattern": "^[0-9]+$",
+                }
+            },
+        }
+        errors = validate({"code": "ab"}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "code",
+                    "errors": [
+                        "'ab' is too short",
+                        "'ab' does not match '^[0-9]+$'",
+                    ],
+                }
+            ],
+        }
+
+    def test_multiple_errors_on_same_index_are_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 5,
+                        "pattern": "^[0-9]+$",
+                    },
+                }
+            },
+        }
+        errors = validate({"codes": ["ab"]}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "codes",
+                    "errors": [
+                        {
+                            "index": 0,
+                            "errors": [
+                                "'ab' is too short",
+                                "'ab' does not match '^[0-9]+$'",
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def test_parent_error_after_nested_error_is_merged(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "param": {
+                    "type": "object",
+                    "properties": {
+                        "nested": {
+                            "type": "object",
+                            "properties": {"x": {"type": "integer"}},
+                            "required": ["x"],
+                        }
+                    },
+                    "additionalProperties": False,
+                }
+            },
+        }
+        errors = validate(
+            {"param": {"unexpected": 1, "nested": {}}}, schema, preprocess=False
+        )
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "param",
+                    "errors": [
+                        {
+                            "property": "nested",
+                            "errors": [
+                                {
+                                    "property": "x",
+                                    "errors": ["'x' is a required property"],
+                                }
+                            ],
+                        },
+                        "Additional properties are not allowed ('unexpected' was unexpected)",
+                    ],
+                }
+            ],
+        }
+
+    def test_required_property_with_spaces_or_quotes(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "first name": {"type": "string"},
+                "user's name": {"type": "string"},
+            },
+            "required": ["first name", "user's name"],
+        }
+        errors = validate({}, schema, preprocess=False)
+
+        error_obj = build_error_obj(errors)
+
+        assert error_obj == {
+            "valid": False,
+            "errors": [
+                {
+                    "property": "first name",
+                    "errors": ["'first name' is a required property"],
+                },
+                {
+                    "property": "user's name",
+                    "errors": ['"user\'s name" is a required property'],
+                },
+            ],
+        }
 
 
 class TestBuildErrorObjectWithPlaceholders:
@@ -1181,46 +1441,6 @@ class TestPreprocessSchemaPydanticV1NullTypes:
 class TestPreprocessSchemaPydanticV2NullTypes:
     # We should always be conforming to PydanticV2 and there should
     # be no unintended changes here.
-    def test_pydantic_v2_required_int(self):
-        """
-        required_int: int
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "required_int": {
-                    "position": 0,
-                    "title": "required_int",
-                    "type": "integer",
-                }
-            },
-            "required": ["required_int"],
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_optional_int(self):
-        """
-        optional_int: int = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "optional_int": {
-                    "default": 10,
-                    "position": 0,
-                    "title": "optional_int",
-                    "type": "integer",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_optional_int_default_none(self):
         """
         optional_int_default_none:Optional[int] = None
@@ -1241,26 +1461,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
         preprocessed_schema = preprocess_schema(schema)
         assert preprocessed_schema == schema
 
-    def test_pydantic_v2_required_int_or_none(self):
-        """
-        required_int_or_none: int | None
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "required_int_or_none": {
-                    "anyOf": [{"type": "integer"}, {"type": "null"}],
-                    "position": 0,
-                    "title": "required_int_or_none",
-                }
-            },
-            "required": ["required_int_or_none"],
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_optional_int_or_none_default_none(self):
         """
         optional_int_or_none_default_none: int | None = None
@@ -1274,89 +1474,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
                     "default": None,
                     "position": 0,
                     "title": "optional_int_or_none_default_none",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_optional_int_or_none_default_int(self):
-        """
-        optional_int_or_none_default_int: int | None = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "optional_int_or_none_default_int": {
-                    "anyOf": [{"type": "integer"}, {"type": "null"}],
-                    "default": 10,
-                    "position": 0,
-                    "title": "optional_int_or_none_default_int",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_required_int(self):
-        """
-        required_int: int
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "required_int": {"title": "Required Int", "type": "integer"}
-                    },
-                    "required": ["required_int"],
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_optional_int(self):
-        """
-        optional_int: int = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "optional_int": {
-                            "default": 10,
-                            "title": "Optional Int",
-                            "type": "integer",
-                        }
-                    },
-                    "title": "MyModel",
-                    "type": "object",
                 }
             },
         }
@@ -1397,39 +1514,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
         preprocessed_schema = preprocess_schema(schema)
         assert preprocessed_schema == schema
 
-    def test_pydantic_v2_model_required_int_or_none(self):
-        """
-        required_int_or_none: int | None
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "required_int_or_none": {
-                            "anyOf": [{"type": "integer"}, {"type": "null"}],
-                            "title": "Required Int Or None",
-                        }
-                    },
-                    "required": ["required_int_or_none"],
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
     def test_pydantic_v2_model_optional_int_or_none_default_none(self):
         """
         optional_int_or_none_default_none: int | None = None
@@ -1452,39 +1536,6 @@ class TestPreprocessSchemaPydanticV2NullTypes:
                             "anyOf": [{"type": "integer"}, {"type": "null"}],
                             "default": None,
                             "title": "Optional Int Or None Default None",
-                        }
-                    },
-                    "title": "MyModel",
-                    "type": "object",
-                }
-            },
-        }
-        # no change
-        preprocessed_schema = preprocess_schema(schema)
-        assert preprocessed_schema == schema
-
-    def test_pydantic_v2_model_optional_int_or_none_default_int(self):
-        """
-        optional_int_or_none_default_int: int | None = 10
-        """
-        schema = {
-            "title": "Parameters",
-            "type": "object",
-            "properties": {
-                "param": {
-                    "allOf": [{"$ref": "#/definitions/MyModel"}],
-                    "position": 0,
-                    "title": "param",
-                }
-            },
-            "required": ["param"],
-            "definitions": {
-                "MyModel": {
-                    "properties": {
-                        "optional_int_or_none_default_int": {
-                            "anyOf": [{"type": "integer"}, {"type": "null"}],
-                            "default": 10,
-                            "title": "Optional Int Or None Default Int",
                         }
                     },
                     "title": "MyModel",

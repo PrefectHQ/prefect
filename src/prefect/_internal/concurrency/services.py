@@ -10,7 +10,7 @@ import queue
 import threading
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Coroutine, Generator, Hashable
-from typing import TYPE_CHECKING, Any, Generic, NoReturn, Optional, Union, cast
+from typing import Any, Generic, NoReturn, Optional, Union, cast
 
 from typing_extensions import Self, TypeVar, TypeVarTuple, Unpack
 
@@ -472,6 +472,10 @@ class FutureQueueService(
         self, item: tuple[Unpack[Ts], concurrent.futures.Future[R]]
     ) -> None:
         send_item, future = item[:-1], item[-1]
+        if future.cancelled():
+            future.set_running_or_notify_cancel()
+            return
+
         try:
             response = await self.acquire(*send_item)
         except Exception as exc:
@@ -611,12 +615,3 @@ class BatchedQueueService(QueueService[T]):
 def drain_on_exit(service: QueueService[Any]) -> Generator[None, Any, None]:
     yield
     service.drain_all(at_exit=True)
-
-
-@contextlib.asynccontextmanager
-async def drain_on_exit_async(service: QueueService[Any]) -> AsyncGenerator[None, Any]:
-    yield
-    drain_all = service.drain_all(at_exit=True)
-    if TYPE_CHECKING:
-        assert not isinstance(drain_all, tuple)
-    await drain_all

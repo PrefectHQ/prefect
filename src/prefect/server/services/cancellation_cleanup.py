@@ -181,6 +181,14 @@ async def cancel_subflow_run(
     async with db.session_context(
         begin_transaction=True, with_for_update=True
     ) as session:
+        # The subflow may have changed state since the read above; leave it to the
+        # next monitor pass instead of overwriting the new state.
+        current_flow_run = await models.flow_runs.read_flow_run(
+            session, flow_run_id=subflow_run_id, for_update=True
+        )
+        if not current_flow_run or current_flow_run.state_id != flow_run.state_id:
+            return
+
         state_result = await models.flow_runs.set_flow_run_state(
             session=session,
             flow_run_id=subflow_run_id,
@@ -469,6 +477,13 @@ async def monitor_cancelled_flow_runs(
             db.FlowRun.state_type == states.StateType.CANCELLED,
             db.FlowRun.end_time.is_not(None),
             db.FlowRun.end_time >= (now("UTC") - datetime.timedelta(days=1)),
+            # Only runs with a task run left to cancel: runs cancelled before they
+            # started (e.g. CANCEL_NEW collisions) have none and would otherwise get
+            # a no-op task on every pass.
+            sa.exists().where(
+                db.TaskRun.flow_run_id == db.FlowRun.id,
+                db.TaskRun.state_type.in_(NON_TERMINAL_STATES),
+            ),
         )
         .order_by(db.FlowRun.id)
         .limit(batch_size)

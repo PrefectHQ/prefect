@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 import sqlalchemy as sa
 from httpx._client import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect._internal.testing import retry_asserts
@@ -1052,21 +1053,14 @@ class TestCreateDeployment:
             " 'string'" in response.text
         )
 
-    @pytest.mark.parametrize(
-        "ref",
-        [
-            "https://a.example.com/schema.json",
-            "http://b.example.com.namespace.svc/schema.json",
-            "http://169.254.169.254/latest/meta-data/",
-        ],
-    )
     async def test_create_deployment_external_ref_schema_does_not_fetch(
         self,
-        ref,
         client,
         flow,
         work_pool,
     ):
+        # tests/utilities/schema_tools/test_ssrf.py covers the other host classes.
+        ref = "http://169.254.169.254/latest/meta-data/"
         data = dict(
             name="My Deployment",
             flow_id=str(flow.id),
@@ -1354,6 +1348,27 @@ class TestCreateDeployment:
     ):
         response = await client.post(
             "/deployments/", json=dict(name=name, flow_id=str(flow.id))
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
+    @pytest.mark.parametrize(
+        "work_queue_name",
+        [
+            "my/queue",
+            r"my%queue",
+        ],
+    )
+    async def test_create_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, flow: Flow, work_queue_name: str
+    ):
+        response = await client.post(
+            "/deployments/",
+            json=dict(
+                name="my-deployment",
+                flow_id=str(flow.id),
+                work_queue_name=work_queue_name,
+            ),
         )
         assert response.status_code == 422, response.text
         assert "String should match pattern" in response.text
@@ -1926,6 +1941,15 @@ class TestUpdateDeployment:
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert response.json()["detail"] == 'Work pool "imaginary-work-pool" not found.'
 
+    async def test_update_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.patch(
+            f"/deployments/{deployment.id}", json={"work_queue_name": "my/queue"}
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
     async def test_update_deployment_clears_job_variables_with_empty_dict(
         self, client, flow, work_pool
     ):
@@ -2246,18 +2270,7 @@ class TestUpdateDeployment:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
     )
     async def test_update_deployment_hydrates_workspace_variable_kind_parameters(
         self,
@@ -4161,6 +4174,58 @@ class TestScheduleDeployment:
         actual_dates = {r.state.state_details.scheduled_time for r in runs}
         assert actual_dates == set(expected_dates)
 
+    @pytest.mark.parametrize(
+        ("start", "body", "n"),
+        [
+            ("2030-01-01T00:00:00Z", {"end_time": "2030-01-02T00:00:00"}, 3),
+            ("2030-01-01T01:00:00", {"end_time": "2030-01-02T00:00:00"}, 3),
+            ("2030-01-01T01:00:00", {"min_runs": 1, "min_time": 48 * 3600}, 3),
+            # across the end of daylight saving time
+            ("2030-11-02T23:30:00", {"min_runs": 1, "min_time": 25 * 3600}, 2),
+        ],
+    )
+    async def test_schedule_deployment_without_timezone(
+        self,
+        client: AsyncClient,
+        session: AsyncSession,
+        flow: Flow,
+        start: str,
+        body: dict[str, Any],
+        n: int,
+    ):
+        """The schedule decides how to interpret a datetime without a timezone."""
+        schedule = schemas.schedules.IntervalSchedule(
+            interval=datetime.timedelta(days=1),
+            anchor_date=parse_datetime("2030-01-01T00:00:00-05:00"),
+            timezone="America/New_York",
+        )
+        create_response = await client.post(
+            "/deployments/",
+            json={
+                "name": "midnight-in-new-york",
+                "flow_id": str(flow.id),
+                "schedules": [{"schedule": schedule.model_dump(mode="json")}],
+            },
+        )
+        assert create_response.status_code == 201, create_response.text
+
+        response = await client.post(
+            f"/deployments/{create_response.json()['id']}/schedule",
+            json={"start_time": start, **body},
+        )
+        assert response.status_code == 200, response.text
+
+        # Interval schedules use their own timezone on Python 3.13+ and UTC before that
+        end = body.get("end_time")
+        expected_dates = await schedule.get_dates(
+            n=n,
+            start=datetime.datetime.fromisoformat(start),
+            end=datetime.datetime.fromisoformat(end) if end else None,
+        )
+        runs = await models.flow_runs.read_flow_runs(session)
+        actual_dates = {r.state.state_details.scheduled_time for r in runs}
+        assert actual_dates == set(expected_dates)
+
     async def test_schedule_deployment_end_time(
         self, client, session, deployment, deployment_schedule
     ):
@@ -4213,6 +4278,16 @@ class TestScheduleDeployment:
 
 
 class TestCreateFlowRunFromDeployment:
+    async def test_create_flow_run_from_deployment_with_invalid_work_queue_name_fails(
+        self, client: AsyncClient, deployment: Any
+    ):
+        response = await client.post(
+            f"/deployments/{deployment.id}/create_flow_run",
+            json={"work_queue_name": "my/queue"},
+        )
+        assert response.status_code == 422, response.text
+        assert "String should match pattern" in response.text
+
     async def test_create_flow_run_from_deployment_with_defaults(
         self, deployment, client
     ):
@@ -4578,18 +4653,7 @@ class TestCreateFlowRunFromDeployment:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
     )
     async def test_update_deployment_hydrates_workspace_variable_kind_parameters(
         self,

@@ -3,6 +3,7 @@ import type { SchemaObject } from "openapi-typescript";
 import { isPrefectKindValue } from "../types/prefect-kind-value";
 import { isArray, isDefined, isEmptyObject, isRecord } from "./guards";
 import { mergeSchemaPropertyDefinition } from "./mergeSchemaPropertyDefinition";
+import { removePrefectKindValue } from "./removePrefectKindValues";
 
 type InitialIndexContext = {
 	property: SchemaObject;
@@ -31,7 +32,11 @@ export function getIndexForAnyOfPropertyValue({
 	}
 
 	const definitions = getSchemaPropertyAnyOfDefinitions(property, schema);
-	const index = getMatchingDefinitionIndex(valueOrDefaultValue, definitions);
+	const index = getMatchingDefinitionIndex(
+		valueOrDefaultValue,
+		definitions,
+		property,
+	);
 
 	// values that don't match any definition default to showing the first one
 	return index >= 0 ? index : 0;
@@ -41,12 +46,14 @@ export function getIndexForAnyOfPropertyValue({
  * Get the index of the definition that matches a defined value
  * @param valueOrDefaultValue - The value to match
  * @param definitions - The definitions to match
+ * @param property - The union declaring the discriminator, if any
  * @returns The index of the definition that matches the value, or -1 when no
  * definition matches
  */
 function getMatchingDefinitionIndex(
 	valueOrDefaultValue: unknown,
 	definitions: SchemaObject[],
+	property: SchemaObject,
 ): number {
 	if (isPrefectKindValue(valueOrDefaultValue)) {
 		return definitions.findIndex((definition) => !isDefined(definition.type));
@@ -61,6 +68,15 @@ function getMatchingDefinitionIndex(
 
 	if (constIndex >= 0) {
 		return constIndex;
+	}
+
+	const discriminatorIndex = getDiscriminatorIndex(
+		valueOrDefaultValue,
+		property,
+		definitions,
+	);
+	if (discriminatorIndex >= 0) {
+		return discriminatorIndex;
 	}
 
 	switch (typeof valueOrDefaultValue) {
@@ -88,6 +104,59 @@ function getMatchingDefinitionIndex(
 		default:
 			return -1;
 	}
+}
+
+/**
+ * A saved value can still contain fields from another tab. Only a declared
+ * discriminator should override the usual shared-key match.
+ */
+function getDiscriminatorIndex(
+	value: unknown,
+	property: SchemaObject,
+	definitions: SchemaObject[],
+): number {
+	const { discriminator, anyOf } = property;
+	if (
+		!discriminator ||
+		!anyOf ||
+		!isRecord(value) ||
+		!Object.hasOwn(value, discriminator.propertyName)
+	) {
+		return -1;
+	}
+
+	const { propertyName, mapping } = discriminator;
+	const tag = removePrefectKindValue(value[propertyName]);
+	if (!isDefined(tag) || (tag !== null && typeof tag === "object")) {
+		return -1;
+	}
+
+	// Stringifying a boolean or number can point to a different literal.
+	const ref = typeof tag === "string" ? mapping?.[tag] : undefined;
+	if (typeof ref === "string") {
+		const index = anyOf.findIndex(
+			(option) => "$ref" in option && option.$ref === ref,
+		);
+		if (index >= 0) {
+			return index;
+		}
+	}
+
+	// Without a direct reference, only a unique literal or enum match wins.
+	const matches = definitions.flatMap((definition, index) => {
+		if (!("properties" in definition)) {
+			return [];
+		}
+		const field = definition.properties?.[propertyName];
+		if (!field || "$ref" in field) {
+			return [];
+		}
+		return field.const === tag ||
+			(isArray(field.enum) && field.enum.includes(tag))
+			? [index]
+			: [];
+	});
+	return matches.length === 1 ? matches[0] : -1;
 }
 
 /**

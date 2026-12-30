@@ -107,13 +107,21 @@ class LogSort(AutoEnum):
     TIMESTAMP_DESC = AutoEnum.auto()
 
     def as_sql_sort(self) -> Iterable[sa.ColumnElement[Any]]:
-        """Return an expression used to sort task runs"""
+        """Return sort keys for a consistent order across log pages."""
         from prefect.server.database.dependencies import provide_database_interface
 
         db = provide_database_interface()
         sort_mapping: dict[str, Iterable[sa.ColumnElement[Any]]] = {
-            "TIMESTAMP_ASC": [db.Log.timestamp.asc()],
-            "TIMESTAMP_DESC": [db.Log.timestamp.desc()],
+            "TIMESTAMP_ASC": [
+                db.Log.timestamp.asc(),
+                db.Log.created.asc(),
+                db.Log.id.asc(),
+            ],
+            "TIMESTAMP_DESC": [
+                db.Log.timestamp.desc(),
+                db.Log.created.desc(),
+                db.Log.id.desc(),
+            ],
         }
         return sort_mapping[self.value]
 

@@ -1,8 +1,31 @@
 import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LazyMarkdown } from "./lazy-markdown";
 
 describe("LazyMarkdown", () => {
+	it("renders math and sanitized HTML labels in Mermaid diagrams", async ({
+		onTestFinished,
+	}) => {
+		// JSDOM has no canvas. Use Mermaid's built-in text measurement fallback.
+		const context = vi
+			.spyOn(HTMLCanvasElement.prototype, "getContext")
+			.mockReturnValue(null);
+		onTestFinished(() => context.mockRestore());
+		const diagram = [
+			"```mermaid",
+			"flowchart LR",
+			`A["$$x^2$$"] --> B["<span onclick='alert(1)'>Result</span>"]`,
+			"```",
+		].join("\n");
+		render(<LazyMarkdown>{diagram}</LazyMarkdown>);
+
+		expect(
+			await screen.findByRole("math", {}, { timeout: 3000 }),
+		).toHaveAccessibleName("x^2");
+		const label = screen.getByText("Result", { selector: "span" });
+		expect(label).not.toHaveAttribute("onclick");
+	});
+
 	it("renders markdown", async () => {
 		render(<LazyMarkdown># Hello World</LazyMarkdown>);
 

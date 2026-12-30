@@ -1159,6 +1159,116 @@ async def test_querying_by_resource_id_with_underscores(
     assert events[0].id == event.id
 
 
+@pytest.fixture
+async def like_wildcard_events(session: AsyncSession) -> list[ReceivedEvent]:
+    """Events whose names and resource IDs only match the prefixes used below if
+    `_` or `%` were treated as SQL LIKE wildcards"""
+    occurred = now("UTC")
+    events = [
+        ReceivedEvent(
+            occurred=occurred,
+            event=f"{namespace}.created",
+            resource={"prefect.resource.id": f"{namespace}.thing"},
+            related=[],
+            payload={},
+            id=uuid4(),
+            received=occurred,
+        )
+        for namespace in ["acme_app", "acmeXapp", "100%done", "100-is-done"]
+    ]
+    await write_events(session, events)
+    return events
+
+
+def _like_wildcard_range(events: list[ReceivedEvent]) -> EventOccurredFilter:
+    return EventOccurredFilter(
+        since=min(e.occurred for e in events) - timedelta(seconds=1),
+        until=max(e.occurred for e in events) + timedelta(seconds=1),
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix, expected", [("acme_app.", "acme_app"), ("100%done.", "100%done")]
+)
+async def test_querying_by_event_prefix_treats_like_wildcards_literally(
+    session: AsyncSession,
+    like_wildcard_events: list[ReceivedEvent],
+    prefix: str,
+    expected: str,
+):
+    events, _, _ = await query_events(
+        session=session,
+        filter=EventFilter(
+            occurred=_like_wildcard_range(like_wildcard_events),
+            event=EventNameFilter(prefix=[prefix]),
+        ),
+    )
+
+    assert [event.event for event in events] == [f"{expected}.created"]
+
+
+@pytest.mark.parametrize(
+    "prefix, expected", [("acme_app.", "acme_app"), ("100%done.", "100%done")]
+)
+async def test_excluding_event_prefix_treats_like_wildcards_literally(
+    session: AsyncSession,
+    like_wildcard_events: list[ReceivedEvent],
+    prefix: str,
+    expected: str,
+):
+    events, _, _ = await query_events(
+        session=session,
+        filter=EventFilter(
+            occurred=_like_wildcard_range(like_wildcard_events),
+            event=EventNameFilter(exclude_prefix=[prefix]),
+        ),
+    )
+
+    assert sorted(event.event for event in events) == sorted(
+        e.event for e in like_wildcard_events if e.event != f"{expected}.created"
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix, expected", [("acme_app.", "acme_app"), ("100%done.", "100%done")]
+)
+async def test_querying_by_resource_id_prefix_treats_like_wildcards_literally(
+    session: AsyncSession,
+    like_wildcard_events: list[ReceivedEvent],
+    prefix: str,
+    expected: str,
+):
+    events, _, _ = await query_events(
+        session=session,
+        filter=EventFilter(
+            occurred=_like_wildcard_range(like_wildcard_events),
+            resource=EventResourceFilter(id_prefix=[prefix]),
+        ),
+    )
+
+    assert [event.resource.id for event in events] == [f"{expected}.thing"]
+
+
+@pytest.mark.parametrize(
+    "prefix, expected", [("acme_app.", "acme_app"), ("100%done.", "100%done")]
+)
+async def test_querying_by_any_resource_id_prefix_treats_like_wildcards_literally(
+    session: AsyncSession,
+    like_wildcard_events: list[ReceivedEvent],
+    prefix: str,
+    expected: str,
+):
+    events, _, _ = await query_events(
+        session=session,
+        filter=EventFilter(
+            occurred=_like_wildcard_range(like_wildcard_events),
+            any_resource=EventAnyResourceFilter(id_prefix=[prefix]),
+        ),
+    )
+
+    assert [event.resource.id for event in events] == [f"{expected}.thing"]
+
+
 async def test_querying_by_resource_labels_with_backslash(
     session: AsyncSession,
 ) -> None:

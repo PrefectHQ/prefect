@@ -173,6 +173,25 @@ def test_push_to_s3_cleanup_requires_folder():
         push_to_s3("my-bucket", "", delete_stale_files=True)
 
 
+def test_push_to_s3_cleanup_skipped_on_stat_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "data.txt"
+    entry.write_text("data")
+    original_stat = Path.stat
+
+    def stat_entry(path, *args, **kwargs):
+        if path == entry:
+            raise FileNotFoundError("file no longer available")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_entry)
+    with patch("prefect_aws.deployments.steps.get_s3_client") as get_client:
+        with pytest.raises(FileNotFoundError, match="file no longer available"):
+            push_to_s3("my-bucket", "deployment", delete_stale_files=True)
+
+        get_client.return_value.get_paginator.assert_not_called()
+
+
 def test_push_to_s3_cleanup_skipped_on_upload_failure(tmp_files, monkeypatch):
     monkeypatch.chdir(tmp_files)
     with patch("prefect_aws.deployments.steps.get_s3_client") as get_client:

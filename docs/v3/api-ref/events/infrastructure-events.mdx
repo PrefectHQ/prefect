@@ -59,8 +59,16 @@ infrastructure setup.
 
 #### Payload
 
-The payload contains the serialized step definition (the step's fully qualified
-name and its input parameters as defined in `prefect.yaml`).
+The payload contains the serialized step definition and how long the step ran.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `index` | integer | Zero-based position of the step in the deployment's pull steps |
+| `qualified_name` | string | Fully qualified name of the step function (for example, `prefect.deployments.steps.git_clone`) |
+| `step_name` | string | Last segment of the fully qualified name (for example, `git_clone`) |
+| `id` | string or null | The step's `id`, if one is set |
+| `inputs` | object | The step's input parameters as defined in the deployment, before templates are resolved |
+| `duration_seconds` | number | Time the step ran, in seconds, rounded to three decimal places |
 
 ### `prefect.flow-run.pull-step.failed`
 
@@ -77,6 +85,7 @@ Same as [`prefect.flow-run.pull-step.executed`](#prefect-flow-run-pull-step-exec
 #### Payload
 
 Same as [`prefect.flow-run.pull-step.executed`](#prefect-flow-run-pull-step-executed).
+`duration_seconds` is the time the step ran before it failed.
 
 ## Workspace transfer events
 

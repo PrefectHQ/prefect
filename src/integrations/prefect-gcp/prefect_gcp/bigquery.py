@@ -870,6 +870,7 @@ async def abigquery_load_file(
     logger = get_run_logger()
     logger.info("Loading into %s.%s from file", dataset, table)
 
+    path = os.fspath(path)
     if not os.path.exists(path):
         raise ValueError(f"{path} does not exist")
     elif not os.path.isfile(path):
@@ -968,6 +969,7 @@ def bigquery_load_file(
     logger = get_run_logger()
     logger.info("Loading into %s.%s from file", dataset, table)
 
+    path = os.fspath(path)
     if not os.path.exists(path):
         raise ValueError(f"{path} does not exist")
     elif not os.path.isfile(path):

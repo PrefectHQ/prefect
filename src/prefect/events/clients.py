@@ -1,6 +1,5 @@
 import abc
 import asyncio
-import base64
 from datetime import timedelta
 from types import TracebackType
 from typing import (
@@ -17,6 +16,7 @@ from typing import (
 )
 from uuid import UUID
 
+from anyio import CancelScope
 from cachetools import TTLCache
 from prometheus_client import Counter
 from pydantic_core import to_json
@@ -32,7 +32,11 @@ from websockets.exceptions import (
 import prefect.types._datetime
 from prefect._internal.schemas.serializers import from_json
 from prefect._internal.version_checking import check_server_version
-from prefect._internal.websockets import websocket_connect
+from prefect._internal.websockets import (
+    basic_auth_token,
+    subscriber_connect,
+    websocket_connect,
+)
 from prefect.events.schemas.events import Event
 from prefect.logging import get_logger
 from prefect.settings import (
@@ -254,11 +258,6 @@ class AssertingEventsClient(EventsClient):
         return self
 
 
-def _basic_auth_token(auth_string: str) -> str:
-    """Encode an auth string of the form 'user:password' for basic authentication"""
-    return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
-
-
 def _get_api_url_and_key(
     api_url: Optional[str], api_key: Optional[str]
 ) -> Tuple[str, str]:
@@ -317,7 +316,7 @@ class PrefectEventsClient(EventsClient):
             # HTTP upgrade request before the "prefect" subprotocol auth
             # handshake can run, so also send the credentials as a header.
             connect_kwargs["additional_headers"] = {
-                "Authorization": f"Basic {_basic_auth_token(self._auth_token)}"
+                "Authorization": f"Basic {basic_auth_token(self._auth_token)}"
             }
         self._connect = websocket_connect(self._events_socket_url, **connect_kwargs)
         self._websocket = None
@@ -328,36 +327,48 @@ class PrefectEventsClient(EventsClient):
         self._checkpoint_task: Optional[asyncio.Task[None]] = None
 
     async def __aenter__(self) -> Self:
-        await super().__aenter__()
         # Lets one task at a time send, checkpoint or reconnect, so tasks that
         # share this client don't each replace the connection after it drops.
         self._lock = asyncio.Lock()
-        await check_server_version(self._api_url, logger, raise_on_error=False)
-        # Ensure at least one connection attempt even if reconnection_attempts is negative
-        max_attempts = max(1, self._reconnection_attempts + 1)
-        for i in range(max_attempts):
-            try:
-                await self._reconnect()
-                break
-            except RETRYABLE_EXCEPTIONS as e:
-                logger.debug(
-                    "Initial connection attempt %s/%s failed: %s",
-                    i + 1,
-                    max_attempts,
-                    str(e),
-                )
-                if i == max_attempts - 1:
+        try:
+            await check_server_version(self._api_url, logger, raise_on_error=False)
+            # Ensure at least one connection attempt even if reconnection_attempts is negative
+            max_attempts = max(1, self._reconnection_attempts + 1)
+            for i in range(max_attempts):
+                try:
+                    await self._reconnect()
+                    break
+                except RETRYABLE_EXCEPTIONS as e:
+                    logger.debug(
+                        "Initial connection attempt %s/%s failed: %s",
+                        i + 1,
+                        max_attempts,
+                        str(e),
+                    )
+                    if i == max_attempts - 1:
+                        self._log_connection_error(e)
+                        raise
+                    if i > 2:
+                        await asyncio.sleep(1)
+                except Exception as e:
+                    # Non-retryable exceptions (config/permission issues) should
+                    # propagate immediately with a warning
                     self._log_connection_error(e)
                     raise
-                if i > 2:
-                    await asyncio.sleep(1)
-            except Exception as e:
-                # Non-retryable exceptions (config/permission issues) should
-                # propagate immediately with a warning
-                self._log_connection_error(e)
-                raise
+        except BaseException:
+            if self._websocket is not None:
+                self._websocket = None
+                with CancelScope(shield=True):
+                    try:
+                        await self._connect.__aexit__(None, None, None)
+                    except Exception:
+                        logger.debug(
+                            "Closing event websocket after failed setup failed.",
+                            exc_info=True,
+                        )
+            raise
         self._start_checkpoint_task()
-        return self
+        return await super().__aenter__()
 
     async def __aexit__(
         self,
@@ -694,6 +705,7 @@ class PrefectEventSubscriber:
 
     """
 
+    _cloud = False
     _websocket: Optional[ClientConnection]
     _filter: "EventFilter"
     _seen_events: MutableMapping[UUID, bool]
@@ -735,13 +747,8 @@ class PrefectEventSubscriber:
         self._backfill_since = None
 
         socket_url = events_out_socket_from_api_url(api_url)
-
         logger.debug("Connecting to %s", socket_url)
-
-        self._connect = websocket_connect(
-            socket_url,
-            subprotocols=[Subprotocol("prefect")],
-        )
+        self._connect = subscriber_connect(socket_url, cloud=self._cloud)
         self._websocket = None
         self._reconnection_attempts = reconnection_attempts
         self._reconnect_on_clean_close = reconnect_on_clean_close
@@ -931,6 +938,8 @@ class PrefectEventSubscriber:
 
 
 class PrefectCloudEventSubscriber(PrefectEventSubscriber):
+    _cloud = True
+
     def __init__(
         self,
         api_url: Optional[str] = None,

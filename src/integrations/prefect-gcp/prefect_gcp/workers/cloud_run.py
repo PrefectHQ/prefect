@@ -733,7 +733,7 @@ class CloudRunWorker(BaseWorker):
 
     def _job_run_submission_error(self, exc, configuration):
         """Provides a nicer error for 404s when submitting job runs."""
-        if exc.status_code == 404:
+        if isinstance(exc, googleapiclient.errors.HttpError) and exc.status_code == 404:
             pat1 = r"The requested URL [^ ]+ was not found on this server"
             # pat2 = (
             #     r"Resource '[^ ]+' of kind 'JOB' in region '[\w\-0-9]+' "

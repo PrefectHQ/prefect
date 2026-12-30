@@ -151,12 +151,12 @@ from prefect.workers.base import BaseJobConfiguration
 class MyWorkerConfiguration(BaseJobConfiguration):
     memory: str = Field(
         default="1024Mi",
-        description="Memory allocation for the execution environment."
+        description="Memory allocation for the execution environment.",
         json_schema_extra=dict(template="{{ memory_request }}Mi")
     )
     cpu: str = Field(
         default="500m", 
-        description="CPU allocation for the execution environment."
+        description="CPU allocation for the execution environment.",
         json_schema_extra=dict(template="{{ cpu_request }}m")
     )
 ```
@@ -364,7 +364,7 @@ the worker receives for execution from the work pool.
 The `run` method has the following signature:
 
 ```python
- async def run(
+async def run(
     self,
     flow_run: FlowRun,
     configuration: BaseJobConfiguration,
@@ -394,17 +394,23 @@ Below is an example of a worker implementation. This example is not intended as 
 illustrate the previously mentioned concepts.
 
 ```python
+from typing import Optional
+
+import anyio
+from pydantic import Field
+
+from prefect.client.schemas.objects import FlowRun
 from prefect.workers.base import BaseWorker, BaseWorkerResult, BaseJobConfiguration, BaseVariables
 
 class MyWorkerConfiguration(BaseJobConfiguration):
     memory: str = Field(
         default="1024Mi",
-        description="Memory allocation for the execution environment."
+        description="Memory allocation for the execution environment.",
         json_schema_extra=dict(template="{{ memory_request }}Mi")
     )
     cpu: str = Field(
         default="500m", 
-        description="CPU allocation for the execution environment."
+        description="CPU allocation for the execution environment.",
         json_schema_extra=dict(template="{{ cpu_request }}m")
     )
 

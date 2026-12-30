@@ -228,19 +228,36 @@ class TestPrefectDbtRunnerInitialization:
 class TestPrefectDbtRunnerManifestLoading:
     """Test manifest loading functionality."""
 
-    def test_manifest_loading_success(self, tmp_path: Path):
+    def test_manifest_must_be_a_regular_file(self, tmp_path: Path):
+        target = tmp_path / "target"
+        (target / "manifest.json").mkdir(parents=True)
+        runner = PrefectDbtRunner(
+            settings=PrefectDbtSettings(project_dir=tmp_path, target_path=target)
+        )
+
+        with pytest.raises(ValueError, match="regular file"):
+            _ = runner.manifest
+
+    @pytest.mark.parametrize("absolute_target", [False, True])
+    def test_manifest_loading_success(self, tmp_path: Path, absolute_target: bool):
         """Test successful manifest loading from file."""
         # Create a mock manifest file
         manifest_data = {"nodes": {}, "metadata": {"adapter_type": "snowflake"}}
         manifest_path = tmp_path / "target" / "manifest.json"
         manifest_path.parent.mkdir(parents=True)
 
-        with open(manifest_path, "w") as f:
-            json.dump(manifest_data, f)
+        if absolute_target:
+            shared = tmp_path / "shared.json"
+            shared.write_text(json.dumps(manifest_data))
+            manifest_path.symlink_to(shared)
+        else:
+            manifest_path.write_text(json.dumps(manifest_data))
 
-        runner = PrefectDbtRunner()
-        runner._project_dir = tmp_path
-        runner._target_path = Path("target")
+        settings = PrefectDbtSettings(
+            project_dir=tmp_path / "project" if absolute_target else tmp_path,
+            target_path=manifest_path.parent if absolute_target else Path("target"),
+        )
+        runner = PrefectDbtRunner(settings=settings)
 
         with patch("prefect_dbt.core.runner.Manifest.from_dict") as mock_from_dict:
             mock_manifest = Mock(spec=Manifest)

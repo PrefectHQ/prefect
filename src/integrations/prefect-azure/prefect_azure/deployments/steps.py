@@ -31,6 +31,7 @@ define the push and pull steps for a specific deployment.
 For more information about using deployment steps, check out out the Prefect [docs](https://www.prefect.io/docs/v3/concepts/deployments).
 """  # noqa
 
+import stat
 from pathlib import Path
 from typing import Dict, Optional, Union
 
@@ -144,7 +145,7 @@ def push_to_azure_blob_storage(
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(folder) / local_file_path.relative_to(
                     local_path
                 )
@@ -212,8 +213,10 @@ def pull_from_azure_blob_storage(
             "Credentials must contain either connection_string or account_url"
         )
 
+    prefix = f"{folder}/" if folder and not folder.endswith("/") else folder
+
     with container_client as client:
-        for blob in client.list_blobs(name_starts_with=folder, include=["metadata"]):
+        for blob in client.list_blobs(name_starts_with=prefix, include=["metadata"]):
             if blob.name.endswith("/"):
                 continue
             blob_metadata = blob.metadata or {}
@@ -222,7 +225,7 @@ def pull_from_azure_blob_storage(
 
             target = (
                 local_path
-                / relative_path_to_current_platform(blob.name).relative_to(folder)
+                / relative_path_to_current_platform(blob.name).relative_to(prefix)
             ).resolve()
             if target == local_path or not target.is_relative_to(local_path):
                 raise ValueError(

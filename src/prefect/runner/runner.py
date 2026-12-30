@@ -673,23 +673,15 @@ class Runner:
     async def _cancel_run(
         self, flow_run: "FlowRun | uuid.UUID", state_msg: Optional[str] = None
     ):
-        if isinstance(flow_run, uuid.UUID):
-            if flow_run in self._cancelling_flow_run_ids:
-                return
-            flow_run = await self._client.read_flow_run(flow_run)
-        else:
-            if flow_run.id in self._cancelling_flow_run_ids:
-                return
-
-        process_handle = self._process_manager.get(flow_run.id)
-        if not process_handle or not process_handle.pid:
+        flow_run_id = flow_run if isinstance(flow_run, uuid.UUID) else flow_run.id
+        if flow_run_id in self._cancelling_flow_run_ids:
             return
 
-        self._cancelling_flow_run_ids.add(flow_run.id)
-        try:
-            await self._cancellation_manager.cancel(flow_run, state_msg)
-        finally:
-            self._cancelling_flow_run_ids.discard(flow_run.id)
+        if isinstance(flow_run, uuid.UUID):
+            await self._cancellation_manager.cancel_by_id(flow_run, state_msg=state_msg)
+            return
+
+        await self._cancellation_manager.cancel(flow_run, state_msg)
 
     def has_slots_available(self) -> bool:
         """
@@ -757,6 +749,8 @@ class Runner:
         async def _on_process_remove(flow_run_id: UUID) -> None:
             self._cancelling_observer.remove_in_flight_flow_run_id(flow_run_id)
             self._control_channel.unregister(flow_run_id)
+            if hasattr(self, "_cancellation_manager"):
+                self._cancellation_manager.notify_process_removed(flow_run_id)
 
         # Reconstruct ProcessManager with observer callbacks (replaces the
         # callback-less placeholder from __init__)
@@ -833,6 +827,7 @@ class Runner:
             raise RuntimeError(
                 f"Runner failed to start: runs_task_group \u2014 {err}"
             ) from err
+        self._exit_stack.callback(self._cancellation_manager.close)
 
         # Build resolve_starter factory closing over _deployment_registry
         def _resolve_starter(flow_run: "FlowRun") -> ProcessStarter:

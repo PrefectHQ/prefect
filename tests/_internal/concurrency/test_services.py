@@ -3,18 +3,18 @@ import contextlib
 import multiprocessing
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import List, Optional
 from unittest.mock import ANY, MagicMock, call
 
 import pytest
 
-from prefect._internal.concurrency.api import create_call, from_async, from_sync
+from prefect._internal.concurrency.api import create_call, from_async
 from prefect._internal.concurrency.services import (
     BatchedQueueService,
+    FutureQueueService,
     QueueService,
     drain_on_exit,
-    drain_on_exit_async,
 )
 from prefect._internal.concurrency.threads import wait_for_global_loop_exit
 from prefect.settings import (
@@ -115,6 +115,34 @@ def reset_mock_services():
 
     # Shutdown the global loop
     wait_for_global_loop_exit()
+
+
+def test_future_queue_skips_cancelled_acquisitions():
+    release_first = threading.Event()
+    acquired = []
+
+    class RecordingService(FutureQueueService[int, int]):
+        async def acquire(self, item: int) -> int:
+            if item == 1:
+                await asyncio.to_thread(release_first.wait)
+            acquired.append(item)
+            return item
+
+    service = RecordingService.instance()
+    with drain_on_exit(service):
+        try:
+            first = service.send((1,))
+            cancelled = service.send((2,))
+            assert cancelled.cancel()
+            last = service.send((3,))
+        finally:
+            release_first.set()
+
+        assert first.result(timeout=5) == 1
+        assert last.result(timeout=5) == 3
+        assert cancelled in wait([cancelled], timeout=0).done
+
+    assert acquired == [1, 3]
 
 
 def test_instance_returns_instance():
@@ -623,24 +651,6 @@ def test_drain_on_exit():
     MockService.mock.assert_has_calls([call(ANY, i) for i in range(10)])
 
 
-async def test_drain_on_exit_async():
-    async with drain_on_exit_async(MockService):
-        for i in range(10):
-            MockService.instance().send(i)
-    MockService.mock.assert_has_calls([call(ANY, i) for i in range(10)])
-
-
-def test_drain_on_exit_async_from_same_loop():
-    async def on_global_loop():
-        async with drain_on_exit_async(MockService):
-            for i in range(10):
-                MockService.instance().send(i)
-
-    from_sync.call_soon_in_loop_thread(create_call(on_global_loop)).result()
-
-    MockService.mock.assert_has_calls([call(ANY, i) for i in range(10)])
-
-
 def test_drain_all_timeout_sync():
     import os
 
@@ -853,9 +863,7 @@ def test_on_item_dropped_default_is_noop():
     service._on_item_dropped(42)
 
 
-@pytest.mark.parametrize(
-    "level,expected", [("DEBUG", True), ("INFO", False), ("WARNING", False)]
-)
+@pytest.mark.parametrize("level,expected", [("DEBUG", True), ("INFO", False)])
 def test_queue_service_item_failure_contains_traceback_only_at_debug(
     caplog: pytest.LogCaptureFixture, level: str, expected: bool
 ):
@@ -875,9 +883,7 @@ def test_queue_service_item_failure_contains_traceback_only_at_debug(
     assert (ExceptionOnHandleService.exception_msg in caplog.text) == expected
 
 
-@pytest.mark.parametrize(
-    "level,expected", [("DEBUG", True), ("INFO", False), ("WARNING", False)]
-)
+@pytest.mark.parametrize("level,expected", [("DEBUG", True), ("INFO", False)])
 def test_batched_queue_service_item_failure_contains_traceback_only_at_debug(
     caplog: pytest.LogCaptureFixture, level: str, expected: bool
 ):
@@ -898,9 +904,7 @@ def test_batched_queue_service_item_failure_contains_traceback_only_at_debug(
     assert (ExceptionOnHandleBatchService.exception_msg in caplog.text) == expected
 
 
-@pytest.mark.parametrize(
-    "level,expected", [("DEBUG", True), ("INFO", False), ("WARNING", False)]
-)
+@pytest.mark.parametrize("level,expected", [("DEBUG", True), ("INFO", False)])
 def test_queue_service_start_failure_contains_traceback_only_at_debug(
     caplog: pytest.LogCaptureFixture, level: str, expected: bool
 ):

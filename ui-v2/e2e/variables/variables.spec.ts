@@ -687,4 +687,109 @@ test.describe("Variables Page", () => {
 			).toBeEnabled();
 		});
 	});
+
+	test.describe("Variable Dialog Scrolling", () => {
+		const SCROLL_PREFIX = "e2e-scroll-";
+
+		test.beforeEach(async ({ apiClient }) => {
+			await cleanupVariables(apiClient, SCROLL_PREFIX);
+		});
+
+		test.afterEach(async ({ apiClient }) => {
+			await cleanupVariables(apiClient, SCROLL_PREFIX);
+		});
+
+		test("should scroll long JSON values inside the editor and keep tags and Save button accessible", async ({
+			page,
+			apiClient,
+		}) => {
+			const variableName = `${SCROLL_PREFIX}${Date.now()}`;
+			const largeValue = Object.fromEntries(
+				Array.from({ length: 50 }, (_, i) => [`key_${i}`, `value_${i}`]),
+			);
+
+			await createVariable(apiClient, {
+				name: variableName,
+				value: largeValue,
+			});
+
+			await expect(async () => {
+				await page.goto(`/variables?name=${variableName}`);
+				await expect(page.getByText(variableName)).toBeVisible({
+					timeout: 2000,
+				});
+			}).toPass({ timeout: 15000 });
+
+			const variableRow = page
+				.getByRole("row")
+				.filter({ hasText: variableName });
+			await variableRow.getByRole("button", { name: /open menu/i }).click();
+			await page.getByRole("menuitem", { name: /edit/i }).click();
+
+			const dialog = page.getByRole("dialog", { name: /edit variable/i });
+			await expect(dialog).toBeVisible();
+			await expect(dialog.locator(".cm-content")).toBeVisible();
+
+			const viewport = page.viewportSize();
+			if (!viewport) {
+				throw new Error("Expected viewport size to be defined");
+			}
+
+			// Dialog should stay within the viewport
+			const dialogBox = await dialog.boundingBox();
+			expect(dialogBox).not.toBeNull();
+			if (dialogBox) {
+				expect(dialogBox.y).toBeGreaterThanOrEqual(0);
+				expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(
+					viewport.height,
+				);
+			}
+
+			// CodeMirror editor should overflow and scroll vertically
+			const scroller = dialog.locator(".cm-scroller");
+			const scrollMetrics = await scroller.evaluate((el) => {
+				el.scrollTop = 100;
+				return {
+					scrollHeight: el.scrollHeight,
+					clientHeight: el.clientHeight,
+					scrollTop: el.scrollTop,
+				};
+			});
+			expect(scrollMetrics.scrollHeight).toBeGreaterThan(
+				scrollMetrics.clientHeight,
+			);
+			expect(scrollMetrics.scrollTop).toBeGreaterThan(0);
+
+			// Tags input and Save button should remain visible within the viewport and interactive
+			const tagsInput = dialog.getByRole("textbox", { name: /tags/i });
+			const saveButton = dialog.getByRole("button", {
+				name: "Save",
+				exact: true,
+			});
+			await expect(tagsInput).toBeVisible();
+			await expect(saveButton).toBeVisible();
+
+			const saveBox = await saveButton.boundingBox();
+			expect(saveBox).not.toBeNull();
+			if (saveBox) {
+				expect(saveBox.y + saveBox.height).toBeLessThanOrEqual(viewport.height);
+			}
+
+			await tagsInput.fill("scrolled-save");
+			await page.keyboard.press("Enter");
+			await saveButton.click();
+
+			await expect(dialog).not.toBeVisible();
+
+			await expect
+				.poll(
+					async () => {
+						const variables = await listVariables(apiClient);
+						return variables.find((v) => v.name === variableName)?.tags;
+					},
+					{ timeout: 10_000 },
+				)
+				.toEqual(expect.arrayContaining(["scrolled-save"]));
+		});
+	});
 });

@@ -255,12 +255,17 @@ class EventNameFilter(EventDataFilter):
 
         if self.prefix:
             filters.append(
-                sa.or_(*(db.Event.event.startswith(prefix) for prefix in self.prefix))
+                sa.or_(
+                    *(
+                        db.Event.event.startswith(prefix, autoescape=True)
+                        for prefix in self.prefix
+                    )
+                )
             )
 
         if self.exclude_prefix:
             filters.extend(
-                sa.not_(db.Event.event.startswith(prefix))
+                sa.not_(db.Event.event.startswith(prefix, autoescape=True))
                 for prefix in self.exclude_prefix
             )
 
@@ -341,7 +346,7 @@ class EventResourceFilter(EventDataFilter):
             filters.append(
                 sa.or_(
                     *(
-                        db.Event.resource_id.startswith(prefix)
+                        db.Event.resource_id.startswith(prefix, autoescape=True)
                         for prefix in self.id_prefix
                     )
                 )
@@ -532,7 +537,7 @@ class EventAnyResourceFilter(EventDataFilter):
             filters.append(
                 sa.or_(
                     *[
-                        db.EventResource.resource_id.startswith(prefix)
+                        db.EventResource.resource_id.startswith(prefix, autoescape=True)
                         for prefix in self.id_prefix
                     ]
                 )

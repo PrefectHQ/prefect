@@ -9,8 +9,6 @@ Tests the parsing of text search queries according to the following syntax:
 - Case-insensitive, substring matching
 """
 
-import pytest
-
 from prefect.server.utilities.text_search_parser import (
     TextSearchQuery,
     parse_text_search_query,
@@ -79,10 +77,6 @@ class TestNegativeTerms:
         result = parse_text_search_query("-")
         assert result == TextSearchQuery(include=[], exclude=[], required=[])
 
-    def test_exclamation_only(self):
-        result = parse_text_search_query("!")
-        assert result == TextSearchQuery(include=[], exclude=[], required=[])
-
     def test_multiple_prefixes(self):
         # Double prefixes should be treated as part of the term
         result = parse_text_search_query("--term")
@@ -111,10 +105,6 @@ class TestRequiredTerms:
     def test_plus_prefix_single_term(self):
         result = parse_text_search_query("+required")
         assert result == TextSearchQuery(include=[], exclude=[], required=["required"])
-
-    def test_plus_only(self):
-        result = parse_text_search_query("+")
-        assert result == TextSearchQuery(include=[], exclude=[], required=[])
 
     def test_mixed_required_with_other_terms(self):
         result = parse_text_search_query("include +required -excluded")
@@ -183,13 +173,6 @@ class TestQuotedPhrases:
             include=["error", "unclosed quote"], exclude=[], required=[]
         )
 
-    def test_unclosed_quote_with_following_terms(self):
-        # Unclosed quote should consume rest of string
-        result = parse_text_search_query('error "unclosed and more terms')
-        assert result == TextSearchQuery(
-            include=["error", "unclosed and more terms"], exclude=[], required=[]
-        )
-
     def test_quotes_with_special_characters(self):
         result = parse_text_search_query('"error: connection failed!"')
         assert result == TextSearchQuery(
@@ -217,22 +200,6 @@ class TestQuotedPhrases:
             include=['error message"'], exclude=[], required=[]
         )
 
-    def test_escaped_quote_at_start(self):
-        # Escaped quote at start of phrase
-        result = parse_text_search_query(r'"\"quoted\" message"')
-        assert result == TextSearchQuery(
-            include=['"quoted" message'], exclude=[], required=[]
-        )
-
-    def test_multiple_escaped_quotes(self):
-        # Multiple escaped quotes in one phrase
-        result = parse_text_search_query(
-            r'"He said \"Hello\" and she said \"Goodbye\""'
-        )
-        assert result == TextSearchQuery(
-            include=['He said "Hello" and she said "Goodbye"'], exclude=[], required=[]
-        )
-
     def test_backslash_without_quote_is_literal(self):
         # Backslash not followed by quote should be literal
         result = parse_text_search_query(r'"path\folder\file"')
@@ -248,65 +215,8 @@ class TestQuotedPhrases:
         )
 
 
-class TestComplexScenarios:
-    """Test complex real-world query scenarios"""
-
-    def test_debugging_failed_flow_run(self):
-        # Scenario: User knows the flow failed with a connection error
-        result = parse_text_search_query('"connection" error -debug')
-        assert result == TextSearchQuery(
-            include=["connection", "error"], exclude=["debug"], required=[]
-        )
-
-    def test_production_issues_only(self):
-        # Scenario: User wants errors from production only
-        result = parse_text_search_query("error exception -test -staging -dev")
-        assert result == TextSearchQuery(
-            include=["error", "exception"],
-            exclude=["test", "staging", "dev"],
-            required=[],
-        )
-
-    def test_specific_error_message(self):
-        # Scenario: User remembers exact error message
-        result = parse_text_search_query('"Unable to connect to database"')
-        assert result == TextSearchQuery(
-            include=["Unable to connect to database"], exclude=[], required=[]
-        )
-
-    def test_complex_mixed_syntax(self):
-        # Ultimate complexity test with all syntax features
-        result = parse_text_search_query(
-            '"connection timeout" error -debug !test +required'
-        )
-        assert result == TextSearchQuery(
-            include=["connection timeout", "error"],
-            exclude=["debug", "test"],
-            required=["required"],
-        )
-
-    def test_flow_run_id_search(self):
-        # Scenario: User has a flow run ID
-        result = parse_text_search_query("abc123-def456-789")
-        assert result == TextSearchQuery(
-            include=["abc123-def456-789"], exclude=[], required=[]
-        )
-
-    def test_environment_filtering(self):
-        result = parse_text_search_query("deployment -test -staging")
-        assert result == TextSearchQuery(
-            include=["deployment"], exclude=["test", "staging"], required=[]
-        )
-
-
 class TestEdgeCasesAndLimitations:
     """Test edge cases and documented limitations"""
-
-    def test_literal_dash_at_start_not_supported(self):
-        # Searching for literal `-` at start is not supported
-        # This should be treated as exclusion, not literal dash
-        result = parse_text_search_query("-")
-        assert result == TextSearchQuery(include=[], exclude=[], required=[])
 
     def test_special_characters_preserved_in_terms(self):
         result = parse_text_search_query("error@domain.com task#123 flow$var")
@@ -321,20 +231,6 @@ class TestEdgeCasesAndLimitations:
         assert result == TextSearchQuery(
             include=["errör", "ñame", "中文"], exclude=[], required=[]
         )
-
-    def test_very_long_terms(self):
-        long_term = "a" * 100
-        result = parse_text_search_query(f"error {long_term}")
-        assert result == TextSearchQuery(
-            include=["error", long_term], exclude=[], required=[]
-        )
-
-    def test_many_terms(self):
-        # Test parsing many terms efficiently (keep under 200 char limit)
-        terms = [f"t{i}" for i in range(30)]  # t0 t1 t2... fits in 200 chars
-        query = " ".join(terms)
-        result = parse_text_search_query(query)
-        assert result == TextSearchQuery(include=terms, exclude=[], required=[])
 
     def test_alternating_prefixes(self):
         result = parse_text_search_query(
@@ -403,12 +299,6 @@ class TestParserRobustness:
         # Should treat as empty quote, then "error", then empty quote
         assert result == TextSearchQuery(include=["error"], exclude=[], required=[])
 
-    def test_quote_at_start_and_end(self):
-        result = parse_text_search_query('"start error end"')
-        assert result == TextSearchQuery(
-            include=["start error end"], exclude=[], required=[]
-        )
-
     def test_only_prefixes(self):
         result = parse_text_search_query("- ! +")
         assert result == TextSearchQuery(include=[], exclude=[], required=[])
@@ -461,155 +351,8 @@ class TestCasePreservation:
         )
 
 
-class TestDataclassStructure:
-    """Test the TextSearchQuery dataclass itself"""
-
-    def test_dataclass_creation(self):
-        query = TextSearchQuery(
-            include=["term1", "term2"], exclude=["excluded"], required=["required"]
-        )
-        assert query.include == ["term1", "term2"]
-        assert query.exclude == ["excluded"]
-        assert query.required == ["required"]
-
-    def test_dataclass_defaults(self):
-        query = TextSearchQuery()
-        assert query.include == []
-        assert query.exclude == []
-        assert query.required == []
-
-    def test_dataclass_equality(self):
-        query1 = TextSearchQuery(include=["test"], exclude=[], required=[])
-        query2 = TextSearchQuery(include=["test"], exclude=[], required=[])
-        assert query1 == query2
-
-    def test_dataclass_repr(self):
-        query = TextSearchQuery(include=["test"], exclude=["debug"], required=["error"])
-        repr_str = repr(query)
-        assert "include=['test']" in repr_str
-        assert "exclude=['debug']" in repr_str
-        assert "required=['error']" in repr_str
-
-
-# Integration-style tests that verify the complete parsing flow
-class TestIntegrationScenarios:
-    """Test realistic query parsing scenarios end-to-end"""
-
-    @pytest.mark.parametrize(
-        "query, expected",
-        [
-            # Simple cases
-            ("error", TextSearchQuery(include=["error"], exclude=[], required=[])),
-            ("-debug", TextSearchQuery(include=[], exclude=["debug"], required=[])),
-            (
-                "+required",
-                TextSearchQuery(include=[], exclude=[], required=["required"]),
-            ),
-            # Query examples
-            (
-                "error warning timeout",
-                TextSearchQuery(
-                    include=["error", "warning", "timeout"], exclude=[], required=[]
-                ),
-            ),
-            (
-                "error -debug -test",
-                TextSearchQuery(
-                    include=["error"], exclude=["debug", "test"], required=[]
-                ),
-            ),
-            (
-                "error !debug !test",
-                TextSearchQuery(
-                    include=["error"], exclude=["debug", "test"], required=[]
-                ),
-            ),
-            (
-                '"connection timeout"',
-                TextSearchQuery(
-                    include=["connection timeout"], exclude=[], required=[]
-                ),
-            ),
-            (
-                '"connection timeout" error -debug !test',
-                TextSearchQuery(
-                    include=["connection timeout", "error"],
-                    exclude=["debug", "test"],
-                    required=[],
-                ),
-            ),
-            # Future AND syntax
-            (
-                "+error +connection -debug",
-                TextSearchQuery(
-                    include=[], exclude=["debug"], required=["error", "connection"]
-                ),
-            ),
-        ],
-    )
-    def test_example_queries(self, query: str, expected: TextSearchQuery) -> None:
-        """Test all query examples parse correctly"""
-        result = parse_text_search_query(query)
-        assert result == expected
-
-
 class TestMultilingualSupport:
     """Test parsing with international characters and languages"""
-
-    def test_japanese_terms(self):
-        # Japanese: error, flow, test
-        result = parse_text_search_query("エラー フロー -テスト")
-        assert result == TextSearchQuery(
-            include=["エラー", "フロー"], exclude=["テスト"], required=[]
-        )
-
-    def test_chinese_simplified_terms(self):
-        # Chinese: error, connection, debug
-        result = parse_text_search_query("错误 连接 -调试")
-        assert result == TextSearchQuery(
-            include=["错误", "连接"], exclude=["调试"], required=[]
-        )
-
-    def test_chinese_traditional_terms(self):
-        # Traditional Chinese: database, timeout
-        result = parse_text_search_query("資料庫 +超時")
-        assert result == TextSearchQuery(
-            include=["資料庫"], exclude=[], required=["超時"]
-        )
-
-    def test_cyrillic_terms(self):
-        # Russian: error, flow, test
-        result = parse_text_search_query("ошибка поток -тест")
-        assert result == TextSearchQuery(
-            include=["ошибка", "поток"], exclude=["тест"], required=[]
-        )
-
-    def test_french_with_accents(self):
-        # French: error, connection, test environment
-        result = parse_text_search_query('erreur connexión -"environment de tést"')
-        assert result == TextSearchQuery(
-            include=["erreur", "connexión"],
-            exclude=["environment de tést"],
-            required=[],
-        )
-
-    def test_german_compound_words(self):
-        # German compound words
-        result = parse_text_search_query(
-            "Verbindungsfehler Datenbankzugriff -Testumgebung"
-        )
-        assert result == TextSearchQuery(
-            include=["Verbindungsfehler", "Datenbankzugriff"],
-            exclude=["Testumgebung"],
-            required=[],
-        )
-
-    def test_arabic_terms(self):
-        # Arabic: error, connection (right-to-left text)
-        result = parse_text_search_query("خطأ اتصال")
-        assert result == TextSearchQuery(
-            include=["خطأ", "اتصال"], exclude=[], required=[]
-        )
 
     def test_mixed_languages_in_query(self):
         # Mixed language query

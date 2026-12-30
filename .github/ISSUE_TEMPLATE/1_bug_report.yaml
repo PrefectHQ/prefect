@@ -4,42 +4,20 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: >
-        If you are new to Prefect bug reports, please review our many examples of [well written bug reports](https://github.com/PrefectHQ/prefect/issues?q=is%3Aissue+label%3A%22great+writeup%22).
-        Each of these reports include the following features:
+      value: |
+        Thanks for helping us improve Prefect! If something isn't working as expected, tell us what you were trying to do and what happened. You don't need to know the root cause or have a proposed fix to report a bug.
 
-        1. A succinct description of the problem.
+        If you're looking for a contribution opportunity or first found this issue while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, please read our [contribution guidelines](https://www.prefect.io/docs/contribute/dev-contribute#finding-something-to-work-on) before submitting.
 
-        2. A succinct code example which reproduces the problem, otherwise known as a [minimal reproducible example](https://stackoverflow.com/help/mcve).
-
-        3. The complete stack traces for errors - please avoid screenshots, and use markdown formatted text inside issues.
-
-        4. Additional details that may help us reproduce your issue.
-
-        Please verify the behavior yourself before submitting.
-        If AI tools helped draft your report, make sure the final issue describes behavior you observed directly and does not include unverified AI-generated summaries.
-        Issues that appear low-effort, unverified, or likely AI-generated and lacking concrete detail may be closed until they are resubmitted with enough detail for maintainers to reproduce and evaluate.
-
-
-        For usage questions, please open a [discussion](https://github.com/PrefectHQ/prefect/discussions).
+        See [examples of helpful bug reports](https://github.com/PrefectHQ/prefect/issues?q=is%3Aissue+label%3A%22great+writeup%22). For usage questions, please open a [discussion](https://github.com/PrefectHQ/prefect/discussions).
 
   - type: textarea
     attributes:
-      label: Bug summary
-      description: A clear and concise description of observed behavior, ideally including [a minimal reproducible example](https://stackoverflow.com/help/minimal-reproducible-example).
-      placeholder: >
-        An explanation of the behavior, along with code that will help others reproduce the issue:
+      label: What happened?
+      description: |
+        What were you trying to accomplish with Prefect? What did you expect to happen, and what happened instead?
 
-          ```python
-          from prefect import flow
-
-          @flow
-          def my_flow():
-            raise ValueError("This flow misbehaves every time it's run and I don't know why!")
-          ```
-
-          Please include tracebacks, console output, etc. with code formatting.
-          Avoid long, unverified summaries; describe what you actually observed.
+        A [minimal example](https://stackoverflow.com/help/minimal-reproducible-example), logs, or a traceback are helpful when available. If you first discovered this bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, please describe the workflow that would trigger it and the impact on users.
 
     validations:
       required: true

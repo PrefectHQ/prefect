@@ -5,7 +5,7 @@ Schedule schemas
 import datetime
 import math
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import dateutil
 import dateutil.rrule
@@ -20,7 +20,7 @@ from prefect._internal.schemas.validators import (
     validate_cron_string,
     validate_rrule_string,
 )
-from prefect.types._datetime import Date, DateTime, now
+from prefect.types._datetime import Date, DateTime, get_timezones, now
 
 MAX_ITERATIONS = 1000
 # approx. 1 years worth of RDATEs + buffer
@@ -986,6 +986,16 @@ def _normalize_rrule_dtstart(
     return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
 
 
+def _get_tzinfo(timezone: Optional[str]) -> Optional[datetime.tzinfo]:
+    tz = dateutil.tz.gettz(timezone)
+    if tz is not None or not timezone:
+        return tz
+    try:
+        return ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
 def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
     """
     Format an RDATE or EXDATE as wall-clock time in the schedule's timezone,
@@ -996,7 +1006,7 @@ def _format_rdate(dt: datetime.datetime, timezone: str) -> str:
     """
     if dt.tzinfo is None:
         return dt.strftime("%Y%m%dT%H%M%SZ")
-    local = dt.astimezone(dateutil.tz.gettz(timezone))
+    local = dt.astimezone(_get_tzinfo(timezone))
     if not (local.fold and dateutil.tz.datetime_ambiguous(local)):
         return local.strftime("%Y%m%dT%H%M%SZ")
     if not local.utcoffset():
@@ -1026,10 +1036,10 @@ def _localize_rdate(
 def is_valid_timezone(v: str) -> bool:
     """
     Validate that the provided timezone is a valid IANA timezone.
-
-    Unfortunately this list is slightly different from the list of valid
-    timezones we use for cron and interval timezone validation.
     """
+    if v != "localtime" and v in get_timezones():
+        return True
+
     from prefect._internal.pytz import HAS_PYTZ
 
     if HAS_PYTZ:
@@ -1531,7 +1541,7 @@ class RRuleSchedule(PrefectBaseModel):
             dtstart=DEFAULT_ANCHOR_DATE,
             cache=True,
         )
-        timezone = dateutil.tz.gettz(self.timezone)
+        timezone = _get_tzinfo(self.timezone)
         if isinstance(rrule, dateutil.rrule.rrule):
             dtstart = _rrule_dt(rrule)
             assert dtstart is not None
@@ -1582,9 +1592,6 @@ class RRuleSchedule(PrefectBaseModel):
     def valid_timezone(cls, v: Optional[str]) -> str:
         """
         Validate that the provided timezone is a valid IANA timezone.
-
-        Unfortunately this list is slightly different from the list of valid
-        timezones we use for cron and interval timezone validation.
         """
         if v is None:
             return "UTC"

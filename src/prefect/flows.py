@@ -91,6 +91,7 @@ from prefect.utilities.asyncutils import (
 )
 from prefect.utilities.callables import (
     ParameterSchema,
+    _evaluate_default,
     get_call_parameters,
     parameter_schema,
     parameters_to_args_kwargs,
@@ -581,11 +582,25 @@ class Flow(Generic[P, R]):
                 else self.cache_result_in_memory
             ),
             log_prints=log_prints if log_prints is not NotSet else self.log_prints,
-            on_completion=on_completion or copy(self.on_completion_hooks),
-            on_failure=on_failure or copy(self.on_failure_hooks),
-            on_cancellation=on_cancellation or copy(self.on_cancellation_hooks),
-            on_crashed=on_crashed or copy(self.on_crashed_hooks),
-            on_running=on_running or copy(self.on_running_hooks),
+            on_completion=(
+                on_completion
+                if on_completion is not None
+                else copy(self.on_completion_hooks)
+            ),
+            on_failure=(
+                on_failure if on_failure is not None else copy(self.on_failure_hooks)
+            ),
+            on_cancellation=(
+                on_cancellation
+                if on_cancellation is not None
+                else copy(self.on_cancellation_hooks)
+            ),
+            on_crashed=(
+                on_crashed if on_crashed is not None else copy(self.on_crashed_hooks)
+            ),
+            on_running=(
+                on_running if on_running is not None else copy(self.on_running_hooks)
+            ),
         )
         new_flow._storage = self._storage
         new_flow._entrypoint = self._entrypoint
@@ -3324,7 +3339,11 @@ async def load_flow_from_flow_run(
             else deployment.path
         )
         run_logger.info(f"Downloading flow code from storage at {from_path!r}")
-        await storage_block.get_directory(from_path=from_path, local_path=".")
+        from prefect.deployments.steps.core import _pull_deployment_code_from_storage
+
+        await _pull_deployment_code_from_storage(
+            storage_block, from_path, ".", run_logger
+        )
 
     if not ignore_storage and deployment.pull_steps:
         run_logger.info(f"Running {len(deployment.pull_steps)} deployment pull step(s)")
@@ -3503,58 +3522,26 @@ def _sanitize_and_load_flow(
                 )
                 arg.annotation = None
 
-    # Remove defaults that can't be compiled
-    new_defaults: list[Any] = []
-    for default in func_def.args.defaults:
-        try:
-            code = compile(ast.Expression(default), "<ast>", "eval")
-            exec(code, namespace)
-            new_defaults.append(default)
-        except Exception as e:
-            logger.debug(
-                "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                default,
-                exc_info=e,
-            )
-            new_defaults.append(
-                ast.Constant(
-                    value=None, lineno=default.lineno, col_offset=default.col_offset
-                )
-            )
-    func_def.args.defaults = new_defaults
+    # Evaluate each default once, after decorator expressions, as Python does.
+    # The temporary callables also handle unavailable defaults.
+    bindings: dict[str, Callable[..., Any]] = {}
 
-    # Remove kw_defaults that can't be compiled
-    new_kw_defaults: list[Any] = []
-    for default in func_def.args.kw_defaults:
-        if default is not None:
-            try:
-                code = compile(ast.Expression(default), "<ast>", "eval")
-                exec(code, namespace)
-                new_kw_defaults.append(default)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value %s due to the following error. Ignoring default.",
-                    default,
-                    exc_info=e,
-                )
-                new_kw_defaults.append(
-                    ast.Constant(
-                        value=None,
-                        lineno=default.lineno,
-                        col_offset=default.col_offset,
-                    )
-                )
-        else:
-            new_kw_defaults.append(
-                ast.Constant(
-                    value=None,
-                    lineno=func_def.lineno,
-                    col_offset=func_def.col_offset,
-                )
-            )
-    func_def.args.kw_defaults = new_kw_defaults
+    def bind_default(default: ast.expr | None) -> ast.expr:
+        if default is None:
+            return ast.copy_location(ast.Constant(value=None), func_def)
+        if isinstance(default, ast.Constant):
+            return default
+        name = f"__prefect_default_{uuid.uuid4().hex}"
+        bindings[name] = partial(_evaluate_default, default, namespace)
+        factory = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), default)
+        return ast.copy_location(ast.Call(func=factory, args=[], keywords=[]), default)
 
-    if func_def.returns is not None:
+    func_def.args.defaults = [bind_default(d) for d in func_def.args.defaults]
+    func_def.args.kw_defaults = [bind_default(d) for d in func_def.args.kw_defaults]
+
+    def check_return_annotation(fn: Callable[..., Any]) -> Callable[..., Any]:
+        if func_def.returns is None:
+            return fn
         try:
             code = compile(
                 ast.Expression(func_def.returns), filename="<ast>", mode="eval"
@@ -3565,7 +3552,24 @@ def _sanitize_and_load_flow(
                 "Failed to evaluate return annotation due to the following error. Ignoring annotation.",
                 exc_info=e,
             )
-            func_def.returns = None
+            fn.__annotations__.pop("return", None)
+        return fn
+
+    # Deferred annotations cannot compile assignment expressions, even if
+    # the source module uses eager annotations.
+    if func_def.returns is not None and any(
+        isinstance(node, ast.NamedExpr) for node in ast.walk(func_def.returns)
+    ):
+        func_def.returns = None
+
+    # Defaults can define names used by the deferred return annotation.
+    # Check it after defaults run but before the flow decorator sees it.
+    if func_def.returns is not None:
+        name = f"__prefect_check_return_{uuid.uuid4().hex}"
+        bindings[name] = check_return_annotation
+        func_def.decorator_list.append(
+            ast.copy_location(ast.Name(id=name, ctx=ast.Load()), func_def)
+        )
 
     # Attempt to compile the function without annotations and defaults that
     # can't be compiled
@@ -3575,11 +3579,15 @@ def _sanitize_and_load_flow(
             filename="<ast>",
             mode="exec",
         )
+        namespace.update(bindings)
         exec(code, namespace)
     except Exception as e:
         logger.debug("Failed to compile: %s", e)
     else:
         return namespace.get(func_def.name)
+    finally:
+        for name in bindings:
+            namespace.pop(name, None)
 
 
 def load_flow_arguments_from_entrypoint(
@@ -3618,6 +3626,7 @@ def load_flow_arguments_from_entrypoint(
         }
 
     result: dict[str, Any] = {}
+    namespace: dict[str, Any] | None = None
 
     for decorator in func_def.decorator_list:
         if (
@@ -3635,7 +3644,8 @@ def load_flow_arguments_from_entrypoint(
 
                 # if the arg value is not a raw str (i.e. a variable or expression),
                 # then attempt to evaluate it
-                namespace = safe_load_namespace(source_code, filepath=path)
+                if namespace is None:
+                    namespace = safe_load_namespace(source_code, filepath=path)
                 literal_arg_value = ast.get_source_segment(source_code, keyword.value)
                 cleaned_value = (
                     literal_arg_value.replace("\n", "") if literal_arg_value else ""

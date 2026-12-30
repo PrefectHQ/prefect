@@ -10,7 +10,7 @@ import { z } from "zod";
 import { categorizeError } from "@/api/error-utils";
 import {
 	buildCountFlowRunsQuery,
-	buildFlowRunHistoryQuery,
+	buildFlowRunHistoryRelativeQuery,
 	buildPaginateFlowRunsRelativeQuery,
 	type FlowRunHistoryFilter,
 	type FlowRunsPaginateFilter,
@@ -18,7 +18,7 @@ import {
 import {
 	buildCountTaskRunsQuery,
 	buildGetFlowRunsTaskRunsCountQuery,
-	buildPaginateTaskRunsQuery,
+	buildPaginateTaskRunsRelativeQuery,
 	type TaskRunsPaginateFilter,
 } from "@/api/task-runs";
 import {
@@ -206,13 +206,29 @@ export const buildPaginationBody = (
 };
 
 // Keyed on the range as written, not its dates: those change every second, and
-// each new key starts a new query that drops this one's error.
+// each new key starts a new query that drops this one's error or bypasses refetchInterval.
 const buildFlowRunsQuery = (search: Partial<SearchParams>) => {
 	const { range, ...rest } = search;
 	return buildPaginateFlowRunsRelativeQuery(
 		buildPaginationBody(rest),
 		range,
 		() => buildPaginationBody(search),
+	);
+};
+
+const buildTaskRunsQuery = (search: Partial<SearchParams>) => {
+	const { range, ...rest } = search;
+	return buildPaginateTaskRunsRelativeQuery(
+		buildTaskRunsPaginationBody(rest),
+		range,
+		() => buildTaskRunsPaginationBody(search),
+	);
+};
+
+const buildHistoryQuery = (search: Partial<SearchParams>) => {
+	const { range, ...rest } = search;
+	return buildFlowRunHistoryRelativeQuery(buildHistoryFilter(rest), range, () =>
+		buildHistoryFilter(search),
 	);
 };
 
@@ -498,15 +514,11 @@ export const Route = createFileRoute("/runs/")({
 		);
 
 		// Use useQuery for paginated task runs to leverage placeholderData: keepPreviousData
-		const { data: taskRunsPage } = useQuery(
-			buildPaginateTaskRunsQuery(buildTaskRunsPaginationBody(search), 30_000),
-		);
+		const { data: taskRunsPage } = useQuery(buildTaskRunsQuery(search));
 
 		// Use useQuery for flow run history (scatter plot) to leverage placeholderData: keepPreviousData
 		// This prevents the scatter plot from flickering when search/filter changes
-		const { data: flowRunHistory } = useQuery(
-			buildFlowRunHistoryQuery(buildHistoryFilter(search), 30_000),
-		);
+		const { data: flowRunHistory } = useQuery(buildHistoryQuery(search));
 
 		const flowRuns = flowRunsPage?.results ?? [];
 		const taskRuns = taskRunsPage?.results ?? [];
@@ -555,12 +567,11 @@ export const Route = createFileRoute("/runs/")({
 
 		const onTaskRunsPrefetchPage = useCallback(
 			(page: number) => {
-				const filter = buildTaskRunsPaginationBody({
-					...search,
-					"task-runs-page": page,
-				});
 				void queryClient.prefetchQuery(
-					buildPaginateTaskRunsQuery(filter, 30_000),
+					buildTaskRunsQuery({
+						...search,
+						"task-runs-page": page,
+					}),
 				);
 			},
 			[queryClient, search],
@@ -682,12 +693,8 @@ export const Route = createFileRoute("/runs/")({
 		void context.queryClient.prefetchQuery(buildCountFlowRunsQuery());
 		void context.queryClient.prefetchQuery(buildCountTaskRunsQuery());
 		void context.queryClient.prefetchQuery(buildFlowRunsQuery(deps));
-		void context.queryClient.prefetchQuery(
-			buildPaginateTaskRunsQuery(buildTaskRunsPaginationBody(deps), 30_000),
-		);
-		void context.queryClient.prefetchQuery(
-			buildFlowRunHistoryQuery(buildHistoryFilter(deps), 30_000),
-		);
+		void context.queryClient.prefetchQuery(buildTaskRunsQuery(deps));
+		void context.queryClient.prefetchQuery(buildHistoryQuery(deps));
 
 		// Background async chain: prefetch task run counts for each flow run
 		// This prevents suspense when FlowRunCard renders

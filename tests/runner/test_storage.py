@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Callable, NamedTuple, Optional
@@ -18,7 +19,7 @@ from pydantic import SecretStr
 from prefect.blocks.core import Block, BlockNotSavedError
 from prefect.blocks.system import Secret
 from prefect.deployments.steps.core import run_step
-from prefect.filesystems import ReadableDeploymentStorage
+from prefect.filesystems import LocalFileSystem, ReadableDeploymentStorage
 from prefect.runner.storage import (
     BlockStorageAdapter,
     GitRepository,
@@ -129,6 +130,7 @@ async def _failing_git_clone(cmd: list[str], **kwargs: Any) -> None:
 
 class MockCredentials(Block):
     token: Optional[SecretStr] = None
+    access_token: Optional[SecretStr] = None
     username: Optional[str] = None
     password: Optional[SecretStr] = None
 
@@ -303,6 +305,15 @@ class TestGitRepository:
     def test_init_with_name(self):
         repo = GitRepository(url="https://github.com/org/repo.git", name="custom-name")
         assert repo._name == "custom-name"
+
+    def test_init_default_name_keeps_dots_in_repo_name(self):
+        repo = GitRepository(url="https://github.com/org/org.github.io.git")
+        assert repo._name == "org.github.io"
+        assert repo.destination.name == "org.github.io"
+
+    def test_init_default_name_without_git_suffix_keeps_dots(self):
+        repo = GitRepository(url="https://github.com/org/my.github.io")
+        assert repo._name == "my.github.io"
 
     def test_init_with_slashed_branch_name(self):
         """Test that branch names with forward slashes are correctly sanitized in the destination path."""
@@ -2460,6 +2471,52 @@ class TestBlockStorageAdapter:
         finally:
             if storage.destination.exists():
                 shutil.rmtree(storage.destination)
+
+    async def test_local_filesystem_pull_blocks_runner_until_copy_finishes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "flow.py").write_text("def flow(): pass\n")
+        block = LocalFileSystem(basepath=str(source))
+        storage = BlockStorageAdapter(block=block)
+        storage.set_base_path(tmp_path)
+        loop = asyncio.get_running_loop()
+        copy_started = threading.Event()
+        release_copy = threading.Event()
+        callback_executed = threading.Event()
+        copy_finished = False
+        callback_states: list[bool] = []
+        original_copytree = shutil.copytree
+
+        def record_scheduled_callback() -> None:
+            callback_states.append(copy_finished)
+            callback_executed.set()
+
+        def slow_copytree(*args: Any, **kwargs: Any) -> Any:
+            copy_started.set()
+            loop.call_soon_threadsafe(record_scheduled_callback)
+            if not release_copy.wait(timeout=1):
+                raise TimeoutError("The test did not release the blocked copy")
+            return original_copytree(*args, **kwargs)
+
+        def release_after_callback_or_timeout() -> None:
+            if copy_started.wait(timeout=1):
+                callback_executed.wait(timeout=0.5)
+                release_copy.set()
+
+        releaser = threading.Thread(target=release_after_callback_or_timeout)
+        releaser.start()
+        monkeypatch.setattr("prefect.filesystems.copytree", slow_copytree)
+
+        await storage.pull_code()
+        copy_finished = True
+        await asyncio.sleep(0)
+        releaser.join(timeout=1)
+
+        assert not releaser.is_alive()
+        assert callback_states == [True]
+        assert (storage.destination / "flow.py").is_file()
 
     async def test_to_pull_step(self, test_block: Block):
         await test_block.save("test-block")

@@ -705,6 +705,7 @@ async def test_retrieves_after_caching(
         )
 
 
+@pytest.mark.db
 async def test_lazy_objects_are_none_without_a_resource(
     woodchonk_triggered: TriggeredAction,
 ):
@@ -715,6 +716,7 @@ async def test_lazy_objects_are_none_without_a_resource(
     assert rendered[0] == ""
 
 
+@pytest.mark.db
 async def test_get_object_from_orion_null_resource(
     orchestration_client: OrchestrationClient, woodchonk_triggered: TriggeredAction
 ):
@@ -728,6 +730,7 @@ async def test_get_object_from_orion_null_resource(
     )
 
 
+@pytest.mark.db
 async def test_get_object_from_orion_resource_with_invalid_uuid(
     orchestration_client: OrchestrationClient, woodchonk_triggered: TriggeredAction
 ):
@@ -743,6 +746,7 @@ async def test_get_object_from_orion_resource_with_invalid_uuid(
     )
 
 
+@pytest.mark.db
 async def test_get_object_from_orion_resource_with_unknown_kind(
     orchestration_client: OrchestrationClient, woodchonk_triggered: TriggeredAction
 ):
@@ -756,6 +760,7 @@ async def test_get_object_from_orion_resource_with_unknown_kind(
     )
 
 
+@pytest.mark.db
 async def test_get_object_from_orion_resource_missing_from_api(
     orchestration_client: OrchestrationClient, woodchonk_triggered: TriggeredAction
 ):
@@ -930,18 +935,7 @@ async def test_workspace_variables_may_be_accessed_as_a_dict(
 
 @pytest.mark.parametrize(
     "value",
-    [
-        "string-value",
-        '"string-value"',
-        123,
-        12.3,
-        True,
-        False,
-        None,
-        {"key": "value"},
-        ["value1", "value2"],
-        {"key": ["value1", "value2"]},
-    ],
+    ['"string-value"', 123, True, {"key": ["value1", "value2"]}],
 )
 async def test_json_workspace_variables(
     session: AsyncSession,

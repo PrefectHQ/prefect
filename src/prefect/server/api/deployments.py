@@ -877,18 +877,24 @@ async def schedule_deployment(
         - At least `min_runs` runs will be generated
         - Runs will be generated until at least `start_time + min_time` is reached
     """
-    if isinstance(min_time, float):
-        min_time = datetime.timedelta(seconds=min_time)
+    try:
+        if isinstance(min_time, float):
+            min_time = datetime.timedelta(seconds=min_time)
 
-    async with db.session_context(begin_transaction=True) as session:
-        await models.deployments.schedule_runs(
-            session=session,
-            deployment_id=deployment_id,
-            start_time=start_time,
-            min_time=min_time,
-            end_time=end_time,
-            min_runs=min_runs,
-            max_runs=max_runs,
+        async with db.session_context(begin_transaction=True) as session:
+            await models.deployments.schedule_runs(
+                session=session,
+                deployment_id=deployment_id,
+                start_time=start_time,
+                min_time=min_time,
+                end_time=end_time,
+                min_runs=min_runs,
+                max_runs=max_runs,
+            )
+    except OverflowError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="`start_time` or `min_time` is out of the supported date range.",
         )
 
 

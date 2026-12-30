@@ -18,8 +18,10 @@ LABEL maintainer="help@prefect.io" \
     org.label-schema.url="https://www.prefect.io/"
 
 # Install pinned versions of both prefect and prefect-aws to prevent version conflicts
+COPY install-dependencies.sh /tmp/install-dependencies.sh
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install prefect==${PREFECT_VERSION} prefect-aws==${PREFECT_AWS_VERSION}
+    /tmp/install-dependencies.sh "${PREFECT_VERSION}" "${PREFECT_AWS_VERSION}" && \
+    rm /tmp/install-dependencies.sh
 
 # Smoke test to verify installation and versions
 RUN prefect version && python -c "import prefect_aws; print('prefect-aws installed successfully')"

@@ -93,7 +93,7 @@ async def list_artifacts(
         table.add_column("Type", style="blue", no_wrap=True)
         table.add_column("Updated", style="blue", no_wrap=True)
 
-        for artifact in sorted(artifacts, key=lambda x: x.key):
+        for artifact in artifacts:
             updated = human_friendly_diff(artifact.updated) if artifact.updated else ""
             table.add_row(
                 str(artifact.id if all else artifact.latest_id),
@@ -235,10 +235,18 @@ async def delete(
                 exit_with_error(f"Artifact with id {str(artifact_id)!r} not found!")
 
         elif key is not None:
-            artifacts = await client.read_artifacts(
-                artifact_filter=ArtifactFilter(key=ArtifactFilterKey(any_=[key])),
-            )
-            if not artifacts:
+            artifact_filter = ArtifactFilter(key=ArtifactFilterKey(any_=[key]))
+            artifact_ids: dict[UUID, None] = {}
+            offset = 0
+            while page := await client.read_artifacts(
+                artifact_filter=artifact_filter,
+                offset=offset,
+            ):
+                for a in page:
+                    artifact_ids[a.id] = None
+                offset += len(page)
+
+            if not artifact_ids:
                 exit_with_error(
                     f"Artifact with key {key!r} not found. You can also specify an"
                     " artifact id with the --id flag."
@@ -246,18 +254,20 @@ async def delete(
 
             if _cli.is_interactive() and not confirm(
                 (
-                    f"Are you sure you want to delete {len(artifacts)} artifact(s) with"
-                    f" key {key!r}?"
+                    f"Are you sure you want to delete {len(artifact_ids)} artifact(s)"
+                    f" with key {key!r}?"
                 ),
                 default=False,
                 console=_cli.console,
             ):
                 exit_with_error("Deletion aborted.")
 
-            for a in artifacts:
-                await client.delete_artifact(a.id)
+            for id_to_delete in artifact_ids:
+                await client.delete_artifact(id_to_delete)
 
-            exit_with_success(f"Deleted {len(artifacts)} artifact(s) with key {key!r}.")
+            exit_with_success(
+                f"Deleted {len(artifact_ids)} artifact(s) with key {key!r}."
+            )
 
         else:
             exit_with_error("Please provide a key or an artifact_id.")
