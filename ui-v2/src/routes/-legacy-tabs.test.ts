@@ -5,6 +5,18 @@ import { Route as Flow } from "./flows/flow.$id";
 import { Route as FlowRun } from "./runs/flow-run.$id";
 import { Route as TaskRun } from "./runs/task-run.$id";
 
+import { Route as Queue } from "./work-pools/work-pool_.$workPoolName.queue.$workQueueName";
+
+it("uses the legacy queue tab unless queueTab is present", () => {
+	const schema = Queue.options.validateSearch;
+	if (!schema || !("parse" in schema))
+		throw new Error("Expected a search schema");
+	expect(schema.parse({ tab: "Runs" })).toEqual({ queueTab: "Runs" });
+	expect(schema.parse({ tab: "Runs", queueTab: "Details" })).toEqual({
+		queueTab: "Details",
+	});
+});
+
 describe("legacy bookmark tabs", () => {
 	it.each([
 		[Limits, "Global", "global"],

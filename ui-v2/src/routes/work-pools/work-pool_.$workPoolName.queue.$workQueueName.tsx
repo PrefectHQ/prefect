@@ -26,9 +26,15 @@ import { WorkPoolQueueUpcomingRunsTab } from "@/components/work-pools/work-pool-
 import { usePageTitle } from "@/hooks/use-page-title";
 import { cn } from "@/utils";
 
-const searchParams = z.object({
-	queueTab: z.enum(["Details", "Upcoming Runs", "Runs"]).default("Details"),
-});
+const queueTab = z.enum(["Details", "Upcoming Runs", "Runs"]);
+const searchParams = z
+	.object({
+		queueTab: queueTab.optional(),
+		tab: queueTab.optional().catch(undefined),
+	})
+	.transform(({ queueTab, tab }) => ({
+		queueTab: queueTab ?? tab ?? "Details",
+	}));
 
 type SearchParams = z.infer<typeof searchParams>;
 
