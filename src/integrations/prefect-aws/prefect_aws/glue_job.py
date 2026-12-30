@@ -61,7 +61,12 @@ class GlueJobRun(BaseModel, JobRun):
         if client is not None:
             run._client = client
         if aws_credentials is not None:
-            run._aws_credentials = aws_credentials
+            # Preserve the old Field coercion: dict inputs become AwsCredentials.
+            run._aws_credentials = (
+                aws_credentials
+                if isinstance(aws_credentials, AwsCredentials)
+                else AwsCredentials.model_validate(aws_credentials)
+            )
         return run
 
     async def fetch_result(self) -> str:

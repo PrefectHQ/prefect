@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from moto import mock_aws
+from prefect_aws import AwsCredentials
 from prefect_aws.glue_job import GlueJobBlock, GlueJobRun
 
 
@@ -292,5 +293,75 @@ def test_explicit_client_constructor_path(aws_credentials, glue_job_client):
     assert glue_job_run._client is glue_job_client
     assert "client" not in GlueJobRun.model_fields
     assert "client" not in glue_job_run.model_dump()
+    assert glue_job_run._get_client() is glue_job_client
+    assert glue_job_run._get_job_run()["JobRun"]["JobRunState"] == "SUCCEEDED"
+
+
+def test_aws_credentials_dict_constructor_path(aws_credentials):
+    """Dict aws_credentials inputs must still coerce like the old public Field."""
+    with mock_aws():
+        session = aws_credentials.get_boto3_session()
+        client = session.client("glue", region_name="us-east-1")
+        client.create_job(
+            Name="test_job_name", Role="test-role", Command={}, DefaultArguments={}
+        )
+        job_run_id = client.start_job_run(JobName="test_job_name")["JobRunId"]
+
+        creds_dict = {
+            "aws_access_key_id": "access_key_id",
+            "aws_secret_access_key": "secret_access_key",
+            "region_name": "us-east-1",
+        }
+        glue_job_run = GlueJobRun(
+            job_name="test_job_name",
+            job_id=job_run_id,
+            aws_credentials=creds_dict,
+        )
+
+        assert isinstance(glue_job_run._aws_credentials, AwsCredentials)
+        assert glue_job_run._aws_credentials.region_name == "us-east-1"
+        assert "aws_credentials" not in glue_job_run.model_dump()
+        assert "secret_access_key" not in repr(glue_job_run)
+        assert glue_job_run._get_job_run()["JobRun"]["JobRunState"] == "SUCCEEDED"
+
+
+def test_model_validate_coerces_aws_credentials_dict(aws_credentials):
+    """model_validate({..., aws_credentials: {...}}) must normalize credentials."""
+    with mock_aws():
+        session = aws_credentials.get_boto3_session()
+        client = session.client("glue", region_name="us-east-1")
+        client.create_job(
+            Name="test_job_name", Role="test-role", Command={}, DefaultArguments={}
+        )
+        job_run_id = client.start_job_run(JobName="test_job_name")["JobRunId"]
+
+        glue_job_run = GlueJobRun.model_validate(
+            {
+                "job_name": "test_job_name",
+                "job_id": job_run_id,
+                "aws_credentials": {
+                    "aws_access_key_id": "access_key_id",
+                    "aws_secret_access_key": "secret_access_key",
+                    "region_name": "us-east-1",
+                },
+            }
+        )
+        assert isinstance(glue_job_run._aws_credentials, AwsCredentials)
+        assert glue_job_run._get_job_run()["JobRun"]["JobRunState"] == "SUCCEEDED"
+
+
+def test_explicit_client_preferred_over_credentials(aws_credentials, glue_job_client):
+    """When both are passed, the explicit client wins for polling."""
+    glue_job_client.create_job(
+        Name="test_job_name", Role="test-role", Command={}, DefaultArguments={}
+    )
+    job_run_id = glue_job_client.start_job_run(JobName="test_job_name")["JobRunId"]
+
+    glue_job_run = GlueJobRun(
+        job_name="test_job_name",
+        job_id=job_run_id,
+        client=glue_job_client,
+        aws_credentials=aws_credentials,
+    )
     assert glue_job_run._get_client() is glue_job_client
     assert glue_job_run._get_job_run()["JobRun"]["JobRunState"] == "SUCCEEDED"
