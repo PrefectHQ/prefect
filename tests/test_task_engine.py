@@ -4688,6 +4688,138 @@ class TestTransactionHooks:
         assert attempts == 2
         assert events == ["parent_commit"]
 
+    async def test_serializable_lock_acquisition_respects_task_timeout(self):
+        events: list[str] = []
+        lock_manager = MemoryLockManager()
+        cache_key = f"lock-timeout-{uuid4()}"
+        policy = INPUTS.configure(
+            isolation_level=IsolationLevel.SERIALIZABLE,
+            lock_manager=lock_manager,
+        )
+
+        assert lock_manager.acquire_lock(cache_key, holder="other-holder")
+
+        def release_on_retry(t, tr, state):
+            if tr.run_count == 2:
+                lock_manager.release_lock(cache_key, holder="other-holder")
+
+        @task(
+            retries=1,
+            timeout_seconds=0.1,
+            cache_policy=policy,
+            cache_key_fn=lambda ctx, params: cache_key,
+            on_running=[release_on_retry],
+        )
+        async def contended_task() -> str:
+            return "acquired"
+
+        @flow
+        async def pipeline() -> str:
+            async with atransaction() as parent:
+                parent.stage(
+                    None,
+                    on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                    on_rollback_hooks=[lambda txn: events.append("parent_rollback")],
+                )
+                return await contended_task()
+
+        try:
+            state = await pipeline(return_state=True)
+        finally:
+            if lock_manager.is_locked(cache_key):
+                lock_manager.release_lock(cache_key, holder="other-holder")
+
+        assert state.is_completed()
+        assert await state.result() == "acquired"
+        assert events == ["parent_commit"]
+
+    @pytest.mark.parametrize("is_async", [False, True])
+    async def test_immediate_retry_on_running_hook_runs_outside_failed_attempt_transaction(
+        self,
+        is_async: bool,
+    ):
+        attempts = 0
+        events: list[str] = []
+
+        def sync_hook_child() -> str:
+            return "from-hook"
+
+        async def async_hook_child() -> str:
+            return "from-hook"
+
+        hook_child = task(async_hook_child if is_async else sync_hook_child)
+
+        @hook_child.on_commit
+        def _hook_child_commit(txn):
+            events.append("hook_child_commit")
+
+        @hook_child.on_rollback
+        def _hook_child_rollback(txn):
+            events.append("hook_child_rollback")
+
+        def sync_on_running(t, tr, state):
+            if tr.run_count == 2:
+                hook_child()
+
+        async def async_on_running(t, tr, state):
+            if tr.run_count == 2:
+                await hook_child()
+
+        def flaky() -> str:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("transient")
+            return "recovered"
+
+        async def async_flaky() -> str:
+            return flaky()
+
+        flaky_task = task(
+            async_flaky if is_async else flaky,
+            retries=1,
+            on_running=[async_on_running if is_async else sync_on_running],
+        )
+
+        if is_async:
+
+            @flow
+            async def pipeline() -> str:
+                async with atransaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return await flaky_task()
+
+            state = await pipeline(return_state=True)
+        else:
+
+            @flow
+            def pipeline() -> str:
+                with transaction() as parent:
+                    parent.stage(
+                        None,
+                        on_commit_hooks=[lambda txn: events.append("parent_commit")],
+                        on_rollback_hooks=[
+                            lambda txn: events.append("parent_rollback")
+                        ],
+                    )
+                    return flaky_task()
+
+            state = pipeline(return_state=True)
+
+        assert state.is_completed()
+        assert await state.result() == "recovered"
+        assert attempts == 2
+        assert "hook_child_rollback" not in events
+        assert "hook_child_commit" in events
+        assert "parent_commit" in events
+        assert "parent_rollback" not in events
+
     async def test_task_transitions_to_rolled_back_on_transaction_rollback(
         self,
         events_pipeline,

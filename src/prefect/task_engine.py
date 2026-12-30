@@ -107,6 +107,7 @@ from prefect.transactions import (
     IsolationLevel,
     Transaction,
     atransaction,
+    get_transaction,
     transaction,
 )
 from prefect.utilities.annotations import NotSet
@@ -447,6 +448,7 @@ class BaseTaskRunEngine(Generic[P, R]):
 class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: Optional[TaskRun] = None
     _client: Optional[SyncPrefectClient] = None
+    _attempt_transaction: Optional[Transaction] = field(default=None, init=False)
 
     @property
     def client(self) -> SyncPrefectClient:
@@ -1038,57 +1040,83 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             write_on_commit=should_persist_result(),
             isolation_level=isolation_level,
         ) as txn:
-            yield txn
-            if self.is_running():
-                txn._attach_to_parent = False
-                txn.rollback()
-            elif self.state.is_failed():
-                txn.rollback()
+            txn._attach_to_parent = False
+            self._attempt_transaction = txn
+            try:
+                yield txn
+                if self.is_running():
+                    txn.rollback()
+                elif self.state.is_failed():
+                    txn._attach_to_parent = True
+                    txn.rollback()
+                else:
+                    txn._attach_to_parent = True
+            finally:
+                if txn._attach_to_parent:
+                    self._attempt_transaction = None
 
-    @contextmanager
-    def _execution_context(self):
-        try:
-            # Warn if timeout is set but we're not on the main thread
-            if (
-                self.task.timeout_seconds is not None
-                and threading.current_thread() is not threading.main_thread()
-            ):
-                self.logger.warning(
-                    "Timeout of %s seconds configured for this task, but the task is "
-                    "running in a worker thread. Timeouts in worker threads cannot "
-                    "interrupt blocking operations like `time.sleep()`, network "
-                    "requests, or file I/O. The timeout will only take effect after "
-                    "the blocking operation completes. Consider using an async task "
-                    "with `await` statements for reliable timeout behavior. "
-                    "See https://www.prefect.io/docs/v3/how-to-guides/workflows/"
-                    "write-and-run#task-timeout-behavior for more information.",
-                    self.task.timeout_seconds,
-                )
-            with timeout(
-                seconds=self.task.timeout_seconds,
-                timeout_exc_type=TaskRunTimeoutError,
-            ):
-                self.logger.debug(
-                    f"Executing task {self.task.name!r} for task run {self.task_run.name!r}..."
-                )
-                if self.is_cancelled():
-                    raise CancelledError("Task run cancelled by the task runner")
-
-                yield self
-        except TimeoutError as exc:
-            self.handle_timeout(exc)
-        except _GeneratorFinalizerError:
-            # A generator task's finalizer failed while the consumer closed
-            # it; not a retryable task failure, so re-raise unchanged.
-            raise
-        except Exception as exc:
-            self.handle_exception(exc)
+    def _propagate_attempt_rollback(self) -> None:
+        txn = self._attempt_transaction
+        self._attempt_transaction = None
+        if txn is not None and txn.is_rolled_back():
+            parent = get_transaction()
+            if isinstance(parent, Transaction):
+                parent.add_child(txn)
+                parent.rollback()
+            elif isinstance(parent, AsyncTransaction):
+                parent.add_child(txn)
+                run_coro_as_sync(parent.rollback())
 
     @contextmanager
     def run_context(self):
         # reenter the run context to ensure it is up to date for every run
-        with self.setup_run_context(), self._execution_context():
-            yield self
+        with self.setup_run_context():
+            self._attempt_transaction = None
+            propagate_rollback = True
+            try:
+                # Warn if timeout is set but we're not on the main thread
+                if (
+                    self.task.timeout_seconds is not None
+                    and threading.current_thread() is not threading.main_thread()
+                ):
+                    self.logger.warning(
+                        "Timeout of %s seconds configured for this task, but the task is "
+                        "running in a worker thread. Timeouts in worker threads cannot "
+                        "interrupt blocking operations like `time.sleep()`, network "
+                        "requests, or file I/O. The timeout will only take effect after "
+                        "the blocking operation completes. Consider using an async task "
+                        "with `await` statements for reliable timeout behavior. "
+                        "See https://www.prefect.io/docs/v3/how-to-guides/workflows/"
+                        "write-and-run#task-timeout-behavior for more information.",
+                        self.task.timeout_seconds,
+                    )
+                with timeout(
+                    seconds=self.task.timeout_seconds,
+                    timeout_exc_type=TaskRunTimeoutError,
+                ):
+                    self.logger.debug(
+                        f"Executing task {self.task.name!r} for task run {self.task_run.name!r}..."
+                    )
+                    if self.is_cancelled():
+                        raise CancelledError("Task run cancelled by the task runner")
+
+                    yield self
+            except TimeoutError as exc:
+                self.handle_timeout(exc)
+                propagate_rollback = not self.is_running()
+            except _GeneratorFinalizerError:
+                # A generator task's finalizer failed while the consumer closed
+                # it; not a retryable task failure, so re-raise unchanged.
+                raise
+            except Exception as exc:
+                self.handle_exception(exc)
+                propagate_rollback = not self.is_running()
+            else:
+                propagate_rollback = False
+            finally:
+                if propagate_rollback:
+                    self._propagate_attempt_rollback()
+                self._attempt_transaction = None
 
     def call_task_fn(
         self, transaction: Transaction
@@ -1110,6 +1138,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
 class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: TaskRun | None = None
     _client: Optional[PrefectClient] = None
+    _attempt_transaction: Optional[AsyncTransaction] = field(default=None, init=False)
 
     @property
     def client(self) -> PrefectClient:
@@ -1716,41 +1745,66 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             write_on_commit=should_persist_result(),
             isolation_level=isolation_level,
         ) as txn:
-            yield txn
-            if self.is_running():
-                txn._attach_to_parent = False
-                await txn.rollback()
-            elif self.state.is_failed():
-                await txn.rollback()
+            txn._attach_to_parent = False
+            self._attempt_transaction = txn
+            try:
+                yield txn
+                if self.is_running():
+                    await txn.rollback()
+                elif self.state.is_failed():
+                    txn._attach_to_parent = True
+                    await txn.rollback()
+                else:
+                    txn._attach_to_parent = True
+            finally:
+                if txn._attach_to_parent:
+                    self._attempt_transaction = None
 
-    @asynccontextmanager
-    async def _execution_context(self):
-        try:
-            with timeout_async(
-                seconds=self.task.timeout_seconds,
-                timeout_exc_type=TaskRunTimeoutError,
-            ):
-                self.logger.debug(
-                    f"Executing task {self.task.name!r} for task run {self.task_run.name!r}..."
-                )
-                if self.is_cancelled():
-                    raise CancelledError("Task run cancelled by the task runner")
-
-                yield self
-        except TimeoutError as exc:
-            await self.handle_timeout(exc)
-        except _GeneratorFinalizerError:
-            # A generator task's finalizer failed while the consumer closed
-            # it; not a retryable task failure, so re-raise unchanged.
-            raise
-        except Exception as exc:
-            await self.handle_exception(exc)
+    async def _propagate_attempt_rollback(self) -> None:
+        txn = self._attempt_transaction
+        self._attempt_transaction = None
+        if txn is not None and txn.is_rolled_back():
+            parent = get_transaction()
+            if isinstance(parent, (Transaction, AsyncTransaction)):
+                parent.add_child(txn)
+                maybe_coro = parent.rollback()
+                if inspect.isawaitable(maybe_coro):
+                    await maybe_coro
 
     @asynccontextmanager
     async def run_context(self):
         # reenter the run context to ensure it is up to date for every run
-        async with self.setup_run_context(), self._execution_context():
-            yield self
+        async with self.setup_run_context():
+            self._attempt_transaction = None
+            propagate_rollback = True
+            try:
+                with timeout_async(
+                    seconds=self.task.timeout_seconds,
+                    timeout_exc_type=TaskRunTimeoutError,
+                ):
+                    self.logger.debug(
+                        f"Executing task {self.task.name!r} for task run {self.task_run.name!r}..."
+                    )
+                    if self.is_cancelled():
+                        raise CancelledError("Task run cancelled by the task runner")
+
+                    yield self
+            except TimeoutError as exc:
+                await self.handle_timeout(exc)
+                propagate_rollback = not self.is_running()
+            except _GeneratorFinalizerError:
+                # A generator task's finalizer failed while the consumer closed
+                # it; not a retryable task failure, so re-raise unchanged.
+                raise
+            except Exception as exc:
+                await self.handle_exception(exc)
+                propagate_rollback = not self.is_running()
+            else:
+                propagate_rollback = False
+            finally:
+                if propagate_rollback:
+                    await self._propagate_attempt_rollback()
+                self._attempt_transaction = None
 
     async def call_task_fn(
         self, transaction: AsyncTransaction
@@ -1791,18 +1845,10 @@ def run_task_sync(
             engine.wait_until_ready()
             with (
                 engine.asset_context(),
-                engine.setup_run_context(),
+                engine.run_context(),
+                engine.transaction_context() as txn,
             ):
-                try:
-                    with (
-                        engine.transaction_context() as txn,
-                        engine._execution_context(),
-                    ):
-                        engine.call_task_fn(txn)
-                except _GeneratorFinalizerError:
-                    raise
-                except Exception as exc:
-                    engine.handle_exception(exc)
+                engine.call_task_fn(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else engine.result()
@@ -1831,18 +1877,10 @@ async def run_task_async(
             await engine.wait_until_ready()
             async with (
                 engine.asset_context(),
-                engine.setup_run_context(),
+                engine.run_context(),
+                engine.transaction_context() as txn,
             ):
-                try:
-                    async with (
-                        engine.transaction_context() as txn,
-                        engine._execution_context(),
-                    ):
-                        await engine.call_task_fn(txn)
-                except _GeneratorFinalizerError:
-                    raise
-                except Exception as exc:
-                    await engine.handle_exception(exc)
+                await engine.call_task_fn(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else await engine.result()
@@ -1875,58 +1913,46 @@ def run_generator_task_sync(
                 engine.wait_until_ready()
                 with (
                     engine.asset_context(),
-                    engine.setup_run_context(),
+                    engine.run_context(),
+                    engine.transaction_context() as txn,
                 ):
+                    # TODO: generators should default to commit_mode=OFF
+                    # because they are dynamic by definition
+                    call_args, call_kwargs = parameters_to_args_kwargs(
+                        task.fn, engine.parameters or {}
+                    )
+                    gen = task.fn(*call_args, **call_kwargs)
                     try:
-                        with (
-                            engine.transaction_context() as txn,
-                            engine._execution_context(),
-                        ):
-                            # TODO: generators should default to commit_mode=OFF
-                            # because they are dynamic by definition
-                            call_args, call_kwargs = parameters_to_args_kwargs(
-                                task.fn, engine.parameters or {}
+                        while True:
+                            gen_result = next(gen)
+                            # link the current state to the result for dependency tracking
+                            #
+                            # TODO: this could grow the task_run_result
+                            # dictionary in an unbounded way, so finding a
+                            # way to periodically clean it up (using
+                            # weakrefs or similar) would be good
+                            link_state_to_task_run_result(engine.state, gen_result)
+                            raise_if_flow_run_suspension_requested()
+                            yield gen_result
+                    except StopIteration as exc:
+                        engine.handle_success(exc.value, transaction=txn)
+                    except GeneratorExit as exc:
+                        engine.handle_success(None, transaction=txn)
+                        try:
+                            gen.throw(exc)
+                        except StopIteration:
+                            # the generator suppressed GeneratorExit and
+                            # returned; treat that as a successful close
+                            pass
+                        except Exception as close_exc:
+                            raise _GeneratorFinalizerError(close_exc) from close_exc
+                        else:
+                            # the generator yielded while handling
+                            # GeneratorExit; a plain generator's close
+                            # rejects that
+                            raise _GeneratorFinalizerError(
+                                RuntimeError("generator ignored GeneratorExit")
                             )
-                            gen = task.fn(*call_args, **call_kwargs)
-                            try:
-                                while True:
-                                    gen_result = next(gen)
-                                    # link the current state to the result for dependency tracking
-                                    #
-                                    # TODO: this could grow the task_run_result
-                                    # dictionary in an unbounded way, so finding a
-                                    # way to periodically clean it up (using
-                                    # weakrefs or similar) would be good
-                                    link_state_to_task_run_result(
-                                        engine.state, gen_result
-                                    )
-                                    raise_if_flow_run_suspension_requested()
-                                    yield gen_result
-                            except StopIteration as exc:
-                                engine.handle_success(exc.value, transaction=txn)
-                            except GeneratorExit as exc:
-                                engine.handle_success(None, transaction=txn)
-                                try:
-                                    gen.throw(exc)
-                                except StopIteration:
-                                    # the generator suppressed GeneratorExit and
-                                    # returned; treat that as a successful close
-                                    pass
-                                except Exception as close_exc:
-                                    raise _GeneratorFinalizerError(
-                                        close_exc
-                                    ) from close_exc
-                                else:
-                                    # the generator yielded while handling
-                                    # GeneratorExit; a plain generator's close
-                                    # rejects that
-                                    raise _GeneratorFinalizerError(
-                                        RuntimeError("generator ignored GeneratorExit")
-                                    )
-                    except _GeneratorFinalizerError:
-                        raise
-                    except Exception as exc:
-                        engine.handle_exception(exc)
                 raise_if_flow_run_suspension_requested()
 
     except _GeneratorFinalizerError as wrapper:
@@ -1960,66 +1986,54 @@ async def run_generator_task_async(
                 await engine.wait_until_ready()
                 async with (
                     engine.asset_context(),
-                    engine.setup_run_context(),
+                    engine.run_context(),
+                    engine.transaction_context() as txn,
                 ):
+                    # TODO: generators should default to commit_mode=OFF
+                    # because they are dynamic by definition
+                    call_args, call_kwargs = parameters_to_args_kwargs(
+                        task.fn, engine.parameters or {}
+                    )
+                    gen = task.fn(*call_args, **call_kwargs)
                     try:
-                        async with (
-                            engine.transaction_context() as txn,
-                            engine._execution_context(),
-                        ):
-                            # TODO: generators should default to commit_mode=OFF
-                            # because they are dynamic by definition
-                            call_args, call_kwargs = parameters_to_args_kwargs(
-                                task.fn, engine.parameters or {}
-                            )
-                            gen = task.fn(*call_args, **call_kwargs)
+                        while True:
+                            # can't use anext in Python < 3.10
+                            gen_result = await gen.__anext__()
+                            # link the current state to the result for dependency tracking
+                            #
+                            # TODO: this could grow the task_run_result
+                            # dictionary in an unbounded way, so finding a
+                            # way to periodically clean it up (using
+                            # weakrefs or similar) would be good
+                            link_state_to_task_run_result(engine.state, gen_result)
+                            raise_if_flow_run_suspension_requested()
+                            yield gen_result
+                    except (StopAsyncIteration, GeneratorExit) as exc:
+                        await engine.handle_success(None, transaction=txn)
+                        if isinstance(exc, GeneratorExit):
                             try:
-                                while True:
-                                    # can't use anext in Python < 3.10
-                                    gen_result = await gen.__anext__()
-                                    # link the current state to the result for dependency tracking
-                                    #
-                                    # TODO: this could grow the task_run_result
-                                    # dictionary in an unbounded way, so finding a
-                                    # way to periodically clean it up (using
-                                    # weakrefs or similar) would be good
-                                    link_state_to_task_run_result(
-                                        engine.state, gen_result
+                                await gen.athrow(exc)
+                            except StopAsyncIteration:
+                                # the generator suppressed GeneratorExit and
+                                # returned; treat that as a successful close
+                                pass
+                            except Exception as close_exc:
+                                # The consumer is closing the generator and
+                                # its finalizer raised. Wrap the error so
+                                # the transaction rolls back and the run
+                                # contexts do not schedule a retry; the
+                                # consumer sees the original error from
+                                # aclose(), like a plain async generator.
+                                raise _GeneratorFinalizerError(close_exc) from close_exc
+                            else:
+                                # the generator yielded while handling
+                                # GeneratorExit; a plain async generator's
+                                # aclose rejects that
+                                raise _GeneratorFinalizerError(
+                                    RuntimeError(
+                                        "async generator ignored GeneratorExit"
                                     )
-                                    raise_if_flow_run_suspension_requested()
-                                    yield gen_result
-                            except (StopAsyncIteration, GeneratorExit) as exc:
-                                await engine.handle_success(None, transaction=txn)
-                                if isinstance(exc, GeneratorExit):
-                                    try:
-                                        await gen.athrow(exc)
-                                    except StopAsyncIteration:
-                                        # the generator suppressed GeneratorExit and
-                                        # returned; treat that as a successful close
-                                        pass
-                                    except Exception as close_exc:
-                                        # The consumer is closing the generator and
-                                        # its finalizer raised. Wrap the error so
-                                        # the transaction rolls back and the run
-                                        # contexts do not schedule a retry; the
-                                        # consumer sees the original error from
-                                        # aclose(), like a plain async generator.
-                                        raise _GeneratorFinalizerError(
-                                            close_exc
-                                        ) from close_exc
-                                    else:
-                                        # the generator yielded while handling
-                                        # GeneratorExit; a plain async generator's
-                                        # aclose rejects that
-                                        raise _GeneratorFinalizerError(
-                                            RuntimeError(
-                                                "async generator ignored GeneratorExit"
-                                            )
-                                        )
-                    except _GeneratorFinalizerError:
-                        raise
-                    except Exception as exc:
-                        await engine.handle_exception(exc)
+                                )
                 raise_if_flow_run_suspension_requested()
 
     except _GeneratorFinalizerError as wrapper:
