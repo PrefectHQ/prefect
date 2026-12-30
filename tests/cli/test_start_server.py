@@ -29,6 +29,7 @@ from prefect.context import SettingsContext, get_settings_context
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_URL,
+    PREFECT_CLOUD_API_URL,
     PREFECT_HOME,
     PREFECT_MESSAGING_BROKER,
     PREFECT_MESSAGING_CACHE,
@@ -1200,6 +1201,8 @@ class TestUIApiUrlSettings:
         monkeypatch.setenv("PREFECT_API_URL", cloud_url)
         monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
         monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_FINAL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_WEBSERVER_ONLY", raising=False)
         monkeypatch.setenv("PREFECT_API_DATABASE_MIGRATE_ON_START", "false")
         monkeypatch.setenv("PREFECT_API_BLOCKS_REGISTER_ON_START", "false")
 
@@ -1344,18 +1347,28 @@ class TestUIApiUrlSettings:
             == f"http://127.0.0.1:{unused_tcp_port}/api"
         )
 
-    @pytest.mark.parametrize("setting", [PREFECT_SERVER_UI_API_URL, PREFECT_UI_API_URL])
+    @pytest.mark.parametrize(
+        "env_var", ["PREFECT_SERVER_UI_API_URL", "PREFECT_UI_API_URL"]
+    )
     def test_preserves_explicit_ui_api_url(
         self,
-        setting: object,
+        env_var: str,
         unused_tcp_port: int,
         server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
     ):
-        with temporary_settings(
-            {
-                PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b",
-                setting: "https://proxy.example.com/api",
-            }
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.setenv(
+            "PREFECT_API_URL", "https://api.prefect.cloud/api/accounts/a/workspaces/b"
+        )
+        monkeypatch.setenv(env_var, "https://proxy.example.com/api")
+        loaded_settings = Settings()
+        assert loaded_settings.server.ui.api_url == "https://proxy.example.com/api"
+        assert "api_url" in loaded_settings.server.ui.model_fields_set
+        with SettingsContext(
+            profile=Profile(name="cloud", settings={}),
+            settings=loaded_settings,
         ):
             invoke_and_assert(
                 command=["server", "start", "--port", str(unused_tcp_port)],
@@ -1366,6 +1379,83 @@ class TestUIApiUrlSettings:
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    def test_no_ui_does_not_set_ui_api_url(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b",
+            }
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--no-ui", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert server_settings["PREFECT_SERVER_UI_ENABLED"] == "False"
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize(
+        ("cloud_api_url", "api_url", "should_override"),
+        [
+            (
+                "https://api.stg.prefect.dev/api",
+                "https://api.stg.prefect.dev/api/accounts/a/workspaces/b",
+                True,
+            ),
+            (
+                "https://api.stg.prefect.dev/api/",
+                "https://api.stg.prefect.dev/api",
+                True,
+            ),
+            (
+                "https://cloud.example.com",
+                "https://cloud.example.com.other/api",
+                False,
+            ),
+            (
+                "https://api.stg.prefect.dev/api",
+                "https://api.stg.prefect.dev/api2/foo",
+                False,
+            ),
+            ("", "https://api.example.com/api", False),
+        ],
+    )
+    def test_custom_and_empty_cloud_api_url_matching(
+        self,
+        cloud_api_url: str,
+        api_url: str,
+        should_override: bool,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_CLOUD_API_URL: cloud_api_url,
+                PREFECT_API_URL: api_url,
+            }
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        if should_override:
+            assert (
+                server_settings["PREFECT_SERVER_UI_API_URL"]
+                == f"http://127.0.0.1:{unused_tcp_port}/api"
+            )
+        else:
+            assert "PREFECT_SERVER_UI_API_URL" not in server_settings
 
     @pytest.mark.parametrize("host", ["0.0.0.0", "::", "0:0:0:0:0:0:0:0"])
     def test_wildcard_host_with_cloud_api_url_uses_relative_api_path(
@@ -1417,10 +1507,19 @@ class TestUIApiUrlSettings:
         server_settings = mock_fg.call_args[0][1]
         assert "PREFECT_SERVER_UI_API_URL" not in server_settings
 
-    @pytest.mark.parametrize("base_path", ["/custom-api", "/custom-api/"])
+    @pytest.mark.parametrize(
+        ("host", "base_path", "expected_url_template"),
+        [
+            ("127.0.0.1", "/custom-api", "http://127.0.0.1:{port}/custom-api"),
+            ("127.0.0.1", "/custom-api/", "http://127.0.0.1:{port}/custom-api"),
+            ("0.0.0.0", "/custom-api/", "/custom-api"),
+        ],
+    )
     def test_respects_custom_api_base_path(
         self,
+        host: str,
         base_path: str,
+        expected_url_template: str,
         unused_tcp_port: int,
         server_runners: dict[str, MagicMock],
     ):
@@ -1431,14 +1530,20 @@ class TestUIApiUrlSettings:
             }
         ):
             invoke_and_assert(
-                command=["server", "start", "--port", str(unused_tcp_port)],
+                command=[
+                    "server",
+                    "start",
+                    "--host",
+                    host,
+                    "--port",
+                    str(unused_tcp_port),
+                ],
                 expected_code=0,
             )
 
         mock_fg = server_runners["foreground"]
         assert mock_fg.called
         server_settings = mock_fg.call_args[0][1]
-        assert (
-            server_settings["PREFECT_SERVER_UI_API_URL"]
-            == f"http://127.0.0.1:{unused_tcp_port}/custom-api"
-        )
+        assert server_settings[
+            "PREFECT_SERVER_UI_API_URL"
+        ] == expected_url_template.format(port=unused_tcp_port)

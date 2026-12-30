@@ -66,9 +66,24 @@ def _is_unspecified_host(host: str) -> bool:
 
 def _is_cloud_api_url(api_url: str, cloud_api_url: str) -> bool:
     """Return True if api_url points to Prefect Cloud."""
+    parsed_api = urlsplit(api_url)
+    if parsed_api.hostname == "api.prefect.cloud":
+        return True
+    if not cloud_api_url:
+        return False
+    parsed_cloud = urlsplit(cloud_api_url)
+    if not parsed_cloud.netloc:
+        return False
+    cloud_path = parsed_cloud.path.rstrip("/")
+    api_path = parsed_api.path.rstrip("/")
     return (
-        api_url.startswith(cloud_api_url)
-        or urlsplit(api_url).hostname == "api.prefect.cloud"
+        parsed_api.scheme.lower() == parsed_cloud.scheme.lower()
+        and parsed_api.netloc.lower() == parsed_cloud.netloc.lower()
+        and (
+            not cloud_path
+            or api_path == cloud_path
+            or api_path.startswith(f"{cloud_path}/")
+        )
     )
 
 
