@@ -192,42 +192,43 @@ function getRecordDefinitionIndex(
 		return definitions.findIndex((definition) => definition.type === "object");
 	}
 
-	const discriminatedIndex = definitions.findIndex(
-		(definition) =>
-			"properties" in definition &&
-			isRecord(definition.properties) &&
-			Object.entries(definition.properties).some(
-				([key, property]) =>
-					isRecord(property) &&
-					"const" in property &&
-					isEqual(property.const, value[key]),
-			),
-	);
-
-	if (discriminatedIndex >= 0) {
-		return discriminatedIndex;
-	}
-
-	const valueKeys = Object.keys(value);
-
-	const [index, keysInCommon] = definitions.reduce<[number, number]>(
-		([resultIndex, resultKeysInCommon], definition, definitionIndex) => {
-			if (!("properties" in definition) || !definition.properties) {
-				return [resultIndex, resultKeysInCommon];
+	const { index, keysInCommon } = definitions.reduce(
+		(best, definition, index) => {
+			if (!("properties" in definition) || !isRecord(definition.properties)) {
+				return best;
 			}
 
-			const definitionKeys = Object.keys(definition.properties);
-			const definitionKeysInCommon = valueKeys.filter((value) =>
-				definitionKeys.includes(value),
-			).length;
+			let constants = 0;
+			let keysInCommon = 0;
+			for (const [key, property] of Object.entries(definition.properties)) {
+				if (!Object.hasOwn(value, key)) {
+					continue;
+				}
 
-			if (definitionKeysInCommon > resultKeysInCommon) {
-				return [definitionIndex, definitionKeysInCommon];
+				keysInCommon++;
+				if (!isRecord(property) || !("const" in property)) {
+					continue;
+				}
+
+				if (!isEqual(property.const, value[key])) {
+					return best;
+				}
+				constants++;
 			}
 
-			return [resultIndex, resultKeysInCommon];
+			// A discriminator outweighs stale keys from a previous tab. When
+			// branches share constants, prefer the one with more keys in common.
+			if (
+				constants > best.constants ||
+				(constants === best.constants && keysInCommon > best.keysInCommon) ||
+				(best.index === -1 && definition.type === "object")
+			) {
+				return { index, constants, keysInCommon };
+			}
+
+			return best;
 		},
-		[0, 0],
+		{ index: -1, constants: 0, keysInCommon: 0 },
 	);
 
 	// definitions that don't declare properties, like an untyped `dict`, can
@@ -243,9 +244,9 @@ function getRecordDefinitionIndex(
 		if (openObjectIndex >= 0) {
 			return openObjectIndex;
 		}
-
-		return definitions.findIndex((definition) => definition.type === "object");
 	}
 
-	return index;
+	return index >= 0
+		? index
+		: definitions.findIndex((definition) => definition.type === "object");
 }

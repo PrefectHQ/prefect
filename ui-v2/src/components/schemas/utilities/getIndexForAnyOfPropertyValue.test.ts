@@ -186,13 +186,20 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			).toBe(1);
 		});
 
-		test("returns index of the definition whose const property matches the value over one with more keys in common", () => {
-			const property = {
+		test.each([
+			{ kind: "names", items: null, exclude: null },
+			{ kind: "names", version: 1, names: ["alice"] },
+			{ kind: "names", version: 1, items: null, exclude: null },
+			{ version: 1, names: ["alice"] },
+		])("selects the names branch for %j", (value) => {
+			const property: SchemaObject = {
+				type: "object",
 				anyOf: [
 					{
 						type: "object",
 						properties: {
 							kind: { type: "string", const: "items" },
+							version: { type: "integer", const: 1 },
 							items: { type: "array" },
 							exclude: { type: "array" },
 						},
@@ -201,18 +208,35 @@ describe("getIndexForAnyOfPropertyValue", () => {
 						type: "object",
 						properties: {
 							kind: { type: "string", const: "names" },
+							version: { type: "integer", const: 1 },
 							names: { type: "array" },
 						},
 					},
 				],
-			} as unknown as SchemaObject;
-			expect(
-				getIndexForAnyOfPropertyValue({
-					value: { kind: "names", items: null, exclude: null },
-					property,
-					schema,
-				}),
-			).toBe(1);
+			};
+			expect(getIndexForAnyOfPropertyValue({ value, property, schema })).toBe(
+				1,
+			);
+		});
+
+		test("rules out a conflicting kind even when no other branch matches a constant", () => {
+			const property: SchemaObject = {
+				type: "object",
+				anyOf: [
+					{
+						type: "object",
+						properties: {
+							kind: { type: "string", const: "items" },
+							version: { type: "integer", const: 1 },
+						},
+					},
+					{ type: "object", properties: { names: { type: "array" } } },
+				],
+			};
+			const value = { kind: "names", version: 1 };
+			expect(getIndexForAnyOfPropertyValue({ value, property, schema })).toBe(
+				1,
+			);
 		});
 
 		test("returns index of the object definition when no definition declares properties", () => {
