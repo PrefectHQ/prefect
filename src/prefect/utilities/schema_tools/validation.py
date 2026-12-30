@@ -1,7 +1,6 @@
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
-from datetime import datetime, time
 from typing import TYPE_CHECKING, Any, cast
 
 import jsonschema
@@ -48,40 +47,28 @@ def _build_validator() -> type["_Validator"]:
 
     format_checker = deepcopy(Draft202012Validator.FORMAT_CHECKER)
 
-    @format_checker.checks("date-time")
-    def _is_datetime(instance: object) -> bool:
-        if not isinstance(instance, str):
-            return True
-        try:
-            Draft202012Validator.FORMAT_CHECKER.check(instance, "date-time")
-            return True
-        except FormatError:
-            pass
-        # Pydantic/SDK serialize naive datetimes without a timezone offset,
-        # which RFC 3339 rejects. Require a date/time separator so bare dates
-        # are not accepted as date-times.
-        if "T" not in instance and "t" not in instance and " " not in instance:
-            return False
-        try:
-            datetime.fromisoformat(instance)
-            return True
-        except ValueError:
-            return False
+    def _make_naive_temporal_checker(fmt: str) -> Callable[[object], bool]:
+        def _check(instance: object) -> bool:
+            if not isinstance(instance, str):
+                return True
+            try:
+                Draft202012Validator.FORMAT_CHECKER.check(instance, fmt)
+                return True
+            except FormatError:
+                pass
+            # Pydantic/SDK serialize naive datetime and time values without a
+            # timezone offset. Appending "Z" allows those while keeping strict
+            # RFC 3339 syntax (e.g. rejecting comma fractional seconds).
+            try:
+                Draft202012Validator.FORMAT_CHECKER.check(f"{instance}Z", fmt)
+                return True
+            except FormatError:
+                return False
 
-    @format_checker.checks("time")
-    def _is_time(instance: object) -> bool:
-        if not isinstance(instance, str):
-            return True
-        try:
-            Draft202012Validator.FORMAT_CHECKER.check(instance, "time")
-            return True
-        except FormatError:
-            pass
-        try:
-            time.fromisoformat(instance)
-            return True
-        except ValueError:
-            return False
+        return _check
+
+    format_checker.checks("date-time")(_make_naive_temporal_checker("date-time"))
+    format_checker.checks("time")(_make_naive_temporal_checker("time"))
 
     # It is necessary to `create` a new validator instead of using `extend` because
     # the `extend` method does not accept an `application_validators` parameter.
