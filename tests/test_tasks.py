@@ -518,7 +518,9 @@ class TestTaskCall:
         assert f.instance_method() == 1
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
-    def test_task_instance_methods_keep_their_own_instance_when_bound_early(self, T):
+    def test_task_instance_methods_keep_their_own_instance_when_bound_early(
+        self, T: type[BaseFoo] | type[BaseFooModel]
+    ):
         class Foo(T):
             @task
             def instance_method(self):
@@ -534,7 +536,7 @@ class TestTaskCall:
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     async def test_async_task_instance_methods_keep_their_own_instance_when_bound_early(
-        self, T
+        self, T: type[BaseFoo] | type[BaseFooModel]
     ):
         class Foo(T):
             @task
@@ -550,7 +552,7 @@ class TestTaskCall:
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     def test_generator_task_instance_methods_keep_their_own_instance_when_bound_early(
-        self, T
+        self, T: type[BaseFoo] | type[BaseFooModel]
     ):
         class Foo(T):
             @task

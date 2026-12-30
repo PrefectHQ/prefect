@@ -997,7 +997,9 @@ class TestFlowCall:
         assert f.instance_method() == 1
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
-    def test_flow_instance_methods_keep_their_own_instance_when_bound_early(self, T):
+    def test_flow_instance_methods_keep_their_own_instance_when_bound_early(
+        self, T: type[BaseFoo] | type[BaseFooModel]
+    ):
         class Foo(T):
             @flow
             def instance_method(self):
@@ -1013,7 +1015,7 @@ class TestFlowCall:
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     async def test_async_flow_instance_methods_keep_their_own_instance_when_bound_early(
-        self, T
+        self, T: type[BaseFoo] | type[BaseFooModel]
     ):
         class Foo(T):
             @flow
@@ -1029,7 +1031,7 @@ class TestFlowCall:
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     def test_generator_flow_instance_methods_keep_their_own_instance_when_bound_early(
-        self, T
+        self, T: type[BaseFoo] | type[BaseFooModel]
     ):
         class Foo(T):
             @flow
