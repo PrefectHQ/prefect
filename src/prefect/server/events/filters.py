@@ -303,16 +303,27 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
 def _is_like_match_expression(
     column: orm.InstrumentedAttribute,
     match_expression: str,
+    *,
+    case_sensitive: bool = False,
 ) -> sa.BinaryExpression:
-    """Translate a match expression to a SQL LIKE expression."""
-    is_negated = match_expression.startswith("!")
+    """Translate a match expression to a SQL LIKE expression.
 
-    translation = str.maketrans(
-        {"*": "%", "?": "_", "\\": "\\\\", "%": "\\%", "_": "\\_"}
-    )
-    expression = column.like(
-        match_expression.removeprefix("!").translate(translation), escape="\\"
-    )
+    With `case_sensitive`, use SQLite's GLOB operator instead: SQLite LIKE
+    is ASCII case-insensitive, while GLOB is case-sensitive and uses the
+    same `*` and `?` wildcards as match expressions. (Postgres LIKE is
+    already case-sensitive, so callers only request this on SQLite.)
+    """
+    is_negated = match_expression.startswith("!")
+    pattern = match_expression.removeprefix("!")
+
+    if case_sensitive:
+        # GLOB treats `[...]` as a character class, so escape literal `[`.
+        expression = column.op("GLOB")(pattern.replace("[", "[[]"))
+    else:
+        translation = str.maketrans(
+            {"*": "%", "?": "_", "\\": "\\\\", "%": "\\%", "_": "\\_"}
+        )
+        expression = column.like(pattern.translate(translation), escape="\\")
 
     return ~expression if is_negated else expression
 
@@ -513,6 +524,10 @@ class EventRelatedFilter(EventDataFilter):
         if self.labels:
             label_filters: list[ColumnElement[bool]] = []
             labels = self.labels.deepcopy()
+            # The in-memory stream filter matches labels case-sensitively,
+            # so the query path must too; on SQLite that means GLOB, as
+            # its LIKE is ASCII case-insensitive.
+            case_sensitive = db.dialect().name == "sqlite"
 
             # On the event_resources table, resource_id and resource_role are unpacked
             # into columns, so we should search there for them
@@ -520,7 +535,11 @@ class EventRelatedFilter(EventDataFilter):
                 resource_id_column = db.EventResource.resource_id
                 label_filter = sa.or_(
                     *(
-                        _is_like_match_expression(resource_id_column, match_expression)
+                        _is_like_match_expression(
+                            resource_id_column,
+                            match_expression,
+                            case_sensitive=case_sensitive,
+                        )
                         for match_expression in resource_ids
                     )
                 )
@@ -539,7 +558,11 @@ class EventRelatedFilter(EventDataFilter):
                     label_column = db.EventResource.resource[label].astext
                     label_filter = sa.or_(
                         *(
-                            _is_like_match_expression(label_column, match_expression)
+                            _is_like_match_expression(
+                                label_column,
+                                match_expression,
+                                case_sensitive=case_sensitive,
+                            )
                             for match_expression in values
                         )
                     )
