@@ -1807,7 +1807,7 @@ async def test_any_resource_filter_empty_label_values(
 
 async def test_related_label_matching_is_case_sensitive_in_query_and_stream(
     session: AsyncSession,
-) -> None:
+):
     """The same related-label filter must agree on both paths: an event
     whose related resource has `hello="WORLD"` is not matched by
     `hello="world"` in the database query (SQLite LIKE is ASCII
