@@ -49,6 +49,7 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { useRunsFilters } from "@/hooks/use-runs-filters";
+import { convertLegacyRunsSearch } from "./-legacy-search";
 
 export const searchParams = z.object({
 	tab: z.enum(["flow-runs", "task-runs"]).optional().default("flow-runs"),
@@ -677,6 +678,16 @@ export const Route = createFileRoute("/runs/")({
 	},
 	beforeLoad: ({ search, cause, location }) => {
 		if (cause === "stay") return;
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyRunsSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/runs",
+				search: { ...searchParams.parse(search), ...legacy },
+				replace: true,
+				throw: true,
+			});
+		}
 		const defaults = defaultFilterSearch(search);
 		if (defaults) {
 			redirect({
