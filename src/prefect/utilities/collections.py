@@ -760,21 +760,31 @@ def set_in_dict(
     dct[keys[-1]] = value
 
 
-def _copy_nested_dicts(value: Any) -> Any:
+def _copy_nested_dicts(value: Any, memo: dict[int, Any] | None = None) -> Any:
     """
     Copy every dictionary reachable through dictionary keys, keeping each one's own type.
 
     Each dictionary is copied with ``copy.copy``, so a ``Counter`` stays a ``Counter``, a
     ``defaultdict`` keeps its factory and any other ``dict`` subclass keeps its class, and only
-    then are its nested dictionaries replaced with copies of themselves. Lists and other containers are returned
-    unchanged, so a dictionary inside a list is still shared with the input.
+    then are its nested dictionaries replaced with copies of themselves. Lists and other containers
+    are returned unchanged, so a dictionary inside a list is still shared with the input.
+
+    ``memo`` maps the id of a dictionary already copied to its copy, so a dictionary that refers to
+    itself, or one reached twice, is copied once and the copy is reused. Without it a self-
+    referential dictionary would recurse until Python gives up.
     """
     if not isinstance(value, dict):
         return value
+    if memo is None:
+        memo = {}
+    existing = memo.get(id(value))
+    if existing is not None:
+        return existing
     copied = copy.copy(value)
+    memo[id(value)] = copied
     for key, nested in copied.items():
         if isinstance(nested, dict):
-            copied[key] = _copy_nested_dicts(nested)
+            copied[key] = _copy_nested_dicts(nested, memo)
     return copied
 
 
