@@ -32,6 +32,7 @@ The new Prefect UI is now the only Prefect UI. It has been the default since 3.8
 **Bug Fixes 🐞**
 
 * Handle `default_factory` parameter defaults for tasks and flows by [@kingsley-123](https://github.com/kingsley-123) in [#23811](https://github.com/PrefectHQ/prefect/pull/23811)
+* Keep Custom Run parameter forms on the branch matching their discriminator so submissions do not fall back to the first option by [@yaar-trail](https://github.com/yaar-trail) in [#24426](https://github.com/PrefectHQ/prefect/pull/24426)
 * Validate `source` and `work_pool_id` combinations for client-side `WorkPoolAction` models by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)[bot] in [#24572](https://github.com/PrefectHQ/prefect/pull/24572)
 * Match multi-word state names in `prefect task-run ls --state` by [@parabol123654](https://github.com/parabol123654) in [#24560](https://github.com/PrefectHQ/prefect/pull/24560)
 * Reject empty variable names and report a readable error from `prefect variable set` by [@DanShinde](https://github.com/DanShinde) in [#24043](https://github.com/PrefectHQ/prefect/pull/24043) and [#24044](https://github.com/PrefectHQ/prefect/pull/24044)
