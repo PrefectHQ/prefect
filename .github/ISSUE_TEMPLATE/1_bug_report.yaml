@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for helping us improve Prefect! If something isn't working as expected, tell us what you were trying to do and what happened. You don't need to know the root cause or have a proposed fix to report a bug.
 
-        If you're looking for a contribution opportunity or first found this issue through code inspection or exploratory testing, please read our [contribution guidelines](https://www.prefect.io/docs/contribute/dev-contribute#finding-something-to-work-on) before submitting.
+        If you're looking for a contribution opportunity or first found this issue while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, please read our [contribution guidelines](https://www.prefect.io/docs/contribute/dev-contribute#finding-something-to-work-on) before submitting.
 
         See [examples of helpful bug reports](https://github.com/PrefectHQ/prefect/issues?q=is%3Aissue+label%3A%22great+writeup%22). For usage questions, please open a [discussion](https://github.com/PrefectHQ/prefect/discussions).
 
@@ -17,7 +17,7 @@ body:
       description: |
         What were you trying to accomplish with Prefect? What did you expect to happen, and what happened instead?
 
-        A [minimal example](https://stackoverflow.com/help/minimal-reproducible-example), logs, or a traceback are helpful when available. If you first discovered this through code inspection or exploratory testing, please describe the workflow that would trigger it and the impact on users.
+        A [minimal example](https://stackoverflow.com/help/minimal-reproducible-example), logs, or a traceback are helpful when available. If you first discovered this bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, please describe the workflow that would trigger it and the impact on users.
 
     validations:
       required: true

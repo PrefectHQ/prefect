@@ -21,7 +21,7 @@ If you're looking for an opportunity to contribute, we encourage you to start wi
 Please avoid systematically searching the codebase for bugs to report or fix, including through automated tools or AI agents.
 These searches often surface edge cases with limited practical impact, and reviewing each finding takes time away from problems our users are experiencing.
 
-If you first discover a bug through code inspection or exploratory testing, explain in the issue how a user could encounter it in a realistic workflow and what the consequences would be.
+If you first discovered a bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, explain in the issue how a user could encounter it in a realistic workflow and what the consequences would be.
 Please wait for a maintainer to confirm that we'd like a contribution before opening a pull request, even for a small fix.
 This confirmation isn't needed if you encountered the bug while using Prefect and later read the code, ran tests, or used an AI agent to diagnose it.
 
@@ -167,7 +167,7 @@ pytest tests/test_tasks.py -k cache_policy
 Before submitting a pull request:
 
 - Confirm the related issue is linked, unless the change is a small documentation or typo fix.
-- If you first discovered a bug through code inspection or exploratory testing, link the maintainer's comment confirming that the contribution is wanted.
+- If you first discovered a bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, link the maintainer's comment confirming that the contribution is wanted.
 - For complex changes, confirm that a maintainer has approved your proposed approach.
 - Keep the scope to one feature, bug fix, or documentation improvement.
 - Describe the problem, the approach, and any tradeoffs or alternatives considered.
