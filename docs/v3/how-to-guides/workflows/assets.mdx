@@ -239,7 +239,7 @@ To alert on how often a deployment completes instead of when an asset was last u
 
 ## Alert on failures downstream of an asset
 
-A materialization event lists its upstream assets as related resources with the role `asset`. Match on that role to be notified when anything built from a given asset fails to materialize. This alert uses the same kind of notification block:
+A materialization event lists its direct upstream assets as related resources with the role `asset`. Match on that role to be notified when an asset built directly from a given asset fails to materialize. This alert uses the same kind of notification block:
 
 ```yaml downstream-failures.yaml
 name: Failures downstream of raw orders
@@ -261,7 +261,21 @@ actions:
     body: "This asset is built from postgres://warehouse/raw/orders."
 ```
 
-Within a flow run, the event lists direct and inherited upstream assets, so this also matches assets several steps downstream. Across flows, it lists only the assets named in `asset_deps`. Add the original source to `asset_deps` in the downstream flow if you want the alert to reach it.
+The event doesn't list assets further upstream. If `raw/orders` feeds `staging/orders`, which feeds `marts/daily_sales`, a failure to materialize `marts/daily_sales` lists only `staging/orders`, so this automation doesn't match it. To include it, add the original source to `asset_deps` on the task that materializes the mart:
+
+```python
+from prefect.assets import materialize
+
+
+@materialize(
+    "postgres://warehouse/marts/daily_sales",
+    asset_deps=["postgres://warehouse/raw/orders"],
+)
+def build_daily_sales(staged_orders: list[dict]) -> None:
+    ...
+```
+
+Within a flow run, Prefect infers direct upstream assets from the results you pass between tasks, including results that pass through regular tasks. Across flows, the event lists only the assets you name in `asset_deps`.
 
 ## Further Reading
 
