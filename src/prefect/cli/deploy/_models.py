@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -153,7 +153,7 @@ class RawScheduleConfig(BaseModel):
 
     # Common extras
     timezone: Optional[str] = None
-    anchor_date: Optional[str] = None
+    anchor_date: Optional[Union[str, datetime, date]] = None
     active: Optional[Union[bool, str]] = None  # Allow string for template values
     parameters: Dict[str, Any] = Field(default_factory=dict)
     slug: Optional[str] = None
