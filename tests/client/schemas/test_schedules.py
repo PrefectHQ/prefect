@@ -2512,6 +2512,41 @@ class TestRRuleScheduleFromRRule:
         actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
         assert actual == expected
 
+    def test_daily_dst_gap_cutoff_preceding_utc_transition_rejected(self):
+        ny = dateutil.tz.gettz("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+            until=datetime.datetime(2026, 3, 8, 6, 45, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_filtered_count_exrule_bounded_before_future_dst_transition(self):
+        ny = ZoneInfo("America/New_York")
+        fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.MO,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=fixed_est),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 14, 0, tzinfo=datetime.timezone.utc)
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(

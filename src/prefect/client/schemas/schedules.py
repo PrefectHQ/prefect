@@ -571,122 +571,113 @@ def _normalize_rrule_dtstart(
                     naive_until = shifted_until.replace(tzinfo=None)
                     naive_rule = None
                     for ts in trans:
-                        if start_ts < ts <= end_ts:
-                            before_local = datetime.datetime.fromtimestamp(
-                                ts - 1, tz=datetime.timezone.utc
-                            ).astimezone(target_tz)
-                            probe_local = datetime.datetime.fromtimestamp(
-                                ts, tz=datetime.timezone.utc
-                            ).astimezone(target_tz)
-                            before_off = before_local.utcoffset()
-                            after_off = probe_local.utcoffset()
-                            if (
-                                before_off is None
-                                or after_off is None
-                                or after_off <= before_off
-                            ):
-                                continue
-                            gap_seconds = int((after_off - before_off).total_seconds())
-                            if end_ts >= ts + gap_seconds:
-                                continue
-                            gap_end = probe_local.replace(tzinfo=None)
-                            gap_start = gap_end - datetime.timedelta(
-                                seconds=gap_seconds
+                        if ts <= start_ts:
+                            continue
+                        if ts - 86400 > end_ts:
+                            break
+                        before_local = datetime.datetime.fromtimestamp(
+                            ts - 1, tz=datetime.timezone.utc
+                        ).astimezone(target_tz)
+                        probe_local = datetime.datetime.fromtimestamp(
+                            ts, tz=datetime.timezone.utc
+                        ).astimezone(target_tz)
+                        before_off = before_local.utcoffset()
+                        after_off = probe_local.utcoffset()
+                        if (
+                            before_off is None
+                            or after_off is None
+                            or after_off <= before_off
+                        ):
+                            continue
+                        gap_seconds = int((after_off - before_off).total_seconds())
+                        if not (ts - gap_seconds <= end_ts < ts + gap_seconds):
+                            continue
+                        gap_end = probe_local.replace(tzinfo=None)
+                        gap_start = gap_end - datetime.timedelta(seconds=gap_seconds)
+                        gap_hours: set[int] = set()
+                        cursor = gap_start.replace(minute=0, second=0, microsecond=0)
+                        while cursor < gap_end:
+                            gap_hours.add(cursor.hour)
+                            cursor += datetime.timedelta(hours=1)
+                        if allowed_hours is not None and allowed_hours.isdisjoint(
+                            gap_hours
+                        ):
+                            continue
+                        gap_last = gap_end - datetime.timedelta(microseconds=1)
+                        gap_dates = {
+                            gap_start.date() + datetime.timedelta(days=offset)
+                            for offset in range(
+                                (gap_last.date() - gap_start.date()).days + 1
                             )
-                            gap_hours: set[int] = set()
-                            cursor = gap_start.replace(
-                                minute=0, second=0, microsecond=0
+                        }
+                        if allowed_months is not None and allowed_months.isdisjoint(
+                            d.month for d in gap_dates
+                        ):
+                            continue
+                        if allowed_weekdays is not None and allowed_weekdays.isdisjoint(
+                            d.weekday() for d in gap_dates
+                        ):
+                            continue
+                        if (allowed_monthdays or allowed_nmonthdays) and not any(
+                            d.day in allowed_monthdays
+                            or (d.day - calendar.monthrange(d.year, d.month)[1] - 1)
+                            in allowed_nmonthdays
+                            for d in gap_dates
+                        ):
+                            continue
+                        if (
+                            unit_seconds is not None
+                            and interval > 0
+                            and not has_subdaily_filters
+                        ):
+                            step_td = datetime.timedelta(
+                                seconds=interval * unit_seconds
                             )
-                            while cursor < gap_end:
-                                gap_hours.add(cursor.hour)
-                                cursor += datetime.timedelta(hours=1)
-                            if allowed_hours is not None and allowed_hours.isdisjoint(
-                                gap_hours
-                            ):
-                                continue
-                            gap_last = gap_end - datetime.timedelta(microseconds=1)
-                            gap_dates = {
-                                gap_start.date() + datetime.timedelta(days=offset)
-                                for offset in range(
-                                    (gap_last.date() - gap_start.date()).days + 1
+                            delta = gap_start - naive_dtstart
+                            k = (
+                                0
+                                if delta <= datetime.timedelta(0)
+                                else (
+                                    delta + step_td - datetime.timedelta(microseconds=1)
                                 )
-                            }
-                            if allowed_months is not None and allowed_months.isdisjoint(
-                                d.month for d in gap_dates
-                            ):
+                                // step_td
+                            )
+                            first_in_gap = naive_dtstart + k * step_td
+                            if first_in_gap >= gap_end:
                                 continue
-                            if (
-                                allowed_weekdays is not None
-                                and allowed_weekdays.isdisjoint(
-                                    d.weekday() for d in gap_dates
-                                )
+                            if not dateutil.tz.datetime_exists(
+                                first_in_gap.replace(tzinfo=target_tz)
                             ):
-                                continue
-                            if (allowed_monthdays or allowed_nmonthdays) and not any(
-                                d.day in allowed_monthdays
-                                or (d.day - calendar.monthrange(d.year, d.month)[1] - 1)
-                                in allowed_nmonthdays
-                                for d in gap_dates
-                            ):
-                                continue
-                            if (
-                                unit_seconds is not None
-                                and interval > 0
-                                and not has_subdaily_filters
-                            ):
-                                step_td = datetime.timedelta(
-                                    seconds=interval * unit_seconds
-                                )
-                                delta = gap_start - naive_dtstart
-                                k = (
-                                    0
-                                    if delta <= datetime.timedelta(0)
-                                    else (
-                                        delta
-                                        + step_td
-                                        - datetime.timedelta(microseconds=1)
-                                    )
-                                    // step_td
-                                )
-                                first_in_gap = naive_dtstart + k * step_td
-                                if (
-                                    first_in_gap >= gap_end
-                                    or first_in_gap > naive_until
-                                ):
-                                    continue
-                                if not dateutil.tz.datetime_exists(
-                                    first_in_gap.replace(tzinfo=target_tz)
-                                ):
-                                    raise ValueError(
-                                        "Cannot normalize rrule UNTIL across a generated "
-                                        f"DST gap in timezone {effective_tz!r}"
-                                    )
-                                continue
-                            if freq is not None and freq <= dateutil.rrule.DAILY:
-                                if naive_rule is None:
-                                    naive_rule = r.replace(
-                                        dtstart=naive_dtstart,
-                                        until=naive_until,
-                                    )
-                                if any(
-                                    not dateutil.tz.datetime_exists(
-                                        occ.replace(tzinfo=target_tz)
-                                    )
-                                    for occ in naive_rule.between(
-                                        gap_start,
-                                        gap_end - datetime.timedelta(microseconds=1),
-                                        inc=True,
-                                    )
-                                ):
-                                    raise ValueError(
-                                        "Cannot normalize rrule UNTIL across a generated "
-                                        f"DST gap in timezone {effective_tz!r}"
-                                    )
-                            else:
                                 raise ValueError(
                                     "Cannot normalize rrule UNTIL across a generated "
                                     f"DST gap in timezone {effective_tz!r}"
                                 )
+                            continue
+                        if freq is not None and freq <= dateutil.rrule.DAILY:
+                            if naive_rule is None:
+                                naive_rule = r.replace(
+                                    dtstart=naive_dtstart,
+                                    until=None,
+                                )
+                            if any(
+                                not dateutil.tz.datetime_exists(
+                                    occ.replace(tzinfo=target_tz)
+                                )
+                                for occ in naive_rule.between(
+                                    gap_start,
+                                    gap_end - datetime.timedelta(microseconds=1),
+                                    inc=True,
+                                )
+                            ):
+                                raise ValueError(
+                                    "Cannot normalize rrule UNTIL across a generated "
+                                    f"DST gap in timezone {effective_tz!r}"
+                                )
+                        else:
+                            raise ValueError(
+                                "Cannot normalize rrule UNTIL across a generated "
+                                f"DST gap in timezone {effective_tz!r}"
+                            )
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if target_timezone is None:
@@ -868,7 +859,24 @@ def _normalize_rrule_dtstart(
                             )
                     except OverflowError:
                         end_utc = None
-                if end_utc is not None:
+                bounded_checked = False
+                if (
+                    end_utc is None
+                    and count is not None
+                    and 1 <= count <= MAX_ITERATIONS
+                    and freq is not None
+                    and freq <= dateutil.rrule.DAILY
+                    and not getattr(r, "_bysetpos", None)
+                ):
+                    for occ in r.replace(dtstart=plain_dtstart):
+                        occ_utc = occ.astimezone(datetime.timezone.utc)
+                        if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                            offset_changes = True
+                            break
+                    bounded_checked = True
+                if bounded_checked:
+                    pass
+                elif end_utc is not None:
                     end_ts = end_utc.timestamp()
                     for ts in trans:
                         if start_ts <= ts <= end_ts:
