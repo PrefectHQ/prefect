@@ -18,6 +18,7 @@ import {
 import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { bookmarkRecord } from "../-bookmark-record";
 
 type AutomationCreate = components["schemas"]["AutomationCreate"];
 
@@ -30,7 +31,7 @@ type AutomationCreate = components["schemas"]["AutomationCreate"];
  */
 const searchParams = z.object({
 	/** Direct action to pre-populate the actions step */
-	actions: z.record(z.string(), z.unknown()).optional(),
+	actions: z.union([bookmarkRecord, z.array(bookmarkRecord)]).optional(),
 	/** Event ID to pre-populate the trigger from */
 	eventId: z.string().optional(),
 	/** Event date in YYYY-MM-DD format for fetching the event */
@@ -165,7 +166,7 @@ function useCreateDefaultValues() {
 
 		// Pre-populate actions from search param
 		if (actions) {
-			defaults.actions = [actions];
+			defaults.actions = Array.isArray(actions) ? actions : [actions];
 		}
 
 		if (Object.keys(defaults).length === 0) {

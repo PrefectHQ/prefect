@@ -8,15 +8,10 @@ import { CustomRunPage } from "@/components/deployments/custom-run-page";
 import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 
-// nb: Revisit search params to determine if we're decoding the parameters correctly. Or if there are stricter typings
-// We'll know stricter types as we write more of the webapp
+import { bookmarkRecord } from "../-bookmark-record";
 
-/**
- * Schema for validating URL search parameters for the create automation page.
- * @property actions used designate how to pre-populate the fields
- */
 const searchParams = z.object({
-	parameters: z.record(z.string(), z.unknown()).optional(),
+	parameters: bookmarkRecord.optional(),
 	additionalOptions: z.record(z.string(), z.unknown()).optional(),
 });
 
