@@ -3,7 +3,7 @@ import { z } from "zod";
 import { useAuthSafe } from "@/auth";
 import { LoginPage } from "@/components/auth/login-page";
 import { PrefectLoading } from "@/components/ui/loading";
-import { isSafeRedirectPath } from "@/utils";
+import { isSafeRedirectPath, loginDestination } from "@/utils";
 
 const redirectPath = z
 	.string()
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/login")({
 		// If already authenticated, redirect away from login page
 		if (!context.auth.isLoading && context.auth.isAuthenticated) {
 			redirect({
-				to: search.redirectTo ?? search.redirect ?? "/dashboard",
+				...loginDestination(search.redirectTo ?? search.redirect),
 				throw: true,
 			});
 		}
@@ -45,7 +45,7 @@ export const Route = createFileRoute("/login")({
 		// Redirect to dashboard if already authenticated
 		// (This handles the case where beforeLoad didn't catch it due to loading state)
 		if (auth.isAuthenticated) {
-			return <Navigate to={redirectTo ?? "/dashboard"} replace={true} />;
+			return <Navigate {...loginDestination(redirectTo)} replace={true} />;
 		}
 
 		return <LoginPage redirectTo={redirectTo} />;

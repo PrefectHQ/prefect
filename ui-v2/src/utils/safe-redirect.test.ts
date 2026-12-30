@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSafeRedirectPath } from "./safe-redirect";
+import { isSafeRedirectPath, loginDestination } from "./safe-redirect";
 
 describe("isSafeRedirectPath", () => {
 	it.each([
@@ -34,5 +34,18 @@ describe("isSafeRedirectPath", () => {
 		"/\t/redirect-check-b.invalid/phish",
 	])("rejects %j", (value) => {
 		expect(isSafeRedirectPath(value)).toBe(false);
+	});
+});
+
+it("keeps the custom run query separate from the path", () => {
+	const to = "/deployments/deployment/abc/run";
+	const parameters = { message: "legacy bookmark & 50%", count: 37 };
+	const query = new URLSearchParams({ parameters: JSON.stringify(parameters) });
+	expect(loginDestination(`${to}?${query.toString()}`)).toEqual({
+		to,
+		search: { parameters },
+	});
+	expect(loginDestination("/a/..//other.example")).toEqual({
+		to: "/dashboard",
 	});
 });

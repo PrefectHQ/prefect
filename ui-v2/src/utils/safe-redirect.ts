@@ -1,3 +1,5 @@
+import { defaultParseSearch } from "@tanstack/react-router";
+
 const PLACEHOLDER_ORIGINS = [
 	"http://redirect-check-a.invalid",
 	"http://redirect-check-b.invalid",
@@ -25,4 +27,16 @@ export function isSafeRedirectPath(value: string): boolean {
 	} catch {
 		return false;
 	}
+}
+
+// TanStack treats "to" as a pathname. Passing a complete URL there can append a second query string.
+export function loginDestination(path = "/dashboard") {
+	if (!isSafeRedirectPath(path)) return { to: "/dashboard" };
+	const url = new URL(path, PLACEHOLDER_ORIGINS[0]);
+	if (!isSafeRedirectPath(url.pathname)) return { to: "/dashboard" };
+	return {
+		to: url.pathname,
+		...(url.search && { search: defaultParseSearch(url.search) }),
+		...(url.hash && { hash: url.hash.slice(1) }),
+	};
 }

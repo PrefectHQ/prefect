@@ -13,7 +13,8 @@ vi.mock("@/auth", () => ({
 	}),
 }));
 
-vi.mock("@tanstack/react-router", () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@tanstack/react-router")>()),
 	useNavigate: () => mockNavigate,
 }));
 
@@ -62,13 +63,19 @@ describe("LoginPage", () => {
 		const user = userEvent.setup();
 		mockLogin.mockResolvedValueOnce({ success: true });
 
-		render(<LoginPage redirectTo="/flows" />, { wrapper: createWrapper() });
+		render(<LoginPage redirectTo="/flows?name=demo#saved" />, {
+			wrapper: createWrapper(),
+		});
 
 		await user.type(screen.getByPlaceholderText("admin:pass"), "test-password");
 		await user.click(screen.getByRole("button", { name: /login/i }));
 
 		await waitFor(() => {
-			expect(mockNavigate).toHaveBeenCalledWith({ to: "/flows" });
+			expect(mockNavigate).toHaveBeenCalledWith({
+				to: "/flows",
+				search: { name: "demo" },
+				hash: "saved",
+			});
 		});
 	});
 
