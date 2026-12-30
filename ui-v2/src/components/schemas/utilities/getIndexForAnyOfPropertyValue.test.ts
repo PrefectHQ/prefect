@@ -190,6 +190,13 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			{ kind: "names", items: null, exclude: null },
 			{ kind: "names", version: 1, names: ["alice"] },
 			{ kind: "names", version: 1, items: null, exclude: null },
+			{ kind: { __prefect_kind: "json", value: '"names"' }, names: ["alice"] },
+			{ kind: { __prefect_kind: "json", value: '"names"' }, items: null },
+			{ kind: { __prefect_kind: "json", value: '"nam' }, names: ["alice"] },
+			{
+				kind: { __prefect_kind: "workspace_variable", variable_name: "target" },
+				names: ["alice"],
+			},
 			{ version: 1, names: ["alice"] },
 		])("selects the names branch for %j", (value) => {
 			const property: SchemaObject = {

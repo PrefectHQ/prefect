@@ -3,6 +3,7 @@ import type { SchemaObject } from "openapi-typescript";
 import { isPrefectKindValue } from "../types/prefect-kind-value";
 import { isArray, isDefined, isEmptyObject, isRecord } from "./guards";
 import { mergeSchemaPropertyDefinition } from "./mergeSchemaPropertyDefinition";
+import { removePrefectKindValue } from "./removePrefectKindValues";
 
 type InitialIndexContext = {
 	property: SchemaObject;
@@ -204,12 +205,10 @@ function getRecordDefinitionIndex(
 					continue;
 				}
 
-				// A conflicting const rules out this branch. A matching value
-				// can also be valid for branches without a const.
 				if (
 					isRecord(property) &&
 					"const" in property &&
-					!isEqual(property.const, value[key])
+					conflictsWithConst(value[key], property.const)
 				) {
 					return best;
 				}
@@ -246,4 +245,17 @@ function getRecordDefinitionIndex(
 	return index >= 0
 		? index
 		: definitions.findIndex((definition) => definition.type === "object");
+}
+
+function conflictsWithConst(value: unknown, expected: unknown): boolean {
+	const resolved = isPrefectKindValue(value)
+		? removePrefectKindValue(value)
+		: value;
+
+	// Incomplete JSON and values resolved by the server can't rule out a branch.
+	return (
+		isDefined(resolved) &&
+		!isPrefectKindValue(resolved) &&
+		!isEqual(resolved, expected)
+	);
 }
