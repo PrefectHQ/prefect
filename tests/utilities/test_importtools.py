@@ -106,6 +106,31 @@ def test_from_qualified_name_does_not_mask_missing_dependency(
         from_qualified_name("brokenmod_xyz.thing")
 
 
+def test_from_qualified_name_does_not_mask_nameless_module_not_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    package = tmp_path / "nameless_pkg_xyz"
+    package.mkdir()
+    # The package attribute exposes the same chain as the submodule path, so
+    # falling back to the shorter prefix would return `Inner` and hide the
+    # error raised while importing `sub`.
+    (package / "__init__.py").write_text(
+        "class sub:\n    class Outer:\n        class Inner:\n            pass\n"
+    )
+    (package / "sub.py").write_text(
+        'raise ModuleNotFoundError("optional dependency unavailable")\n'
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for module_name in ("nameless_pkg_xyz.sub", "nameless_pkg_xyz"):
+        monkeypatch.delitem(sys.modules, module_name, raising=False)
+
+    with pytest.raises(
+        ModuleNotFoundError, match="optional dependency unavailable"
+    ) as exc_info:
+        from_qualified_name("nameless_pkg_xyz.sub.Outer.Inner")
+    assert exc_info.value.name is None
+
+
 @pytest.fixture
 def pop_docker_module():
     # Allows testing of `lazy_import` on a clean sys

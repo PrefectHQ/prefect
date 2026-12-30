@@ -73,13 +73,12 @@ def from_qualified_name(name: str) -> Any:
             module = importlib.import_module(mod_name)
         except ModuleNotFoundError as exc:
             # Only fall back to a shorter prefix when the missing module is
-            # the prefix itself or one of its parents. A missing dependency
-            # imported by an existing module is a real error, not a sign
-            # that the remaining parts are attributes.
-            if split == 1 or (
-                exc.name is not None
-                and mod_name != exc.name
-                and not mod_name.startswith(f"{exc.name}.")
+            # known to be the prefix itself or one of its parents. A missing
+            # dependency imported by an existing module is a real error, not
+            # a sign that the remaining parts are attributes, and a nameless
+            # error cannot be attributed to the prefix at all.
+            if split == 1 or exc.name is None or not (
+                mod_name == exc.name or mod_name.startswith(f"{exc.name}.")
             ):
                 raise
             continue
