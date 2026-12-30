@@ -408,6 +408,7 @@ class ServerServicesSchedulerSettings(ServicesBaseSetting):
 
     deployment_batch_size: int = Field(
         default=100,
+        gt=0,
         description="""
         The number of deployments the scheduler will attempt to
         schedule in a single batch. If there are more deployments than the batch
@@ -485,6 +486,7 @@ class ServerServicesSchedulerSettings(ServicesBaseSetting):
 
     insert_batch_size: int = Field(
         default=500,
+        gt=0,
         description="""
         The number of runs the scheduler will attempt to insert in a single batch.
         Defaults to `500`.

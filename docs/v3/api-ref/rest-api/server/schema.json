@@ -27878,6 +27878,7 @@
                     },
                     "deployment_batch_size": {
                         "type": "integer",
+                        "exclusiveMinimum": 0.0,
                         "title": "Deployment Batch Size",
                         "description": "\n        The number of deployments the scheduler will attempt to\n        schedule in a single batch. If there are more deployments than the batch\n        size, the scheduler immediately attempts to schedule the next batch; it\n        does not sleep for `scheduler_loop_seconds` until it has visited every\n        deployment once. Defaults to `100`.\n        ",
                         "default": 100,
@@ -27930,6 +27931,7 @@
                     },
                     "insert_batch_size": {
                         "type": "integer",
+                        "exclusiveMinimum": 0.0,
                         "title": "Insert Batch Size",
                         "description": "\n        The number of runs the scheduler will attempt to insert in a single batch.\n        Defaults to `500`.\n        ",
                         "default": 500,
