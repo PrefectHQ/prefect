@@ -219,6 +219,34 @@ describe("getIndexForAnyOfPropertyValue", () => {
 			);
 		});
 
+		test("prefers more shared keys when both branches accept the same version", () => {
+			const property: SchemaObject = {
+				type: "object",
+				anyOf: [
+					{
+						type: "object",
+						required: ["version", "items"],
+						properties: {
+							version: { type: "integer", const: 1 },
+							items: { type: "array" },
+						},
+					},
+					{
+						type: "object",
+						required: ["version", "names"],
+						properties: {
+							version: { type: "integer" },
+							names: { type: "array" },
+						},
+					},
+				],
+			};
+			const value = { version: 1, names: ["alice"] };
+			expect(getIndexForAnyOfPropertyValue({ value, property, schema })).toBe(
+				1,
+			);
+		});
+
 		test("rules out a conflicting kind even when no other branch matches a constant", () => {
 			const property: SchemaObject = {
 				type: "object",

@@ -198,37 +198,34 @@ function getRecordDefinitionIndex(
 				return best;
 			}
 
-			let constants = 0;
 			let keysInCommon = 0;
 			for (const [key, property] of Object.entries(definition.properties)) {
 				if (!Object.hasOwn(value, key)) {
 					continue;
 				}
 
-				keysInCommon++;
-				if (!isRecord(property) || !("const" in property)) {
-					continue;
-				}
-
-				if (!isEqual(property.const, value[key])) {
+				// A conflicting const rules out this branch. A matching value
+				// can also be valid for branches without a const.
+				if (
+					isRecord(property) &&
+					"const" in property &&
+					!isEqual(property.const, value[key])
+				) {
 					return best;
 				}
-				constants++;
+				keysInCommon++;
 			}
 
-			// A discriminator outweighs stale keys from a previous tab. When
-			// branches share constants, prefer the one with more keys in common.
 			if (
-				constants > best.constants ||
-				(constants === best.constants && keysInCommon > best.keysInCommon) ||
+				keysInCommon > best.keysInCommon ||
 				(best.index === -1 && definition.type === "object")
 			) {
-				return { index, constants, keysInCommon };
+				return { index, keysInCommon };
 			}
 
 			return best;
 		},
-		{ index: -1, constants: 0, keysInCommon: 0 },
+		{ index: -1, keysInCommon: 0 },
 	);
 
 	// definitions that don't declare properties, like an untyped `dict`, can
