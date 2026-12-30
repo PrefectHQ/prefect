@@ -5,10 +5,11 @@ Utilities for working with Python callables.
 import ast
 import importlib.util
 import inspect
+import types
 import warnings
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from functools import partial
+from functools import WRAPPER_ASSIGNMENTS, partial
 from logging import Logger
 from pathlib import Path
 from typing import Any, Callable, Optional, Union, cast
@@ -39,6 +40,30 @@ from prefect.utilities.importtools import safe_load_namespace
 logger: Logger = get_logger(__name__)
 
 R = TypeVar("R", infer_variance=True)
+
+
+def copy_function(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """
+    Return a distinct copy of a function that runs the same code.
+
+    Attributes set on the copy, such as the `__prefect_self__` and `__prefect_cls__`
+    bindings of a flow or task method, do not show up on the original. Callables that
+    are not plain functions are returned as is.
+    """
+    if not isinstance(fn, types.FunctionType):
+        return fn
+
+    clone = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    for attribute in WRAPPER_ASSIGNMENTS:
+        try:
+            setattr(clone, attribute, getattr(fn, attribute))
+        except AttributeError:
+            pass
+    clone.__kwdefaults__ = fn.__kwdefaults__.copy() if fn.__kwdefaults__ else None
+    clone.__dict__.update(fn.__dict__)
+    return clone
 
 
 def get_call_parameters(

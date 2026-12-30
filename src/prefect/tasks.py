@@ -74,6 +74,7 @@ from prefect.states import Pending, Scheduled, State
 from prefect.utilities.annotations import NotSet
 from prefect.utilities.asyncutils import run_coro_as_sync
 from prefect.utilities.callables import (
+    copy_function,
     expand_mapping_parameters,
     get_call_parameters,
     raise_for_reserved_arguments,
@@ -665,6 +666,7 @@ class Task(Generic[P, R]):
         # wrapped function is a classmethod
         if self.isclassmethod:
             bound_task = copy(self)
+            bound_task.fn = copy_function(self.fn)
             setattr(bound_task.fn, "__prefect_cls__", owner)
             return bound_task
 
@@ -672,6 +674,7 @@ class Task(Generic[P, R]):
         # of the task's function. This will allow it to be automatically added to the task's parameters
         if instance:
             bound_task = copy(self)
+            bound_task.fn = copy_function(self.fn)
             bound_task.fn.__prefect_self__ = instance  # type: ignore[attr-defined]
             return bound_task
 

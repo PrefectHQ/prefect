@@ -92,6 +92,7 @@ from prefect.utilities.asyncutils import (
 from prefect.utilities.callables import (
     ParameterSchema,
     _evaluate_default,
+    copy_function,
     get_call_parameters,
     parameter_schema,
     parameters_to_args_kwargs,
@@ -444,6 +445,7 @@ class Flow(Generic[P, R]):
         # wrapped function is a classmethod
         if self.isclassmethod:
             bound_task = copy(self)
+            bound_task.fn = copy_function(self.fn)
             setattr(bound_task.fn, "__prefect_cls__", owner)
             return bound_task
 
@@ -451,6 +453,7 @@ class Flow(Generic[P, R]):
         # of the task's function. This will allow it to be automatically added to the task's parameters
         if instance:
             bound_task = copy(self)
+            bound_task.fn = copy_function(self.fn)
             bound_task.fn.__prefect_self__ = instance  # type: ignore[attr-defined]
             return bound_task
 

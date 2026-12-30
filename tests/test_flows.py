@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 import warnings
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from textwrap import dedent
@@ -994,6 +994,149 @@ class TestFlowCall:
         assert Foo.instance_method(f) == 1
         # call as instance method to ensure there was no class binding in above call
         assert f.instance_method() == 1
+
+    @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
+    def test_flow_instance_methods_keep_their_own_instance_when_bound_early(self, T):
+        class Foo(T):
+            @flow
+            def instance_method(self):
+                return self.x
+
+        first, second = Foo(x=1), Foo(x=2)
+        first_method = first.instance_method
+        second_method = second.instance_method
+
+        assert first_method() == 1
+        assert second_method() == 2
+        assert first_method() == 1
+
+    @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
+    async def test_async_flow_instance_methods_keep_their_own_instance_when_bound_early(
+        self, T
+    ):
+        class Foo(T):
+            @flow
+            async def instance_method(self):
+                return self.x
+
+        first, second = Foo(x=1), Foo(x=2)
+        first_method = first.instance_method
+        second_method = second.instance_method
+
+        assert await first_method() == 1
+        assert await second_method() == 2
+
+    @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
+    def test_generator_flow_instance_methods_keep_their_own_instance_when_bound_early(
+        self, T
+    ):
+        class Foo(T):
+            @flow
+            def instance_method(self):
+                yield self.x
+
+        first, second = Foo(x=1), Foo(x=2)
+        first_method = first.instance_method
+        second_method = second.instance_method
+
+        assert list(first_method()) == [1]
+        assert list(second_method()) == [2]
+
+    def test_flow_instance_methods_run_from_threads_keep_their_own_instance(self):
+        class Foo:
+            def __init__(self, x):
+                self.x = x
+
+            @flow
+            def instance_method(self):
+                return self.x
+
+        methods = [Foo(x=x).instance_method for x in range(4)]
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(lambda method: method(), methods))
+
+        assert results == [0, 1, 2, 3]
+
+    def test_flow_instance_methods_with_options_keep_their_own_instance(self):
+        class Foo:
+            def __init__(self, x):
+                self.x = x
+
+            @flow
+            def instance_method(self):
+                return self.x
+
+        first, second = Foo(x=1), Foo(x=2)
+        first_method = first.instance_method.with_options(name="first")
+        second_method = second.instance_method.with_options(name="second")
+
+        assert first_method() == 1
+        assert second_method() == 2
+
+    def test_binding_a_flow_method_does_not_modify_the_class_level_flow(self):
+        class Foo:
+            def __init__(self, x):
+                self.x = x
+
+            @flow
+            def instance_method(self):
+                return self.x
+
+            @flow
+            @classmethod
+            def class_method(cls):
+                return cls.__name__
+
+        class_level_flow = Foo.__dict__["instance_method"]
+        class_level_class_method = Foo.__dict__["class_method"]
+        bound = Foo(x=1).instance_method
+        bound_class_method = Foo.class_method
+
+        assert bound.ismethod
+        assert bound.fn is not class_level_flow.fn
+        assert bound_class_method.fn is not class_level_class_method.fn
+        assert not class_level_flow.ismethod
+        assert not hasattr(class_level_flow.fn, "__prefect_self__")
+        assert not hasattr(class_level_class_method.fn, "__prefect_cls__")
+        assert Foo.instance_method is class_level_flow
+
+    def test_flow_class_methods_keep_their_own_class_when_bound_early(self):
+        class Base:
+            @flow
+            @classmethod
+            def class_method(cls):
+                return cls.__name__
+
+        class Child(Base):
+            pass
+
+        base_method = Base.class_method
+        child_method = Child.class_method
+
+        assert base_method() == "Base"
+        assert child_method() == "Child"
+
+    def test_flow_instance_methods_bound_early_keep_signature_and_defaults(self):
+        offset = 10
+
+        class Foo:
+            def __init__(self, x):
+                self.x = x
+
+            @flow
+            def instance_method(self, y: int = 1, *, z: int = 2) -> int:
+                return self.x + y + z + offset
+
+        first, second = Foo(x=1), Foo(x=2)
+        first_method = first.instance_method
+        second_method = second.instance_method
+
+        assert second_method() == 15
+        assert first_method(y=5, z=6) == 22
+        assert inspect.signature(first_method.fn) == inspect.signature(
+            Foo.__dict__["instance_method"].fn
+        )
 
     @pytest.mark.parametrize("T", [BaseFoo, BaseFooModel])
     def test_flow_supports_class_methods(self, T):
