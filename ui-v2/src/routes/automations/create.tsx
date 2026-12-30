@@ -20,6 +20,13 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { bookmarkRecord } from "../-bookmark-record";
 
+const bookmarkAction = bookmarkRecord.transform((action) => {
+	if (typeof action.deploymentId !== "string" || "deployment_id" in action)
+		return action;
+	const { deploymentId, ...rest } = action;
+	return { ...rest, deployment_id: deploymentId };
+});
+
 type AutomationCreate = components["schemas"]["AutomationCreate"];
 
 /**
@@ -31,7 +38,7 @@ type AutomationCreate = components["schemas"]["AutomationCreate"];
  */
 const searchParams = z.object({
 	/** Direct action to pre-populate the actions step */
-	actions: z.union([bookmarkRecord, z.array(bookmarkRecord)]).optional(),
+	actions: z.union([bookmarkAction, z.array(bookmarkAction)]).optional(),
 	/** Event ID to pre-populate the trigger from */
 	eventId: z.string().optional(),
 	/** Event date in YYYY-MM-DD format for fetching the event */

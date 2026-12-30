@@ -21,12 +21,18 @@ it("accepts repeated encoded actions and a native action", () => {
 	const schema = Automation.options.validateSearch;
 	if (!schema || !("parse" in schema))
 		throw new Error("Expected a search schema");
-	const actions = [{ type: "pause-work-pool" }, { type: "pause-deployment" }];
+	const actions = [
+		{ type: "pause-work-pool" },
+		{ type: "run-deployment", deploymentId: "abc", parameters: {} },
+	];
 	const query = new URLSearchParams();
 	for (const action of actions)
 		query.append("actions", encodeURIComponent(JSON.stringify(action)));
 	expect(schema.parse(defaultParseSearch(query.toString()))).toMatchObject({
-		actions,
+		actions: [
+			actions[0],
+			{ type: "run-deployment", deployment_id: "abc", parameters: {} },
+		],
 	});
 	expect(schema.parse({ actions: actions[0] })).toMatchObject({
 		actions: actions[0],
