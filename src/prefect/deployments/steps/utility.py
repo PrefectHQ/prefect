@@ -22,13 +22,16 @@ Example:
 
 import asyncio
 import codecs
+import importlib
 import io
 import logging
 import os
 import shlex
+import site
 import string
 import subprocess
 import sys
+import sysconfig
 from collections.abc import Callable
 from typing import IO, Any, Dict, Optional
 
@@ -349,6 +352,63 @@ async def run_shell_script(
     }
 
 
+def _get_site_directories() -> list[str]:
+    candidates = list(site.getsitepackages())
+    if site.ENABLE_USER_SITE and (user_site := site.getusersitepackages()):
+        candidates.append(user_site)
+    candidates.extend(
+        path for key in ("purelib", "platlib") if (path := sysconfig.get_path(key))
+    )
+
+    directories: dict[str, str] = {}
+    for directory in candidates:
+        directories.setdefault(os.path.normcase(os.path.abspath(directory)), directory)
+    return list(directories.values())
+
+
+def _snapshot_site_pth_files(site_dirs: list[str]) -> dict[str, dict[str, bytes]]:
+    snapshot: dict[str, dict[str, bytes]] = {}
+    for site_dir in site_dirs:
+        if not os.path.isdir(site_dir):
+            continue
+        pth_files: dict[str, bytes] = {}
+        try:
+            names = os.listdir(site_dir)
+        except OSError:
+            snapshot[site_dir] = pth_files
+            continue
+        for name in names:
+            if not name.endswith(".pth") or name.startswith("."):
+                continue
+            try:
+                with open(os.path.join(site_dir, name), "rb") as f:
+                    pth_files[name] = f.read()
+            except OSError:
+                continue
+        snapshot[site_dir] = pth_files
+    return snapshot
+
+
+def _refresh_import_state(
+    site_dirs: list[str],
+    before: dict[str, dict[str, bytes]],
+) -> None:
+    importlib.invalidate_caches()
+    after = _snapshot_site_pth_files(site_dirs)
+
+    for site_dir in site_dirs:
+        if site_dir not in after:
+            continue
+        if site_dir not in before:
+            site.addsitedir(site_dir)
+            continue
+        for name in sorted(after[site_dir]):
+            if before[site_dir].get(name) != after[site_dir][name]:
+                site.addpackage(site_dir, name, None)
+
+    importlib.invalidate_caches()
+
+
 async def pip_install_requirements(
     directory: Optional[str] = None,
     requirements_file: str = "requirements.txt",
@@ -385,6 +445,8 @@ async def pip_install_requirements(
     """
     stdout_sink = io.StringIO()
     stderr_sink = io.StringIO()
+    site_dirs = _get_site_directories()
+    pth_files_before = _snapshot_site_pth_files(site_dirs)
 
     async with open_process(
         [get_sys_executable(), "-m", "pip", "install", "-r", requirements_file],
@@ -405,6 +467,8 @@ async def pip_install_requirements(
                 f"pip_install_requirements failed with error code {process.returncode}:"
                 f" {stderr_sink.getvalue()}"
             )
+
+    _refresh_import_state(site_dirs, pth_files_before)
 
     return {
         "stdout": stdout_sink.getvalue().strip(),

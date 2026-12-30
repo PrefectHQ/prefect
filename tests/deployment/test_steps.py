@@ -1,11 +1,15 @@
 import asyncio
+import importlib
+import importlib.util
 import inspect
 import io
 import logging
 import os
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
 import time
 import uuid
 import warnings
@@ -2474,6 +2478,173 @@ class TestPipInstallRequirements:
             "requirements file: [Errno 2] No such file or directory: "
             "'doesnt-exist.txt'" in str(exc.value)
         )
+
+    @staticmethod
+    def _patch_pip_env(
+        monkeypatch: pytest.MonkeyPatch,
+        site_dir: Path,
+        fake_open_process: Any,
+        *,
+        user_site: Path | None = None,
+        prepend_site_dir: bool = False,
+    ) -> None:
+        monkeypatch.setattr(
+            sys,
+            "path",
+            [str(site_dir), *sys.path] if prepend_site_dir else list(sys.path),
+        )
+        monkeypatch.setattr(site, "getsitepackages", lambda: [str(site_dir)])
+        monkeypatch.setattr(site, "ENABLE_USER_SITE", user_site is not None)
+        if user_site is not None:
+            monkeypatch.setattr(site, "getusersitepackages", lambda: str(user_site))
+        monkeypatch.setattr(sysconfig, "get_path", lambda _key: str(site_dir))
+        monkeypatch.setattr(
+            "prefect.deployments.steps.utility.open_process", fake_open_process
+        )
+        monkeypatch.setattr(
+            "prefect.deployments.steps.utility._stream_capture_process_output",
+            AsyncMock(),
+        )
+
+    async def test_pip_install_reqs_processes_new_pth_file_without_rerunning_existing(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        pkg_root = tmp_path / "libs" / "base"
+        module_name = f"prefect_local_pth_{uuid.uuid4().hex[:8]}"
+        (pkg_root / module_name).mkdir(parents=True)
+        (pkg_root / module_name / "__init__.py").write_text("VALUE = 'from-pth'\n")
+
+        marker_file = tmp_path / "existing_pth_runs.txt"
+        (site_dir / "existing.pth").write_text(
+            f"import pathlib; pathlib.Path({str(marker_file)!r}).write_text('ran')\n"
+        )
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            (site_dir / f"__editable__.{module_name}.pth").write_text(f"{pkg_root}\n")
+            return MockProcess(0)
+
+        self._patch_pip_env(monkeypatch, site_dir, fake_open_process)
+
+        try:
+            with pytest.raises(ModuleNotFoundError):
+                importlib.import_module(module_name)
+
+            await run_step(
+                {"prefect.deployments.steps.pip_install_requirements": {"id": "pip"}}
+            )
+
+            assert importlib.import_module(module_name).VALUE == "from-pth"
+            assert not marker_file.exists()
+        finally:
+            sys.modules.pop(module_name, None)
+            sys.path_importer_cache.pop(str(site_dir), None)
+            sys.path_importer_cache.pop(str(pkg_root), None)
+
+    async def test_pip_install_reqs_processes_pep660_finder_pth_file(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        pkg_root = tmp_path / "libs" / "base"
+        suffix = uuid.uuid4().hex[:8]
+        module_name = f"prefect_pep660_{suffix}"
+        finder_name = f"__editable___prefect_pep660_{suffix}_finder"
+        (pkg_root / module_name).mkdir(parents=True)
+        (pkg_root / module_name / "__init__.py").write_text("VALUE = 'from-pep660'\n")
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            (site_dir / f"{finder_name}.py").write_text(
+                f"import sys\ndef install():\n    sys.path.append({str(pkg_root)!r})\n"
+            )
+            (site_dir / f"__editable__.{module_name}-0.0.1.pth").write_text(
+                f"import {finder_name}; {finder_name}.install()\n"
+            )
+            # Keep directory mtime unchanged to mirror coarse filesystem timestamps.
+            os.utime(site_dir, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+            return MockProcess(0)
+
+        self._patch_pip_env(
+            monkeypatch, site_dir, fake_open_process, prepend_site_dir=True
+        )
+        # Populate FileFinder's directory cache before pip runs.
+        assert importlib.util.find_spec(finder_name) is None
+        stat_before = site_dir.stat()
+
+        try:
+            await run_step(
+                {"prefect.deployments.steps.pip_install_requirements": {"id": "pip"}}
+            )
+
+            assert importlib.import_module(module_name).VALUE == "from-pep660"
+        finally:
+            sys.modules.pop(module_name, None)
+            sys.modules.pop(finder_name, None)
+            sys.path_importer_cache.pop(str(site_dir), None)
+            sys.path_importer_cache.pop(str(pkg_root), None)
+
+    async def test_pip_install_reqs_activates_newly_created_user_site_dir(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        user_site = tmp_path / "user-site-packages"
+        module_name = f"prefect_user_site_{uuid.uuid4().hex[:8]}"
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            (user_site / module_name).mkdir(parents=True)
+            (user_site / module_name / "__init__.py").write_text(
+                "VALUE = 'from-user-site'\n"
+            )
+            return MockProcess(0)
+
+        self._patch_pip_env(
+            monkeypatch, site_dir, fake_open_process, user_site=user_site
+        )
+
+        try:
+            await run_step(
+                {"prefect.deployments.steps.pip_install_requirements": {"id": "pip"}}
+            )
+
+            assert importlib.import_module(module_name).VALUE == "from-user-site"
+        finally:
+            sys.modules.pop(module_name, None)
+            sys.path_importer_cache.pop(str(user_site), None)
+
+    async def test_pip_install_reqs_does_not_process_pth_files_on_failure(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        pkg_root = tmp_path / "libs" / "failed"
+        module_name = f"prefect_failed_pth_{uuid.uuid4().hex[:8]}"
+        (pkg_root / module_name).mkdir(parents=True)
+        (pkg_root / module_name / "__init__.py").write_text("VALUE = 'failed'\n")
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            (site_dir / f"__editable__.{module_name}.pth").write_text(f"{pkg_root}\n")
+            return MockProcess(1)
+
+        self._patch_pip_env(monkeypatch, site_dir, fake_open_process)
+
+        try:
+            with pytest.raises(RuntimeError, match="failed with error code 1"):
+                await run_step(
+                    {
+                        "prefect.deployments.steps.pip_install_requirements": {
+                            "id": "pip",
+                        }
+                    }
+                )
+
+            with pytest.raises(ModuleNotFoundError):
+                importlib.import_module(module_name)
+        finally:
+            sys.modules.pop(module_name, None)
+            sys.path_importer_cache.pop(str(site_dir), None)
+            sys.path_importer_cache.pop(str(pkg_root), None)
 
 
 class TestPullWithBlock:
