@@ -1102,6 +1102,15 @@ class TestDeepMerge:
         assert merged.default_factory is list
         assert merged["missing"] == []
 
+    def test_deep_merge_keeps_a_custom_dict_subclass(self):
+        class CustomDict(dict):
+            pass
+
+        merged = deep_merge({"nested": CustomDict({"a": 1})}, {})
+
+        assert isinstance(merged["nested"], CustomDict)
+        assert merged["nested"] == {"a": 1}
+
 
 class TestDeepMergeDicts:
     @pytest.mark.parametrize(
