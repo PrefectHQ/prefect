@@ -2371,7 +2371,7 @@ class TestRRuleScheduleFromRRule:
             RRuleSchedule.from_rrule(rset)
 
     def test_secondly_byhour_long_span_does_not_replay_full_history(self):
-        import time
+        from unittest.mock import patch
 
         ny = ZoneInfo("America/New_York")
         r = dateutil.rrule.rrule(
@@ -2380,8 +2380,63 @@ class TestRRuleScheduleFromRRule:
             dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
             until=datetime.datetime(2028, 1, 5, 15, 0, tzinfo=datetime.timezone.utc),
         )
-        t0 = time.monotonic()
-        schedule = RRuleSchedule.from_rrule(r)
-        elapsed = time.monotonic() - t0
+        with patch.object(
+            dateutil.rrule.rrule, "between", wraps=dateutil.rrule.rrule.between
+        ) as mock_between:
+            schedule = RRuleSchedule.from_rrule(r)
         assert schedule.timezone == "America/New_York"
-        assert elapsed < 1.0, f"from_rrule took {elapsed:.2f}s"
+        mock_between.assert_not_called()
+
+    def test_daily_partial_hour_dst_gap_chatham_rejected(self):
+        chatham = ZoneInfo("Pacific/Chatham")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 9, 26, 3, 15, tzinfo=chatham),
+            until=datetime.datetime(2026, 9, 26, 14, 15, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_hourly_interval_24_disjoint_from_dst_gap_allowed(self):
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            interval=24,
+            dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+            until=datetime.datetime(2026, 3, 10, 14, 0, tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert len(actual) == 65
+        assert actual == expected
+
+    def test_hourly_interval_24_hitting_dst_gap_rejected(self):
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            interval=24,
+            dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+            until=datetime.datetime(2026, 3, 8, 8, 0, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_minutely_and_secondly_daily_interval_disjoint_from_dst_gap(self):
+        ny = ZoneInfo("America/New_York")
+        for freq, interval in (
+            (dateutil.rrule.MINUTELY, 1440),
+            (dateutil.rrule.SECONDLY, 86400),
+        ):
+            r = dateutil.rrule.rrule(
+                freq,
+                interval=interval,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                until=datetime.datetime(
+                    2026, 3, 10, 14, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+            schedule = RRuleSchedule.from_rrule(r)
+            assert schedule.timezone == "America/New_York"
+            assert len(list(schedule.to_rrule())) == 65

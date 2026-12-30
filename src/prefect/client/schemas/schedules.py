@@ -3,6 +3,7 @@ Schedule schemas
 """
 
 import datetime
+import math
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Optional, Union
 from zoneinfo import ZoneInfo
 
@@ -471,6 +472,7 @@ def _normalize_rrule_dtstart(
                     ).timestamp()
                     end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
                     freq = getattr(r, "_freq", None)
+                    interval = int(getattr(r, "_interval", 1) or 1)
                     orig_rule: dict[str, Any] = getattr(r, "_original_rule", {})
                     allowed_hours: Optional[set[int]] = None
                     raw_byhour = orig_rule.get("byhour")
@@ -487,6 +489,58 @@ def _normalize_rrule_dtstart(
                         dateutil.rrule.DAILY,
                     ):
                         allowed_hours = {plain_dtstart.hour}
+                    elif freq == dateutil.rrule.HOURLY and interval > 0:
+                        hour_step = math.gcd(interval, 24)
+                        allowed_hours = {
+                            (plain_dtstart.hour + k * hour_step) % 24
+                            for k in range(24 // hour_step)
+                        }
+                    elif (
+                        freq == dateutil.rrule.MINUTELY
+                        and interval > 0
+                        and interval % 60 == 0
+                        and orig_rule.get("byminute") is None
+                    ):
+                        hour_step = math.gcd(interval // 60, 24)
+                        allowed_hours = {
+                            (plain_dtstart.hour + k * hour_step) % 24
+                            for k in range(24 // hour_step)
+                        }
+                    elif (
+                        freq == dateutil.rrule.SECONDLY
+                        and interval > 0
+                        and interval % 3600 == 0
+                        and orig_rule.get("byminute") is None
+                        and orig_rule.get("bysecond") is None
+                    ):
+                        hour_step = math.gcd(interval // 3600, 24)
+                        allowed_hours = {
+                            (plain_dtstart.hour + k * hour_step) % 24
+                            for k in range(24 // hour_step)
+                        }
+                    unit_seconds = {
+                        dateutil.rrule.HOURLY: 3600,
+                        dateutil.rrule.MINUTELY: 60,
+                        dateutil.rrule.SECONDLY: 1,
+                    }.get(freq)
+                    has_subdaily_filters = (
+                        any(
+                            orig_rule.get(k) is not None
+                            for k in (
+                                "bymonth",
+                                "bymonthday",
+                                "byyearday",
+                                "byweekno",
+                                "byweekday",
+                                "byeaster",
+                                "byhour",
+                                "byminute",
+                                "bysecond",
+                            )
+                        )
+                        or bool(getattr(r, "_bynweekday", None))
+                        or bool(getattr(r, "_bysetpos", None))
+                    )
                     naive_dtstart = plain_dtstart.replace(tzinfo=None)
                     naive_until = shifted_until.replace(tzinfo=None)
                     naive_rule = None
@@ -512,13 +566,48 @@ def _normalize_rrule_dtstart(
                                 seconds=gap_seconds
                             )
                             gap_hours: set[int] = set()
-                            cursor = gap_start
+                            cursor = gap_start.replace(
+                                minute=0, second=0, microsecond=0
+                            )
                             while cursor < gap_end:
                                 gap_hours.add(cursor.hour)
                                 cursor += datetime.timedelta(hours=1)
                             if allowed_hours is not None and allowed_hours.isdisjoint(
                                 gap_hours
                             ):
+                                continue
+                            if (
+                                unit_seconds is not None
+                                and interval > 0
+                                and not has_subdaily_filters
+                            ):
+                                step_td = datetime.timedelta(
+                                    seconds=interval * unit_seconds
+                                )
+                                delta = gap_start - naive_dtstart
+                                k = (
+                                    0
+                                    if delta <= datetime.timedelta(0)
+                                    else (
+                                        delta
+                                        + step_td
+                                        - datetime.timedelta(microseconds=1)
+                                    )
+                                    // step_td
+                                )
+                                first_in_gap = naive_dtstart + k * step_td
+                                if (
+                                    first_in_gap >= gap_end
+                                    or first_in_gap > naive_until
+                                ):
+                                    continue
+                                if not dateutil.tz.datetime_exists(
+                                    first_in_gap.replace(tzinfo=target_tz)
+                                ):
+                                    raise ValueError(
+                                        "Cannot normalize rrule UNTIL across a generated "
+                                        f"DST gap in timezone {effective_tz!r}"
+                                    )
                                 continue
                             if freq is not None and freq <= dateutil.rrule.DAILY:
                                 if naive_rule is None:
