@@ -5,7 +5,8 @@ export const bookmarkRecord = z.preprocess(
 	(value) => {
 		if (typeof value !== "string") return value;
 		try {
-			return JSON.parse(decodeURIComponent(value)) as unknown;
+			const parsed: unknown = JSON.parse(decodeURIComponent(value));
+			return parsed;
 		} catch {
 			return value;
 		}

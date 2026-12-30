@@ -14,14 +14,18 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePageTitle } from "@/hooks/use-page-title";
 
+const filterValues = z
+	.union([z.string().transform((value) => [value]), z.array(z.string())])
+	.optional();
+
 /**
  * Schema for validating URL search parameters for the events page.
  * Uses `events` (plural) to match the V1 URL param for backward compatibility.
  */
 const searchParams = z
 	.object({
-		resource: z.array(z.string()).optional(),
-		events: z.array(z.string()).optional(),
+		resource: filterValues,
+		events: filterValues,
 		rangeType: z.enum(["span", "range", "period"]).optional().default("span"),
 		seconds: z.number().optional(),
 		start: z.string().optional(),
