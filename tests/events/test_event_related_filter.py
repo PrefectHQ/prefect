@@ -2,6 +2,7 @@
 so it must apply the same related-resource criteria as the query path.
 """
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -172,8 +173,14 @@ def test_related_label_query_path_is_case_sensitive_on_sqlite():
     "matches_like_expression",
     [client_matches_like_expression, server_matches_like_expression],
 )
-def test_many_star_label_pattern_does_not_backtrack(matches_like_expression):
-    # A subscriber-supplied pattern with many `*` segments must not stall
-    # matching (a translated regex backtracks catastrophically here).
+def test_star_label_patterns_do_not_backtrack(
+    matches_like_expression: Callable[[str, str], bool],
+):
+    # A subscriber-supplied pattern must not stall matching: many `*`
+    # segments backtrack catastrophically as a translated regex, and one
+    # `*` before a long non-matching literal rescans quadratically with
+    # a two-pointer glob match.
     assert not matches_like_expression("*a" * 20 + "*b", "a" * 40)
     assert matches_like_expression("*a" * 20, "a" * 40)
+    assert not matches_like_expression("*" + "a" * 100 + "b", "a" * 200)
+    assert matches_like_expression("*" + "a" * 100, "a" * 200)
