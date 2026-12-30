@@ -1065,11 +1065,6 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn._attach_to_parent:
                     self._attempt_transaction = None
 
-        if self._deferred_retry_hook_state is not None:
-            deferred_state = self._deferred_retry_hook_state
-            self._deferred_retry_hook_state = None
-            self.call_hooks(deferred_state)
-
     def _propagate_attempt_rollback(self) -> None:
         txn = self._attempt_transaction
         self._attempt_transaction = None
@@ -1129,10 +1124,15 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 propagate_rollback = not self.is_running()
             else:
                 propagate_rollback = False
+                if self._deferred_retry_hook_state is not None:
+                    deferred_state = self._deferred_retry_hook_state
+                    self._deferred_retry_hook_state = None
+                    self.call_hooks(deferred_state)
             finally:
                 if propagate_rollback:
                     self._propagate_attempt_rollback()
                 self._attempt_transaction = None
+                self._deferred_retry_hook_state = None
 
     def call_task_fn(
         self, transaction: Transaction
@@ -1785,11 +1785,6 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn._attach_to_parent:
                     self._attempt_transaction = None
 
-        if self._deferred_retry_hook_state is not None:
-            deferred_state = self._deferred_retry_hook_state
-            self._deferred_retry_hook_state = None
-            await self.call_hooks(deferred_state)
-
     async def _propagate_attempt_rollback(self) -> None:
         txn = self._attempt_transaction
         self._attempt_transaction = None
@@ -1832,10 +1827,15 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 propagate_rollback = not self.is_running()
             else:
                 propagate_rollback = False
+                if self._deferred_retry_hook_state is not None:
+                    deferred_state = self._deferred_retry_hook_state
+                    self._deferred_retry_hook_state = None
+                    await self.call_hooks(deferred_state)
             finally:
                 if propagate_rollback:
                     await self._propagate_attempt_rollback()
                 self._attempt_transaction = None
+                self._deferred_retry_hook_state = None
 
     async def call_task_fn(
         self, transaction: AsyncTransaction
