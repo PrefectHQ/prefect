@@ -5,8 +5,15 @@ import { LoginPage } from "@/components/auth/login-page";
 import { PrefectLoading } from "@/components/ui/loading";
 import { isSafeRedirectPath } from "@/utils";
 
+const redirectPath = z
+	.string()
+	.refine(isSafeRedirectPath)
+	.optional()
+	.catch(undefined);
 const loginSearchSchema = z.object({
-	redirectTo: z.string().refine(isSafeRedirectPath).optional().catch(undefined),
+	redirectTo: redirectPath,
+	// V1 login bookmarks use redirect instead of redirectTo.
+	redirect: redirectPath,
 });
 
 export const Route = createFileRoute("/login")({
@@ -14,11 +21,15 @@ export const Route = createFileRoute("/login")({
 	beforeLoad: ({ context, search }) => {
 		// If already authenticated, redirect away from login page
 		if (!context.auth.isLoading && context.auth.isAuthenticated) {
-			redirect({ to: search.redirectTo ?? "/dashboard", throw: true });
+			redirect({
+				to: search.redirectTo ?? search.redirect ?? "/dashboard",
+				throw: true,
+			});
 		}
 	},
 	component: function LoginRouteComponent() {
-		const { redirectTo } = Route.useSearch();
+		const search = Route.useSearch();
+		const redirectTo = search.redirectTo ?? search.redirect;
 		const auth = useAuthSafe();
 
 		// If auth context is not available (e.g., in tests), just render the login page

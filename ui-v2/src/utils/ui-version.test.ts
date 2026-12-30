@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-	buildSwitchToV1Url,
-	buildUiSwitchGithubIssueUrl,
 	getUiPathPrefix,
 	normalizeBasePath,
 	resolveVisibleUiBasePath,
@@ -19,20 +17,6 @@ describe("ui-version utils", () => {
 		expect(stripV2BasePath("/v2")).toBe("/");
 		expect(stripV2BasePath("/prefect/v2")).toBe("/prefect");
 		expect(stripV2BasePath("/prefect")).toBe("/prefect");
-	});
-
-	it("builds the V2 to V1 counterpart URL", () => {
-		expect(
-			buildSwitchToV1Url({
-				v1BaseUrl: "/prefect",
-				v2BaseUrl: "/prefect/v2",
-				location: {
-					pathname: "/prefect/v2/settings",
-					search: "?tab=ui",
-					hash: "#feedback",
-				},
-			}),
-		).toBe("/prefect/settings?tab=ui#feedback");
 	});
 
 	it("preserves proxy prefixes when resolving visible UI base paths", () => {
@@ -60,34 +44,5 @@ describe("ui-version utils", () => {
 				},
 			}),
 		).toBe("/company/v2/prefect/v2");
-	});
-
-	it("builds proxied V2 to V1 counterpart URLs", () => {
-		expect(
-			buildSwitchToV1Url({
-				v1BaseUrl: "/prefect",
-				v2BaseUrl: "/prefect/v2",
-				location: {
-					pathname: "/proxy/prefect/v2/settings",
-					search: "?tab=ui",
-					hash: "#feedback",
-				},
-			}),
-		).toBe("/proxy/prefect/settings?tab=ui#feedback");
-	});
-
-	it("builds a prefilled GitHub issue URL", () => {
-		const issueUrl = buildUiSwitchGithubIssueUrl({
-			reason: "missing_feature",
-			notes: "Need the old flow graph.",
-			currentPath: "/runs/123",
-		});
-
-		expect(issueUrl).toContain(
-			"https://github.com/PrefectHQ/prefect/issues/new?",
-		);
-		expect(issueUrl).toContain("V2+UI+feedback%3A+Missing+feature");
-		expect(issueUrl).toContain("%2Fruns%2F123");
-		expect(issueUrl).toContain("Need+the+old+flow+graph.");
 	});
 });

@@ -1,6 +1,6 @@
 # Prefect UI v2 - React Migration
 
-This is the new React-based Prefect UI, migrating from the legacy Vue application with minimal visual and functional changes.
+This is the React-based Prefect UI.
 
 ## Project Structure
 
@@ -51,7 +51,6 @@ prefect/ui-v2/
 3. **Implement** the component/hook following existing patterns
 4. **Create Storybook story** to document component variants
 5. **Verify functionality** in the browser at http://localhost:5173/
-6. **Compare with legacy Vue** implementation at http://localhost:4200/ for consistency
 
 ### Pre-commit Checklist
 
@@ -71,7 +70,7 @@ Before committing any changes, always run:
 ### Browser Testing
 
 - **Primary development**: http://localhost:5173/
-- **Legacy comparison**: http://localhost:4200/
+- **Packaged UI**: http://localhost:4200/
 - **Component documentation**: http://localhost:6006/ (Storybook)
 
 ## Common Commands

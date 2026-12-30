@@ -93,7 +93,7 @@ def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
         """
     )
 
-    if not os.path.exists(prefect.__ui_static_path__):
+    if not os.path.exists(prefect.__ui_v2_static_path__):
         blurb += dashboard_not_built
     elif not ui_enabled:
         blurb += dashboard_disabled

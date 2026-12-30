@@ -44,11 +44,6 @@ def test_app_exposes_ui_settings(
 ):
     monkeypatch.setattr(
         prefect,
-        "__ui_static_path__",
-        _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI"),
-    )
-    monkeypatch.setattr(
-        prefect,
         "__ui_v2_static_path__",
         _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI"),
     )
@@ -71,8 +66,8 @@ def test_app_exposes_ui_settings(
             "max_scheduled_time_seconds": 8640000.0,
         },
         "default_ui": "v2",
-        "available_uis": ["v1", "v2"],
-        "v1_base_url": "/",
+        "available_uis": ["v2"],
+        "v1_base_url": None,
         "v2_base_url": "/v2",
     }
 

@@ -32,7 +32,6 @@ from prefect.flows import flow
 from prefect.server.api.server import (
     API_ROUTERS,
     SQLITE_LOCKED_MSG,
-    UI_STATIC_REFERENCE_FILE_NAME,
     SubprocessASGIServer,
     _memoize_block_auto_registration,
     _SQLiteLockedOperationalErrorFilter,
@@ -494,13 +493,11 @@ def _write_fake_ui_bundle(directory: pathlib.Path, marker: str) -> pathlib.Path:
     return directory
 
 
-def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
+def test_create_ui_app_mounts_only_v2_and_exposes_ui_settings(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     static_root = tmp_path / "ui-static"
@@ -520,7 +517,7 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
 
     v1_response = client.get("/dashboard", headers={"accept": "text/html"})
     assert v1_response.status_code == 200
-    assert "V1 UI" in v1_response.text
+    assert "V2 UI" in v1_response.text
 
     client.cookies.set("prefect_ui_version", "v2")
     v2_response = client.get("/v2/dashboard", headers={"accept": "text/html"})
@@ -530,8 +527,8 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
 
     settings_response.raise_for_status()
     assert settings_response.json()["default_ui"] == "v2"
-    assert settings_response.json()["available_uis"] == ["v1", "v2"]
-    assert settings_response.json()["v1_base_url"] == "/"
+    assert settings_response.json()["available_uis"] == ["v2"]
+    assert settings_response.json()["v1_base_url"] is None
     assert settings_response.json()["v2_base_url"] == "/v2"
     assert settings_response.json()["scheduler_lookahead"] == {
         "min_runs": 5,
@@ -540,7 +537,7 @@ def test_create_ui_app_mounts_dual_bundles_and_exposes_ui_settings(
         "max_scheduled_time_seconds": 1209600.0,
     }
 
-    assert (static_root / "v1" / "index.html").exists()
+    assert not (static_root / "v1" / "index.html").exists()
     assert (static_root / "v2" / "index.html").exists()
 
 
@@ -558,9 +555,7 @@ def test_create_ui_app_preserves_existing_v2_serve_base(
     expected_v1_base: str,
     expected_v2_base: str,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -584,7 +579,7 @@ def test_create_ui_app_preserves_existing_v2_serve_base(
 
     v1_response = client.get(v1_path, headers={"accept": "text/html"})
     assert v1_response.status_code == 200
-    assert "V1 UI" in v1_response.text
+    assert "V2 UI" in v1_response.text
 
     v2_response = client.get(v2_path, headers={"accept": "text/html"})
     assert v2_response.status_code == 200
@@ -592,7 +587,7 @@ def test_create_ui_app_preserves_existing_v2_serve_base(
 
     settings_response = client.get(settings_path)
     settings_response.raise_for_status()
-    assert settings_response.json()["v1_base_url"] == expected_v1_base
+    assert settings_response.json()["v1_base_url"] is None
     assert settings_response.json()["v2_base_url"] == expected_v2_base
 
 
@@ -600,9 +595,7 @@ def test_create_ui_app_preserves_root_path_in_redirects(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -633,6 +626,7 @@ def test_create_ui_app_preserves_root_path_in_redirects(
         # that start with `{mount}/`. A bare `/v2` falls through to the V1
         # SPA mount at "/" and serves V1's index.html under the wrong URL.
         ("/", "/", "/v2/"),
+        ("/", "/v2", "/v2/"),
         ("/prefect", "/prefect", "/prefect/v2/"),
         ("/v2", "/", "/v2/"),
         ("/prefect/v2", "/prefect", "/prefect/v2/"),
@@ -657,9 +651,7 @@ def test_create_ui_app_redirect_to_v2_lands_on_v2_bundle(
     It also guards the relative `Location` header required behind reverse
     proxies (PrefectHQ/prefect#22406).
     """
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -709,9 +701,7 @@ def test_create_ui_app_allows_explicit_v2_requests_without_saved_preference(
     serve_base: str,
     request_path: str,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -736,301 +726,55 @@ def test_create_ui_app_allows_explicit_v2_requests_without_saved_preference(
 
 
 @pytest.mark.parametrize(
-    ("serve_base", "request_path", "expected_location"),
+    "path",
     [
-        ("/", "/", "/v2/"),
-        ("/prefect", "/prefect", "/prefect/v2/"),
-        ("/v2", "/", "/v2/"),
-        ("/prefect/v2", "/prefect", "/prefect/v2/"),
+        "/runs/flow-run/123?tab=Logs&tag=a&tag=b",
+        "/login?redirect=%2Fflows",
+        "/work-pools/work-pool/a%3Fb%23c%2Fd",
     ],
 )
-def test_create_ui_app_uses_default_ui_for_neutral_entrypoints_without_saved_preference(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-    expected_location: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    assert response.headers["location"].endswith(expected_location)
-
-
-@pytest.mark.parametrize(
-    ("serve_base", "request_path"),
-    [
-        ("/", "/"),
-        ("/prefect", "/prefect/"),
-    ],
-)
-def test_create_ui_app_uses_v1_default_when_v2_disabled(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
+def test_create_ui_app_redirects_old_bookmarks(tmp_path, monkeypatch, path):
+    source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
+    monkeypatch.setattr(prefect, "__ui_v2_static_path__", source)
     with temporary_settings(
         {
             PREFECT_UI_ENABLED: True,
             PREFECT_SERVER_UI_V2_ENABLED: False,
-            PREFECT_UI_SERVE_BASE: serve_base,
+            PREFECT_UI_SERVE_BASE: "/prefect",
             PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
         }
     ):
-        ui_app = create_ui_app(ephemeral=False)
+        client = TestClient(create_ui_app(ephemeral=False), root_path="/proxy")
 
-    client = TestClient(ui_app)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "location" not in response.headers
-    assert "V1 UI" in response.text
-
-    settings_path = "/ui-settings" if serve_base == "/" else f"{serve_base}/ui-settings"
-    settings_response = client.get(settings_path)
-    settings_response.raise_for_status()
-    assert settings_response.json()["default_ui"] == "v1"
-    assert settings_response.json()["available_uis"] == ["v1", "v2"]
-
-
-@pytest.mark.parametrize("v2_enabled", [True, False])
-def test_create_ui_app_warns_that_v2_enabled_setting_is_deprecated(
-    caplog: pytest.LogCaptureFixture,
-    v2_enabled: bool,
-):
-    with temporary_settings({PREFECT_SERVER_UI_V2_ENABLED: v2_enabled}):
-        create_ui_app(ephemeral=False)
-
-    deprecation_messages = [
-        record.getMessage()
-        for record in caplog.records
-        if "PREFECT_SERVER_UI_V2_ENABLED" in record.getMessage()
-    ]
-    if v2_enabled:
-        assert deprecation_messages == []
-    else:
-        assert len(deprecation_messages) == 1
-        assert "deprecated" in deprecation_messages[0]
-        assert "V1 UI will be removed in Prefect 3.10" in deprecation_messages[0]
-
-
-def test_create_ui_app_respects_v1_cookie_at_neutral_root(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
     client.cookies.set("prefect_ui_version", "v1")
-    response = client.get(
-        "/",
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
+    response = client.get("/proxy/prefect" + path, headers={"accept": "text/html"})
+    assert [r.headers["location"] for r in response.history] == [
+        "/proxy/prefect/v2" + path
+    ]
     assert response.status_code == 200
-    assert "location" not in response.headers
-    assert "V1 UI" in response.text
-
-
-def test_create_ui_app_fallback_to_v1_when_v2_bundle_unavailable(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", str(tmp_path / "missing-v2"))
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    response = client.get("/", headers={"accept": "text/html"})
-
-    assert response.status_code == 200
-    assert "location" not in response.headers
-    assert "V1 UI" in response.text
-
-    settings_response = client.get("/ui-settings")
-    settings_response.raise_for_status()
-    assert settings_response.json()["default_ui"] == "v1"
-    assert settings_response.json()["available_uis"] == ["v1"]
-    assert settings_response.json()["v2_base_url"] is None
+    assert "V2 UI" in response.text
 
 
 @pytest.mark.parametrize(
-    ("serve_base", "request_path"),
-    [
-        ("/", "/dashboard"),
-        ("/", "/work-queues"),
-        ("/prefect", "/prefect/dashboard"),
-        ("/prefect", "/prefect/work-queues"),
-    ],
+    "enabled,ephemeral", [(False, False), (True, True), (True, False)]
 )
-def test_create_ui_app_keeps_v1_deep_links_on_v1_for_v2_cookie_preference(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", "v2")
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "location" not in response.headers
-    assert "V1 UI" in response.text
-
-
-@pytest.mark.parametrize(
-    ("serve_base", "request_path"),
-    [
-        ("/", "/dashboard"),
-        ("/", "/work-queues"),
-        ("/prefect", "/prefect/dashboard"),
-        ("/prefect", "/prefect/work-queues"),
-    ],
-)
-def test_create_ui_app_keeps_v1_deep_links_on_v1_for_default_v2_preference(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "location" not in response.headers
-    assert "V1 UI" in response.text
-
-
-@pytest.mark.parametrize(
-    ("request_path", "cookie_value"),
-    [
-        ("/login?redirect=/flow-runs/123", "v2"),
-        ("/v2/login?redirectTo=/runs/flow-run/123", "v1"),
-    ],
-)
-def test_create_ui_app_keeps_login_on_requested_ui_when_preferences_differ(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    request_path: str,
-    cookie_value: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", cookie_value)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 200
-    assert "location" not in response.headers
+def test_create_ui_app_without_bundle(tmp_path, monkeypatch, enabled, ephemeral):
+    monkeypatch.setattr(prefect, "__ui_v2_static_path__", tmp_path / "missing")
+    with temporary_settings({PREFECT_UI_ENABLED: enabled}):
+        client = TestClient(create_ui_app(ephemeral=ephemeral))
+    assert client.get("/ui-settings").json()["available_uis"] == []
+    for path in ["/", "/v2/", "/flows"]:
+        response = client.get(
+            path, headers={"accept": "text/html"}, follow_redirects=False
+        )
+        assert response.status_code == 404
 
 
 def test_create_ui_app_does_not_redirect_non_html_requests(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -1053,9 +797,7 @@ def test_create_ui_app_does_not_fallback_for_missing_static_assets(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -1072,43 +814,6 @@ def test_create_ui_app_does_not_fallback_for_missing_static_assets(
     assert response.status_code == 404
 
 
-def test_create_ui_app_uses_legacy_static_directory_layout_for_v1(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    static_dir = tmp_path / "ui-static"
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "Unused V1 Source")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    _write_fake_ui_bundle(static_dir, "V1 Legacy UI")
-    (static_dir / UI_STATIC_REFERENCE_FILE_NAME).write_text(
-        f"v1:{prefect.__version__}:/",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_STATIC_DIRECTORY: str(static_dir),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    response = client.get("/dashboard", headers={"accept": "text/html"})
-    assert response.status_code == 200
-    assert "V1 Legacy UI" in response.text
-
-    v2_response = client.get("/v2/dashboard", headers={"accept": "text/html"})
-    assert v2_response.status_code == 200
-    assert "V2 UI" in v2_response.text
-
-    assert not (static_dir / "v1").exists()
-    assert (static_dir / "v2" / "index.html").exists()
-
-
 def test_create_ui_app_does_not_reuse_unmarked_static_directory_root(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1121,9 +826,7 @@ def test_create_ui_app_does_not_reuse_unmarked_static_directory_root(
     )
     (static_dir / "keep.txt").write_text("preserve me", encoding="utf-8")
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -1137,13 +840,13 @@ def test_create_ui_app_does_not_reuse_unmarked_static_directory_root(
     client = TestClient(ui_app)
     response = client.get("/dashboard", headers={"accept": "text/html"})
     assert response.status_code == 200
-    assert "V1 UI" in response.text
+    assert "V2 UI" in response.text
 
     assert (static_dir / "index.html").read_text(encoding="utf-8") == (
         "<html><body>Unrelated directory</body></html>"
     )
     assert (static_dir / "keep.txt").read_text(encoding="utf-8") == "preserve me"
-    assert (static_dir / "v1" / "index.html").exists()
+    assert not (static_dir / "v1" / "index.html").exists()
     assert (static_dir / "v2" / "index.html").exists()
 
 
@@ -1482,9 +1185,7 @@ def test_create_ui_app_handles_permission_error_on_static_files(
 
     static_dir = str(tmp_path / "ui-static")
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -1510,7 +1211,6 @@ def test_create_ui_app_handles_permission_error_on_static_files(
     )
     # The app should not have the static file mounts
     route_names = [r.name for r in ui_app.routes if hasattr(r, "name")]
-    assert "ui_v1" not in route_names
     assert "ui_v2" not in route_names
 
 
@@ -1526,9 +1226,7 @@ def test_create_ui_app_handles_disk_space_error_on_static_files(
 
     static_dir = str(tmp_path / "ui-static")
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     enospc = OSError(errno.ENOSPC, "No space left on device", static_dir)
@@ -1555,7 +1253,6 @@ def test_create_ui_app_handles_disk_space_error_on_static_files(
         for call in mock_logger.error.call_args_list
     )
     route_names = [r.name for r in ui_app.routes if hasattr(r, "name")]
-    assert "ui_v1" not in route_names
     assert "ui_v2" not in route_names
 
 
@@ -1570,9 +1267,7 @@ def test_create_ui_app_handles_generic_os_error_on_static_files(
 
     static_dir = str(tmp_path / "ui-static")
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     with temporary_settings(
@@ -1595,7 +1290,6 @@ def test_create_ui_app_handles_generic_os_error_on_static_files(
         "Failed to create" in call.args[0] for call in mock_logger.error.call_args_list
     )
     route_names = [r.name for r in ui_app.routes if hasattr(r, "name")]
-    assert "ui_v1" not in route_names
     assert "ui_v2" not in route_names
 
 
@@ -1605,9 +1299,7 @@ def test_create_ui_app_uses_filelock_to_serialize_static_dir_creation(
 ):
     """FileLock prevents concurrent workers from racing on static dir setup."""
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     static_root = tmp_path / "ui-static"
@@ -1622,15 +1314,14 @@ def test_create_ui_app_uses_filelock_to_serialize_static_dir_creation(
             mock_filelock_cls.return_value = mock_lock
             create_ui_app(ephemeral=False)
 
-    # FileLock should have been instantiated for each bundle (v1 and v2)
-    assert mock_filelock_cls.call_count == 2
+    assert mock_filelock_cls.call_count == 1
     for call in mock_filelock_cls.call_args_list:
         lock_path = call[0][0]
         assert lock_path.endswith("_ui_static.lock")
 
     # acquire() and release() called for each bundle
-    assert mock_lock.acquire.call_count == 2
-    assert mock_lock.release.call_count == 2
+    assert mock_lock.acquire.call_count == 1
+    assert mock_lock.release.call_count == 1
 
 
 def test_create_ui_app_skips_creation_if_cache_key_matches_after_lock(
@@ -1639,9 +1330,7 @@ def test_create_ui_app_skips_creation_if_cache_key_matches_after_lock(
 ):
     """Double-check pattern: skip creation if another worker finished first."""
 
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
     monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
 
     static_root = tmp_path / "ui-static"

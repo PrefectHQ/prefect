@@ -40,11 +40,11 @@ jobs:
         run: |
           uv sync --only-dev --locked
 
-      - name: Build UI bundles
+      - name: Build UI bundle
         env:
           VITE_AMPLITUDE_API_KEY: ${{ secrets.AMPLITUDE_API_KEY }}
         run: |
-          uv run prefect dev build-ui --include-v2
+          uv run prefect dev build-ui
 
       - name: Check git diff
         run: |

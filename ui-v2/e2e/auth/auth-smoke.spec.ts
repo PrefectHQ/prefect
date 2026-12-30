@@ -7,25 +7,27 @@ test.describe("Auth Smoke Test", () => {
 		await waitForServerHealth(apiClient);
 	});
 
-	test("should complete the full login flow when auth is enabled", async ({
-		page,
-	}) => {
-		const authRequired = await isAuthRequired();
-		test.skip(!authRequired, "Auth is not enabled on this server");
+	for (const param of ["redirectTo", "redirect"]) {
+		test(`should complete the full login flow with ${param} when auth is enabled`, async ({
+			page,
+		}) => {
+			const authRequired = await isAuthRequired();
+			test.skip(!authRequired, "Auth is not enabled on this server");
 
-		// Navigate directly to login page with redirect parameter
-		await page.goto("/login?redirectTo=/dashboard");
+			// Navigate directly to login page with redirect parameter
+			await page.goto(`/login?${param}=/flows`);
 
-		// Verify login form is visible by checking for the password input
-		await expect(page.getByPlaceholder("admin:pass")).toBeVisible();
+			// Verify login form is visible by checking for the password input
+			await expect(page.getByPlaceholder("admin:pass")).toBeVisible();
 
-		// Enter credentials
-		await page.getByPlaceholder("admin:pass").fill(TEST_CREDENTIALS);
+			// Enter credentials
+			await page.getByPlaceholder("admin:pass").fill(TEST_CREDENTIALS);
 
-		// Submit the form
-		await page.getByRole("button", { name: /login/i }).click();
+			// Submit the form
+			await page.getByRole("button", { name: /login/i }).click();
 
-		// Verify redirect to dashboard after successful login
-		await expect(page).toHaveURL(/\/dashboard/);
-	});
+			// Verify redirect to flows after successful login
+			await expect(page).toHaveURL((url) => url.pathname === "/flows");
+		});
+	}
 });

@@ -11,7 +11,7 @@ from hatch_build import (
 )
 
 
-def test_validate_packaged_ui_index_files_passes_when_both_indexes_exist(
+def test_validate_packaged_ui_index_files_passes_when_v2_index_exists(
     tmp_path: pathlib.Path,
 ):
     for index_file in PACKAGED_UI_INDEX_FILES:
@@ -24,7 +24,7 @@ def test_validate_packaged_ui_index_files_passes_when_both_indexes_exist(
 def test_validate_packaged_ui_index_files_fails_when_an_index_is_missing(
     tmp_path: pathlib.Path,
 ):
-    index_file = PACKAGED_UI_INDEX_FILES[0]
+    index_file = pathlib.Path("src/prefect/server/ui/index.html")
     (tmp_path / index_file).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / index_file).write_text("<html></html>", encoding="utf-8")
 

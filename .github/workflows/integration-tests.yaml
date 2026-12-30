@@ -8,7 +8,7 @@ on:
       - .github/workflows/integration-tests.yaml
       - "src/prefect/**/*.py"
       - pyproject.toml
-      - ui/**
+      - ui-v2/**
       - .nvmrc
       - Dockerfile
       - .github/docker/old-sqlite.Dockerfile
@@ -20,7 +20,7 @@ on:
       - .github/workflows/integration-tests.yaml
       - "**/*.py"
       - pyproject.toml
-      - ui/**
+      - ui-v2/**
       - .nvmrc
       - Dockerfile
       - .github/docker/old-sqlite.Dockerfile

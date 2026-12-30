@@ -9,12 +9,10 @@ import shutil
 from dataclasses import dataclass
 from typing import Literal
 
-UIVersion = Literal["v1", "v2"]
-
 
 @dataclass(frozen=True)
 class UIBundle:
-    version: UIVersion
+    version: Literal["v2"]
     source_static_path: str
     static_dir: str
     base_url: str
