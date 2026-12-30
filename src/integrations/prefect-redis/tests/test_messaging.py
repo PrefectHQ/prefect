@@ -27,6 +27,7 @@ from prefect_redis.messaging import (
     _stream_key,
     _trim_stream_to_lowest_delivered_id,
 )
+from pydantic_core import PydanticSerializationError
 from redis.asyncio import Redis, RedisCluster
 from redis.cluster import key_slot
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -488,6 +489,19 @@ async def test_publisher_forgets_unsent_messages_when_closing_fails(
 
     entries = await redis.xrange(_stream_key("message-tests"))
     assert [fields["data"] for _, fields in entries] == ["first"]
+
+
+async def test_publisher_rejects_unserializable_attributes(redis: Redis, cache: Cache):
+    async with Publisher(
+        "message-tests", cache=cache, deduplicate_by="id", batch_size=2
+    ) as p:
+        with pytest.raises(PydanticSerializationError):
+            await p.publish_data(b"bad", {"id": "1", "value": object()})
+        await p.publish_data(b"first", {"id": "2"})
+        await p.publish_data(b"second", {"id": "3"})
+
+    entries = await redis.xrange(_stream_key("message-tests"))
+    assert [fields["data"] for _, fields in entries] == ["first", "second"]
 
 
 async def test_repeatedly_failed_message_is_moved_to_dead_letter_queue(

@@ -332,6 +332,9 @@ class Publisher(_Publisher):
         if not hasattr(self, "_batch"):
             raise RuntimeError("Use this publisher as an async context manager")
 
+        # Reject attributes that can't be serialized before they are queued. A flush
+        # would fail on them every time and hold back the messages behind them.
+        to_json(attributes, inf_nan_mode="null")
         self._batch.append(RedisStreamsMessage(data=data, attributes=attributes))
         if len(self._batch) >= self.batch_size:
             await asyncio.shield(self._publish_current_batch())
