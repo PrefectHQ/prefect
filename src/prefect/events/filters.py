@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import datetime
-import re
 from typing import Optional, Union
 from uuid import UUID
 
@@ -24,15 +23,38 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
     """Match a label value the way the query path does: `*` and `?` are
     wildcards anywhere in the expression (translated to SQL LIKE `%`/`_`),
     and a leading `!` negates the match.
+
+    This is a two-pointer glob match rather than a translated regex:
+    a pattern with many `*` segments (which a subscriber can supply)
+    would otherwise backtrack catastrophically in `re.fullmatch`.
     """
     if value is None:
         return False
 
-    pattern = "".join(
-        ".*" if char == "*" else "." if char == "?" else re.escape(char)
-        for char in expected.removeprefix("!")
-    )
-    match = re.fullmatch(pattern, value, flags=re.DOTALL) is not None
+    pattern = expected.removeprefix("!")
+    pattern_index = value_index = 0
+    star_index = -1
+    star_value_index = 0
+    while value_index < len(value):
+        if pattern_index < len(pattern) and pattern[pattern_index] == "*":
+            star_index = pattern_index
+            star_value_index = value_index
+            pattern_index += 1
+        elif pattern_index < len(pattern) and (
+            pattern[pattern_index] == "?"
+            or pattern[pattern_index] == value[value_index]
+        ):
+            pattern_index += 1
+            value_index += 1
+        elif star_index != -1:
+            pattern_index = star_index + 1
+            star_value_index += 1
+            value_index = star_value_index
+        else:
+            return expected.startswith("!")
+    while pattern_index < len(pattern) and pattern[pattern_index] == "*":
+        pattern_index += 1
+    match = pattern_index == len(pattern)
     return match if not expected.startswith("!") else not match
 
 
