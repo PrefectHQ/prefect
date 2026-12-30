@@ -2,6 +2,7 @@
 Utilities for extensions of and operations on Python collections.
 """
 
+import copy
 import io
 import itertools
 import types
@@ -763,14 +764,14 @@ def _copy_nested_dicts(value: Any) -> Any:
     """
     Copy every dictionary reachable through dictionary keys, keeping each one's own type.
 
-    Each dictionary is copied with its own ``copy()`` method, so a ``Counter`` stays a
-    ``Counter`` and a ``defaultdict`` keeps its factory, and only then are its nested
-    dictionaries replaced with copies of themselves. Lists and other containers are returned
+    Each dictionary is copied with ``copy.copy``, so a ``Counter`` stays a ``Counter``, a
+    ``defaultdict`` keeps its factory and any other ``dict`` subclass keeps its class, and only
+    then are its nested dictionaries replaced with copies of themselves. Lists and other containers are returned
     unchanged, so a dictionary inside a list is still shared with the input.
     """
     if not isinstance(value, dict):
         return value
-    copied = value.copy()
+    copied = copy.copy(value)
     for key, nested in copied.items():
         if isinstance(nested, dict):
             copied[key] = _copy_nested_dicts(nested)
