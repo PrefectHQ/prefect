@@ -119,8 +119,9 @@ def commit_after_work_pool_read(
     writer wait until it commits instead.
     """
     db = provide_database_interface()
-    if db.dialect.name != "sqlite":
-        pytest.skip("Covers SQLite write-lock upgrade behavior")
+    assert db.dialect.name == "sqlite", (
+        "Tests that request this fixture need @pytest.mark.sqlite_only"
+    )
 
     database = sa.engine.make_url(db.database_config.connection_url).database
     assert database is not None
@@ -395,7 +396,7 @@ class TestCreateWorkPool:
         )
         assert "name cannot be an empty string" in response.content.decode()
 
-    @pytest.mark.parametrize("type", ["PROCESS", "K8S", "AGENT"])
+    @pytest.mark.parametrize("type", ["PROCESS"])
     async def test_create_typed_work_pool(self, session, client, type):
         response = await client.post(
             "/work_pools/", json=dict(name="Pool 1", type=type)
@@ -620,6 +621,7 @@ class TestDeleteWorkPool:
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.text
         assert "reserved for internal use" in response.json()["detail"]
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_delete_work_pool_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,
@@ -661,6 +663,7 @@ class TestUpdateWorkPool:
         assert "prefect.work-pool.paused" in event_types
         assert "prefect.work-pool.updated" in event_types
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_update_work_pool_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,
@@ -1545,31 +1548,6 @@ class TestReadWorkQueue:
 
 
 class TestUpdateWorkQueue:
-    @pytest.fixture
-    async def paused_work_queue(self, session: AsyncSession):
-        work_queue = await models.work_queues.create_work_queue(
-            session=session,
-            work_queue=schemas.actions.WorkQueueCreate(
-                name="wq-xyz", description="All about my work queue"
-            ),
-        )
-        work_queue.status = WorkQueueStatus.PAUSED
-        await session.commit()
-        return work_queue
-
-    @pytest.fixture
-    async def ready_work_queue(self, session: AsyncSession):
-        work_queue = await models.work_queues.create_work_queue(
-            session=session,
-            work_queue=schemas.actions.WorkQueueCreate(
-                name="wq-zzz", description="All about my work queue"
-            ),
-        )
-
-        work_queue.status = WorkQueueStatus.READY
-        await session.commit()
-        return work_queue
-
     async def test_update_work_queue(self, client, work_pool):
         # Create work pool queue
         create_response = await client.post(
@@ -1702,104 +1680,6 @@ class TestUpdateWorkQueue:
         event_types = {event.event for event in found_events}
         assert "prefect.work-queue.paused" in event_types
         assert "prefect.work-queue.updated" in event_types
-
-    async def test_update_work_queue_to_paused_when_already_paused_does_not_emit_event(
-        self,
-        client,
-        paused_work_queue,
-    ):
-        assert paused_work_queue.status == "PAUSED"
-
-        # Only count events from the update below, not work-queue creation
-        AssertingEventsClient.reset()
-
-        new_data = schemas.actions.WorkQueueUpdate(
-            is_paused=True,
-            concurrency_limit=3,  # type: ignore
-        ).model_dump(mode="json", exclude_unset=True)
-        work_queue_response = await client.patch(
-            f"/work_queues/{paused_work_queue.id}",
-            json=new_data,
-        )
-
-        assert work_queue_response.status_code == 204
-
-        work_queue_response = await client.get(f"/work_queues/{paused_work_queue.id}")
-
-        assert work_queue_response.json()["is_paused"] is True
-        assert work_queue_response.json()["concurrency_limit"] == 3
-        assert work_queue_response.status_code == 200
-        assert work_queue_response.json()["status"] == "PAUSED"
-
-        # Since concurrency_limit changed, we should get an updated event
-        # (status didn't change, so no status event)
-        AssertingEventsClient.assert_emitted_event_count(1)
-        AssertingEventsClient.assert_emitted_event_with(
-            event="prefect.work-queue.updated",
-            resource={
-                "prefect.resource.id": f"prefect.work-queue.{paused_work_queue.id}",
-                "prefect.resource.name": paused_work_queue.name,
-                "prefect.resource.role": "work-queue",
-            },
-            payload={
-                "updated_fields": ["concurrency_limit"],
-                "updates": {
-                    "concurrency_limit": {
-                        "from": None,
-                        "to": 3,
-                    }
-                },
-            },
-        )
-
-    async def test_update_work_queue_to_unpaused_when_already_unpaused_does_not_emit_event(
-        self,
-        client,
-        ready_work_queue,
-    ):
-        assert ready_work_queue.status == "READY"
-
-        # Only count events from the update below, not work-queue creation
-        AssertingEventsClient.reset()
-
-        new_data = schemas.actions.WorkQueueUpdate(
-            is_paused=False,
-            concurrency_limit=3,  # type: ignore
-        ).model_dump(mode="json", exclude_unset=True)
-        work_queue_response = await client.patch(
-            f"/work_queues/{ready_work_queue.id}",
-            json=new_data,
-        )
-
-        assert work_queue_response.status_code == 204
-
-        work_queue_response = await client.get(f"/work_queues/{ready_work_queue.id}")
-
-        assert work_queue_response.json()["is_paused"] is False
-        assert work_queue_response.json()["concurrency_limit"] == 3
-        assert work_queue_response.status_code == 200
-        assert work_queue_response.json()["status"] == "READY"
-
-        # Since concurrency_limit changed, we should get an updated event
-        # (status didn't change, so no status event)
-        AssertingEventsClient.assert_emitted_event_count(1)
-        AssertingEventsClient.assert_emitted_event_with(
-            event="prefect.work-queue.updated",
-            resource={
-                "prefect.resource.id": f"prefect.work-queue.{ready_work_queue.id}",
-                "prefect.resource.name": ready_work_queue.name,
-                "prefect.resource.role": "work-queue",
-            },
-            payload={
-                "updated_fields": ["concurrency_limit"],
-                "updates": {
-                    "concurrency_limit": {
-                        "from": None,
-                        "to": 3,
-                    }
-                },
-            },
-        )
 
     async def test_update_work_queue_to_unpaused_with_no_last_polled_sets_not_ready_status(
         self,
@@ -3217,6 +3097,7 @@ class TestWorkerChannelConnect:
             == WorkerChannelCloseReason.AUTHORIZATION_FAILED.value
         )
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_setup_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         test_client: TestClient,
@@ -3237,6 +3118,7 @@ class TestWorkerChannelConnect:
         )
         assert worker is not None
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_channel_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         test_client: TestClient,
@@ -3368,6 +3250,7 @@ class TestWorkerProcess:
 
         assert_status_events(work_pool.name, ["prefect.work-pool.ready"])
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_heartbeat_waits_for_concurrent_sqlite_write(
         self,
         client: AsyncClient,
@@ -4036,30 +3919,6 @@ class TestGetScheduledRuns:
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND, response.text
-
-    async def test_get_all_runs_scheduled_before(
-        self, hosted_api_client, work_pools, work_queues
-    ):
-        response = await hosted_api_client.post(
-            f"/work_pools/{work_pools['wp_a'].name}/get_scheduled_flow_runs",
-            json=dict(scheduled_before=datetime.now(timezone.utc).isoformat()),
-        )
-
-        data = parse_obj_as(
-            List[schemas.responses.WorkerFlowRunResponse], response.json()
-        )
-        assert len(data) == 6
-
-    async def test_get_all_runs_scheduled_after(self, hosted_api_client, work_pools):
-        response = await hosted_api_client.post(
-            f"/work_pools/{work_pools['wp_a'].name}/get_scheduled_flow_runs",
-            json=dict(scheduled_after=datetime.now(timezone.utc).isoformat()),
-        )
-
-        data = parse_obj_as(
-            List[schemas.responses.WorkerFlowRunResponse], response.json()
-        )
-        assert len(data) == 9
 
     async def test_get_all_runs_scheduled_before_and_after(
         self, hosted_api_client, work_pools

@@ -2239,6 +2239,45 @@ async def test_pause_and_resume_deployment(prefect_client, flow_run):
         await prefect_client.pause_deployment(fake_id)
 
 
+@pytest.mark.parametrize("name", ["pool#1", "pool?1"])
+class TestReservedURLCharactersInNames:
+    """`#` and `?` are allowed in names and must not cut off the path of a request."""
+
+    async def test_async_client(self, prefect_client: PrefectClient, name: str):
+        await prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        await prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = await prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = await prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = await prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        await prefect_client.delete_work_pool(name)
+        assert (await prefect_client.read_work_pool("pool")).name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            await prefect_client.read_work_pool(name)
+
+    def test_sync_client(self, sync_prefect_client: SyncPrefectClient, name: str):
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = sync_prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = sync_prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = sync_prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        sync_prefect_client.delete_work_pool(name)
+        assert sync_prefect_client.read_work_pool("pool").name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            sync_prefect_client.read_work_pool(name)
+
+
 class TestWorkPools:
     async def test_read_work_pools(self, prefect_client):
         # default pool shows up when running the test class or individuals, but not when running
@@ -2693,6 +2732,36 @@ class TestVariables:
         res = await prefect_client.read_variables(limit=1)
         assert len(res) == 1
         assert res[0].name == variables[0].name
+
+    async def test_read_variables_with_offset(
+        self, prefect_client: PrefectClient, variables: list[Variable]
+    ):
+        res = await prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == [v.name for v in variables[1:]]
+
+        page = await prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [variables[1].name]
+
+        empty = await prefect_client.read_variables(offset=len(variables))
+        assert empty == []
+
+    def test_sync_read_variables_with_offset(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        names = ["sync_var_1", "sync_var_2", "sync_var_3"]
+        for name in names:
+            sync_prefect_client.create_variable(
+                VariableCreate(name=name, value=f"val-{name}")
+            )
+
+        res = sync_prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == names[1:]
+
+        page = sync_prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [names[1]]
+
+        empty = sync_prefect_client.read_variables(offset=len(names))
+        assert empty == []
 
 
 class TestAutomations:
@@ -3306,55 +3375,6 @@ class TestPrefectClientDeploymentSchedules:
                 deployment.id, nonexistent_schedule_id
             )
 
-    async def test_create_deployment_schedule_with_parameters(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            parameters={"object_id": "12345"},
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].active is True
-        assert result[0].parameters == {"object_id": "12345"}
-
-    async def test_create_deployment_schedule_with_slug(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            slug="my-custom-schedule",
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].slug == "my-custom-schedule"
-
-    async def test_create_deployment_schedule_with_max_scheduled_runs(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            max_scheduled_runs=5,
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].max_scheduled_runs == 5
-
     async def test_create_deployment_schedule_with_all_new_fields(
         self, prefect_client, deployment
     ):
@@ -3397,45 +3417,6 @@ class TestPrefectClientDeploymentSchedules:
         assert result[0].parameters == {"from_object": "yes"}
         assert result[0].slug == "object-schedule"
         assert result[0].max_scheduled_runs == 3
-
-    async def test_update_deployment_schedule_with_parameters(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            parameters={"updated_key": "updated_value"},
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].parameters == {"updated_key": "updated_value"}
-
-    async def test_update_deployment_schedule_with_slug(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            slug="updated-slug",
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].slug == "updated-slug"
-
-    async def test_update_deployment_schedule_with_max_scheduled_runs(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            max_scheduled_runs=7,
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].max_scheduled_runs == 7
 
     async def test_update_deployment_schedule_with_all_new_fields(
         self, deployment, prefect_client

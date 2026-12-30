@@ -635,6 +635,7 @@ class TestForeman:
                 await session.refresh(deployment)
                 assert deployment.status == expected
 
+    @pytest.mark.db
     async def test_foreman_with_no_deployments_to_update(self):
         # Count only events emitted by the foreman run, not fixture creation
         AssertingEventsClient.reset()

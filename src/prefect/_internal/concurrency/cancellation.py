@@ -566,25 +566,14 @@ def cancel_sync_at(deadline: Optional[float], name: Optional[str] = None):
         yield ctx
 
 
-@contextlib.contextmanager
-def cancel_sync_after(timeout: Optional[float], name: Optional[str] = None):
-    """
-    Cancel any sync calls within the context if it does not exit after the given
-    timeout.
-
-    The timeout method varies depending on if this is called in the main thread or not.
-    See `AlarmCancelScope` and `WatcherThreadCancelScope` for details.
-
-    Yields a `CancelContext`.
-    """
-
+def create_sync_cancel_scope(
+    timeout: Optional[float], name: Optional[str] = None
+) -> CancelScope:
     if sys.platform.startswith("win"):
         # SIGALRM is unavailable on Windows, so use the thread-based watcher scope.
         # Note: PyThreadState_SetAsyncExc interrupts Python bytecode rather than
         # single blocking C calls like time.sleep.
-        with WatcherThreadCancelScope(name=name, timeout=timeout) as scope:
-            yield scope
-        return
+        return WatcherThreadCancelScope(name=name, timeout=timeout)
 
     thread = threading.current_thread()
     existing_alarm_handler = signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
@@ -597,9 +586,26 @@ def cancel_sync_after(timeout: Optional[float], name: Optional[str] = None):
         # Avoid using an alarm when there is no timeout; it's better saved for that case
         and timeout is not None
     ):
-        scope = AlarmCancelScope(name=name, timeout=timeout)
-    else:
-        scope = WatcherThreadCancelScope(name=name, timeout=timeout)
+        return AlarmCancelScope(name=name, timeout=timeout)
+
+    return WatcherThreadCancelScope(name=name, timeout=timeout)
+
+
+@contextlib.contextmanager
+def cancel_sync_after(timeout: Optional[float], name: Optional[str] = None):
+    """
+    Cancel any sync calls within the context if it does not exit after the given
+    timeout.
+
+    The timeout method varies depending on if this is called in the main thread or not.
+    See `AlarmCancelScope` and `WatcherThreadCancelScope` for details.
+
+    Yields a `CancelContext`.
+    """
+    scope = create_sync_cancel_scope(timeout=timeout, name=name)
+    if isinstance(scope, NullCancelScope):
+        yield scope
+        return
 
     with scope:
         yield scope

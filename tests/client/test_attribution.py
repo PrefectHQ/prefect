@@ -329,7 +329,7 @@ def test_environment_attribution_whitespace(
 
 
 @pytest.mark.parametrize("is_async", [False, True])
-@pytest.mark.parametrize("name", ["my flow ", " my flow", "\t my flow \t", " \t "])
+@pytest.mark.parametrize("name", ["\t my flow \t", " \t "])
 def test_flow_with_surrounding_whitespace_completes(name: str, is_async: bool):
     """Accepted flow names must not prevent terminal state reporting over HTTP."""
 

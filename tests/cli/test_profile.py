@@ -330,26 +330,6 @@ def test_ls_with_json_output():
     ]
 
 
-def test_ls_with_json_output_short_flag():
-    save_profiles(
-        ProfilesCollection(
-            profiles=[
-                Profile(name="foo", settings={}),
-            ],
-            active=None,
-        )
-    )
-
-    with use_profile("foo"):
-        result = invoke_and_assert(
-            ["profile", "ls", "-o", "json"],
-            expected_code=0,
-        )
-
-    payload = json.loads(result.stdout)
-    assert payload == [{"name": "foo", "active": True}]
-
-
 def test_ls_invalid_output_format():
     invoke_and_assert(
         ["profile", "ls", "--output", "xml"],

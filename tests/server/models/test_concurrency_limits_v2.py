@@ -826,6 +826,7 @@ def _set_event_on_concurrency_update(
     return before_cursor
 
 
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
 async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
     db: PrefectDBInterface,
     session: AsyncSession,
@@ -833,9 +834,6 @@ async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
     """When two transactions try to increment the same limit and only one slot is
     available, the second waits for the row lock and then returns False under READ
     COMMITTED."""
-    if not db.database_config.connection_url.startswith("postgresql+asyncpg"):
-        pytest.skip("Test requires PostgreSQL")
-
     limit = await create_concurrency_limit(
         session=session,
         concurrency_limit=ConcurrencyLimitV2(
@@ -902,15 +900,13 @@ async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
         assert final_limit.active_slots == 1
 
 
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
 async def test_contended_release_serializes_through_row_lock(
     db: PrefectDBInterface,
     session: AsyncSession,
 ):
     """When two transactions try to decrement the same limit, both succeed because
     READ COMMITTED lets the second wait and then re-read the latest committed count."""
-    if not db.database_config.connection_url.startswith("postgresql+asyncpg"):
-        pytest.skip("Test requires PostgreSQL")
-
     limit = await create_concurrency_limit(
         session=session,
         concurrency_limit=ConcurrencyLimitV2(

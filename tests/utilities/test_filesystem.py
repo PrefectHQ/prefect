@@ -11,6 +11,7 @@ from prefect.utilities.filesystem import (
     get_open_file_limit,
     relative_path_to_current_platform,
     tmpchdir,
+    to_display_path,
 )
 
 
@@ -431,3 +432,67 @@ class TestTmpchdir:
         thread.start()
         thread.join()
         assert acquired_by_other_thread == [False, False, True]
+
+
+class TestToDisplayPath:
+    def test_path_inside_explicit_relative_to(self, tmp_path: Path):
+        target = tmp_path / "sub" / "file.txt"
+        expected = str(Path("sub") / "file.txt")
+        assert to_display_path(target, relative_to=tmp_path) == expected
+        assert to_display_path(str(target), relative_to=str(tmp_path)) == expected
+
+    def test_path_inside_cwd_with_default_relative_to(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.chdir(tmp_path)
+        target = tmp_path / "nested" / "file.txt"
+        assert to_display_path(target) == str(Path("nested") / "file.txt")
+
+    def test_path_outside_explicit_relative_to_returns_absolute_path(
+        self, tmp_path: Path
+    ):
+        project = tmp_path / "project"
+        sibling = tmp_path / "other" / "file.txt"
+        project.mkdir()
+
+        assert to_display_path(sibling, relative_to=project) == str(sibling.resolve())
+        assert to_display_path(tmp_path, relative_to=project) == str(tmp_path.resolve())
+
+    def test_path_outside_cwd_with_default_relative_to_returns_absolute_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        project = tmp_path / "project"
+        outside = tmp_path / "outside.txt"
+        project.mkdir()
+        monkeypatch.chdir(project)
+
+        assert to_display_path(outside) == str(outside.resolve())
+        assert to_display_path(str(outside)) == str(outside.resolve())
+
+    def test_path_equal_to_relative_to(self, tmp_path: Path):
+        assert to_display_path(tmp_path, relative_to=tmp_path) == "."
+
+    @pytest.mark.unix
+    def test_root_path_returns_root_when_equal_length(self):
+        assert to_display_path("/", relative_to="/") == "/"
+
+    @pytest.mark.unix
+    def test_resolves_symlinks(self, tmp_path: Path):
+        project = tmp_path / "project"
+        external = tmp_path / "external"
+        project.mkdir()
+        external.mkdir()
+
+        inside_target = project / "real.txt"
+        inside_target.write_text("hi")
+        link_to_inside = external / "link_in.txt"
+        link_to_inside.symlink_to(inside_target)
+        assert to_display_path(link_to_inside, relative_to=project) == "real.txt"
+
+        outside_target = external / "outside.txt"
+        outside_target.write_text("hi")
+        link_to_outside = project / "link_out.txt"
+        link_to_outside.symlink_to(outside_target)
+        assert to_display_path(link_to_outside, relative_to=project) == str(
+            outside_target.resolve()
+        )

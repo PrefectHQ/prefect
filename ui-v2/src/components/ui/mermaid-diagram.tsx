@@ -7,8 +7,6 @@ type MermaidDiagramProps = {
 	source: string;
 };
 
-type MermaidModule = typeof import("mermaid")["default"];
-
 const cssVar = (name: string): string => {
 	if (typeof document === "undefined") {
 		return "";
@@ -59,16 +57,16 @@ export function MermaidDiagram({ source }: MermaidDiagramProps) {
 
 		const run = async () => {
 			try {
-				const { default: mermaid }: { default: MermaidModule } = await import(
-					"mermaid"
-				);
+				const { default: mermaid } = await import("./mermaid-renderer");
 				if (cancelled) return;
 				mermaid.initialize(
 					getMermaidConfig(resolvedTheme === "dark" ? "dark" : "light"),
 				);
-				const { svg } = await mermaid.render(diagramId, source);
+				const { svg, bindFunctions } = await mermaid.render(diagramId, source);
 				if (cancelled || !containerRef.current) return;
 				containerRef.current.innerHTML = svg;
+				// Mermaid 13 mounts sanitized HTML labels after the SVG is inserted.
+				bindFunctions?.(containerRef.current);
 				setState("success");
 			} catch (err) {
 				if (cancelled) return;

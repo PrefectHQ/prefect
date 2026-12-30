@@ -146,19 +146,12 @@ class TestUISchemasValidate:
             == "Invalid schema: Unable to validate schema with circular references."
         )
 
-    @pytest.mark.parametrize(
-        "ref",
-        [
-            "https://a.example.com/schema.json",
-            "http://b.example.com.namespace.svc/schema.json",
-            "http://169.254.169.254/latest/meta-data/",
-        ],
-    )
     async def test_external_ref_does_not_fetch_remote_schema(
         self,
-        ref: str,
         client: AsyncClient,
     ):
+        # tests/utilities/schema_tools/test_ssrf.py covers the other host classes.
+        ref = "http://169.254.169.254/latest/meta-data/"
         with mock.patch("urllib.request.urlopen") as urlopen:
             urlopen.side_effect = AssertionError(
                 "validation attempted an outbound network request"

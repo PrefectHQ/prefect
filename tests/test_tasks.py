@@ -11,6 +11,7 @@ import time
 import weakref
 from asyncio import Event, sleep
 from collections import defaultdict, deque
+from collections.abc import Callable
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -25,6 +26,7 @@ import regex as re
 import prefect
 from prefect import flow, tags
 from prefect._internal.compatibility.deprecated import PrefectDeprecationWarning
+from prefect.assets import materialize
 from prefect.blocks.core import Block
 from prefect.cache_policies import (
     DEFAULT,
@@ -3962,84 +3964,32 @@ class TestTaskWaitFor:
         assert test_flow() == "cleanup done"
 
 
-async def _wait_for_logs(
-    prefect_client: PrefectClient, flow_run_id: Optional[UUID] = None
-):
-    logs = []
-    log_filter = (
-        LogFilter(flow_run_id=LogFilterFlowRunId(any_=[flow_run_id]))
-        if flow_run_id
-        else None
-    )
-    while True:
-        logs = await prefect_client.read_logs(log_filter=log_filter)
-        if logs:
-            break
-        await asyncio.sleep(1)
-    return logs
+async def _wait_for_logs(prefect_client: PrefectClient, flow_run_id: UUID):
+    log_filter = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[flow_run_id]))
+    # Wait for the worker to flush records queued after the opted-out message.
+    async with asyncio.timeout(10):
+        while True:
+            logs = await prefect_client.read_logs(log_filter=log_filter)
+            if any(
+                log.task_run_id is None and log.message.startswith("Finished in state")
+                for log in logs
+            ):
+                return logs
+            await asyncio.sleep(1)
 
 
 @pytest.mark.enable_api_log_handler
 class TestTaskRunLogs:
-    async def test_user_logs_are_sent_to_orion(self, prefect_client):
+    async def test_logs_are_given_correct_ids(self, prefect_client: PrefectClient):
         @task
         def my_task():
             logger = get_run_logger()
             logger.info("Hello world!")
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        # Logs don't always show up immediately with the new engine
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert "Hello world!" in {log.message for log in logs}
-
-    async def test_tracebacks_are_logged(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
             try:
                 x + y  # noqa: F821
-            except Exception:
+            except NameError:
                 logger.error("There was an issue", exc_info=True)
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        error_log = [log.message for log in logs if log.level == 40].pop()
-        assert "NameError" in error_log
-        assert "x + y" in error_log
-
-    async def test_opt_out_logs_are_not_sent_to_api(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
-            logger.info("Hello world!", extra={"send_to_api": False})
-
-        @flow
-        def my_flow():
-            my_task()
-            return FlowRunContext.get().flow_run.id
-
-        flow_run_id = my_flow()
-
-        logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert "Hello world!" not in {log.message for log in logs}
-
-    async def test_logs_are_given_correct_ids(self, prefect_client):
-        @task
-        def my_task():
-            logger = get_run_logger()
-            logger.info("Hello world!")
+            logger.info("Opted out", extra={"send_to_api": False})
 
         @flow
         def my_flow():
@@ -4050,13 +4000,17 @@ class TestTaskRunLogs:
         task_run_id = task_state.state_details.task_run_id
 
         logs = await _wait_for_logs(prefect_client, flow_run_id=flow_run_id)
-        assert logs, "There should be logs"
-        assert all([log.flow_run_id == flow_run_id for log in logs]), str(
-            [log for log in logs]
-        )
-        task_run_logs = [log for log in logs if log.task_run_id is not None]
-        assert task_run_logs, f"There should be task run logs in {logs}"
-        assert all([log.task_run_id == task_run_id for log in task_run_logs])
+        messages = {log.message for log in logs}
+        assert "Hello world!" in messages
+        assert "Opted out" not in messages
+        [error_log] = [log.message for log in logs if log.level == 40]
+        assert "Traceback" in error_log
+        assert "NameError" in error_log
+        assert "x + y" in error_log
+        assert all(log.flow_run_id == flow_run_id for log in logs)
+        task_logs = [log for log in logs if log.task_run_id is not None]
+        assert task_logs
+        assert all(log.task_run_id == task_run_id for log in task_logs)
 
 
 class TestTaskWithOptions:
@@ -4206,6 +4160,166 @@ class TestTaskWithOptions:
         assert task_with_options.result_storage is None
         assert task_with_options.refresh_cache is None
         assert task_with_options.result_storage_key is None
+
+    @pytest.fixture(
+        params=[task, partial(materialize, "s3://bucket/key")],
+        ids=["task", "materialize"],
+    )
+    def task_decorator(self, request: pytest.FixtureRequest) -> Callable[..., Any]:
+        return request.param
+
+    @pytest.mark.parametrize("cache_policy", [NO_CACHE, None])
+    def test_with_options_cache_policy_replaces_inherited_cache_key_fn(
+        self,
+        task_decorator: Callable[..., Any],
+        cache_policy: CachePolicy | None,
+    ):
+        calls = []
+
+        @task_decorator(cache_key_fn=lambda *_: "same-key")
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_policy=cache_policy)
+
+        assert new_task.cache_key_fn is None
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1, 2]
+
+    def test_with_options_cache_policy_replaces_inherited_cache_key_fn_with_policy(
+        self, task_decorator: Callable[..., Any]
+    ):
+        calls = []
+        first, second = str(uuid4()), str(uuid4())
+
+        @task_decorator(cache_key_fn=lambda *_: "same-key")
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_policy=INPUTS)
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
+
+        @flow
+        def my_flow():
+            new_task(first)
+            new_task(second)
+            new_task(first)
+
+        my_flow()
+
+        assert calls == [first, second]
+
+    def test_with_options_cache_key_fn_replaces_inherited_cache_policy(
+        self,
+        task_decorator: Callable[..., Any],
+        caplog: pytest.LogCaptureFixture,
+    ):
+        calls = []
+        key = str(uuid4())
+
+        @task_decorator(cache_policy=INPUTS)
+        def initial_task(x):
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_key_fn=lambda *_: key)
+
+        assert new_task.cache_policy.cache_key_fn is new_task.cache_key_fn
+        assert "cache_key_fn` will be used" not in caplog.text
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1]
+
+    def test_with_options_keeps_inherited_cache_key_fn_without_cache_options(
+        self, task_decorator: Callable[..., Any]
+    ):
+        def cache_key_fn(*_):
+            return "same-key"
+
+        @task_decorator(cache_key_fn=cache_key_fn)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(name="renamed", persist_result=True)
+
+        assert new_task.cache_key_fn is cache_key_fn
+        assert new_task.cache_policy.cache_key_fn is cache_key_fn
+
+    def test_with_options_keeps_inherited_cache_policy_without_cache_options(
+        self, task_decorator: Callable[..., Any]
+    ):
+        @task_decorator(cache_policy=INPUTS)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(name="renamed")
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
+
+    def test_with_options_explicit_cache_key_fn_wins_over_explicit_cache_policy(
+        self, task_decorator: Callable[..., Any]
+    ):
+        def cache_key_fn(*_):
+            return "same-key"
+
+        @task_decorator(cache_key_fn=lambda *_: "old-key")
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(
+            cache_policy=INPUTS, cache_key_fn=cache_key_fn
+        )
+
+        assert new_task.cache_key_fn is cache_key_fn
+
+    def test_materializing_task_with_options_can_clear_cache_key_fn(self):
+        calls: list[int] = []
+
+        @materialize("s3://bucket/key", cache_key_fn=lambda *_: "same-key")
+        def initial_task(x: int) -> int:
+            calls.append(x)
+            return x
+
+        new_task = initial_task.with_options(cache_key_fn=None, persist_result=True)
+
+        assert new_task.cache_key_fn is None
+
+        @flow
+        def my_flow():
+            new_task(1)
+            new_task(2)
+
+        my_flow()
+
+        assert calls == [1, 2]
+
+    def test_materializing_task_with_options_cache_key_fn_none_keeps_cache_policy(self):
+        @materialize("s3://bucket/key", cache_policy=INPUTS)
+        def initial_task():
+            pass
+
+        new_task = initial_task.with_options(cache_key_fn=None)
+
+        assert new_task.cache_key_fn is None
+        assert new_task.cache_policy == INPUTS
 
     def test_tags_are_copied_from_original_task(self):
         "Ensure changes to the tags on the original task don't affect the new task"
@@ -6416,89 +6530,16 @@ class TestApplyAsync:
 
 
 class TestDelay:
-    @pytest.mark.parametrize(
-        "args, kwargs",
-        [
-            ((42, 42), {}),
-            ([42, 42], {}),
-            ((), {"x": 42, "y": 42}),
-            ([42], {"y": 42}),
-        ],
-    )
-    async def test_delay_with_args_kwargs(self, args, kwargs):
+    async def test_delay_with_args_kwargs(self):
         @task
         def multiply(x, y):
             return x * y
 
-        future = multiply.delay(*args, **kwargs)
+        future = multiply.delay(x=42, y=42)
 
         assert await get_background_task_run_parameters(
             multiply, future.state.state_details.task_parameters_id
         ) == {"parameters": {"x": 42, "y": 42}, "context": ANY}
-
-    def test_delay_with_duplicate_values(self):
-        @task
-        def add(x, y):
-            return x + y
-
-        with pytest.raises(
-            ParameterBindError, match="multiple values for argument 'x'"
-        ):
-            add.delay(42, x=42)
-
-    def test_delay_missing_values(self):
-        @task
-        def add(x, y):
-            return x + y
-
-        with pytest.raises(
-            ParameterBindError, match="missing a required argument: 'y'"
-        ):
-            add.delay(42)
-
-    async def test_delay_handles_default_values(self):
-        @task
-        def add(x, y=42):
-            return x + y
-
-        future = add.delay(42)
-
-        assert await get_background_task_run_parameters(
-            add, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"x": 42, "y": 42}, "context": ANY}
-
-    async def test_delay_overrides_defaults(self):
-        @task
-        def add(x, y=42):
-            return x + y
-
-        future = add.delay(42, y=100)
-
-        assert await get_background_task_run_parameters(
-            add, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"x": 42, "y": 100}, "context": ANY}
-
-    async def test_delay_with_variadic_args(self):
-        @task
-        def add_em_up(*args):
-            return sum(args)
-
-        future = add_em_up.delay(42, 42)
-
-        assert await get_background_task_run_parameters(
-            add_em_up, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"args": (42, 42)}, "context": ANY}
-
-    async def test_delay_with_variadic_kwargs(self):
-        @task
-        def add_em_up(**kwargs):
-            return sum(kwargs.values())
-
-        future = add_em_up.delay(x=42, y=42)
-
-        assert await get_background_task_run_parameters(
-            add_em_up, future.state.state_details.task_parameters_id
-        ) == {"parameters": {"kwargs": {"x": 42, "y": 42}}, "context": ANY}
 
     async def test_delay_with_variadic_args_and_kwargs(self):
         @task

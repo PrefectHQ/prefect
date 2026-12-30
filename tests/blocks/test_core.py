@@ -7,9 +7,19 @@ from typing import Any, Dict, List, Literal, Tuple, Type, Union
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import cloudpickle
 import pytest
 from packaging.version import Version
-from pydantic import BaseModel, Field, SecretBytes, SecretStr, ValidationError
+from pydantic import (
+    AliasPath,
+    BaseModel,
+    Field,
+    SecretBytes,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic import Secret as PydanticSecret
 from pydantic_core import to_json
 from pydantic_extra_types.semantic_version import SemanticVersion
@@ -2969,14 +2979,12 @@ class TestBlockSchemaMigration:
                 _block_type_slug = "foo"
                 x: int = 1
 
-        foo_alias = await Foo_Alias.load(block_name)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            foo_alias = await Foo_Alias.load(block_name)
 
         assert foo_alias.x == 1
-
-        # TODO: This should raise an AttributeError, but it doesn't
-        # because `Config.extra = "allow"`
-        # with pytest.raises(AttributeError):
-        #     foo_alias.y
+        assert foo_alias.model_extra["y"] == 2
 
     async def test_load_with_skip_validation_keeps_metadata(self, unique_block_slug):
         slug = unique_block_slug("bar")
@@ -3510,3 +3518,135 @@ class TestDefineMetadataOnNestedBlocksRecursionBound:
         outer._define_metadata_on_nested_blocks(refs, _depth=1, _max_depth=0)
         # Inner was not visited; its _block_document_id stays None.
         assert outer.inner._block_document_id is None
+
+
+class TestUnexpectedFields:
+    def test_validation_dispatches_to_subclass_without_warning(self):
+        class DispatchTarget(Block):
+            x: int
+
+        block = Block.model_validate(
+            {"block_type_slug": DispatchTarget.get_block_type_slug(), "x": 2, "old": 3}
+        )
+        assert isinstance(block, DispatchTarget)
+        assert block.x == 2
+
+    def test_warns_for_direct_construction_in_default_factory(self):
+        class ChildConfig(Block):
+            timeout: int = 30
+
+        class ParentConfig(Block):
+            child: ChildConfig = Field(default_factory=lambda: ChildConfig(time_out=10))
+            options: dict[str, int] = Field(default_factory=dict)
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            parent = ParentConfig()
+
+        assert parent.child.timeout == 30
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            loaded = ParentConfig.model_validate({})
+
+        assert loaded.child.timeout == 30
+
+        with pytest.warns(UserWarning, match="'time_out'"):
+            ParentConfig.model_validate({"options": {"time_out": 10}})
+
+    def test_validation_keeps_removed_fields_in_manually_built_children(self):
+        class Child(Block):
+            x: int
+
+        class Parent(Block):
+            child: Child
+
+            @field_validator("child", mode="before")
+            @classmethod
+            def build_child(cls, data: dict[str, Any]) -> Child:
+                return Child(**data)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", UserWarning)
+            loaded = Parent.model_validate({"child": {"x": 1, "old": 2}})
+
+        assert loaded.child.model_extra == {"old": 2}
+
+    def test_local_block_can_be_pickled(self):
+        class LocalBlock(Block):
+            x: int
+
+        restored = cloudpickle.loads(cloudpickle.dumps(LocalBlock(x=3)))
+        assert restored.x == 3
+
+    def test_does_not_warn_for_input_consumed_by_validator(self):
+        class RenamedField(Block):
+            current: str
+
+            @model_validator(mode="before")
+            @classmethod
+            def rename(cls, data: dict[str, Any]) -> dict[str, Any]:
+                data["current"] = data.pop("legacy")
+                return data
+
+        block = RenamedField(legacy="value")
+
+        assert block.current == "value"
+
+    def test_warns_and_names_unexpected_field(self):
+        class Credentials(Block):
+            access_key_id: str | None = None
+
+        with pytest.warns(UserWarning, match="'acess_key_id'") as warned:
+            credentials = Credentials(acess_key_id="sentinel")
+
+        assert "Credentials" in str(warned[0].message)
+        assert "sentinel" not in str(warned[0].message)
+        assert credentials.model_extra == {"acess_key_id": "sentinel"}
+        assert credentials.access_key_id is None
+
+    def test_does_not_warn_for_expected_fields(self):
+        class Credentials(Block):
+            access_key_id: str | None = None
+
+        credentials = Credentials(access_key_id="sentinel")
+
+        assert credentials.access_key_id == "sentinel"
+
+    def test_does_not_warn_for_field_aliases(self):
+        class Aliased(Block):
+            schema_: str = Field(alias="schema")
+
+        aliased = Aliased(schema="public")
+
+        assert aliased.schema_ == "public"
+
+    def test_does_not_warn_for_block_type_slug(self):
+        class Discriminated(Block):
+            _block_type_slug = "discriminated"
+            x: int = 1
+
+        block = Block(block_type_slug="discriminated", x=2, _is_anonymous=True)
+
+        assert isinstance(block, Discriminated)
+        assert block.x == 2
+
+    def test_does_not_warn_for_alias_paths(self):
+        class Pathed(Block):
+            x: int = Field(validation_alias=AliasPath("payload", "x"), default=0)
+
+        pathed = Pathed(payload={"x": 1})
+
+        assert pathed.x == 1
+
+    def test_does_not_warn_for_other_members_of_a_union(self):
+        class Left(Block):
+            left: int = 1
+
+        class Right(Block):
+            right: int = 2
+
+        class Holder(BaseModel):
+            block: Left | Right
+
+        holder = Holder(block={"right": 4})
+
+        assert holder.block.model_dump()["right"] == 4

@@ -81,7 +81,7 @@ repos:
         args:
           [
             "-c",
-            ". $NVM_DIR/nvm.sh || true && cd ui-v2 && nvm use || true && npm ci --silent --no-progress && npm run check:staged",
+            "if [ -s \"$NVM_DIR/nvm.sh\" ]; then . \"$NVM_DIR/nvm.sh\"; fi; cd ui-v2 && { ! command -v nvm >/dev/null 2>&1 || nvm use || true; } && npm ci --silent --no-progress && npm run check:staged",
           ]
         files: |
           (?x)^(
@@ -96,7 +96,7 @@ repos:
         args:
           [
             "-c",
-            ". $NVM_DIR/nvm.sh || true && cd ui-v2 && nvm use || true && npm ci --silent --no-progress && npm run service-sync",
+            "if [ -s \"$NVM_DIR/nvm.sh\" ]; then . \"$NVM_DIR/nvm.sh\"; fi; cd ui-v2 && { ! command -v nvm >/dev/null 2>&1 || nvm use || true; } && npm ci --silent --no-progress && npm run service-sync",
           ]
         files: |
           (?x)^(

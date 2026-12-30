@@ -153,6 +153,7 @@ async def test_422_responses_match_openapi_schema(
     )
 
 
+@pytest.mark.db
 def test_create_app_openapi_documents_prefect_422_responses():
     app = create_app(ephemeral=True)
     schema = app.openapi()
@@ -184,7 +185,7 @@ def test_create_app_openapi_documents_prefect_422_responses():
 @pytest.mark.parametrize(
     "path, body",
     [
-        ("/flows/", {}),
+        pytest.param("/flows/", {}, marks=pytest.mark.db),
         ("/templates/validate", 5),
         ("/automations/templates/validate", 5),
     ],
@@ -205,6 +206,7 @@ async def test_api_app_keeps_fastapi_validation_handler(
     )
 
 
+@pytest.mark.db
 async def test_api_app_keeps_custom_validation_handler():
     async def custom_validation_handler(
         request: Request, exc: RequestValidationError
@@ -445,6 +447,7 @@ def test_non_data_database_errors_remain_retryable():
         assert not is_client_retryable_exception(exc)
 
 
+@pytest.mark.db
 async def test_internal_exception_handler_maps_database_errors_to_status_codes():
     """Check the HTTP responses for retryable, invalid data and unexpected errors."""
     with temporary_settings(
@@ -593,52 +596,6 @@ def test_create_ui_app_preserves_existing_v2_serve_base(
     assert settings_response.json()["v2_base_url"] == expected_v2_base
 
 
-@pytest.mark.parametrize(
-    ("serve_base", "request_path", "cookie_value", "expected_location"),
-    [
-        # Trailing slash matters: Starlette's `Mount` only routes paths
-        # that start with `{mount}/`. A bare `/v2` falls through to the V1
-        # SPA mount at "/" and serves V1's index.html under the wrong URL.
-        ("/", "/", "v2", "/v2/"),
-        ("/prefect", "/prefect", "v2", "/prefect/v2/"),
-        ("/v2", "/", "v2", "/v2/"),
-        ("/prefect/v2", "/prefect", "v2", "/prefect/v2/"),
-    ],
-)
-def test_create_ui_app_redirects_neutral_entrypoints_to_preferred_ui(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-    cookie_value: str,
-    expected_location: str,
-):
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", cookie_value)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    assert response.headers["location"].endswith(expected_location)
-
-
 def test_create_ui_app_preserves_root_path_in_redirects(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -670,53 +627,11 @@ def test_create_ui_app_preserves_root_path_in_redirects(
 
 
 @pytest.mark.parametrize(
-    ("serve_base", "request_path", "cookie_value", "expected_location"),
-    [
-        ("/", "/", "v2", "/v2/"),
-        ("/prefect", "/prefect", "v2", "/prefect/v2/"),
-    ],
-)
-def test_create_ui_app_redirect_uses_relative_location(
-    tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
-    serve_base: str,
-    request_path: str,
-    cookie_value: str,
-    expected_location: str,
-):
-    """The redirect Location must be a relative path so it works behind
-    reverse proxies that forward an internal Host header."""
-    v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
-    v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
-    monkeypatch.setattr(prefect, "__ui_static_path__", v1_source)
-    monkeypatch.setattr(prefect, "__ui_v2_static_path__", v2_source)
-
-    with temporary_settings(
-        {
-            PREFECT_UI_ENABLED: True,
-            PREFECT_UI_SERVE_BASE: serve_base,
-            PREFECT_UI_STATIC_DIRECTORY: str(tmp_path / "ui-static"),
-        }
-    ):
-        ui_app = create_ui_app(ephemeral=False)
-
-    client = TestClient(ui_app)
-    client.cookies.set("prefect_ui_version", cookie_value)
-    response = client.get(
-        request_path,
-        headers={"accept": "text/html", "host": "internal-host:4200"},
-        follow_redirects=False,
-    )
-
-    assert response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    location = response.headers["location"]
-    assert location == expected_location
-    assert "://" not in location
-
-
-@pytest.mark.parametrize(
     ("serve_base", "request_path", "expected_location"),
     [
+        # Trailing slash matters: Starlette's `Mount` only routes paths
+        # that start with `{mount}/`. A bare `/v2` falls through to the V1
+        # SPA mount at "/" and serves V1's index.html under the wrong URL.
         ("/", "/", "/v2/"),
         ("/prefect", "/prefect", "/prefect/v2/"),
         ("/v2", "/", "/v2/"),
@@ -739,6 +654,8 @@ def test_create_ui_app_redirect_to_v2_lands_on_v2_bundle(
     and the V1 bundle was served at the `/v2` URL — leaving the browser
     running V1's SPA with no matching route. This test follows the
     redirect end-to-end and asserts the V2 bundle is actually returned.
+    It also guards the relative `Location` header required behind reverse
+    proxies (PrefectHQ/prefect#22406).
     """
     v1_source = _write_fake_ui_bundle(tmp_path / "v1-source", "V1 UI")
     v2_source = _write_fake_ui_bundle(tmp_path / "v2-source", "V2 UI")
@@ -759,11 +676,13 @@ def test_create_ui_app_redirect_to_v2_lands_on_v2_bundle(
 
     redirect_response = client.get(
         request_path,
-        headers={"accept": "text/html"},
+        headers={"accept": "text/html", "host": "internal-host:4200"},
         follow_redirects=False,
     )
     assert redirect_response.status_code == status.HTTP_307_TEMPORARY_REDIRECT
-    assert redirect_response.headers["location"].endswith(expected_location)
+    location = redirect_response.headers["location"]
+    assert location == expected_location
+    assert "://" not in location
 
     followed_response = client.get(
         request_path,
@@ -1380,6 +1299,7 @@ class TestMemoizeBlockAutoRegistration:
         test_func.assert_called_once()
         assert await self.read_memo_hash(db) == current_block_registry_hash
 
+    @pytest.mark.db
     async def test_runs_wrapped_function_when_memo_read_fails(
         self, current_block_registry_hash
     ):
@@ -1397,6 +1317,7 @@ class TestMemoizeBlockAutoRegistration:
 
         test_func.assert_called_once()
 
+    @pytest.mark.db
     async def test_runs_wrapped_function_when_memo_write_fails(
         self, current_block_registry_hash
     ):

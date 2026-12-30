@@ -86,3 +86,25 @@ def test_bounded_poisson_interval_stays_within_bounds():
     assert all(lower - 1e-9 <= i <= upper + 1e-9 for i in intervals)
     average = sum(intervals) / len(intervals)
     assert lower < average < upper
+
+
+@pytest.mark.parametrize(
+    ("lower_bound", "upper_bound"),
+    [(0, 0), (0.0, 0.0), (-5, 5)],
+)
+def test_bounded_poisson_interval_returns_zero_for_zero_midpoint(
+    lower_bound: float, upper_bound: float
+):
+    assert bounded_poisson_interval(lower_bound, upper_bound) == 0.0
+
+
+def test_bounded_poisson_interval_preserves_equal_negative_bounds():
+    assert bounded_poisson_interval(-1, -1) == pytest.approx(-1.0)
+
+
+def test_bounded_poisson_interval_preserves_positive_midpoint_boundaries():
+    intervals = [bounded_poisson_interval(0, 10) for _ in range(1_000)]
+    assert all(0 <= i <= 10 + 1e-9 for i in intervals)
+    assert 0 < sum(intervals) / len(intervals) < 10
+
+    assert bounded_poisson_interval(10, 10) == pytest.approx(10.0)

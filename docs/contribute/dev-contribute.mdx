@@ -11,15 +11,26 @@ import fork from '/snippets/fork.mdx'
 We welcome all forms of contributions to Prefect, whether it's small typo fixes in [our documentation](/contribute/docs-contribute), bug fixes or feature enhancements!
 If this is your first time making an open source contribution we will be glad to work with you and help you get up to speed.
 
-<Note>
-For small changes such as typo fixes you can simply open a pull request - we typically review small changes like these within the day.
-For larger changes including all bug fixes, we ask that you first open [an issue](https://github.com/PrefectHQ/prefect/issues) or comment on the issue that you are planning to work on.
-</Note>
+## Finding something to work on
+
+If you encounter a bug while using Prefect, we'd love to hear about it.
+Please [open an issue](https://github.com/PrefectHQ/prefect/issues/new/choose), even if you're unsure what's causing it or haven't been able to reproduce it consistently.
+
+If you're looking for an opportunity to contribute, we encourage you to start with an [existing issue](https://github.com/PrefectHQ/prefect/issues) that maintainers have identified as needing help.
+
+Please avoid systematically searching the codebase for bugs to report or fix, including through automated tools or AI agents.
+These searches often surface edge cases with limited practical impact, and reviewing each finding takes time away from problems our users are experiencing.
+
+If you first discovered a bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, explain in the issue how a user could encounter it in a realistic workflow and what the consequences would be.
+Please wait for a maintainer to confirm that we'd like a contribution before opening a pull request, even for a small fix.
+This confirmation isn't needed if you encountered the bug while using Prefect and later read the code, ran tests, or used an AI agent to diagnose it.
+
+Maintainers may decline technically correct fixes when the expected benefit to users doesn't justify the review and ongoing maintenance costs.
 
 ## Design principles
 
 Prefect contributions should serve the project and its users, not just the immediate implementation request.
-We evaluate code, documentation, and issue proposals against these principles:
+We evaluate code and documentation changes against these principles:
 
 - **User-centered**: Changes should solve a real workflow orchestration need for Prefect users and explain the user-facing value.
 - **Correct and reliable**: Prefer behavior that is explicit, deterministic, observable, and safe under failure.
@@ -31,7 +42,8 @@ Pull requests that make Prefect harder to reason about, broaden maintenance burd
 
 ## Issue first, code second
 
-For anything larger than a small documentation or typo fix, open an issue or join the existing issue before opening a pull request.
+Before opening a pull request, open an issue or join the existing issue.
+This applies to all bug fixes. Only small documentation or typo fixes are exempt.
 Issues give maintainers and contributors a place to confirm the problem, discuss scope, identify architectural constraints, and decide whether the change belongs in Prefect.
 An open issue is not automatically an invitation to open a pull request.
 Some issues require maintainer ownership because they touch architecture, product direction, compatibility, security, or release planning.
@@ -42,21 +54,20 @@ A pull request is not the best place to discover that a feature does not fit the
 
 ## Using AI tools responsibly
 
-You may use AI tools to explore the codebase, draft documentation, sketch tests, refactor code, or review your own work.
+You may use AI tools to understand the codebase, diagnose a problem, draft documentation, sketch tests, refactor code, or review your own work.
 You are responsible for every issue, pull request, and comment you submit.
 Treat AI output as a starting point, not as evidence that a change is correct.
 
-Before opening an issue or pull request:
+When reporting a bug, describe what you observed and include a minimal reproducible example if you have one.
 
-- Reproduce the behavior yourself and include a minimal reproducible example for bugs when possible.
+Before opening a pull request:
+
 - Keep each pull request focused on one bug fix, feature, or documentation improvement.
 - Explain the user-facing problem, why your approach fits Prefect's existing architecture, and any tradeoffs.
 - Run the relevant checks locally and include behavior-focused tests for code changes.
 - Update documentation when your change affects user-facing behavior.
 
-Maintainers may close issues without further triage when they appear low-effort, unverified, likely AI-generated and lacking concrete detail, too broad, difficult to follow, or primarily shift investigation and validation onto maintainers.
-Maintainers may ask for pull request revisions for the same reasons, or close pull requests that appear low-effort, likely AI-generated, and substantially far from the expected implementation.
-This applies whether or not AI tools were used.
+Maintainers may ask for more detail or close issues and pull requests that are too broad, difficult to follow, or lack enough context to evaluate the problem.
 
 ## What maintainers look for
 
@@ -156,6 +167,8 @@ pytest tests/test_tasks.py -k cache_policy
 Before submitting a pull request:
 
 - Confirm the related issue is linked, unless the change is a small documentation or typo fix.
+- If you first discovered a bug while searching the codebase for potential fixes, or deliberately testing Prefect for undiscovered bugs, link the maintainer's comment confirming that the contribution is wanted.
+- For complex changes, confirm that a maintainer has approved your proposed approach.
 - Keep the scope to one feature, bug fix, or documentation improvement.
 - Describe the problem, the approach, and any tradeoffs or alternatives considered.
 - Run the relevant tests and checks locally.

@@ -268,10 +268,31 @@ def end_of_period(dt: datetime.datetime, period: str) -> datetime.datetime:
         ValueError: If an invalid unit is specified.
     """
     if sys.version_info >= (3, 13):
-        from whenever import Weekday
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
 
         if not isinstance(dt.tzinfo, ZoneInfo):
-            dt = dt.replace(tzinfo=ZoneInfo(dt.tzname() or "UTC"))
+            if period == "second":
+                return dt.replace(microsecond=999999)
+            elif period == "minute":
+                return dt.replace(second=59, microsecond=999999)
+            elif period == "hour":
+                return dt.replace(minute=59, second=59, microsecond=999999)
+            elif period == "day":
+                return dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+            elif period == "week":
+                days_till_end_of_week = 6 - dt.weekday()
+                return (dt + datetime.timedelta(days=days_till_end_of_week)).replace(
+                    hour=23,
+                    minute=59,
+                    second=59,
+                    microsecond=999999,
+                )
+            else:
+                raise ValueError(f"Invalid period: {period}")
+
+        from whenever import Weekday
+
         zdt = _whenever_zdt_from_py(dt)
         if period == "second":
             zdt = zdt.replace(nanosecond=999999999)
@@ -321,6 +342,12 @@ def start_of_day(dt: datetime.datetime | DateTime) -> datetime.datetime:
         ValueError: If an invalid unit is specified.
     """
     if sys.version_info >= (3, 13):
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+
+        if not isinstance(dt.tzinfo, ZoneInfo):
+            return dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
         zdt = _whenever_zdt_from_py(dt)
         zdt = (
             zdt.start_of("day")

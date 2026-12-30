@@ -23,7 +23,7 @@ def main():
 
     (
         __development_base_path__ / "src" / "prefect" / "settings" / "_types.py"
-    ).write_text(contents)
+    ).write_text(contents, encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

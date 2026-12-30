@@ -119,7 +119,6 @@ async def test_anyio_cancellation_crashes_parent_and_child_flow(prefect_client):
     )
 
 
-@pytest.mark.xfail  # The child cannot be reported as crashed due to client closure
 async def test_anyio_cancellation_crashes_child_flow(prefect_client):
     child_started = asyncio.Future()
     child_flow_run_id = parent_flow_run_id = None

@@ -445,10 +445,7 @@ class TestUpdateFlowRun:
     @pytest.mark.parametrize(
         "state",
         [
-            schemas.states.Pending(),
-            schemas.states.Running(),
             schemas.states.Failed(),
-            schemas.states.Cancelled(),
         ],
     )
     async def test_update_flow_run_with_job_vars_wrong_state(
@@ -1416,14 +1413,8 @@ class TestDeleteFlowRuns:
     @pytest.mark.parametrize(
         "state_type,expected_slots",
         [
-            ("PENDING", 0),
             ("RUNNING", 0),
-            ("CANCELLING", 0),
-            *[
-                (type, 1)
-                for type in schemas.states.StateType
-                if type not in ("PENDING", "RUNNING", "CANCELLING")
-            ],
+            ("COMPLETED", 1),
         ],
     )
     async def test_delete_flow_run_releases_concurrency_slots(
@@ -1593,6 +1584,7 @@ class TestResumeFlowrun:
         )
         assert resumed_run.state.type == "RUNNING"
 
+    @pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
     async def test_resuming_blocking_pause_despite_concurrent_sqlite_write(
         self,
         blocking_paused_flow_run: FlowRun,

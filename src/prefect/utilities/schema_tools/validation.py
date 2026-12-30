@@ -1,3 +1,4 @@
+import ast
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
@@ -127,13 +128,28 @@ def is_valid(obj: dict[str, Any], schema: ObjectSchema) -> bool:
     return not errors
 
 
+def _extract_required_property(message: str) -> str:
+    suffix = " is a required property"
+    if message.endswith(suffix):
+        raw_name = message[: -len(suffix)]
+        try:
+            parsed = ast.literal_eval(raw_name)
+        except (SyntaxError, ValueError):
+            pass
+        else:
+            if isinstance(parsed, str):
+                return parsed
+    return message.partition(" ")[0].strip("'")
+
+
 def prioritize_placeholder_errors(
     errors: list[JSONSchemaValidationError],
 ) -> list[JSONSchemaValidationError]:
-    errors_by_path: dict[str, list[JSONSchemaValidationError]] = defaultdict(list)
+    errors_by_path: dict[tuple[Any, ...], list[JSONSchemaValidationError]] = (
+        defaultdict(list)
+    )
     for error in errors:
-        path_str = "->".join(str(p) for p in error.relative_path)
-        errors_by_path[path_str].append(error)
+        errors_by_path[tuple(error.relative_path)].append(error)
 
     filtered_errors: list[JSONSchemaValidationError] = []
     for grouped_errors in errors_by_path.values():
@@ -158,6 +174,12 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
     # is a placeholder error, we want only want to use the placeholder error.
     errors = prioritize_placeholder_errors(errors)
 
+    # Index child error nodes per parent list so merging duplicate nodes stays
+    # O(1) per path segment rather than scanning sibling entries linearly.
+    children_by_parent: dict[int, dict[tuple[str, type, int | str], dict[str, Any]]] = (
+        defaultdict(dict)
+    )
+
     for error in errors:
         # If the Placeholder is not representing an error, we can skip it
         if isinstance(error.instance, Placeholder) and not error.instance.is_error:
@@ -168,41 +190,23 @@ def build_error_obj(errors: list[JSONSchemaValidationError]) -> dict[str, Any]:
         # Required errors should be moved one level down to the property
         # they're associated with, so we add an extra level to the path.
         if error.validator == "required":  # type: ignore
-            required_field = error.message.partition(" ")[0].strip("'")
-            path.append(required_field)
+            path.append(_extract_required_property(error.message))
 
         current: list[Any] = error_response["errors"]
 
-        # error at the root, just append the error message
-        if not path:
-            current.append(error.message)
-
         while path:
             part = path.popleft()
-            if isinstance(part, int):
-                if not path:
-                    current.append({"index": part, "errors": [error.message]})
-                else:
-                    for entry in current:
-                        if isinstance(entry, dict) and entry.get("index") == part:
-                            current = cast(list[Any], entry["errors"])
-                            break
-                    else:
-                        new_entry: dict[str, Any] = {"index": part, "errors": []}
-                        current.append(new_entry)
-                        current = new_entry["errors"]
-            else:
-                if not path:
-                    current.append({"property": part, "errors": [error.message]})
-                else:
-                    for entry in current:
-                        if isinstance(entry, dict) and entry.get("property") == part:
-                            current = entry.get("errors", [])
-                            break
-                    else:
-                        new_entry = {"property": part, "errors": []}
-                        current.append(new_entry)
-                        current = new_entry["errors"]
+            key = "index" if isinstance(part, int) else "property"
+            parent_children = children_by_parent[id(current)]
+            child_key = (key, type(part), part)
+            entry = parent_children.get(child_key)
+            if entry is None:
+                entry = {key: part, "errors": []}
+                current.append(entry)
+                parent_children[child_key] = entry
+            current = cast(list[Any], entry["errors"])
+
+        current.append(error.message)
 
     valid = not bool(error_response["errors"])
     error_response["valid"] = valid

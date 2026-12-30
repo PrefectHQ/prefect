@@ -1053,21 +1053,14 @@ class TestCreateDeployment:
             " 'string'" in response.text
         )
 
-    @pytest.mark.parametrize(
-        "ref",
-        [
-            "https://a.example.com/schema.json",
-            "http://b.example.com.namespace.svc/schema.json",
-            "http://169.254.169.254/latest/meta-data/",
-        ],
-    )
     async def test_create_deployment_external_ref_schema_does_not_fetch(
         self,
-        ref,
         client,
         flow,
         work_pool,
     ):
+        # tests/utilities/schema_tools/test_ssrf.py covers the other host classes.
+        ref = "http://169.254.169.254/latest/meta-data/"
         data = dict(
             name="My Deployment",
             flow_id=str(flow.id),

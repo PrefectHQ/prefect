@@ -535,6 +535,7 @@ async def test_loads_automations_at_startup(
         load_automations.assert_awaited_once_with(open_automations_session)
 
 
+@pytest.mark.db
 async def test_resets_the_events_clock_at_startup_and_shutdown(
     frozen_time: DateTime,
 ):
@@ -564,6 +565,7 @@ async def test_resets_the_events_clock_at_startup_and_shutdown(
     assert await triggers.get_known_events_clock_offset(frozen_time) is None
 
 
+@pytest.mark.db
 async def test_events_clock_stays_unknown_while_the_consumer_is_stopping(
     advance_time: Callable[[timedelta], DateTime],
     periodic_evaluation: mock.AsyncMock,
@@ -603,6 +605,7 @@ async def test_events_clock_idle_timer_starts_after_reconciling(
         assert await triggers.get_known_events_clock_offset(reconciled_at[0]) is None
 
 
+@pytest.mark.db
 async def test_events_clock_stays_unknown_while_the_consumer_is_starting(
     advance_time: Callable[[timedelta], DateTime],
     monkeypatch: pytest.MonkeyPatch,
@@ -729,6 +732,7 @@ async def test_automation_update_replaces_name_matches(
     assert list(triggers.find_interested_triggers(updated_event)) == [updated.trigger]
 
 
+@pytest.mark.db
 async def test_only_considers_messages_with_attributes(
     effective_automations,
     reactive_evaluation: mock.AsyncMock,
@@ -744,6 +748,7 @@ async def test_only_considers_messages_with_attributes(
         reactive_evaluation.assert_not_awaited()
 
 
+@pytest.mark.db
 async def test_only_considers_messages_that_are_not_log_writes(
     effective_automations,
     reactive_evaluation: mock.AsyncMock,

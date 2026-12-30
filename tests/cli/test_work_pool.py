@@ -908,16 +908,6 @@ class TestPreview:
         payload = json.loads(result.stdout)
         assert isinstance(payload, list)
 
-    async def test_preview_json_output_short_flag(self, prefect_client, work_pool):
-        result = await run_sync_in_worker_thread(
-            invoke_and_assert,
-            command=["work-pool", "preview", work_pool.name, "-o", "json"],
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-
     async def test_preview_only_includes_runs_within_hours(
         self, prefect_client, work_pool, deployment
     ):

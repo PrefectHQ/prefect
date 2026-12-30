@@ -13,9 +13,11 @@ from prefect.server import models, schemas
 from prefect.server.database import orm_models
 from prefect.server.models import block_schemas as bs_module
 from prefect.server.models.block_schemas import (
+    _construct_block_schema_fields_with_block_references,
     _construct_block_schema_spec_definitions,
     _construct_full_block_schema,
     _find_block_schema_via_checksum,
+    _group_block_schema_references_by_parent,
     read_block_schema_by_checksum,
 )
 from prefect.server.schemas.core import BlockSchema
@@ -1486,3 +1488,229 @@ class TestChecksumIndexRegression:
 
         # The index and the linear scan must agree.
         assert checksum_index[shared_checksum] is linear_scan_result
+
+
+class TestReferencesByParentRegression:
+    """Regression tests for grouping block schema references by parent ID."""
+
+    def _make_block_schema(
+        self,
+        checksum: str,
+        fields=None,
+        block_type_slug: str = "test-block",
+    ) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=uuid.uuid4(),
+            checksum=checksum,
+            fields=fields
+            if fields is not None
+            else {"title": checksum, "type": "object", "block_schema_references": {}},
+            block_type=SimpleNamespace(slug=block_type_slug),
+            block_type_id=uuid.uuid4(),
+        )
+
+    def test_grouped_references_match_linear_scan_with_nested_duplicate_and_union_refs(
+        self,
+    ):
+        root_a = self._make_block_schema(
+            "sha256:root-a",
+            {"title": "RootA", "type": "object", "block_schema_references": {}},
+            "root-a",
+        )
+        root_b = self._make_block_schema(
+            "sha256:root-b",
+            {"title": "RootB", "type": "object", "block_schema_references": {}},
+            "root-b",
+        )
+        mid = self._make_block_schema(
+            "sha256:mid",
+            {"title": "Mid", "type": "object", "block_schema_references": {}},
+            "mid",
+        )
+        leaf_1 = self._make_block_schema(
+            "sha256:leaf-1",
+            {"title": "Leaf1", "type": "object", "block_schema_references": {}},
+            "leaf-1",
+        )
+        leaf_2 = self._make_block_schema(
+            "sha256:leaf-2",
+            {"title": "Leaf2", "type": "object", "block_schema_references": {}},
+            "leaf-2",
+        )
+
+        rows = [
+            (root_a, None, None),
+            (root_b, None, None),
+            (mid, "mid_ref", root_a.id),
+            (leaf_1, "dup_ref", mid.id),
+            (leaf_1, "dup_ref", mid.id),
+            (leaf_1, "union_ref", root_a.id),
+            (leaf_2, "union_ref", root_a.id),
+            (leaf_2, "other_ref", root_b.id),
+        ]
+        grouped = _group_block_schema_references_by_parent(rows)
+
+        for parent in (root_a, root_b, mid, leaf_1, leaf_2):
+            with_group = _construct_block_schema_fields_with_block_references(
+                parent, rows, references_by_parent=grouped
+            )
+            without_group = _construct_block_schema_fields_with_block_references(
+                parent, rows
+            )
+            assert with_group == without_group
+
+        assert root_a.fields["block_schema_references"] == {}
+        constructed_a = _construct_full_block_schema(
+            rows,
+            root_block_schema=root_a,
+            references_by_parent=grouped,
+        )
+        constructed_a_scan = _construct_full_block_schema(
+            rows,
+            root_block_schema=root_a,
+            references_by_parent=None,
+        )
+        assert constructed_a.fields == constructed_a_scan.fields
+        assert constructed_a.fields["block_schema_references"]["union_ref"] == [
+            {"block_schema_checksum": "sha256:leaf-1", "block_type_slug": "leaf-1"},
+            {"block_schema_checksum": "sha256:leaf-2", "block_type_slug": "leaf-2"},
+        ]
+        assert list(constructed_a.fields["definitions"].keys()) == [
+            "Mid",
+            "Leaf1",
+            "Leaf2",
+        ]
+
+        constructed_b = _construct_full_block_schema(
+            rows,
+            root_block_schema=root_b,
+            references_by_parent=grouped,
+        )
+        assert constructed_b.fields["block_schema_references"] == {
+            "other_ref": {
+                "block_schema_checksum": "sha256:leaf-2",
+                "block_type_slug": "leaf-2",
+            }
+        }
+
+    def test_grouped_references_miss_does_not_fall_back_to_scan(self):
+        parent = self._make_block_schema("sha256:parent")
+        child = self._make_block_schema("sha256:child")
+        rows = [(parent, None, None), (child, "child_ref", parent.id)]
+
+        result = _construct_block_schema_fields_with_block_references(
+            parent, rows, references_by_parent={}
+        )
+        assert result["block_schema_references"] == {}
+
+    async def test_read_block_schemas_groups_references_once_without_scanning(
+        self, session
+    ):
+        """`read_block_schemas` groups reference rows once per query and never
+        scans the full row list when reconstructing each schema (including
+        nested schemas and many unrelated schemas).
+        """
+        warnings.filterwarnings("ignore", category=UserWarning)
+
+        class RefLeaf(Block):
+            value: str
+
+        class RefMid(Block):
+            leaf: RefLeaf
+
+        class RefOuter(Block):
+            mid: RefMid
+
+        bt_leaf = await models.block_types.create_block_type(
+            session=session, block_type=RefLeaf._to_block_type()
+        )
+        bt_mid = await models.block_types.create_block_type(
+            session=session, block_type=RefMid._to_block_type()
+        )
+        bt_outer = await models.block_types.create_block_type(
+            session=session, block_type=RefOuter._to_block_type()
+        )
+        await models.block_schemas.create_block_schema(
+            session=session,
+            block_schema=RefLeaf._to_block_schema(block_type_id=bt_leaf.id),
+        )
+        await models.block_schemas.create_block_schema(
+            session=session,
+            block_schema=RefMid._to_block_schema(block_type_id=bt_mid.id),
+        )
+        await models.block_schemas.create_block_schema(
+            session=session,
+            block_schema=RefOuter._to_block_schema(block_type_id=bt_outer.id),
+        )
+
+        # Add unrelated schemas so an O(N^2) scan would visit every row for each root.
+        for i in range(25):
+            unrelated = type(
+                f"UnrelatedBlock{i}",
+                (Block,),
+                {"__annotations__": {f"field_{i}": str}},
+            )
+            bt = await models.block_types.create_block_type(
+                session=session, block_type=unrelated._to_block_type()
+            )
+            await models.block_schemas.create_block_schema(
+                session=session,
+                block_schema=unrelated._to_block_schema(block_type_id=bt.id),
+            )
+
+        class CountingRows(list):
+            def __init__(self, items):
+                super().__init__(items)
+                self.iter_count = 0
+
+            def __iter__(self):
+                self.iter_count += 1
+                return super().__iter__()
+
+        real_fields = bs_module._construct_block_schema_fields_with_block_references
+        real_construct = bs_module._construct_full_block_schema
+        observed_construct_maps: list = []
+        observed_field_maps: list = []
+        total_row_scans = 0
+
+        def spy_construct(*args, **kwargs):
+            observed_construct_maps.append(kwargs.get("references_by_parent"))
+            return real_construct(*args, **kwargs)
+
+        def spy_fields(parent, rows, references_by_parent=None):
+            nonlocal total_row_scans
+            observed_field_maps.append(references_by_parent)
+            counting_rows = CountingRows(rows)
+            result = real_fields(
+                parent, counting_rows, references_by_parent=references_by_parent
+            )
+            total_row_scans += counting_rows.iter_count
+            return result
+
+        with (
+            patch.object(
+                bs_module, "_construct_full_block_schema", side_effect=spy_construct
+            ),
+            patch.object(
+                bs_module,
+                "_construct_block_schema_fields_with_block_references",
+                side_effect=spy_fields,
+            ),
+        ):
+            result = await models.block_schemas.read_block_schemas(session=session)
+
+        assert len(result) >= 28
+        assert len(observed_construct_maps) >= 30
+        assert all(m is not None for m in observed_construct_maps)
+        first_map = observed_construct_maps[0]
+        assert all(m is first_map for m in observed_construct_maps)
+        assert all(m is first_map for m in observed_field_maps)
+        assert total_row_scans == 0
+
+        outer_schema = next(
+            (bs for bs in result if bs.fields.get("title") == "RefOuter"), None
+        )
+        assert outer_schema is not None
+        assert "mid" in outer_schema.fields["block_schema_references"]
+        assert "RefMid" in outer_schema.fields["definitions"]
+        assert "RefLeaf" in outer_schema.fields["definitions"]

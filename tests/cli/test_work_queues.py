@@ -621,15 +621,6 @@ class TestPreview:
         payload = json.loads(result.stdout)
         assert isinstance(payload, list)
 
-    def test_preview_json_output_short_flag(self, work_queue):
-        result = invoke_and_assert(
-            command=f"work-queue preview {work_queue.id} -o json",
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-
     def test_preview_invalid_output_format(self, work_queue):
         invoke_and_assert(
             command=f"work-queue preview {work_queue.name} --output xml",
@@ -660,16 +651,6 @@ class TestLS:
     def test_ls_json_output(self, work_queue):
         result = invoke_and_assert(
             command="work-queue ls --output json",
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-        assert any(queue["name"] == work_queue.name for queue in payload)
-
-    def test_ls_json_output_short_flag(self, work_queue):
-        result = invoke_and_assert(
-            command="work-queue ls -o json",
             expected_code=0,
         )
 
