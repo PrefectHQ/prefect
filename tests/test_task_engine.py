@@ -4733,10 +4733,12 @@ class TestTransactionHooks:
         assert await state.result() == "acquired"
         assert events == ["parent_commit"]
 
+    @pytest.mark.parametrize("failure_mode", ["raise", "return_failed"])
     @pytest.mark.parametrize("is_async", [False, True])
     async def test_immediate_retry_on_running_hook_runs_outside_failed_attempt_transaction(
         self,
         is_async: bool,
+        failure_mode: str,
     ):
         attempts = 0
         events: list[str] = []
@@ -4765,14 +4767,16 @@ class TestTransactionHooks:
             if tr.run_count == 2:
                 await hook_child()
 
-        def flaky() -> str:
+        def flaky() -> str | State:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
+                if failure_mode == "return_failed":
+                    return Failed(message="transient")
                 raise RuntimeError("transient")
             return "recovered"
 
-        async def async_flaky() -> str:
+        async def async_flaky() -> str | State:
             return flaky()
 
         flaky_task = task(

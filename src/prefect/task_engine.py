@@ -450,6 +450,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: Optional[TaskRun] = None
     _client: Optional[SyncPrefectClient] = None
     _attempt_transaction: Optional[Transaction] = field(default=None, init=False)
+    _deferred_retry_hook_state: Optional[State] = field(default=None, init=False)
 
     @property
     def client(self) -> SyncPrefectClient:
@@ -748,7 +749,13 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             self.set_state(new_state, force=True)
             # Call on_running hooks if we transitioned to a Running state (immediate retry)
             if new_state.is_running():
-                self.call_hooks(new_state)
+                if (
+                    self._attempt_transaction is not None
+                    and get_transaction() is self._attempt_transaction
+                ):
+                    self._deferred_retry_hook_state = new_state
+                else:
+                    self.call_hooks(new_state)
             self.retries: int = self.retries + 1
             return True
         elif self.retries >= self.task.retries:
@@ -1058,6 +1065,11 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn._attach_to_parent:
                     self._attempt_transaction = None
 
+        if self._deferred_retry_hook_state is not None:
+            deferred_state = self._deferred_retry_hook_state
+            self._deferred_retry_hook_state = None
+            self.call_hooks(deferred_state)
+
     def _propagate_attempt_rollback(self) -> None:
         txn = self._attempt_transaction
         self._attempt_transaction = None
@@ -1075,6 +1087,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         # reenter the run context to ensure it is up to date for every run
         with self.setup_run_context():
             self._attempt_transaction = None
+            self._deferred_retry_hook_state = None
             propagate_rollback = True
             try:
                 # Warn if timeout is set but we're not on the main thread
@@ -1142,6 +1155,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: TaskRun | None = None
     _client: Optional[PrefectClient] = None
     _attempt_transaction: Optional[AsyncTransaction] = field(default=None, init=False)
+    _deferred_retry_hook_state: Optional[State] = field(default=None, init=False)
 
     @property
     def client(self) -> PrefectClient:
@@ -1453,7 +1467,13 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             await self.set_state(new_state, force=True)
             # Call on_running hooks if we transitioned to a Running state (immediate retry)
             if new_state.is_running():
-                await self.call_hooks(new_state)
+                if (
+                    self._attempt_transaction is not None
+                    and get_transaction() is self._attempt_transaction
+                ):
+                    self._deferred_retry_hook_state = new_state
+                else:
+                    await self.call_hooks(new_state)
             self.retries: int = self.retries + 1
             return True
         elif self.retries >= self.task.retries:
@@ -1765,6 +1785,11 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 if txn._attach_to_parent:
                     self._attempt_transaction = None
 
+        if self._deferred_retry_hook_state is not None:
+            deferred_state = self._deferred_retry_hook_state
+            self._deferred_retry_hook_state = None
+            await self.call_hooks(deferred_state)
+
     async def _propagate_attempt_rollback(self) -> None:
         txn = self._attempt_transaction
         self._attempt_transaction = None
@@ -1781,6 +1806,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         # reenter the run context to ensure it is up to date for every run
         async with self.setup_run_context():
             self._attempt_transaction = None
+            self._deferred_retry_hook_state = None
             propagate_rollback = True
             try:
                 with timeout_async(
