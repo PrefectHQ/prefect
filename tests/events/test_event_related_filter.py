@@ -10,11 +10,17 @@ import pytest
 import sqlalchemy as sa
 
 from prefect.events.filters import EventRelatedFilter as ClientEventRelatedFilter
+from prefect.events.filters import (
+    _matches_like_expression as client_matches_like_expression,
+)
 from prefect.events.schemas.events import Event as ClientEvent
 from prefect.server.events.filters import (
     EventRelatedFilter as ServerEventRelatedFilter,
 )
 from prefect.server.events.filters import _is_like_match_expression
+from prefect.server.events.filters import (
+    _matches_like_expression as server_matches_like_expression,
+)
 from prefect.server.events.schemas.events import Event as ServerEvent
 
 
@@ -160,3 +166,14 @@ def test_related_label_query_path_is_case_sensitive_on_sqlite():
                 sa.select(sa.func.count()).select_from(table).where(clause)
             ).scalar()
             assert bool(found) is expected, match_expression
+
+
+@pytest.mark.parametrize(
+    "matches_like_expression",
+    [client_matches_like_expression, server_matches_like_expression],
+)
+def test_many_star_label_pattern_does_not_backtrack(matches_like_expression):
+    # A subscriber-supplied pattern with many `*` segments must not stall
+    # matching (a translated regex backtracks catastrophically here).
+    assert not matches_like_expression("*a" * 20 + "*b", "a" * 40)
+    assert matches_like_expression("*a" * 20, "a" * 40)
