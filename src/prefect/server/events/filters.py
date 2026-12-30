@@ -297,7 +297,11 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
     against an equally long value). Anchored segments are checked with
     `startswith` and unanchored segments are located with `str.find`,
     so the scanning happens in C string operations rather than a
-    Python loop over pattern positions.
+    Python loop over pattern positions. Candidate verification for a
+    segment containing `?` is budgeted: if its literal runs almost
+    match at many anchor positions, the search switches to
+    intersecting the runs' occurrence sets instead of rechecking a
+    long run at every candidate.
     """
     if value is None:
         return False
@@ -327,11 +331,70 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
             offset += len(run) + 1
         return True
 
+    def find_segment_by_occurrence(
+        runs: list[tuple[int, str]], segment: str, start: int, limit: int
+    ) -> int | None:
+        # Candidate start positions as bits in an int, narrowed by
+        # intersecting each literal run's occurrence set (shifted by
+        # the run's offset within the segment) instead of verifying
+        # every run at every candidate position.
+        width = limit - len(segment) - start + 1
+        if width <= 0:
+            return None
+        candidates = (1 << width) - 1
+        # Rarest runs first, so an absent or rare run settles the
+        # search before frequent runs are intersected. Occurrence
+        # counts are capped, and only the longest and shortest
+        # distinct runs are counted.
+        distinct = sorted({run for _, run in runs}, key=len, reverse=True)
+        counts: dict[str, int] = {}
+        for run in dict.fromkeys(distinct[:64] + distinct[-64:]):
+            count = 0
+            position = value.find(run, start, limit)
+            while position != -1 and count <= 64:
+                count += 1
+                position = value.find(run, position + 1, limit)
+            if count == 0:
+                return None
+            counts[run] = count
+        ordered = sorted(
+            runs, key=lambda item: (counts.get(item[1], 65), -len(item[1]))
+        )
+        occurrence_masks: dict[str, int] = {}
+        for run_offset, run in ordered:
+            if run not in occurrence_masks:
+                bits = bytearray((limit - start + 8) // 8)
+                position = value.find(run, start, limit)
+                while position != -1:
+                    index = position - start
+                    bits[index >> 3] |= 1 << (index & 7)
+                    position = value.find(run, position + 1, limit)
+                occurrence_masks[run] = int.from_bytes(bits, "little")
+            candidates &= occurrence_masks[run] >> run_offset
+            if not candidates:
+                return None
+            if candidates.bit_count() <= 32:
+                break
+        # Either every run was intersected, so any remaining candidate
+        # matches, or few enough candidates remain to verify directly.
+        while candidates:
+            lowest = candidates & -candidates
+            candidate = start + lowest.bit_length() - 1
+            if segment_matches_at(segment, candidate):
+                return candidate + len(segment)
+            candidates ^= lowest
+        return None
+
     def find_segment(segment: str, start: int, limit: int) -> int | None:
         # Earliest match of `segment` at or after `start` that ends by
         # `limit`, returned as its end offset. The segment's longest
         # literal run anchors the search via `str.find`; the remaining
-        # runs are then verified at their fixed offsets.
+        # runs are then verified at their fixed offsets. Verification
+        # work is budgeted: a segment whose runs almost match at many
+        # anchor positions (for example `a...a?a...ab` against a long
+        # run of `a`s) would otherwise recheck a long run at every
+        # candidate, so past the budget the search switches to
+        # intersecting occurrence sets.
         runs: list[tuple[int, str]] = []
         offset = 0
         for run in segment.split("?"):
@@ -342,6 +405,9 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
             end = start + len(segment)
             return end if end <= limit else None
         anchor_offset, anchor = max(runs, key=lambda item: len(item[1]))
+        other_runs = [item for item in runs if item[0] != anchor_offset]
+        budget = max(65_536, limit - start + len(segment))
+        work = 0
         search_from = start + anchor_offset
         search_until = limit - (len(segment) - anchor_offset - len(anchor))
         while True:
@@ -349,11 +415,17 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
             if found == -1:
                 return None
             candidate = found - anchor_offset
-            if all(
-                value.startswith(run, candidate + run_offset)
-                for run_offset, run in runs
-                if run_offset != anchor_offset
-            ):
+            matched = True
+            for run_offset, run in other_runs:
+                work += len(run) + 1
+                if work > budget:
+                    return find_segment_by_occurrence(
+                        runs, segment, start, limit
+                    )
+                if not value.startswith(run, candidate + run_offset):
+                    matched = False
+                    break
+            if matched:
                 return candidate + len(segment)
             search_from = found + 1
 
