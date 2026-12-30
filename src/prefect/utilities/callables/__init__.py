@@ -61,6 +61,12 @@ def copy_function(fn: Callable[..., Any]) -> Callable[..., Any]:
             setattr(clone, attribute, getattr(fn, attribute))
         except AttributeError:
             pass
+    try:
+        # On Python 3.14+ WRAPPER_ASSIGNMENTS only carries the deferred `__annotate__`
+        clone.__annotations__ = dict(fn.__annotations__)
+    except Exception:
+        # Deferred annotations that cannot be resolved yet stay deferred
+        pass
     clone.__kwdefaults__ = fn.__kwdefaults__.copy() if fn.__kwdefaults__ else None
     clone.__dict__.update(fn.__dict__)
     return clone
