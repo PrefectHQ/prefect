@@ -44,7 +44,8 @@ jobs:
         env:
           VITE_AMPLITUDE_API_KEY: ${{ secrets.AMPLITUDE_API_KEY }}
         run: |
-          uv run prefect dev build-ui
+          # Older revisions selected via workflow_dispatch require both bundles.
+          uv run prefect dev build-ui --include-v2
 
       - name: Check git diff
         run: |
