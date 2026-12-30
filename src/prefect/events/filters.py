@@ -365,6 +365,8 @@ def _matches_like_expression(expected: str, value: str | None) -> bool:
     if match and last:
         match = position <= limit and segment_matches_at(last, limit)
     return not match if negated else match
+
+
 class AutomationFilterId(PrefectBaseModel):
     """Filter by `Automation.id`."""
 
