@@ -184,3 +184,9 @@ def test_star_label_patterns_do_not_backtrack(
     assert matches_like_expression("*a" * 20, "a" * 40)
     assert not matches_like_expression("*" + "a" * 100 + "b", "a" * 200)
     assert matches_like_expression("*" + "a" * 100, "a" * 200)
+    # A very long pattern against a short value must be rejected before
+    # any per-position preparation, however the wildcards are arranged.
+    assert not matches_like_expression("a" * 100_000, "a" * 10)
+    assert matches_like_expression("!" + "a" * 100_000, "a" * 10)
+    assert not matches_like_expression("*a" * 50_000, "a" * 10)
+    assert not matches_like_expression("?" * 100_000, "a" * 10)
