@@ -17,6 +17,23 @@ Follow the linked setup instructions, then try this prompt with the path to your
 Your assistant receives the DAG source. Remove secrets before sharing it.
 The tool checks Python syntax. [Compare the results](#validate-functional-equivalence) with your original DAG before switching schedules.
 
+## Migrate from Airflow 2 or Airflow 3
+
+The Airflow code in this guide uses Airflow 3. You can convert an Airflow 2 DAG directly, without upgrading Airflow first.
+
+If you're choosing between the two moves, both involve editing DAG files. How much an Airflow 3 upgrade changes depends on what your DAGs use:
+
+| In your Airflow 2 DAG | On Airflow 3 | In Prefect |
+|---------|---------|---------|
+| `from airflow.operators.python import PythonOperator` | Still imports, with a deprecation warning. The new path is `airflow.providers.standard.operators.python`. | [`@task`](/v3/concepts/tasks) |
+| `schedule_interval="@daily"` | Raises a `TypeError`. Use `schedule`. | A [schedule](/v3/concepts/schedules) on the deployment |
+| `execution_date` in task context | Removed. Use `logical_date`. | A [flow parameter](#dates-and-backfills) |
+| `SubDagOperator` | Removed. Use TaskGroups. | A [nested flow](/v3/concepts/flows) |
+| `sla` and `sla_miss_callback` | Removed. Use Deadline Alerts (Airflow 3.1 and later). | An [automation](/v3/concepts/automations) |
+| Task code that queries the metadata database | Restricted. Use the Airflow API or Python client. | The [Prefect client](/v3/advanced/api-client) |
+
+See Airflow's [upgrade guide](https://airflow.apache.org/docs/apache-airflow/stable/installation/upgrading_to_airflow3.html) for the full list of changes.
+
 ## Map Airflow concepts to Prefect
 
 This table provides a quick reference for migrating key Airflow concepts to their Prefect equivalents. Click on each concept to jump to a detailed explanation.
@@ -30,6 +47,7 @@ This table provides a quick reference for migrating key Airflow concepts to thei
 | [**XComs**](#define-a-prefect-flow)  | [**Return Values**](#define-a-prefect-flow)           | Prefect tasks return data directly; no need for XComs or metadata storage. |
 | [**Hooks & Connections**](#airflow-hooks-and-integrations) | [**Blocks & Integrations**](#airflow-hooks-and-integrations)           | Prefect replaces Hooks with **Blocks** for secure resource management. |
 | [**Sensors**](#airflow-sensors) | [**Triggers & Event-Driven Flows**](#airflow-sensors) | Prefect uses external event triggers or lightweight polling flows. |
+| [**Assets**](#airflow-assets) (Datasets in Airflow 2) | [**Event triggers**](#airflow-assets) | A trigger on the downstream deployment starts it when an upstream event arrives. |
 | [**Airflow UI**](#observability) | [**Prefect UI**](#observability)             | Prefect provides real-time monitoring, task logs, and automation features. |
 
 Compare how each system runs tasks and passes data between them.
@@ -73,14 +91,14 @@ In this phase, you will **rewrite your Airflow DAGs as Prefect flows and tasks**
 Let's break down the conversion process step-by-step, and walk through a concrete example.
 
 ### Choose a DAG to convert
-This Airflow 2.10 DAG doubles three numbers and prints the result. Each downstream task reads the previous task’s return value from XCom.
+This Airflow 3 DAG doubles three numbers and prints the result. Each downstream task reads the previous task’s return value from XCom.
 
 {/* pmd-metadata: notest */}
 ```python
 from datetime import datetime, timezone
 
-from airflow import DAG
-from airflow.operators.python import PythonOperator
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG
 
 
 def extract_fn():
@@ -150,11 +168,11 @@ Run `python etl_flow.py` in your Prefect environment. Check that the load task p
 Configure the daily schedule on the [deployment](#prefect-deployment).
 
 ### Branching and conditional logic
-In Airflow, conditional branching is typically handled using BranchPythonOperator, ShortCircuitOperator, or trigger rules, requiring explicit DAG constructs to determine execution paths. Prefect simplifies branching by leveraging standard Python if/else logic directly within flows.
+In Airflow, conditional branching is typically handled using `BranchPythonOperator`, `ShortCircuitOperator`, or trigger rules, requiring explicit DAG constructs to determine execution paths. Prefect simplifies branching by leveraging standard Python if/else logic directly within flows.
 
 **Implementing Branching in Prefect**
 
-Instead of using BranchPythonOperator and dummy tasks for joining paths, you can structure conditional execution using native Python control flow:
+Instead of using `BranchPythonOperator` and empty tasks for joining paths, you can structure conditional execution using native Python control flow:
 
 {/* pmd-metadata: notest */}
 ```python
@@ -173,11 +191,11 @@ def my_flow():
 |-------------|-----------------------------------|-----------------------------|
 | **Branching Method**  | Often uses specialized operators (`BranchPythonOperator`)  | Uses native Python conditionals (`if/else`) |
 | **Skipped Tasks**  | Unselected branches are explicitly **skipped**  | Prefect **only runs** the executed branch—no skipping needed |
-| **Join Behavior**  | Uses **DummyOperator** to rejoin paths  | Downstream tasks execute **automatically** after the conditional branch |
+| **Join Behavior**  | Often uses `EmptyOperator` to rejoin paths  | Downstream tasks execute **automatically** after the conditional branch |
 
 **Advantages of Prefect’s Approach**
 - **No special operators** — branching is simpler and more intuitive
-- **Cleaner code** — fewer unnecessary tasks like `DummyOperator`
+- **Cleaner code** — fewer placeholder tasks like `EmptyOperator`
 - **No explicit skipping required** — Prefect only executes the called tasks
 
 By using standard Python control flow, Prefect **eliminates complexity** and makes conditional execution more **readable, maintainable, and testable**.
@@ -187,10 +205,37 @@ Airflow DAGs often have retry settings either at the DAG level (`default_args`) 
 
 Use `@task(retries=2, retry_delay_seconds=60)` to retry a task twice on failure, or `@flow(retries=1)` to retry the entire flow once. Prefect **distinguishes flow and task retries**—flow retries rerun all tasks, while task retries rerun only the failed task. Replace Airflow-specific error handling (`on_failure_callback`, sensors) with Prefect's **Retry**, **State Handlers**, or built-in failure notifications.
 
+### Dates and backfills
+Airflow passes each run a logical date, and templates such as `{{ ds }}` are derived from it. In Prefect, make the date a flow parameter and fall back to the run's scheduled start time:
+
+```python
+from datetime import date
+
+from prefect import flow
+from prefect.runtime import flow_run
+
+
+@flow
+def daily_report(report_date: date | None = None):
+    report_date = report_date or flow_run.scheduled_start_time.date()
+    return report_date
+
+
+if __name__ == "__main__":
+    assert daily_report(date(2026, 1, 1)) == date(2026, 1, 1)
+```
+
+Check which date your DAG expects before you switch. With the default Airflow 2 cron schedule, a `@daily` run that starts just after midnight on January 2 has a logical date of January 1.
+Airflow 3 changed the default (`create_cron_data_intervals=False`), so the same run has a logical date of January 2. A Prefect run scheduled for January 2 also has a scheduled start time of January 2. Subtract a day if your Airflow 2 DAG relied on the earlier date.
+
+`scheduled_start_time` is in UTC. If your schedule uses another time zone, convert the value with `.in_timezone()` before you take the date.
+
+Prefect schedules don't have a `catchup` setting. To backfill, call [`run_deployment`](/v3/how-to-guides/deployments/run-deployments) once for each date and pass the date as a parameter.
+
 ### Remove Airflow-specific code
 Go through the DAG code and strip out anything that doesn't apply in Prefect.
 
-This includes: DAG declarations (`DAG(...)` blocks), default_args, Airflow imports (`from airflow...`), XCom push/pull calls (replace with return values), Jinja templating in operator arguments (you can often just compute those values in Python directly or use [Prefect parameters](/v3/concepts/deployments#workflow-scheduling-and-parametrization)).
+This includes: DAG declarations (`DAG(...)` blocks), default_args, Airflow imports (`from airflow...`, including `airflow.sdk`), XCom push/pull calls (replace with return values), Jinja templating in operator arguments (you can often just compute those values in Python directly or use [Prefect parameters](/v3/concepts/deployments#workflow-scheduling-and-parametrization)).
 
 If your DAG used Airflow Variables or Connections (Airflow's way to store config in the Metastore), you'll need to supply those to Prefect tasks via another means - for example, as [environment variables](/v3/concepts/settings-and-profiles#environment-variables) or using [Prefect Blocks](/integrations/integrations) (like a Block for a database connection string). Essentially, your Prefect flow code should look like a regular Python script with functions, not like an Airflow DAG file.
 
@@ -199,13 +244,13 @@ Once you remove the Airflow imports, run the flow in an environment without Airf
 ### Validate functional equivalence
 Once a DAG has been rewritten as a Prefect flow, execute the flow and compare its results with the Airflow DAG to ensure expected outcomes. If discrepancies arise, modify the flow accordingly. Keep in mind the original DAG may have depended on XComs or global variables that you will need to account for.
 
-For each task and special case, including [subDAGs](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html#concepts-subdags) and [TaskGroups](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html#taskgroups), implement them as subflows or Python functions in Prefect. When transitioning from Airflow's TaskFlow API, keep in mind that Prefect's `@task` decorator serves a similar purpose but does not rely on XComs.
+For each task and special case, including SubDAGs (removed in Airflow 3) and [TaskGroups](https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html#taskgroups), implement them as subflows or Python functions in Prefect. When transitioning from Airflow's TaskFlow API, replace `@dag` with `@flow` and import `task` from `prefect` instead of `airflow.sdk`. Prefect's `@task` decorator serves a similar purpose but does not rely on XComs.
 
 After completing these steps, the Prefect flow should accurately replicate the functionality of the Airflow DAG while being more modular and testable. The migration is now complete, and the next step is to focus on deploying and optimizing the new workflows.
 
 ## Infrastructure Migration Considerations
 
-Migrating your code is a big step, but ensuring your workflows run smoothly in Prefect is just as important. Prefect's **flexible execution** makes this easier, supporting Prefect managed execution, local machines, VMs, containers, and Kubernetes with less setup. This section maps Airflowss executors to **Prefect Work Pools and Workers**, while also covering sensors, hooks, logging, and state management to complete your migration.
+Migrating your code is a big step, but ensuring your workflows run smoothly in Prefect is just as important. Prefect's **flexible execution** makes this easier, supporting Prefect managed execution, local machines, VMs, containers, and Kubernetes with less setup. This section maps Airflow's executors to **Prefect Work Pools and Workers**, while also covering sensors, hooks, logging, and state management to complete your migration.
 
 ### Leveraging Prefect Managed Execution
 **Running Flows Without Infrastructure Setup**
@@ -338,8 +383,8 @@ Alternatively, you can use a [prefect.yaml](/v3/how-to-guides/deployment_infra/k
 
 This setup eliminates the need for a long-running scheduler, reducing operational complexity while leveraging Kubernetes for **on-demand, containerized execution**.
 
-#### Airflow CeleryKubernetes
-**Airflow + Celery + Kubernetes (CeleryKubernetes Executor)** or other hybrid: Some Airflow deployments use Celery for distributed scheduling but run tasks in containers or on Kubernetes.
+#### Multiple Airflow executors
+Some Airflow deployments run most tasks on Celery and send others to Kubernetes. Airflow 2 supported this with `CeleryKubernetesExecutor`. Airflow 3 removed that class in favor of configuring multiple executors.
 
 Prefect's model can handle these as well by combining approaches - e.g., use a Kubernetes work pool with multiple worker processes distributed as needed. The general principle is that Prefect **work pools** can cover all these patterns (local, multi-machine, containers, serverless) via configuration, not code, and you manage them via Prefect's UI/CLI.
 
@@ -366,15 +411,18 @@ Deployments can then be configured to use the serverless work pool, allowing Pre
 For setup details, refer to [Prefect's serverless execution documentation](/v3/how-to-guides/deployment_infra/serverless).
 
 ### Airflow Sensors
-Airflow Sensors continuously poll for external conditions, such as file availability or database changes, which can tie up resources. Prefect replaces this with an **event-driven approach**, where external systems trigger flow execution when conditions are met.
+Airflow sensors wait for external conditions, such as file availability or database changes. A sensor in the default `poke` mode holds a worker slot while it waits. Deferrable sensors and `reschedule` mode release it. Prefect replaces sensors with an **event-driven approach**, where external systems trigger flow execution when conditions are met.
 
 **Using External Triggers**
 Instead of using an Airflow `S3KeySensor`, configure an AWS Lambda or EventBridge rule to call the Prefect API when an S3 file is uploaded. Prefect Cloud and Server provide API endpoints to start flows on demand. Prefect's **Automations** can also trigger flows based on specific conditions.
 
 **Handling Polling Scenarios**
-If an external system lacks event-driven capabilities, implement a lightweight **polling flow** that runs on a schedule (e.g., every 5 minutes), checks the condition, and triggers the main flow if met. This approach minimizes idle resource consumption compared to Airflow's persistent sensors.
+If an external system lacks event-driven capabilities, implement a lightweight **polling flow** that runs on a schedule (e.g., every 5 minutes), checks the condition, and triggers the main flow if met. Nothing runs between checks.
 
-Prefect's model eliminates long-running sensor tasks, making workflows **more efficient, scalable, and event-driven**.
+### Airflow assets
+Airflow 3 can schedule a DAG on updates to an `Asset`, which Airflow 2 called a `Dataset`. In Prefect, put a [deployment trigger](/v3/how-to-guides/automations/creating-deployment-triggers) on the downstream deployment. It can start when the upstream flow run completes, or when your code [emits a custom event](/v3/concepts/events).
+
+If you also want lineage for the data your flows produce, Prefect Cloud supports [assets](/v3/concepts/assets) through the `@materialize` decorator.
 
 ### Airflow Hooks and Integrations
 Airflow provides hooks and operators for interacting with external systems (e.g., **JDBC, cloud services, databases**). In Prefect, these integrations are handled through [**Prefect Integrations**](/integrations/integrations) (e.g., `prefect-snowflake`, `prefect-gcp`, `prefect-dbt`) or by directly using the relevant **Python libraries** within tasks.
@@ -444,7 +492,7 @@ This direct execution model eliminates the need to troubleshoot failures through
 In Airflow, monitoring is typically managed through the UI, email alerts on task failures, and external monitoring of the scheduler.
 Prefect provides similar capabilities through _Automations_, which can be configured to trigger alerts via Slack, email, or webhooks based on specific events.
 
-To replicate Airflow's alerting (e.g., failures or SLA misses), configure [**Prefect Automations**](/v3/concepts/automations) to:
+To replicate Airflow's alerting (e.g., failure callbacks, Airflow 2 SLA misses, or Airflow 3 Deadline Alerts), configure [**Prefect Automations**](/v3/concepts/automations) to:
 - Notify on **flow or task failures**.
 - Alert when a **flow run exceeds a specified runtime**.
 - Trigger **custom actions** based on state changes.
@@ -529,7 +577,7 @@ Thorough testing ensures your Prefect flows perform like their Airflow equivalen
 
 **Validation Phase: Temporary Parallel Running (Shadow Mode)**
 - **Keep the Airflow DAG inactive** but available for testing.
-- **Manually trigger** both Airflow and Prefect flows for the same execution date.
+- **Manually trigger** both Airflow and Prefect flows for the same [logical date](#dates-and-backfills).
 - **Write test outputs separately** to prevent conflicts, ensuring parity before stopping Airflow runs.
 
 For batch jobs, this phase should be **brief**, ensuring correctness without long-term dual maintenance.
@@ -541,7 +589,7 @@ Once a Prefect flow is stable, **disable the corresponding Airflow DAG** to prev
 
 - **Missing dependencies:** If a Prefect flow fails with `ImportError`, ensure all required libraries are installed in the execution environment (Docker image, VM, etc.), not just locally.
 - **Credentials & access:** Verify that Prefect workers have the same permissions as Airflow (e.g., service accounts, IAM roles). If using Kubernetes, ensure pods can access necessary databases and APIs.
-- **Scheduling differences:** Airflow schedules may trigger at the end of an interval, while Prefect runs in real-time. Align Cron schedules and time zones if needed.
+- **Scheduling differences:** Prefect starts a run at its scheduled time. If a migrated flow processes the wrong day, compare how [Airflow and Prefect set the date](#dates-and-backfills), then check the time zone on the schedule.
 - **Concurrency & parallelism:** Configure **work pool and flow run concurrency limits** to prevent overlapping jobs. If too many tasks run in parallel, use Prefect's **tags and concurrency controls** to throttle execution.
 - **Error handling & retries:** Test retries by forcing failures. If Airflow used `trigger_rule="all_done"`, implement equivalent logic in Prefect with `try/except`.
 - **Performance monitoring:** Compare Prefect vs. Airflow run times. If slower, check if tasks are running sequentially instead of in parallel (enable mapping, async, or parallel task runners). If too much parallelism, adjust concurrency settings.
