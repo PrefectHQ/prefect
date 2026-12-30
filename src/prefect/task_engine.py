@@ -1123,11 +1123,11 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 self.handle_exception(exc)
                 propagate_rollback = not self.is_running()
             else:
-                propagate_rollback = False
                 if self._deferred_retry_hook_state is not None:
                     deferred_state = self._deferred_retry_hook_state
                     self._deferred_retry_hook_state = None
                     self.call_hooks(deferred_state)
+                propagate_rollback = False
             finally:
                 if propagate_rollback:
                     self._propagate_attempt_rollback()
@@ -1826,11 +1826,11 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                 await self.handle_exception(exc)
                 propagate_rollback = not self.is_running()
             else:
-                propagate_rollback = False
                 if self._deferred_retry_hook_state is not None:
                     deferred_state = self._deferred_retry_hook_state
                     self._deferred_retry_hook_state = None
                     await self.call_hooks(deferred_state)
+                propagate_rollback = False
             finally:
                 if propagate_rollback:
                     await self._propagate_attempt_rollback()
