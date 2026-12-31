@@ -759,6 +759,81 @@ class TestProjectDeploy:
         )
         assert deployment.work_pool_name == "default-pool"
 
+    async def test_project_deploy_missing_variable_work_pool_does_not_fall_back_to_default(
+        self, project_dir: Path, prefect_client: PrefectClient
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="default-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+                "work_pool": {"name": "{{ prefect.variables.missing_pool }}"},
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=1,
+                expected_output_contains=[
+                    "A work pool is required to deploy this flow",
+                ],
+            )
+
+    async def test_project_deploy_templated_default_work_pool_resolves_env_var(
+        self,
+        project_dir: Path,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="env-pool", type="test")
+        )
+        monkeypatch.setenv("DEPLOY_POOL", "env-pool")
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "{{ $DEPLOY_POOL }}"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name",
+                    "prefect worker start --pool 'env-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == "env-pool"
+
     async def test_project_deploy_with_no_deployment_file(
         self, project_dir: Path, prefect_client: PrefectClient
     ):
