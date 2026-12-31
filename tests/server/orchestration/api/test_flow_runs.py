@@ -3427,7 +3427,7 @@ class TestFlowRunInput:
 
         assert response.status_code == 409, response.text
 
-    @pytest.mark.parametrize("key", ["snake_case", "with space", "a/b", "Upper"])
+    @pytest.mark.parametrize("key", ["", "snake_case", "with space", "a/b", "Upper"])
     async def test_422_invalid_key(
         self, key: str, flow_run, client: AsyncClient, session: AsyncSession
     ):
