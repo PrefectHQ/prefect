@@ -83,6 +83,7 @@ type SetFlowRunStateParams = {
  * all    	=> 	['flowRuns']
  * lists  	=>  ['flowRuns', 'list']
  * filter	=>	['flowRuns', 'list', 'filter', {...filters}]
+ * filterRelative	=>	['flowRuns', 'list', 'filter', {...filters}, range]
  * paginate	=>	['flowRuns', 'list', 'paginate', {...filters}]
  * paginateRelative	=>	['flowRuns', 'list', 'paginate', {...filters}, range]
  * counts	=>	['flowRuns', 'count']
@@ -101,6 +102,8 @@ export const queryKeyFactory = {
 	lists: () => [...queryKeyFactory.all(), "list"] as const,
 	filter: (filter: FlowRunsFilter) =>
 		[...queryKeyFactory.lists(), "filter", filter] as const,
+	filterRelative: (filter: FlowRunsFilter, range?: string) =>
+		[...queryKeyFactory.lists(), "filter", filter, range] as const,
 	paginate: (filter: FlowRunsPaginateFilter) =>
 		[...queryKeyFactory.lists(), "paginate", filter] as const,
 	paginateRelative: (filter: FlowRunsPaginateFilter, range?: string) =>
@@ -148,15 +151,36 @@ export const buildFilterFlowRunsQuery = (
 ) => {
 	return queryOptions({
 		queryKey: queryKeyFactory.filter(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST("/flow_runs/filter", {
-				body: filter,
-			});
-			return res.data ?? ([] satisfies FlowRun[]);
-		},
+		queryFn: () => filterFlowRuns(filter),
 		staleTime: 1000,
 		refetchInterval,
 	});
+};
+
+/**
+ * Like `buildFilterFlowRunsQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildFilterFlowRunsRelativeQuery = (
+	filter: FlowRunsFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunsFilter,
+	refetchInterval = 30_000,
+) => {
+	return queryOptions({
+		queryKey: queryKeyFactory.filterRelative(filter, range),
+		queryFn: () => filterFlowRuns(getFilter()),
+		staleTime: 1000,
+		refetchInterval,
+	});
+};
+
+const filterFlowRuns = async (filter: FlowRunsFilter) => {
+	const res = await (await getQueryService()).POST("/flow_runs/filter", {
+		body: filter,
+	});
+	return res.data ?? ([] satisfies FlowRun[]);
 };
 
 /**

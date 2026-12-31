@@ -5,7 +5,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import {
@@ -13,6 +19,7 @@ import {
 	mockPointerEvents,
 } from "@tests/utils/browser";
 import { HttpResponse, http } from "msw";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentWithFlow } from "@/api/deployments";
 import { Toaster } from "@/components/ui/sonner";
@@ -152,7 +159,21 @@ describe("DeploymentsDataTable", () => {
 	});
 
 	it("limits activity runs to the charted window so future scheduled runs don't crowd out recent runs", async () => {
+		const rectSpy = vi
+			.spyOn(Element.prototype, "getBoundingClientRect")
+			.mockReturnValue({
+				width: 240,
+				height: 48,
+				top: 0,
+				left: 0,
+				bottom: 48,
+				right: 240,
+				x: 0,
+				y: 0,
+				toJSON: () => {},
+			});
 		const activityRequests: {
+			limit?: number;
 			flow_runs?: {
 				start_time?: { after_?: string; before_?: string };
 			};
@@ -160,30 +181,229 @@ describe("DeploymentsDataTable", () => {
 		server.use(
 			http.post(buildApiUrl("/flow_runs/filter"), async ({ request }) => {
 				const body = (await request.json()) as {
+					limit?: number;
 					deployments?: { id?: { any_?: string[] } };
+					flow_runs?: {
+						start_time?: { after_?: string; before_?: string };
+					};
 				};
 				if (body.deployments?.id?.any_?.includes(mockDeployment.id)) {
-					activityRequests.push(body as (typeof activityRequests)[number]);
+					activityRequests.push(body);
 				}
 				return HttpResponse.json([]);
 			}),
 		);
 
-		const before = Date.now();
-		render(<DeploymentsDataTableRouter {...defaultProps} />, {
-			wrapper: createWrapper(),
-		});
+		try {
+			const before = Date.now();
+			render(<DeploymentsDataTableRouter {...defaultProps} />, {
+				wrapper: createWrapper(),
+			});
 
-		await waitFor(() => expect(activityRequests.length).toBeGreaterThan(0));
+			await waitFor(() => expect(activityRequests).toHaveLength(1));
 
-		const window = activityRequests[0].flow_runs?.start_time;
-		expect(window?.after_).toBeDefined();
-		expect(window?.before_).toBeDefined();
-		const after = new Date(window?.after_ ?? "").getTime();
-		const beforeTime = new Date(window?.before_ ?? "").getTime();
-		expect(beforeTime).toBeGreaterThanOrEqual(before - 1000);
-		expect(beforeTime).toBeLessThanOrEqual(Date.now());
-		expect(beforeTime - after).toBe(7 * 24 * 60 * 60 * 1000);
+			expect(activityRequests[0].limit).toBe(20);
+			const window = activityRequests[0].flow_runs?.start_time;
+			expect(window?.after_).toBeDefined();
+			expect(window?.before_).toBeDefined();
+			const after = new Date(window?.after_ ?? "").getTime();
+			const beforeTime = new Date(window?.before_ ?? "").getTime();
+			expect(beforeTime).toBeGreaterThanOrEqual(before - 1000);
+			expect(beforeTime).toBeLessThanOrEqual(Date.now());
+			expect(beforeTime - after).toBe(7 * 24 * 60 * 60 * 1000);
+		} finally {
+			rectSpy.mockRestore();
+		}
+	});
+
+	it("does not request activity runs with limit 0 when chart width is unmeasured", async () => {
+		const rectSpy = vi
+			.spyOn(Element.prototype, "getBoundingClientRect")
+			.mockReturnValue({
+				width: 0,
+				height: 48,
+				top: 0,
+				left: 0,
+				bottom: 48,
+				right: 0,
+				x: 0,
+				y: 0,
+				toJSON: () => {},
+			});
+		const activityRequests: Array<{ limit?: number }> = [];
+		server.use(
+			http.post(buildApiUrl("/flow_runs/filter"), async ({ request }) => {
+				const body = (await request.json()) as {
+					limit?: number;
+					deployments?: { id?: { any_?: string[] } };
+				};
+				if (body.deployments?.id?.any_?.includes(mockDeployment.id)) {
+					activityRequests.push({ limit: body.limit });
+				}
+				return HttpResponse.json([]);
+			}),
+		);
+
+		try {
+			render(<DeploymentsDataTableRouter {...defaultProps} />, {
+				wrapper: createWrapper(),
+			});
+
+			await screen.findByText("Test Deployment");
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+			});
+
+			expect(activityRequests).toHaveLength(0);
+		} finally {
+			rectSpy.mockRestore();
+		}
+	});
+
+	it("preserves cell DOM nodes and does not repeat activity requests on re-render", async () => {
+		const rectSpy = vi
+			.spyOn(Element.prototype, "getBoundingClientRect")
+			.mockReturnValue({
+				width: 240,
+				height: 48,
+				top: 0,
+				left: 0,
+				bottom: 48,
+				right: 240,
+				x: 0,
+				y: 0,
+				toJSON: () => {},
+			});
+		const activityRequests: Array<{ limit?: number }> = [];
+		server.use(
+			http.post(buildApiUrl("/flow_runs/filter"), async ({ request }) => {
+				const body = (await request.json()) as {
+					limit?: number;
+					deployments?: { id?: { any_?: string[] } };
+				};
+				if (body.deployments?.id?.any_?.includes(mockDeployment.id)) {
+					activityRequests.push({ limit: body.limit });
+				}
+				return HttpResponse.json([]);
+			}),
+		);
+
+		try {
+			let setSearchValue: ((value: string) => void) | undefined;
+			const Harness = () => {
+				const [search, setSearch] = useState("");
+				setSearchValue = setSearch;
+
+				return (
+					<DeploymentsDataTable
+						{...defaultProps}
+						deployments={[{ ...mockDeployment }]}
+						columnFilters={
+							search ? [{ id: "flowOrDeploymentName", value: search }] : []
+						}
+					/>
+				);
+			};
+
+			const queryClient = new QueryClient({
+				defaultOptions: { queries: { retry: false } },
+			});
+			const rootRoute = createRootRoute({ component: Harness });
+			const router = createRouter({
+				routeTree: rootRoute,
+				history: createMemoryHistory({ initialEntries: ["/"] }),
+				context: { queryClient },
+			});
+
+			render(<RouterProvider router={router} />, {
+				wrapper: createWrapper({ queryClient }),
+			});
+
+			const initialLink = await screen.findByText("Test Deployment");
+			const initialRow = initialLink.closest("tr");
+
+			await waitFor(() => expect(activityRequests).toHaveLength(1));
+			expect(activityRequests[0].limit).toBe(20);
+
+			act(() => {
+				setSearchValue?.("test");
+			});
+
+			await waitFor(() =>
+				expect(screen.getByPlaceholderText("Search deployments")).toHaveValue(
+					"test",
+				),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 200));
+
+			const linkAfterRerender = screen.getByText("Test Deployment");
+			const rowAfterRerender = linkAfterRerender.closest("tr");
+
+			expect(rowAfterRerender).toBe(initialRow);
+			expect(linkAfterRerender).toBe(initialLink);
+			expect(activityRequests).toHaveLength(1);
+		} finally {
+			rectSpy.mockRestore();
+		}
+	});
+
+	it("reuses the cached activity query key across unmount and remount", async () => {
+		const rectSpy = vi
+			.spyOn(Element.prototype, "getBoundingClientRect")
+			.mockReturnValue({
+				width: 240,
+				height: 48,
+				top: 0,
+				left: 0,
+				bottom: 48,
+				right: 240,
+				x: 0,
+				y: 0,
+				toJSON: () => {},
+			});
+		const activityRequests: Array<{ limit?: number }> = [];
+		server.use(
+			http.post(buildApiUrl("/flow_runs/filter"), async ({ request }) => {
+				const body = (await request.json()) as {
+					limit?: number;
+					deployments?: { id?: { any_?: string[] } };
+				};
+				if (body.deployments?.id?.any_?.includes(mockDeployment.id)) {
+					activityRequests.push({ limit: body.limit });
+				}
+				return HttpResponse.json([]);
+			}),
+		);
+
+		try {
+			const queryClient = new QueryClient({
+				defaultOptions: { queries: { retry: false } },
+			});
+			const wrapper = createWrapper({ queryClient });
+
+			const { unmount } = render(
+				<DeploymentsDataTableRouter {...defaultProps} />,
+				{ wrapper },
+			);
+
+			await waitFor(() => expect(activityRequests).toHaveLength(1));
+			expect(activityRequests[0].limit).toBe(20);
+
+			unmount();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			render(<DeploymentsDataTableRouter {...defaultProps} />, { wrapper });
+			await screen.findByText("Test Deployment");
+
+			const fetchedQueries = queryClient
+				.getQueryCache()
+				.findAll({ queryKey: ["flowRuns", "list", "filter"] })
+				.filter((query) => query.state.dataUpdatedAt > 0);
+			expect(fetchedQueries).toHaveLength(1);
+			expect(activityRequests).toHaveLength(1);
+		} finally {
+			rectSpy.mockRestore();
+		}
 	});
 
 	it("renders with empty deployments array", async () => {
