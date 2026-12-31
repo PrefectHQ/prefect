@@ -801,7 +801,11 @@ def _normalize_rrule_dtstart(
             ):
                 for occ in r.replace(dtstart=plain_dtstart, until=end_utc):
                     occ_utc = occ.astimezone(datetime.timezone.utc)
-                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                    local_occ = occ_utc.astimezone(target_tz)
+                    if (
+                        local_occ.utcoffset() != base_offset
+                        or dateutil.tz.datetime_ambiguous(local_occ)
+                    ):
                         offset_changes = True
                         break
             else:
@@ -857,9 +861,7 @@ def _normalize_rrule_dtstart(
                 if (yearly_checked or offset_changes)
                 else getattr(target_tz, "_trans_list_utc", None)
             )
-            if trans is None:
-                offset_changes = True
-            else:
+            if not (yearly_checked or offset_changes):
                 start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
                 start_ts = start_utc.timestamp()
                 end_utc: Optional[datetime.datetime] = None
@@ -893,7 +895,7 @@ def _normalize_rrule_dtstart(
                         end_utc = None
                 bounded_checked = False
                 if (
-                    end_utc is None
+                    (end_utc is None or trans is None)
                     and count is not None
                     and 1 <= count <= MAX_ITERATIONS
                     and freq is not None
@@ -930,7 +932,11 @@ def _normalize_rrule_dtstart(
                         ):
                             matched += 1
                             occ_utc = occ.astimezone(datetime.timezone.utc)
-                            if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                            local_occ = occ_utc.astimezone(target_tz)
+                            if (
+                                local_occ.utcoffset() != base_offset
+                                or dateutil.tz.datetime_ambiguous(local_occ)
+                            ):
                                 offset_changes = True
                                 break
                             if matched == count:
@@ -938,6 +944,8 @@ def _normalize_rrule_dtstart(
                         bounded_checked = offset_changes or matched == count
                 if bounded_checked:
                     pass
+                elif trans is None:
+                    offset_changes = True
                 elif end_utc is not None:
                     end_ts = end_utc.timestamp()
                     for ts in trans:

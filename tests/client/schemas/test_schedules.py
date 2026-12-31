@@ -2683,6 +2683,57 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="ambiguous repeated-hour"):
             RRuleSchedule.from_rrule(rset)
 
+    def test_ambiguous_occurrence_fixed_offset_exrule_rejected(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=1,
+                dtstart=datetime.datetime(2026, 10, 31, 12, 30, tzinfo=ny),
+                count=1,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=5,
+                dtstart=datetime.datetime(
+                    2026, 10, 31, 16, 30, tzinfo=datetime.timezone.utc
+                ),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_finite_count_exrule_zoneinfo_fallback_allowed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        ny = ZoneInfo("America/New_York")
+        fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda name: None)
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                count=3,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=fixed_est),
+                count=2,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 7, 14, 0, tzinfo=datetime.timezone.utc)
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
