@@ -4,6 +4,12 @@ description: Prefect 3.10.0 changes to tasks, schedules, concurrency, and contai
 keywords: ["changelog", "filesystem locks", "task options", "container signing"]
 ---
 
+## Unreleased
+
+When a served flow crashes or is cancelled, Prefect now loads its hooks from the runner's checkout.
+Previously, loading hooks could overwrite local files and Git history in the directory where you started `serve()`.
+If your hook reads a file next to its Python module, use `Path(__file__).with_name("config.json")` instead of a path relative to the working directory.
+
 ## 3.10.0 - A room without a Vue
 
 *Released on December 30, 2026*

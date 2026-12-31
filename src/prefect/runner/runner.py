@@ -48,6 +48,7 @@ from contextlib import AsyncExitStack
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -83,7 +84,11 @@ from prefect.events.clients import (  # noqa: F401 (patch target)
     EventsClient,
     get_events_client,
 )
-from prefect.flows import Flow, load_flow_from_flow_run
+from prefect.flows import (
+    Flow,
+    load_flow_from_entrypoint,
+    load_flow_from_flow_run,
+)
 from prefect.logging.loggers import get_logger
 from prefect.runner._cancellation_manager import CancellationManager
 from prefect.runner._control_channel import ControlChannel
@@ -106,6 +111,8 @@ from prefect.settings import (
 )
 from prefect.types.entrypoint import EntrypointType
 from prefect.utilities.annotations import NotSet
+from prefect.utilities.asyncutils import run_sync_in_worker_thread
+from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.services import (
     start_client_metrics_server,
 )
@@ -124,6 +131,30 @@ __all__ = ["Runner"]
 class _ProcessMapEntry(TypedDict):
     flow_run: "FlowRun"
     pid: int
+
+
+def _load_flow_for_hooks(entrypoint: str, directory: Path) -> Flow:
+    """Load the served flow without pulling its code into the runner's cwd."""
+    if ":" in entrypoint:
+        return load_flow_from_entrypoint(
+            str(directory / relative_path_to_current_platform(entrypoint))
+        )
+
+    # Registration may have cached the module from a temporary checkout.
+    # Import under a private package so neither that module nor a local
+    # module with the same name takes precedence over the runner's copy.
+    name = f"__prefect_hooks_{uuid4().hex}"
+    package = ModuleType(name)
+    package.__path__ = [str(directory)]
+    sys.modules[name] = package
+    sys.path.insert(0, str(directory))
+    try:
+        return load_flow_from_entrypoint(f"{name}.{entrypoint}")
+    finally:
+        sys.path.remove(str(directory))
+        for key in tuple(sys.modules):
+            if key == name or key.startswith(f"{name}."):
+                sys.modules.pop(key, None)
 
 
 def __getattr__(name: str) -> Any:
@@ -773,13 +804,24 @@ class Runner:
 
         # Step 4: Construct client-dependent services after client is started
 
-        # Build a storage-aware flow resolver: deployment flow map →
-        # load_flow_from_flow_run(storage_base_path=...).
-        async def _resolve_flow_for_hooks(flow_run: "FlowRun") -> Flow:
-            if flow_run.deployment_id and self._deployment_registry.get_flow(
-                flow_run.deployment_id
-            ):
-                return self._deployment_registry.get_flow(flow_run.deployment_id)
+        async def _resolve_flow_for_hooks(flow_run: FlowRun) -> Flow:
+            deployment_id = flow_run.deployment_id
+            if deployment_id:
+                flow = self._deployment_registry.get_flow(deployment_id)
+                if flow is not None:
+                    return flow
+                storage = self._deployment_registry.get_storage(deployment_id)
+                if storage is not None:
+                    # The normal loader can copy the entire checkout, including
+                    # .git, over the directory where the user started serve().
+                    deployment = await self._client.read_deployment(deployment_id)
+                    if not deployment.entrypoint:
+                        raise ValueError(
+                            f"Deployment {deployment_id} has no entrypoint"
+                        )
+                    return await run_sync_in_worker_thread(
+                        _load_flow_for_hooks, deployment.entrypoint, storage.destination
+                    )
             return await load_flow_from_flow_run(
                 flow_run, storage_base_path=str(self._tmp_dir)
             )

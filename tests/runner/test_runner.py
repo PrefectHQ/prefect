@@ -81,6 +81,7 @@ from prefect.settings import (
     PREFECT_RUNNER_SERVER_ENABLE,
     temporary_settings,
 )
+from prefect.states import Cancelling
 from prefect.types._datetime import now
 from prefect.utilities import processutils
 from prefect.utilities.annotations import freeze
@@ -1125,6 +1126,86 @@ class TestRunner:
         assert flow_run.state.is_crashed()
         # check to make sure on_crashed hook was called
         assert "This flow crashed!" in caplog.text
+
+    @pytest.mark.usefixtures("use_hosted_api_server")
+    @pytest.mark.parametrize("entrypoint", ["flows.py:stored", "flows.stored"])
+    @pytest.mark.parametrize("cancel", [False, True], ids=["crash", "cancel"])
+    async def test_stored_flow_hooks_keep_working_directory(
+        self,
+        prefect_client: PrefectClient,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        temp_storage: MockStorage,
+        entrypoint: str,
+        cancel: bool,
+    ):
+        """Load hooks from the active checkout, not the launch or registration directory."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "path", [*sys.path])
+        monkeypatch.delitem(sys.modules, "flows", raising=False)
+        monkeypatch.setattr(
+            temp_storage,
+            "to_pull_step",
+            lambda: {
+                "prefect.deployments.steps.set_working_directory": {"directory": "."}
+            },
+        )
+        temp_storage.code = dedent(
+            """\
+            import os
+            import time
+            from pathlib import Path
+
+            from prefect import flow
+
+            def on_crashed(flow, flow_run, state):
+                assert Path(__file__).is_file()
+
+            def on_cancellation(flow, flow_run, state):
+                assert Path(__file__).is_file()
+
+            @flow(on_crashed=[on_crashed], on_cancellation=[on_cancellation])
+            def stored(cancel: bool):
+                if cancel:
+                    time.sleep(100)
+                else:
+                    os._exit(7)
+            """
+        )
+
+        # Updating the deployment adds a pull step on the second serve.
+        for _ in range(2):
+            runner = Runner(query_seconds=1, pause_on_shutdown=False)
+            deployment_id = await runner.add_flow(
+                await flow.from_source(source=temp_storage, entrypoint=entrypoint),
+                name="stored",
+            )
+            user_file = tmp_path / "flows.py"
+            user_file.write_text("# my work")
+            run = await prefect_client.create_flow_run_from_deployment(
+                deployment_id=deployment_id, parameters={"cancel": cancel}
+            )
+            task = asyncio.create_task(runner.start(run_once=True))
+            if cancel:
+                with anyio.fail_after(60):
+                    while not (run.state and run.state.is_running()):
+                        assert not task.done()
+                        await anyio.sleep(0.5)
+                        run = await prefect_client.read_flow_run(run.id)
+                await prefect_client.set_flow_run_state(run.id, Cancelling())
+            await task
+
+            run = await prefect_client.read_flow_run(run.id)
+            assert run.state
+            assert run.state.is_cancelled() if cancel else run.state.is_crashed()
+            hook = "on_cancellation" if cancel else "on_crashed"
+            assert f"Hook '{hook}' finished running successfully" in caplog.text
+            assert Path.cwd() == tmp_path
+            assert user_file.read_text() == "# my work"
+            assert list(tmp_path.iterdir()) == [user_file]
+            user_file.unlink()
+            caplog.clear()
 
     @pytest.mark.usefixtures("use_hosted_api_server")
     @pytest.mark.parametrize(
