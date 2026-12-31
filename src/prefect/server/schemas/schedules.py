@@ -1076,33 +1076,37 @@ class RRuleSchedule(PrefectBaseModel):
         end_utc = end.astimezone(datetime.UTC) if end is not None else None
         query_start = _rrule_lookback_start(start)
 
-        dates: set[datetime.datetime] = set()
+        rrule = self.to_rrule()
+        excluded_instants: set[datetime.datetime] = set()
+        if isinstance(rrule, dateutil.rrule.rruleset) and rrule._exdate:
+            excluded_instants = {
+                exd.astimezone(datetime.UTC)
+                for exd in rrule._exdate
+                if dateutil.tz.datetime_exists(exd)
+            }
+
+        seen: set[datetime.datetime] = set()
         pending: list[tuple[datetime.datetime, int, DateTime]] = []
+        emitted = 0
         counter = 0
         seq = 0
 
         def emit_pending(
             limit_utc: datetime.datetime | None = None,
         ) -> Generator[DateTime, None, bool]:
-            nonlocal counter
+            nonlocal emitted, counter
             while pending and (limit_utc is None or pending[0][0] <= limit_utc):
-                item_utc, _, item_date = heappop(pending)
-                if end_utc is not None and item_utc > end_utc:
-                    return True
-                # ensure no duplicates; weird things can happen with DST. Compare
-                # instants: datetimes in the same timezone compare by wall-clock
-                # time, so both 01:30s of a fall-back day would count as one.
-                if item_utc not in dates:
-                    dates.add(item_utc)
-                    yield item_date
-                if len(dates) >= n or counter > MAX_ITERATIONS:
+                _, _, item_date = heappop(pending)
+                emitted += 1
+                yield item_date
+                if emitted >= n or counter > MAX_ITERATIONS:
                     return True
                 counter += 1
             return False
 
         # pass count = None to account for discrepancies with duplicates around DST
         # boundaries
-        for next_date in self.to_rrule().xafter(query_start, count=None, inc=True):
+        for next_date in rrule.xafter(query_start, count=None, inc=True):
             exists = dateutil.tz.datetime_exists(next_date)
             if not exists:
                 next_date = dateutil.tz.resolve_imaginary(next_date)
@@ -1110,9 +1114,16 @@ class RRuleSchedule(PrefectBaseModel):
             resolved = create_datetime_instance(next_date).astimezone(tz)
             resolved_utc = resolved.astimezone(datetime.UTC)
 
-            if resolved_utc >= start_utc and (
-                end_utc is None or resolved_utc <= end_utc
+            if (
+                resolved_utc >= start_utc
+                and (end_utc is None or resolved_utc <= end_utc)
+                and (exists or resolved_utc not in excluded_instants)
+                and resolved_utc not in seen
             ):
+                # ensure no duplicates; weird things can happen with DST. Compare
+                # instants: datetimes in the same timezone compare by wall-clock
+                # time, so both 01:30s of a fall-back day would count as one.
+                seen.add(resolved_utc)
                 heappush(pending, (resolved_utc, seq, resolved))
                 seq += 1
 

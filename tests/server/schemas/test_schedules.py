@@ -1817,6 +1817,44 @@ class TestRRuleScheduleDaylightSavingsTime:
             "2024-03-11T02:30:00-04:00",
         ]
 
+        # Explicit-offset EXDATE matching the resolved post-gap instant also excludes it
+        exdate_resolved = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240309T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=3\n"
+                "EXDATE:20240310T033000-0400"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await exdate_resolved.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T02:30:00-05:00",
+            "2024-03-11T02:30:00-04:00",
+        ]
+
+        # Hourly rule excluding 03:00-04:00 must not emit 03:00 from shifted 02:00
+        hourly_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T010000\n"
+                "RRULE:FREQ=HOURLY;COUNT=4\n"
+                "EXDATE:20240310T030000-0400"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await hourly_exdate.get_dates(
+                n=4, start=datetime(2024, 3, 10, 1, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:00:00-05:00",
+            "2024-03-10T04:00:00-04:00",
+        ]
+
         # Explicit-offset RDATEs on fall-back repeated hour remain distinct exact instants
         fallback_rdates = RRuleSchedule(
             rrule=(
@@ -1869,6 +1907,18 @@ class TestRRuleScheduleDaylightSavingsTime:
         dates = await schedule.get_dates(n=3, start=start)
         assert len(dates) == 3
         assert dates[0].isoformat() == expected_first
+
+    async def test_rrule_secondly_backfill_at_spring_forward_not_truncated(self):
+        schedule = RRuleSchedule(
+            rrule="DTSTART:20240310T000000\nRRULE:FREQ=SECONDLY",
+            timezone="America/New_York",
+        )
+        start = datetime.fromisoformat("2024-03-10T03:00:00-04:00")
+
+        dates = await schedule.get_dates(n=1000, start=start)
+        assert len(dates) == 1000
+        assert dates[0].isoformat() == "2024-03-10T03:00:00-04:00"
+        assert dates[-1].isoformat() == "2024-03-10T03:16:39-04:00"
 
 
 class TestCreateRRuleSchedule:
