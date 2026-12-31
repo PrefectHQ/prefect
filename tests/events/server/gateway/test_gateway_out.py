@@ -1,7 +1,9 @@
+import asyncio
 import datetime
 import json
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, AsyncIterable
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -16,6 +18,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 from websockets.typing import Subprotocol
 
+from prefect.server.events import stream
 from prefect.server.events.filters import (
     EventFilter,
     EventOccurredFilter,
@@ -326,3 +329,32 @@ async def test_user_may_explicitly_request_a_backfill(
         event_message = websocket.receive_json()
         assert event_message["type"] == "event"
         assert ReceivedEvent.model_validate(event_message["event"]) == received_event2
+
+
+async def test_distributor_gap_closes_live_socket_for_replay(
+    test_client: TestClient, default_liberal_filter: EventFilter, backfill_mock: None
+):
+    with test_client.websocket_connect(
+        "api/events/out", subprotocols=["prefect"]
+    ) as websocket:
+        websocket.send_json({"type": "auth", "token": "my-token"})
+        assert websocket.receive_json()["type"] == "auth_success"
+        websocket.send_json(
+            {
+                "type": "filter",
+                "filter": default_liberal_filter.model_dump(mode="json"),
+            }
+        )
+        # All three backfill messages arrive after the live queue is registered.
+        for _ in range(3):
+            assert websocket.receive_json()["type"] == "event"
+        consumer = AsyncMock(spec=stream.messaging.Consumer)
+        consumer.on_gap = None
+        with patch.object(stream.messaging, "create_consumer", return_value=consumer):
+            await stream.run_distributor(asyncio.Event())
+        assert consumer.on_gap is not None
+        assert test_client.portal is not None
+        test_client.portal.call(consumer.on_gap)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            websocket.receive_json()
+        assert exc.value.code == 1013

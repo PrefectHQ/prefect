@@ -91,6 +91,8 @@ export type SavedFilterValues = {
 	deployments?: string[];
 	workPools?: string[];
 	tags?: string[];
+	legacyRuns?: boolean;
+	spanSeconds?: number;
 	range?: DateRangePreset;
 	start?: string;
 	end?: string;
@@ -191,6 +193,8 @@ export function areFiltersEqual(
 		sortedArrayEqual(filterA.deployments, filterB.deployments) &&
 		sortedArrayEqual(filterA.workPools, filterB.workPools) &&
 		sortedArrayEqual(filterA.tags, filterB.tags) &&
+		filterA.legacyRuns === filterB.legacyRuns &&
+		filterA.spanSeconds === filterB.spanSeconds &&
 		filterA.range === filterB.range &&
 		filterA.start === filterB.start &&
 		filterA.end === filterB.end

@@ -71,4 +71,4 @@ class TestTelemetryNotice:
             maybe_show_telemetry_notice()
 
             captured = capsys.readouterr()
-            assert "https://www.prefect.io/docs/concepts/telemetry" in captured.err
+            assert "https://www.prefect.io/docs/v3/concepts/telemetry" in captured.err

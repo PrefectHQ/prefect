@@ -141,6 +141,9 @@ class Consumer(abc.ABC):
     call a handler function for each message received.
     """
 
+    # Optional notification before forwarding messages after a loss.
+    on_gap: Callable[[], None] | None = None
+
     def __init__(self, topic: str, **kwargs: Any) -> None:
         self.topic = topic
 

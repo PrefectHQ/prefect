@@ -3,6 +3,7 @@ import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { RouterProvider } from "@tanstack/react-router";
 import { AnalyticsProvider } from "@/analytics/analytics-provider";
 import { AuthProvider, useAuth } from "@/auth";
+import { PrefectLoading } from "@/components/ui/loading";
 import { queryClient, router } from "./router";
 
 const showDevtools = import.meta.env.VITE_DISABLE_DEVTOOLS !== "true";
@@ -15,6 +16,11 @@ function InnerApp({
 	appQueryClient: QueryClient;
 }) {
 	const auth = useAuth();
+
+	if (auth.isLoading) {
+		return <PrefectLoading />;
+	}
+
 	return (
 		<RouterProvider
 			router={appRouter}
@@ -32,11 +38,11 @@ export const App = ({
 }) => {
 	return (
 		<QueryClientProvider client={appQueryClient}>
-			<AnalyticsProvider>
-				<AuthProvider>
+			<AuthProvider>
+				<AnalyticsProvider>
 					<InnerApp appRouter={appRouter} appQueryClient={appQueryClient} />
-				</AuthProvider>
-			</AnalyticsProvider>
+				</AnalyticsProvider>
+			</AuthProvider>
 			{showDevtools && <ReactQueryDevtools />}
 		</QueryClientProvider>
 	);

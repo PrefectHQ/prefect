@@ -1,10 +1,10 @@
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional, Sequence, Union
 from uuid import UUID
 
-import orjson
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import Literal, TypeAlias
@@ -80,7 +80,7 @@ async def read_automations_for_workspace(
 ) -> Sequence[Automation]:
     query = sa.select(db.Automation)
 
-    query = query.order_by(db.Automation.sort_expression(sort))
+    query = query.order_by(db.Automation.sort_expression(sort), db.Automation.id.asc())
 
     if automation_filter:
         query = query.where(automation_filter.as_sql_filter())
@@ -164,16 +164,10 @@ async def _notify(session: AsyncSession, automation: Automation, event: str):
     if dialect_name == "postgresql":
         # For PostgreSQL, only send NOTIFY - the listener will update the cache
         try:
-            payload_json = (
-                orjson.dumps(
-                    {
-                        "automation_id": str(automation.id),
-                        "event_type": event,
-                    }
-                )
-                .decode()
-                .replace("'", "''")
-            )
+            payload_json = json.dumps(
+                {"automation_id": str(automation.id), "event_type": event},
+                separators=(",", ":"),
+            ).replace("'", "''")
             await session.execute(
                 sa.text(f"NOTIFY {AUTOMATION_CHANGES_CHANNEL}, '{payload_json}'")
             )
@@ -255,7 +249,8 @@ async def update_automation(
             {
                 **automation.model_dump(mode="json"),
                 **automation_update.model_dump(mode="json"),
-            }
+            },
+            context={"from_db": True},
         )
 
     result = await session.execute(

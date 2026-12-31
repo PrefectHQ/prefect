@@ -43,6 +43,7 @@ UI_URL_FORMATS = {
     "work-queue": "work-queues/work-queue/{obj_id}",
     "concurrency-limit": "concurrency-limits/concurrency-limit/{obj_id}",
     "deployment": "deployments/deployment/{obj_id}",
+    "deployment-response": "deployments/deployment/{obj_id}",
     "automation": "automations/automation/{obj_id}",
     "received-event": "events/event/{occurred}/{obj_id}",
     "worker": "work-pools/work-pool/{work_pool_name}/worker/{obj_id}",
@@ -213,8 +214,9 @@ class _SSRFProtectedAsyncBackend(httpcore.AsyncNetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectTimeout(f"Timed out connecting to {host!r}")
 
     async def connect_unix_socket(
         self,
@@ -261,8 +263,9 @@ class _SSRFProtectedSyncBackend(httpcore.NetworkBackend):
                 )
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as exc:
                 last_exc = exc
-        assert last_exc is not None
-        raise last_exc
+        if last_exc is not None:
+            raise last_exc
+        raise httpcore.ConnectTimeout(f"Timed out connecting to {host!r}")
 
     def connect_unix_socket(
         self,

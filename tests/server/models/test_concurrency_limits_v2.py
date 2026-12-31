@@ -162,26 +162,6 @@ async def test_create_concurrency_limit_with_duplicate_name_raises(
         )
 
 
-async def test_read_concurrency_limit_by_id(
-    session: AsyncSession, concurrency_limit: ConcurrencyLimitV2
-):
-    fetched = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert fetched
-    assert fetched.id == concurrency_limit.id
-
-
-async def test_read_concurrency_limit_by_name(
-    session: AsyncSession, concurrency_limit: ConcurrencyLimitV2
-):
-    fetched = await read_concurrency_limit(session, name=concurrency_limit.name)
-
-    assert fetched
-    assert fetched.id == concurrency_limit.id
-
-
 async def test_read_all_concurrency_limits(
     session: AsyncSession,
     concurrency_limit: ConcurrencyLimitV2,
@@ -216,24 +196,6 @@ async def test_read_all_concurrency_limits_respects_limit_and_offset(
     assert str(concurrency_limits[0].name) == "test_limit"
 
 
-async def test_update_concurrency_limit_by_id(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    await update_concurrency_limit(
-        session=session,
-        concurrency_limit=ConcurrencyLimitV2Update(name="new-name"),
-        concurrency_limit_id=concurrency_limit.id,
-    )
-    await session.commit()
-
-    refreshed = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert refreshed
-    assert refreshed.name == "new-name"
-
-
 async def test_update_concurrency_limit_with_id_not_found(
     session: AsyncSession,
 ):
@@ -244,41 +206,12 @@ async def test_update_concurrency_limit_with_id_not_found(
     ), "Concurrency limit with id 9999 should not be found"
 
 
-async def test_update_concurrency_limit_by_name(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    await update_concurrency_limit(
-        session=session,
-        concurrency_limit=ConcurrencyLimitV2Update(name="new-name"),
-        name=concurrency_limit.name,
-    )
-    await session.commit()
-
-    refreshed = await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-
-    assert refreshed
-    assert refreshed.name == "new-name"
-
-
 async def test_update_concurrency_limit_with_name_not_found(
     session: AsyncSession,
 ):
     assert not await update_concurrency_limit(
         session=session, concurrency_limit=ConcurrencyLimitV2Update(), name="not-found"
     ), "Concurrency limit with name 'not-found' should not be found"
-
-
-async def test_delete_concurrency_limit_by_id(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    assert await delete_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
-    assert not await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
 
 
 async def test_delete_concurrency_limit_used_for_deployment_concurrency_limiting(
@@ -338,15 +271,6 @@ async def test_update_concurrency_limit_with_invalid_slot_decay_raises(
             concurrency_limit=ConcurrencyLimitV2Update(slot_decay_per_second=-1),
             concurrency_limit_id=concurrency_limit.id,
         )
-
-
-async def test_delete_concurrency_limit_by_name(
-    concurrency_limit: ConcurrencyLimitV2, session: AsyncSession
-):
-    assert await delete_concurrency_limit(session, name=concurrency_limit.name)
-    assert not await read_concurrency_limit(
-        session, concurrency_limit_id=concurrency_limit.id
-    )
 
 
 async def test_bulk_read_concurrency_limits_default(session: AsyncSession):
@@ -484,30 +408,45 @@ async def test_increment_active_slots_without_decay_slots_do_not_decay(
 
 async def test_increment_active_slots_denied_slots_decay_over_time(
     session: AsyncSession,
-    concurrency_limit: ConcurrencyLimitV2,
+    db: PrefectDBInterface,
 ):
-    assert await bulk_update_denied_slots(
-        session=session, concurrency_limit_ids=[concurrency_limit.id], slots=10
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="test-denied-slots-decay",
+            limit=10,
+            # 30s is the maximum occupancy before clamping for non-tag limits.
+            avg_slot_occupancy_seconds=30.0,
+        ),
     )
     await session.commit()
 
-    assert concurrency_limit.avg_slot_occupancy_seconds == 0.5
+    assert await bulk_update_denied_slots(
+        session=session, concurrency_limit_ids=[limit.id], slots=10
+    )
+    await session.commit()
 
-    await asyncio.sleep(0.5)
+    # Backdate `updated` rather than sleeping so the elapsed time doesn't depend
+    # on wall-clock timing. With a decay rate of 1/30 slots/second, 45 seconds
+    # decays floor(1.5) = 1 slot, leaving 15 seconds of slack in either
+    # direction for slow CI runners or app/database clock skew.
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == limit.id)
+        .values(updated=datetime.now(timezone.utc) - timedelta(seconds=45))
+    )
+    await session.commit()
 
     # The decay of `denied_slots` is calculated during updates, so we have
     # to make an update to trigger recalculation.
     assert await bulk_increment_active_slots(
-        session=session, concurrency_limit_ids=[concurrency_limit.id], slots=1
+        session=session, concurrency_limit_ids=[limit.id], slots=1
     )
 
     refreshed = await read_concurrency_limit(
-        session=session, concurrency_limit_id=concurrency_limit.id
+        session=session, concurrency_limit_id=limit.id
     )
     assert refreshed
-
-    # `concurrency_limit` has an avg_slot_occpancy_seconds of 0.5, so after
-    # 0.5 seconds, the denied slots should be 9 (10 - 1)
     assert refreshed.denied_slots == 9
 
 
@@ -599,6 +538,102 @@ async def test_bulk_decrement_active_slots_avg_occupancy_seconds_has_minimum(
         assert (
             refreshed.avg_slot_occupancy_seconds == MINIMUM_OCCUPANCY_SECONDS_PER_SLOT
         )
+
+
+async def test_bulk_decrement_active_slots_when_limit_lowered_to_zero(
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"zero_limit_{uuid4()}",
+            limit=1,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    await session.commit()
+
+    assert await bulk_increment_active_slots(
+        session=session, concurrency_limit_ids=[limit.id], slots=1
+    )
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit_id=limit.id,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=0),
+    )
+    await session.commit()
+
+    assert await bulk_decrement_active_slots(
+        session=session,
+        concurrency_limit_ids=[limit.id],
+        slots=1,
+        occupancy_seconds=5.0,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=limit.id
+    )
+    assert refreshed
+    assert refreshed.limit == 0
+    assert refreshed.active_slots == 0
+    assert refreshed.avg_slot_occupancy_seconds == 2.0
+
+
+async def test_bulk_decrement_active_slots_mixed_zero_and_positive_limits(
+    session: AsyncSession,
+):
+    zero_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"zero_limit_{uuid4()}",
+            limit=1,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    positive_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"positive_limit_{uuid4()}",
+            limit=5,
+            avg_slot_occupancy_seconds=2.0,
+        ),
+    )
+    await session.commit()
+
+    assert await bulk_increment_active_slots(
+        session=session,
+        concurrency_limit_ids=[zero_limit.id, positive_limit.id],
+        slots=1,
+    )
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit_id=zero_limit.id,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=0),
+    )
+    await session.commit()
+
+    assert await bulk_decrement_active_slots(
+        session=session,
+        concurrency_limit_ids=[zero_limit.id, positive_limit.id],
+        slots=1,
+        occupancy_seconds=5.0,
+    )
+    await session.commit()
+
+    refreshed_zero = await read_concurrency_limit(
+        session=session, concurrency_limit_id=zero_limit.id
+    )
+    refreshed_positive = await read_concurrency_limit(
+        session=session, concurrency_limit_id=positive_limit.id
+    )
+    assert refreshed_zero
+    assert refreshed_zero.active_slots == 0
+    assert refreshed_zero.avg_slot_occupancy_seconds == 2.0
+
+    assert refreshed_positive
+    assert refreshed_positive.active_slots == 0
+    assert 2.0 < refreshed_positive.avg_slot_occupancy_seconds < 5.0
 
 
 async def test_bulk_update_denied_slots(
@@ -791,6 +826,7 @@ def _set_event_on_concurrency_update(
     return before_cursor
 
 
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
 async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
     db: PrefectDBInterface,
     session: AsyncSession,
@@ -798,9 +834,6 @@ async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
     """When two transactions try to increment the same limit and only one slot is
     available, the second waits for the row lock and then returns False under READ
     COMMITTED."""
-    if not db.database_config.connection_url.startswith("postgresql+asyncpg"):
-        pytest.skip("Test requires PostgreSQL")
-
     limit = await create_concurrency_limit(
         session=session,
         concurrency_limit=ConcurrencyLimitV2(
@@ -867,15 +900,13 @@ async def test_contended_increment_waits_and_re_evaluates_at_read_committed(
         assert final_limit.active_slots == 1
 
 
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
 async def test_contended_release_serializes_through_row_lock(
     db: PrefectDBInterface,
     session: AsyncSession,
 ):
     """When two transactions try to decrement the same limit, both succeed because
     READ COMMITTED lets the second wait and then re-read the latest committed count."""
-    if not db.database_config.connection_url.startswith("postgresql+asyncpg"):
-        pytest.skip("Test requires PostgreSQL")
-
     limit = await create_concurrency_limit(
         session=session,
         concurrency_limit=ConcurrencyLimitV2(

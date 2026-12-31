@@ -27,6 +27,7 @@ from prefect.exceptions import ObjectNotFound, PrefectHTTPStatusError
 from prefect.infrastructure import provisioners
 from prefect.server.schemas.actions import BlockDocumentCreate, BlockDocumentUpdate
 from prefect.settings import (
+    PREFECT_CLI_WRAP_LINES,
     PREFECT_DEFAULT_WORK_POOL_NAME,
     PREFECT_UI_URL,
     load_profile,
@@ -507,12 +508,8 @@ class TestInspect:
 
     @pytest.mark.parametrize(
         "description",
-        [
-            "[bold]literal[/bold]",
-            ":smile:",
-            "literal [/unexpected]",
-            "x" * 1000,
-        ],
+        ["[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000],
+        ids=["combined"],
     )
     async def test_inspect_json_output_preserves_literal_description(
         self, prefect_client: PrefectClient, description: str
@@ -525,10 +522,11 @@ class TestInspect:
             )
         )
 
-        res = await run_sync_in_worker_thread(
-            invoke_and_assert,
-            ["work-pool", "inspect", work_pool.name, "--output", "json"],
-        )
+        with temporary_settings(updates={PREFECT_CLI_WRAP_LINES: True}):
+            res = await run_sync_in_worker_thread(
+                invoke_and_assert,
+                ["work-pool", "inspect", work_pool.name, "--output", "json"],
+            )
 
         assert json.loads(res.stdout)["description"] == description
 
@@ -904,16 +902,6 @@ class TestPreview:
         result = await run_sync_in_worker_thread(
             invoke_and_assert,
             command=["work-pool", "preview", work_pool.name, "--output", "json"],
-            expected_code=0,
-        )
-
-        payload = json.loads(result.stdout)
-        assert isinstance(payload, list)
-
-    async def test_preview_json_output_short_flag(self, prefect_client, work_pool):
-        result = await run_sync_in_worker_thread(
-            invoke_and_assert,
-            command=["work-pool", "preview", work_pool.name, "-o", "json"],
             expected_code=0,
         )
 

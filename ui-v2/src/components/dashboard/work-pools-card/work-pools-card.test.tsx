@@ -496,7 +496,7 @@ describe("DashboardWorkPoolsCard", () => {
 			expect(flowRuns?.expected_start_time).toBeDefined();
 			expect(flowRuns?.tags).toEqual({
 				operator: "and_",
-				all_: ["production", "critical"],
+				any_: ["production", "critical"],
 			});
 		}
 	});

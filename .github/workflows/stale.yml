@@ -4,7 +4,7 @@ on:
     types:
       - "labeled"
   schedule:
-    - cron: "0 * * * *"
+    - cron: "30 6 * * *"
 
 jobs:
   # Add a comment to stale issues when they are manually labeled as stale

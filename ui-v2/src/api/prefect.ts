@@ -9932,7 +9932,7 @@ export interface components {
             /**
              * Keepalive Timeout
              * @description The API's keep alive timeout (defaults to `5`).
-             *             Refer to https://www.uvicorn.org/settings/#timeouts for details.
+             *             Refer to https://uvicorn.dev/settings/#timeouts for details.
              *
              *             When the API is hosted behind a load balancer, you may want to set this to a value
              *             greater than the load balancer's idle timeout.
@@ -10162,7 +10162,8 @@ export interface components {
             name: string;
             /**
              * Url
-             * @description The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1).
+             * Format: password
+             * @description The URL of the Redis server to use for Docket. Supports the memory:// (single-server only), redis://, rediss://, redis+sentinel:// and rediss+sentinel:// schemes; the Sentinel schemes discover the current master through the listed Sentinel daemons and follow failover automatically (requires pydocket>=0.23.1). Prefect masks this URL in settings output by default.
              * @default memory://
              */
             url: string;
@@ -10788,7 +10789,7 @@ export interface components {
             /**
              * Memo Store Path
              * Format: path
-             * @description Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml
+             * @description Deprecated and unused. Block auto-registration memoization is stored in the server database.
              */
             memo_store_path?: string;
             /**
@@ -10875,7 +10876,7 @@ export interface components {
             enabled: boolean;
             /**
              * V2 Enabled
-             * @description Whether neutral UI entry points should default to the V2 UI instead of V1 when the browser has no saved UI preference. Set to false to restore V1 as the default for browsers without a saved preference. Deprecated: the V1 UI will be removed in Prefect 3.10, after which this setting will have no effect.
+             * @description Deprecated. This setting has no effect since Prefect 3.10. The server only serves the V2 UI.
              * @default true
              */
             v2_enabled: boolean;
@@ -13091,6 +13092,32 @@ export interface components {
             port: number;
         };
         /**
+         * UISchedulerLookaheadSettings
+         * @description Allowlisted scheduler lookahead limits for display in the UI.
+         */
+        UISchedulerLookaheadSettings: {
+            /**
+             * Min Runs
+             * @description Minimum scheduled runs to maintain.
+             */
+            min_runs: number;
+            /**
+             * Min Scheduled Time Seconds
+             * @description Minimum scheduled lookahead time, in seconds.
+             */
+            min_scheduled_time_seconds: number;
+            /**
+             * Max Runs
+             * @description Maximum scheduled runs to create.
+             */
+            max_runs: number;
+            /**
+             * Max Scheduled Time Seconds
+             * @description Maximum scheduled lookahead time, in seconds.
+             */
+            max_scheduled_time_seconds: number;
+        };
+        /**
          * UISettings
          * @description Runtime UI configuration returned by /ui-settings endpoint.
          */
@@ -13136,6 +13163,8 @@ export interface components {
              * @description The base URL for the V2 UI, or null when unavailable.
              */
             v2_base_url?: string | null;
+            /** @description The scheduler lookahead limits safe to display in the UI. */
+            scheduler_lookahead: components["schemas"]["UISchedulerLookaheadSettings"];
         };
     };
     responses: never;

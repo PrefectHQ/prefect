@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+	describeRule,
+	formatRRule,
 	getAnnualLabel,
 	getMonthlyOptions,
 	parseRule,
@@ -423,5 +425,40 @@ describe("rrule-builder mapper", () => {
 		expect(() =>
 			serializeRule({ ...examples[0], frequency: "WEEKLY", weekdays: [] }),
 		).toThrow();
+	});
+});
+
+describe("formatRRule and describeRule", () => {
+	it("humanizes standard single RRule strings", () => {
+		expect(formatRRule("RRULE:FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR")).toEqual({
+			text: "every weekday",
+			isRaw: false,
+		});
+		expect(describeRule("FREQ=DAILY;COUNT=5")).toBe("every day for 5 times");
+	});
+
+	it.each([
+		"DTSTART:2024-01-01T00:00:00Z\nRRULE:FREQ=DAILY",
+		"RRULE:FREQ=DAILY;UNTIL=2025-12-31",
+		"RRULE:FREQ=DAILY;UNTIL=20251231t235959z",
+		"DTSTART:20240101T000000+00:00\nRRULE:FREQ=DAILY",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000-0500",
+	])("falls back to raw string when rrule.js throws on %s", (rrule) => {
+		expect(formatRRule(rrule)).toEqual({ text: rrule, isRaw: true });
+		expect(describeRule(rrule)).toBe(rrule);
+	});
+
+	it.each([
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nEXDATE:20240102T000000Z",
+		"DTSTART:20240101T000000Z\nRRULE:FREQ=DAILY\nRDATE:20240102T000000Z",
+	])("falls back to raw string for RRuleSet %s", (rrule) => {
+		expect(formatRRule(rrule)).toEqual({ text: rrule, isRaw: true });
+		expect(describeRule(rrule)).toBe(rrule);
+	});
+
+	it("falls back to raw string when rrule.js cannot fully convert to text", () => {
+		const rrule = "RRULE:FREQ=SECONDLY;INTERVAL=30";
+		expect(formatRRule(rrule)).toEqual({ text: rrule, isRaw: true });
+		expect(describeRule(rrule)).toBe(rrule);
 	});
 });

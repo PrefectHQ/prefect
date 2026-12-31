@@ -348,6 +348,7 @@ async def test_marks_late_when_deployment_has_enqueue_strategy(session, flow, db
     assert late_candidate.state_name == "Late"
 
 
+@pytest.mark.sqlite_only(reason="Covers SQLite write-lock upgrade behavior")
 async def test_marks_late_run_despite_concurrent_sqlite_write(
     session: AsyncSession,
     late_run: FlowRun,

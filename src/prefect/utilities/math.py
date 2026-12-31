@@ -74,8 +74,12 @@ def bounded_poisson_interval(lower_bound: float, upper_bound: float) -> float:
     Instead, the interval is predetermined and the average is calculated as their
     midpoint. This allows Poisson intervals to be used in cases where a lower bound
     must be enforced.
+
+    A midpoint of zero yields an interval of `0.0`.
     """
     average = (float(lower_bound) + float(upper_bound)) / 2.0
+    if average == 0:
+        return 0.0
     upper_rv = exponential_cdf(upper_bound, average)
     lower_rv = exponential_cdf(lower_bound, average)
     return poisson_interval(average, lower_rv, upper_rv)

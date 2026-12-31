@@ -27,7 +27,23 @@ class TestAttributeAccessPatterns:
             from prefect.runtime.flow_run import boop  # noqa # type: ignore
 
     async def test_known_attributes_autocomplete(self):
-        assert "id" in dir(flow_run)
+        missing = {
+            "id",
+            "tags",
+            "run_count",
+            "scheduled_start_time",
+            "name",
+            "flow_name",
+            "flow_version",
+            "parameters",
+            "parent_flow_run_id",
+            "parent_deployment_id",
+            "root_flow_run_id",
+            "api_url",
+            "ui_url",
+            "job_variables",
+        } - set(dir(flow_run))
+        assert not missing
         assert "foo" not in dir(flow_run)
 
     async def test_new_attribute_via_env_var(self, monkeypatch: pytest.MonkeyPatch):
@@ -99,9 +115,6 @@ class TestID:
     feature set for each attribute.
     """
 
-    async def test_id_is_attribute(self):
-        assert "id" in dir(flow_run)
-
     async def test_id_is_none_when_not_set(self):
         assert flow_run.id is None
 
@@ -139,9 +152,6 @@ class TestID:
 
 
 class TestTags:
-    async def test_tags_is_attribute(self):
-        assert "tags" in dir(flow_run)
-
     async def test_tags_is_empty_when_not_set(self):
         assert flow_run.tags == []
 
@@ -171,9 +181,6 @@ class TestTags:
 
 
 class TestRunCount:
-    async def test_run_count_is_attribute(self):
-        assert "run_count" in dir(flow_run)
-
     async def test_run_count_is_zero_when_not_set(self):
         assert flow_run.run_count == 0
 
@@ -205,9 +212,6 @@ class TestRunCount:
 
 
 class TestStartTime:
-    async def test_scheduled_start_time_is_attribute(self):
-        assert "scheduled_start_time" in dir(flow_run)
-
     async def test_scheduled_start_time_is_timestamp_when_not_set(self):
         assert isinstance(flow_run.scheduled_start_time, datetime.datetime)
 
@@ -227,9 +231,6 @@ class TestStartTime:
 
 
 class TestName:
-    async def test_name_is_attribute(self):
-        assert "name" in dir(flow_run)
-
     async def test_name_is_empty_when_not_set(self):
         assert flow_run.name is None
 
@@ -257,9 +258,6 @@ class TestName:
 
 
 class TestFlowName:
-    async def test_flow_name_is_attribute(self):
-        assert "flow_name" in dir(flow_run)
-
     async def test_flow_name_is_empty_when_not_set(self):
         assert flow_run.flow_name is None
 
@@ -287,9 +285,6 @@ class TestFlowName:
 
 
 class TestParameters:
-    async def test_parameters_is_attribute(self):
-        assert "parameters" in dir(flow_run)
-
     async def test_parameters_is_dict_when_not_set(self):
         assert flow_run.parameters == {}
 
@@ -343,9 +338,6 @@ class TestParameters:
 
 
 class TestParentFlowRunId:
-    async def test_parent_flow_run_id_is_attribute(self):
-        assert "parent_flow_run_id" in dir(flow_run)
-
     async def test_parent_flow_run_id_is_empty_when_not_set(self):
         assert flow_run.parent_flow_run_id is None
 
@@ -420,9 +412,6 @@ class TestParentFlowRunId:
 
 
 class TestParentDeploymentId:
-    async def test_parent_deployment_id_is_attribute(self):
-        assert "parent_deployment_id" in dir(flow_run)
-
     async def test_parent_deployment_id_is_empty_when_not_set(self):
         assert flow_run.parent_deployment_id is None
 
@@ -554,9 +543,6 @@ class TestParentDeploymentId:
 
 
 class TestRootFlowRunId:
-    async def test_root_flow_run_id_is_attribute(self):
-        assert "root_flow_run_id" in dir(flow_run)
-
     async def test_root_flow_run_id_is_empty_when_not_set(self):
         assert flow_run.root_flow_run_id is None
 
@@ -616,10 +602,6 @@ class TestRootFlowRunId:
 
 class TestURL:
     @pytest.mark.parametrize("url_type", ["api_url", "ui_url"])
-    async def test_url_is_attribute(self, url_type: str):
-        assert url_type in dir(flow_run)
-
-    @pytest.mark.parametrize("url_type", ["api_url", "ui_url"])
     async def test_url_is_none_when_id_not_set(self, url_type: str):
         assert getattr(flow_run, url_type) is None
 
@@ -677,9 +659,6 @@ class TestURL:
 
 
 class TestJobVariables:
-    async def test_job_variables_is_attribute(self):
-        assert "job_variables" in dir(flow_run)
-
     async def test_job_variables_is_none_when_not_set(self):
         assert flow_run.job_variables is None
 

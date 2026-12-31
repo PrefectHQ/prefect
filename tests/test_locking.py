@@ -4,6 +4,7 @@ import threading
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
 from functools import partial
+from pathlib import Path
 from time import sleep
 from uuid import uuid4
 
@@ -395,6 +396,43 @@ class TestFileSystemLockManager:
         assert store.is_locked(key)
         store.release_lock(key, holder="holder1")
         assert not store.is_locked(key)
+
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_rejects_lock_key_outside_directory(self, tmp_path: Path, absolute: bool):
+        store = FileSystemLockManager(tmp_path / "locks")
+        key = str(tmp_path / "outside") if absolute else "../outside"
+
+        with pytest.raises(ValueError, match="inside the lock files directory"):
+            store.is_locked(key)
+
+    @pytest.mark.parametrize(
+        "key, other_key",
+        [
+            ("report.csv", "report.json"),
+            ("report", "report.lock"),
+            ("nested/report.csv", "nested/report.json"),
+        ],
+    )
+    def test_keys_differing_after_a_dot_lock_independently(
+        self, store: FileSystemLockManager, key: str, other_key: str
+    ):
+        (store.lock_files_directory / "nested").mkdir()
+
+        assert store.acquire_lock(key, holder="holder1")
+        assert not store.is_locked(other_key)
+        assert store.acquire_lock(other_key, holder="holder2", acquire_timeout=0.1)
+        assert store.is_lock_holder(key, holder="holder1")
+        assert store.is_lock_holder(other_key, holder="holder2")
+        store.release_lock(key, holder="holder1")
+        assert store.is_locked(other_key)
+
+    def test_preserves_nested_lock_paths(self, store: FileSystemLockManager):
+        (store.lock_files_directory / "nested").mkdir()
+
+        assert store.acquire_lock("nested/key", holder="holder1")
+        assert (store.lock_files_directory / "nested/key.lock").is_file()
+        store.release_lock("nested/key", holder="holder1")
+        assert not store.is_locked("nested/key")
 
     async def test_acquire_lock_async(self, store):
         key = str(uuid4())

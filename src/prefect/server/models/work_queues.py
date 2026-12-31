@@ -339,7 +339,7 @@ async def read_work_queues(
         Sequence[orm_models.WorkQueue]: WorkQueues
     """
 
-    query = select(db.WorkQueue).order_by(db.WorkQueue.name)
+    query = select(db.WorkQueue).order_by(db.WorkQueue.name, db.WorkQueue.id.asc())
 
     if offset is not None:
         query = query.offset(offset)

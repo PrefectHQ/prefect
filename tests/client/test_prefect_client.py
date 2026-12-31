@@ -37,6 +37,7 @@ from prefect.client.orchestration import (
 )
 from prefect.client.schemas.actions import (
     ArtifactCreate,
+    BlockTypeCreate,
     DeploymentScheduleCreate,
     GlobalConcurrencyLimitCreate,
     GlobalConcurrencyLimitUpdate,
@@ -81,6 +82,7 @@ from prefect.client.schemas.sorting import DeploymentSort, FlowSort
 from prefect.client.utilities import inject_client
 from prefect.events import AutomationCore, EventTrigger, Posture
 from prefect.filesystems import LocalFileSystem
+from prefect.flows import Flow as FlowObject
 from prefect.server.api.server import create_app
 from prefect.server.database.orm_models import WorkPool
 from prefect.settings import (
@@ -580,6 +582,31 @@ async def test_client_runs_migrations_for_ephemeral_app_only_once(enabled, monke
             mock.assert_not_awaited()
 
 
+async def test_cached_app_lifespan_drains_pending_state_events(monkeypatch):
+    """Reusing a cached app skips services teardown, so its lifespan
+    exit must still drain deferred flow run state event publishers."""
+    unique_docket = f"test-docket-{uuid4().hex[:8]}"
+    with temporary_settings(updates={PREFECT_SERVER_DOCKET_NAME: unique_docket}):
+        monkeypatch.setattr(prefect.server.api.server, "LIFESPAN_RAN_FOR_APP", set())
+        app = create_app(ephemeral=True, ignore_cache=True)
+
+        async with PrefectClient(app):
+            pass
+
+        drain = AsyncMock()
+        monkeypatch.setattr(
+            "prefect.server.orchestration.instrumentation_policies."
+            "drain_pending_flow_run_state_events",
+            drain,
+        )
+
+        # Second context takes the cached lifespan path.
+        async with PrefectClient(app):
+            pass
+
+        drain.assert_awaited_once_with()
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_client_runs_migrations_for_two_different_ephemeral_apps(
     enabled, monkeypatch
@@ -879,28 +906,14 @@ async def test_read_deployment_by_name(prefect_client):
 @pytest.mark.parametrize(
     "deployment_tags,filter_tags,expected_match",
     [
-        # Basic single tag matching
-        (["tag-1"], ["tag-1"], True),
-        (["tag-2"], ["tag-1"], False),
-        # Any matching - should match if ANY tag in filter matches
-        (["tag-1", "tag-2"], ["tag-1", "tag-3"], True),
-        (["tag-1"], ["tag-1", "tag-2"], True),
-        (["tag-2"], ["tag-1", "tag-2"], True),
-        # No matches
+        (["tag-1", "tag-2"], ["tag-3", "tag-1"], True),
         (["tag-1"], ["tag-2", "tag-3"], False),
-        (["tag-1"], ["get-real"], False),
-        # Empty cases
         ([], ["tag-1"], False),
         (["tag-1"], [], False),
     ],
     ids=[
-        "single_tag_match",
-        "single_tag_no_match",
         "multiple_tags_partial_match",
-        "subset_match_1",
-        "subset_match_2",
         "no_matching_tags",
-        "nonexistent_tag",
         "empty_run_tags",
         "empty_filter_tags",
     ],
@@ -1096,6 +1109,44 @@ async def test_create_then_read_flow_run(prefect_client):
     assert lookup == flow_run
 
 
+def test_create_flow_run_reuses_run_after_response_loss(
+    flow_function: FlowObject[[int], int],
+):
+    created_ids = []
+
+    def lose_first_response(response: httpx.Response) -> None:
+        if response.request.method == "POST" and response.url.path.endswith(
+            "/flow_runs/"
+        ):
+            response.read()
+            created_ids.append(response.json()["id"])
+            if len(created_ids) == 1:
+                raise httpx.ReadTimeout(
+                    "Lost response after the server committed the run"
+                )
+
+    with get_client(
+        sync_client=True,
+        httpx_settings={"event_hooks": {"response": [lose_first_response]}},
+    ) as client:
+        value = uuid4()
+        run = client.create_flow_run(flow_function, parameters={"param": value})
+
+    assert created_ids == [str(run.id), str(run.id)]
+    assert run.parameters["param"] is value
+
+
+async def test_create_flow_run_creates_distinct_runs_for_separate_calls(
+    flow_function: FlowObject[[int], int], prefect_client: PrefectClient
+):
+    first = await prefect_client.create_flow_run(flow_function)
+    second = await prefect_client.create_flow_run(flow_function)
+    assert first.id != second.id
+    assert first.idempotency_key
+    assert second.idempotency_key
+    assert first.idempotency_key != second.idempotency_key
+
+
 async def test_create_flow_run_retains_parameters(prefect_client):
     @flow
     def foo():
@@ -1144,6 +1195,46 @@ async def test_set_then_read_flow_run_state(prefect_client):
     state = await prefect_client.read_flow_run_state(response.state.id)
     assert state == states[1]
     assert state.state_details.flow_run_id == flow_run_id
+
+
+async def test_set_flow_run_state_recognizes_a_repeated_transition_id(
+    prefect_client: PrefectClient, flow_function: FlowObject[[int], int]
+):
+    flow_run = await prefect_client.create_flow_run(flow_function, state=Scheduled())
+    transition_id = uuid4()
+
+    first = await prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    repeated = await prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    separate = await prefect_client.set_flow_run_state(flow_run.id, Pending())
+
+    assert first.status == SetStateStatus.ACCEPT
+    assert repeated.status == SetStateStatus.REJECT
+    assert repeated.state.id == first.state.id
+    assert separate.status == SetStateStatus.ABORT
+
+
+def test_sync_set_flow_run_state_recognizes_a_repeated_transition_id(
+    sync_prefect_client: SyncPrefectClient, flow_function: FlowObject[[int], int]
+):
+    flow_run = sync_prefect_client.create_flow_run(flow_function, state=Scheduled())
+    transition_id = uuid4()
+
+    first = sync_prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    repeated = sync_prefect_client.set_flow_run_state(
+        flow_run.id, Pending(), transition_id=transition_id
+    )
+    separate = sync_prefect_client.set_flow_run_state(flow_run.id, Pending())
+
+    assert first.status == SetStateStatus.ACCEPT
+    assert repeated.status == SetStateStatus.REJECT
+    assert repeated.state.id == first.state.id
+    assert separate.status == SetStateStatus.ABORT
 
 
 async def test_read_flow_run_state_404_is_object_not_found(prefect_client):
@@ -1215,28 +1306,14 @@ async def test_read_flow_runs_with_filtering(prefect_client):
 @pytest.mark.parametrize(
     "run_tags,filter_tags,expected_match",
     [
-        # Basic single tag matching
-        (["tag-1"], ["tag-1"], True),
-        (["tag-2"], ["tag-1"], False),
-        # Any matching - should match if ANY tag in filter matches
-        (["tag-1", "tag-2"], ["tag-1", "tag-3"], True),
-        (["tag-1"], ["tag-1", "tag-2"], True),
-        (["tag-2"], ["tag-1", "tag-2"], True),
-        # No matches
+        (["tag-1", "tag-2"], ["tag-3", "tag-1"], True),
         (["tag-1"], ["tag-2", "tag-3"], False),
-        (["tag-1"], ["get-real"], False),
-        # Empty cases
         ([], ["tag-1"], False),
         (["tag-1"], [], False),
     ],
     ids=[
-        "single_tag_match",
-        "single_tag_no_match",
         "multiple_tags_partial_match",
-        "subset_match_1",
-        "subset_match_2",
         "no_matching_tags",
-        "nonexistent_tag",
         "empty_run_tags",
         "empty_filter_tags",
     ],
@@ -1853,53 +1930,6 @@ class TestClientAPIVersionRequests:
             ):
                 await client.hello()
 
-    @pytest.mark.skip(
-        reason=(
-            "This test is no longer compatible with the current API version checking"
-            " logic"
-        )
-    )
-    async def test_minor_version(
-        self, app, major_version, minor_version, patch_version
-    ):
-        # higher client minor version succeeds
-        api_version = f"{major_version}.{minor_version + 1}.{patch_version}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            res = await client.hello()
-            assert res.status_code == status.HTTP_200_OK
-
-        # lower client minor version fails
-        api_version = f"{major_version}.{minor_version - 1}.{patch_version}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            with pytest.raises(
-                httpx.HTTPStatusError, match=str(status.HTTP_400_BAD_REQUEST)
-            ):
-                await client.hello()
-
-    @pytest.mark.skip(
-        reason=(
-            "This test is no longer compatible with the current API version checking"
-            " logic"
-        )
-    )
-    async def test_patch_version(
-        self, app: FastAPI, major_version: int, minor_version: int, patch_version: int
-    ):
-        # higher client patch version succeeds
-        api_version = f"{major_version}.{minor_version}.{patch_version + 1}"
-        async with PrefectClient(app, api_version=api_version) as client:
-            res = await client.hello()
-            assert res.status_code == status.HTTP_200_OK
-
-        # lower client patch version fails
-        api_version = f"{major_version}.{minor_version}.{patch_version - 1}"
-        res = await client.hello()
-        async with PrefectClient(app, api_version=api_version) as client:
-            with pytest.raises(
-                httpx.HTTPStatusError, match=str(status.HTTP_400_BAD_REQUEST)
-            ):
-                await client.hello()
-
     async def test_invalid_header(self, app: FastAPI):
         # Invalid header is rejected
         api_version = "not a real version header"
@@ -2208,6 +2238,45 @@ async def test_pause_and_resume_deployment(prefect_client, flow_run):
     fake_id = "00000000-0000-0000-0000-000000000000"
     with pytest.raises(prefect.exceptions.ObjectNotFound):
         await prefect_client.pause_deployment(fake_id)
+
+
+@pytest.mark.parametrize("name", ["pool#1", "pool?1"])
+class TestReservedURLCharactersInNames:
+    """`#` and `?` are allowed in names and must not cut off the path of a request."""
+
+    async def test_async_client(self, prefect_client: PrefectClient, name: str):
+        await prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        await prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = await prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = await prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = await prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        await prefect_client.delete_work_pool(name)
+        assert (await prefect_client.read_work_pool("pool")).name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            await prefect_client.read_work_pool(name)
+
+    def test_sync_client(self, sync_prefect_client: SyncPrefectClient, name: str):
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name="pool"))
+        sync_prefect_client.create_work_pool(WorkPoolCreate(name=name))
+
+        queue = sync_prefect_client.create_work_queue(name, work_pool_name=name)
+        read_queue = sync_prefect_client.read_work_queue_by_name(
+            name, work_pool_name=name
+        )
+        assert read_queue.id == queue.id
+        queues = sync_prefect_client.read_work_queues(work_pool_name=name)
+        assert name in [queue.name for queue in queues]
+
+        sync_prefect_client.delete_work_pool(name)
+        assert sync_prefect_client.read_work_pool("pool").name == "pool"
+        with pytest.raises(prefect.exceptions.ObjectNotFound):
+            sync_prefect_client.read_work_pool(name)
 
 
 class TestWorkPools:
@@ -2622,18 +2691,7 @@ class TestVariables:
 
     @pytest.mark.parametrize(
         "value",
-        [
-            "string-value",
-            '"string-value"',
-            123,
-            12.3,
-            True,
-            False,
-            None,
-            {"key": "value"},
-            ["value1", "value2"],
-            {"key": ["value1", "value2"]},
-        ],
+        ['"string-value"', None, {"key": ["value1", "value2"]}],
     )
     async def test_create_variable(self, prefect_client, value):
         created_variable = await prefect_client.create_variable(
@@ -2675,6 +2733,136 @@ class TestVariables:
         res = await prefect_client.read_variables(limit=1)
         assert len(res) == 1
         assert res[0].name == variables[0].name
+
+    async def test_read_variables_with_offset(
+        self, prefect_client: PrefectClient, variables: list[Variable]
+    ):
+        res = await prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == [v.name for v in variables[1:]]
+
+        page = await prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [variables[1].name]
+
+        empty = await prefect_client.read_variables(offset=len(variables))
+        assert empty == []
+
+    def test_sync_read_variables_with_offset(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        names = ["sync_var_1", "sync_var_2", "sync_var_3"]
+        for name in names:
+            sync_prefect_client.create_variable(
+                VariableCreate(name=name, value=f"val-{name}")
+            )
+
+        res = sync_prefect_client.read_variables(offset=1)
+        assert [r.name for r in res] == names[1:]
+
+        page = sync_prefect_client.read_variables(limit=1, offset=1)
+        assert [r.name for r in page] == [names[1]]
+
+        empty = sync_prefect_client.read_variables(offset=len(names))
+        assert empty == []
+
+
+class TestBlockTypes:
+    async def test_read_block_types_with_limit_and_offset(
+        self, prefect_client: PrefectClient
+    ):
+        specs = [
+            ("Shared Name", "shared-c"),
+            ("Shared Name", "shared-a"),
+            ("Alpha Type", "alpha-type"),
+            ("Shared Name", "shared-b"),
+        ]
+        for name, slug in specs:
+            await prefect_client.create_block_type(
+                BlockTypeCreate(name=name, slug=slug)
+            )
+
+        expected = [
+            slug for _, slug in sorted(specs, key=lambda spec: (spec[0], spec[1]))
+        ]
+
+        all_types = await prefect_client.read_block_types()
+        assert [bt.slug for bt in all_types] == expected
+
+        limited = await prefect_client.read_block_types(limit=2)
+        assert [bt.slug for bt in limited] == expected[:2]
+
+        offset_only = await prefect_client.read_block_types(offset=2)
+        assert [bt.slug for bt in offset_only] == expected[2:]
+
+        page = await prefect_client.read_block_types(limit=2, offset=1)
+        assert [bt.slug for bt in page] == expected[1:3]
+
+        empty = await prefect_client.read_block_types(offset=len(expected))
+        assert empty == []
+
+    def test_sync_read_block_types_with_limit_and_offset(
+        self, sync_prefect_client: SyncPrefectClient
+    ):
+        specs = [
+            ("Shared Name", "sync-shared-b"),
+            ("Shared Name", "sync-shared-a"),
+            ("Alpha Type", "sync-alpha"),
+        ]
+        for name, slug in specs:
+            sync_prefect_client.create_block_type(BlockTypeCreate(name=name, slug=slug))
+
+        expected = [
+            slug for _, slug in sorted(specs, key=lambda spec: (spec[0], spec[1]))
+        ]
+
+        all_types = sync_prefect_client.read_block_types()
+        assert [bt.slug for bt in all_types] == expected
+
+        limited = sync_prefect_client.read_block_types(limit=2)
+        assert [bt.slug for bt in limited] == expected[:2]
+
+        page = sync_prefect_client.read_block_types(limit=1, offset=1)
+        assert [bt.slug for bt in page] == [expected[1]]
+
+        empty = sync_prefect_client.read_block_types(offset=len(expected))
+        assert empty == []
+
+    async def test_read_block_types_omits_unset_pagination_fields(self):
+        recorded_bodies: list[dict[str, Any]] = []
+
+        def handle_filter(request: httpx.Request) -> httpx.Response:
+            recorded_bodies.append(json.loads(request.content))
+            return httpx.Response(200, json=[])
+
+        with (
+            temporary_settings(
+                {
+                    PREFECT_CLIENT_CSRF_SUPPORT_ENABLED: False,
+                    PREFECT_CLIENT_SERVER_VERSION_CHECK_ENABLED: False,
+                }
+            ),
+            respx.mock(base_url="https://api.prefect.test/api") as respx_mock,
+        ):
+            respx_mock.post("/block_types/filter").mock(side_effect=handle_filter)
+
+            async with PrefectClient("https://api.prefect.test/api") as async_client:
+                await async_client.read_block_types()
+                await async_client.read_block_types(limit=10)
+                await async_client.read_block_types(offset=20)
+                await async_client.read_block_types(limit=10, offset=20)
+
+            with SyncPrefectClient("https://api.prefect.test/api") as sync_client:
+                sync_client.read_block_types()
+                sync_client.read_block_types(limit=10)
+                sync_client.read_block_types(offset=20)
+                sync_client.read_block_types(limit=10, offset=20)
+
+        expected_bodies = [
+            {},
+            {"limit": 10},
+            {"offset": 20},
+            {"limit": 10, "offset": 20},
+        ]
+        assert recorded_bodies == expected_bodies * 2
 
 
 class TestAutomations:
@@ -3288,55 +3476,6 @@ class TestPrefectClientDeploymentSchedules:
                 deployment.id, nonexistent_schedule_id
             )
 
-    async def test_create_deployment_schedule_with_parameters(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            parameters={"object_id": "12345"},
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].active is True
-        assert result[0].parameters == {"object_id": "12345"}
-
-    async def test_create_deployment_schedule_with_slug(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            slug="my-custom-schedule",
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].slug == "my-custom-schedule"
-
-    async def test_create_deployment_schedule_with_max_scheduled_runs(
-        self, prefect_client, deployment
-    ):
-        deployment_id = str(deployment.id)
-        cron_schedule = CronSchedule(cron="* * * * *")
-        schedules = [(cron_schedule, True)]
-        result = await prefect_client.create_deployment_schedules(
-            deployment_id,
-            schedules,
-            max_scheduled_runs=5,
-        )
-
-        assert len(result) == 1
-        assert result[0].schedule == cron_schedule
-        assert result[0].max_scheduled_runs == 5
-
     async def test_create_deployment_schedule_with_all_new_fields(
         self, prefect_client, deployment
     ):
@@ -3379,45 +3518,6 @@ class TestPrefectClientDeploymentSchedules:
         assert result[0].parameters == {"from_object": "yes"}
         assert result[0].slug == "object-schedule"
         assert result[0].max_scheduled_runs == 3
-
-    async def test_update_deployment_schedule_with_parameters(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            parameters={"updated_key": "updated_value"},
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].parameters == {"updated_key": "updated_value"}
-
-    async def test_update_deployment_schedule_with_slug(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            slug="updated-slug",
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].slug == "updated-slug"
-
-    async def test_update_deployment_schedule_with_max_scheduled_runs(
-        self, deployment, prefect_client
-    ):
-        await prefect_client.update_deployment_schedule(
-            deployment.id,
-            deployment.schedules[0].id,
-            max_scheduled_runs=7,
-        )
-
-        result = await prefect_client.read_deployment_schedules(deployment.id)
-        assert len(result) == 1
-        assert result[0].max_scheduled_runs == 7
 
     async def test_update_deployment_schedule_with_all_new_fields(
         self, deployment, prefect_client

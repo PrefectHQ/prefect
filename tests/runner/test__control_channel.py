@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from prefect._internal.attempt_control import EngineOutcomeReceipt
+from prefect._internal.attempt_control import EngineOutcomeReceipt, Intent
 from prefect.runner._control_channel import ControlChannel, ControlSignalStatus
 
 pytestmark = pytest.mark.clear_db
@@ -111,11 +111,7 @@ class TestControlChannel:
             flow_run_id = uuid4()
             port, token = channel.register(flow_run_id)
             sock = await _connect_client(port, token)
-            for _ in range(20):
-                if channel._registrations[flow_run_id].connected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert channel._registrations[flow_run_id].connected.is_set()
+            await channel._registrations[flow_run_id].connected.wait()
 
             async def disconnecting_child() -> None:
                 loop = asyncio.get_event_loop()
@@ -134,11 +130,8 @@ class TestControlChannel:
             flow_run_id = uuid4()
             port, token = channel.register(flow_run_id)
             sock = await _connect_client(port, token)
-            for _ in range(20):
-                if channel._registrations[flow_run_id].connected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-            assert channel._registrations[flow_run_id].connected.is_set()
+            reg = channel._registrations[flow_run_id]
+            await reg.connected.wait()
 
             async def ack_then_disconnect() -> None:
                 loop = asyncio.get_event_loop()
@@ -154,35 +147,35 @@ class TestControlChannel:
             )
             await child_task
 
-            reg = channel._registrations[flow_run_id]
-            for _ in range(20):
-                if reg.disconnected.is_set():
-                    break
-                await asyncio.sleep(0.01)
-
-            assert reg.disconnected.is_set()
+            await reg.disconnected.wait()
             assert not reg.connected.is_set()
 
             result = await asyncio.wait_for(channel.signal(flow_run_id, "cancel"), 0.2)
             assert result is ControlSignalStatus.ALREADY_CONCLUDED
             assert not reg.intent_acked.is_set()
 
+    @pytest.mark.parametrize(
+        ("intent", "wire_byte"),
+        [("cancel", b"c"), ("reschedule", b"r"), ("relinquish", b"q")],
+    )
     async def test_full_handshake_after_connection(
-        self, channel: ControlChannel
+        self, channel: ControlChannel, intent: Intent, wire_byte: bytes
     ) -> None:
         flow_run_id = uuid4()
         port, token = channel.register(flow_run_id)
         sock = await _connect_client(port, token)
-        await asyncio.sleep(0.05)
+        # Wait for the server to finish authenticating the connection before
+        # signaling; a fixed sleep can lose the race under CI load.
+        await channel._registrations[flow_run_id].connected.wait()
 
         async def fake_child() -> None:
             loop = asyncio.get_event_loop()
             data = await loop.run_in_executor(None, sock.recv, 1)
-            assert data == b"c"
+            assert data == wire_byte
             await loop.run_in_executor(None, sock.sendall, b"a")
 
         child_task = asyncio.create_task(fake_child())
-        result = await channel.signal(flow_run_id, "cancel")
+        result = await channel.signal(flow_run_id, intent)
         await child_task
         sock.close()
         assert result is ControlSignalStatus.ACKNOWLEDGED

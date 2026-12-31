@@ -25,11 +25,12 @@ from tenacity import (
     retry_if_exception,
     wait_exponential_jitter,
 )
+from websockets.exceptions import InvalidStatus
 
 from prefect import __version__, get_client
 from prefect.client.orchestration import PrefectClient
 from prefect.events import Event, RelatedResource
-from prefect.events.clients import EventsClient, get_events_client
+from prefect.events.clients import EventsClient, NullEventsClient, get_events_client
 from prefect.events.filters import (
     EventFilter,
     EventNameFilter,
@@ -354,7 +355,18 @@ async def initialize_clients(logger: kopf.Logger, **kwargs: Any):
         settings.observer.startup_event_concurrency
     )
     orchestration_client = await get_client().__aenter__()
-    events_client = await get_events_client().__aenter__()
+    try:
+        events_client = await get_events_client().__aenter__()
+    except InvalidStatus as exc:
+        if exc.response.status_code != 403:
+            raise
+        logger.warning(
+            "Unable to connect to the events WebSocket (%s). The observer will "
+            "keep running but will not emit pod events. Check that your network "
+            "allows WebSocket connections to the Prefect API.",
+            exc,
+        )
+        events_client = await NullEventsClient().__aenter__()
     if settings.observer.replicate_pod_events:
         _pod_lifecycle_reconciliation_task = asyncio.create_task(
             _periodically_reconcile_pod_lifecycle_states(logger),

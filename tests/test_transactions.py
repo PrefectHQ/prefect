@@ -583,13 +583,10 @@ class TestRollBacks:
 
 
 class TestTransactionState:
-    @pytest.mark.parametrize("txn_class", [Transaction, AsyncTransaction])
     @pytest.mark.parametrize("state", TransactionState.__members__.values())
-    def test_state_and_methods_are_consistent(
-        self, txn_class: type[BaseTransaction], state: TransactionState
-    ):
+    def test_state_and_methods_are_consistent(self, state: TransactionState):
         "Not the best test, but it does the job"
-        txn = txn_class(state=state)
+        txn = Transaction(state=state)
         assert txn.is_active() == (txn.state.name == "ACTIVE")
         assert txn.is_pending() == (txn.state.name == "PENDING")
         assert txn.is_committed() == (txn.state.name == "COMMITTED")

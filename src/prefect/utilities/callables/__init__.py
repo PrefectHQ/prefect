@@ -72,6 +72,8 @@ def get_call_parameters(
     except TypeError as exc:
         raise ParameterBindError.from_bind_failure(fn, exc, call_args, call_kwargs)
 
+    supplied = dict(bound_signature.arguments)
+
     if apply_defaults:
         bound_signature.apply_defaults()
 
@@ -81,36 +83,50 @@ def get_call_parameters(
 
     # apply_defaults() fills in param.default directly from the signature, which is
     # a FieldInfo object when the user writes `param: T = Field(default=..., ...)`.
-    # Unwrap those to their actual default values.
+    # Resolve only the defaulted parameters (calling `default_factory` when set);
+    # anything the caller supplied is left untouched.
+    resolved: dict[str, Any] = {}
     for key, value in arguments.items():
-        arguments[key] = _resolve_field_info_default(value)
+        if key in supplied:
+            resolved[key] = value
+        else:
+            resolved[key] = _resolve_field_info_default(value)
 
-    return arguments
+    return resolved
 
 
 def _resolve_field_info_default(value: Any) -> Any:
     """
     Resolve a `pydantic.Field(...)` used as a signature default to its actual
-    default value. Other values are returned unchanged.
+    default value, calling a zero-argument `default_factory` when one is set.
+    Other values are returned unchanged.
     """
     if isinstance(value, pydantic.fields.FieldInfo):
-        return value.default
+        if value.default_factory is None:
+            return value.default
+        return value.get_default(call_default_factory=True)
     return value
 
 
 def get_parameter_defaults(
     fn: Callable[..., Any],
+    provided: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
     """
     Get default parameter values for a callable.
+
+    Parameters named in `provided` are skipped, so a `default_factory` is never
+    called for a value the caller already supplied.
     """
     signature = inspect.signature(fn)
+    provided = provided or {}
 
     parameter_defaults: dict[str, Any] = {}
 
     for name, param in signature.parameters.items():
-        if param.default is not signature.empty:
-            parameter_defaults[name] = _resolve_field_info_default(param.default)
+        if name in provided or param.default is signature.empty:
+            continue
+        parameter_defaults[name] = _resolve_field_info_default(param.default)
 
     return parameter_defaults
 
@@ -678,6 +694,16 @@ def _evaluate_annotation(arg: ast.arg, namespace: dict[str, Any]) -> Any:
         return inspect.Parameter.empty
 
 
+def _evaluate_default(default: ast.expr, namespace: dict[str, Any]) -> Any:
+    """Resolve a default from trusted source, substituting None if unavailable."""
+    try:
+        def_code = compile(ast.Expression(default), "<string>", "eval")
+        return eval(def_code, namespace)
+    except Exception as e:
+        logger.debug("Failed to evaluate default at line %s: %s", default.lineno, e)
+        return None
+
+
 def _generate_signature_from_source(
     source_code: str, func_name: str, filepath: Optional[str] = None
 ) -> inspect.Signature:
@@ -747,15 +773,19 @@ def _generate_signature_from_source(
     ) + func_def.args.defaults
     for param, default in zip(parameters[:num_positional], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None  # Set to None if evaluation fails
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
+
+    # Handle annotations for *args e.g. def func(*args: int)
+    # This must come before keyword-only parameters, as inspect.Signature requires.
+    if vararg := func_def.args.vararg:
+        parameters.append(
+            inspect.Parameter(
+                vararg.arg,
+                inspect.Parameter.VAR_POSITIONAL,
+                annotation=_evaluate_annotation(vararg, namespace),
+            )
+        )
 
     # Handle annotations for keyword only args e.g. def func(*, a: int, b: str)
     for kwarg in func_def.args.kwonlyargs:
@@ -773,25 +803,10 @@ def _generate_signature_from_source(
     ) + func_def.args.kw_defaults
     for param, default in zip(parameters[-len(func_def.args.kwonlyargs) :], defaults):
         if default is not None:
-            try:
-                def_code = compile(ast.Expression(default), "<string>", "eval")
-                default = eval(def_code, namespace)
-            except Exception as e:
-                logger.debug(
-                    "Failed to evaluate default value for %s: %s", param.name, e
-                )
-                default = None
+            default = _evaluate_default(default, namespace)
             parameters[parameters.index(param)] = param.replace(default=default)
 
-    # Handle annotations for varargs and kwargs e.g. def func(*args: int, **kwargs: str)
-    if vararg := func_def.args.vararg:
-        parameters.append(
-            inspect.Parameter(
-                vararg.arg,
-                inspect.Parameter.VAR_POSITIONAL,
-                annotation=_evaluate_annotation(vararg, namespace),
-            )
-        )
+    # Handle annotations for **kwargs e.g. def func(**kwargs: str)
     if varkw := func_def.args.kwarg:
         parameters.append(
             inspect.Parameter(
@@ -915,8 +930,7 @@ def expand_mapping_parameters(
 
         # Add default values for parameters; these are skipped earlier since they should
         # not be mapped over
-        for key, value in get_parameter_defaults(func).items():
-            call_parameters.setdefault(key, value)
+        call_parameters.update(get_parameter_defaults(func, provided=call_parameters))
 
         # Re-apply annotations to each key again
         for key, annotation in annotated_parameters.items():

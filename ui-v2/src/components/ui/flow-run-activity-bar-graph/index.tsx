@@ -14,6 +14,7 @@ import {
 	useState,
 } from "react";
 import { Bar, BarChart, Cell, type TooltipContentProps } from "recharts";
+import { isRunningState } from "@/api/flow-runs/state-utilities";
 import type { components } from "@/api/prefect";
 import { DeploymentIconText } from "@/components/deployments/deployment-icon-text";
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart";
@@ -126,6 +127,12 @@ type EnrichedFlowRun = components["schemas"]["FlowRunResponse"] & {
 	deployment?: components["schemas"]["DeploymentResponse"];
 	flow?: components["schemas"]["Flow"];
 };
+
+/** Running flow runs have no `total_run_time` yet, so use the estimate. */
+const getRunDuration = (flowRun: EnrichedFlowRun) =>
+	(isRunningState(flowRun.state_type)
+		? flowRun.estimated_run_time
+		: flowRun.total_run_time) ?? 0;
 
 const TOOLTIP_LEAVE_DELAY = 200;
 
@@ -286,7 +293,7 @@ export const FlowRunActivityBarChart = ({
 	// Calculate max duration for scaling
 	const maxDuration = useMemo(() => {
 		return cappedFlowRuns.reduce((max, flowRun) => {
-			const duration = flowRun.total_run_time ?? 0;
+			const duration = getRunDuration(flowRun);
 			return duration > max ? duration : max;
 		}, 0);
 	}, [cappedFlowRuns]);
@@ -302,7 +309,7 @@ export const FlowRunActivityBarChart = ({
 	}, [maxDuration]);
 
 	const data = buckets.map((flowRun, index) => {
-		const rawValue = flowRun?.total_run_time ?? 0;
+		const rawValue = flowRun ? getRunDuration(flowRun) : 0;
 		// Apply symlog scale to the value, then multiply by maxDuration to preserve
 		// the relative scale that recharts expects
 		const scaledValue = maxDuration > 0 ? yScale(rawValue) * maxDuration : 0;
@@ -619,7 +626,7 @@ const FlowRunTooltip = ({
 				<span className="flex items-center gap-1">
 					<Clock className="size-4" />
 					<p className="text-sm whitespace-nowrap">
-						{formatDistanceStrict(0, flowRun.total_run_time * 1000, {
+						{formatDistanceStrict(0, getRunDuration(flowRun) * 1000, {
 							addSuffix: false,
 						})}
 					</p>

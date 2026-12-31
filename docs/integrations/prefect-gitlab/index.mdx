@@ -76,7 +76,6 @@ if __name__ == "__main__":
         credentials=GitLabCredentials.load("my-gitlab-credentials-block")
     )
 
-    source = GitRepository(
     flow.from_source(
         source=source,
         entrypoint="my_file.py:my_flow",

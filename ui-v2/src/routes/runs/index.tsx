@@ -5,20 +5,20 @@ import {
 } from "@tanstack/react-query";
 import type { ErrorComponentProps } from "@tanstack/react-router";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { categorizeError } from "@/api/error-utils";
 import {
 	buildCountFlowRunsQuery,
-	buildFlowRunHistoryQuery,
-	buildPaginateFlowRunsQuery,
+	buildFlowRunHistoryRelativeQuery,
+	buildPaginateFlowRunsRelativeQuery,
 	type FlowRunHistoryFilter,
 	type FlowRunsPaginateFilter,
 } from "@/api/flow-runs";
 import {
 	buildCountTaskRunsQuery,
 	buildGetFlowRunsTaskRunsCountQuery,
-	buildPaginateTaskRunsQuery,
+	buildPaginateTaskRunsRelativeQuery,
 	type TaskRunsPaginateFilter,
 } from "@/api/task-runs";
 import {
@@ -49,6 +49,7 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 import { useLocalStorage } from "@/hooks/use-local-storage";
 import { usePageTitle } from "@/hooks/use-page-title";
 import { useRunsFilters } from "@/hooks/use-runs-filters";
+import { convertLegacyRunsSearch } from "./-legacy-search";
 
 export const searchParams = z.object({
 	tab: z.enum(["flow-runs", "task-runs"]).optional().default("flow-runs"),
@@ -66,7 +67,13 @@ export const searchParams = z.object({
 	flows: z.string().optional().default(""),
 	deployments: z.string().optional().default(""),
 	"work-pools": z.string().optional().default(""),
-	tags: z.string().optional().default(""),
+	tags: z
+		.union([z.string(), z.array(z.string())])
+		.optional()
+		.default(""),
+	// V1 filters apply to each run itself, not always the parent flow.
+	legacyRuns: z.boolean().optional(),
+	spanSeconds: z.number().optional(),
 	range: z.enum(DATE_RANGE_PRESETS).optional(),
 	start: z.string().optional(),
 	end: z.string().optional(),
@@ -84,11 +91,12 @@ type SearchParams = z.infer<typeof searchParams>;
 
 // Helper to get date range from search params
 const getDateRangeFilter = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): { after_?: string; before_?: string } | undefined => {
 	if (!search) return undefined;
 
 	const dateRangeUrlState: DateRangeUrlState = {
+		spanSeconds: search.spanSeconds,
 		range: search.range,
 		start: search.start,
 		end: search.end,
@@ -124,14 +132,25 @@ const parseWorkPoolsFilter = (workPoolsString: string): string[] => {
 	return workPoolsString.split(",").filter((s) => s.trim().length > 0);
 };
 
-// Helper to parse tags string to array of tag strings
-const parseTagsFilter = (tagsString: string): string[] => {
-	if (!tagsString) return [];
-	return tagsString.split(",").filter((s) => s.trim().length > 0);
-};
+function flowRunTagsAndDates(search?: Partial<SearchParams>) {
+	const tags = parseStateNames(search?.tags);
+	const dates = getDateRangeFilter(search);
+	return {
+		...(tags.length && {
+			tags: {
+				operator: "and_" as const,
+				...(search?.legacyRuns ? { all_: tags } : { any_: tags }),
+			},
+		}),
+		...(dates &&
+			(search?.legacyRuns
+				? { start_time: dates }
+				: { expected_start_time: dates })),
+	};
+}
 
 export const buildPaginationBody = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): FlowRunsPaginateFilter => {
 	const hideSubflows = search?.["hide-subflows"];
 	const flowRunSearch = search?.["flow-run-search"];
@@ -142,8 +161,7 @@ export const buildPaginationBody = (
 	const flowsFilter = parseFlowsFilter(search?.flows ?? "");
 	const deploymentsFilter = parseDeploymentsFilter(search?.deployments ?? "");
 	const workPoolsFilter = parseWorkPoolsFilter(search?.["work-pools"] ?? "");
-	const tagsFilter = parseTagsFilter(search?.tags ?? "");
-	const dateRangeFilter = getDateRangeFilter(search);
+	const tagsAndDates = flowRunTagsAndDates(search);
 
 	const flowIds = flowsFilter.length > 0 ? flowsFilter : undefined;
 	const deploymentIds =
@@ -158,8 +176,7 @@ export const buildPaginationBody = (
 		stateFilter ||
 		flowIds ||
 		deploymentIds ||
-		tagsFilter.length > 0 ||
-		dateRangeFilter;
+		Object.keys(tagsAndDates).length > 0;
 	const flowRunsFilter = hasFilters
 		? {
 				operator: "and_" as const,
@@ -170,12 +187,7 @@ export const buildPaginationBody = (
 					name: { like_: flowRunSearch },
 				}),
 				...(stateFilter && { state: stateFilter }),
-				...(tagsFilter.length > 0 && {
-					tags: { operator: "and_" as const, any_: tagsFilter },
-				}),
-				...(dateRangeFilter && {
-					expected_start_time: dateRangeFilter,
-				}),
+				...tagsAndDates,
 			}
 		: undefined;
 
@@ -205,8 +217,41 @@ export const buildPaginationBody = (
 	};
 };
 
+// Keyed on the range as written, not its dates: those change every second, and
+// each new key starts a new query that drops this one's error or bypasses refetchInterval.
+function relativeQueryKey(search: Partial<SearchParams>) {
+	const { range, spanSeconds, ...rest } = search;
+	const window = spanSeconds === undefined ? range : `span:${spanSeconds}`;
+	return { rest, range: search.legacyRuns ? `v1:${window ?? ""}` : window };
+}
+
+const buildFlowRunsQuery = (search: Partial<SearchParams>) => {
+	const { range, rest } = relativeQueryKey(search);
+	return buildPaginateFlowRunsRelativeQuery(
+		buildPaginationBody(rest),
+		range,
+		() => buildPaginationBody(search),
+	);
+};
+
+const buildTaskRunsQuery = (search: Partial<SearchParams>) => {
+	const { range, rest } = relativeQueryKey(search);
+	return buildPaginateTaskRunsRelativeQuery(
+		buildTaskRunsPaginationBody(rest),
+		range,
+		() => buildTaskRunsPaginationBody(search),
+	);
+};
+
+const buildHistoryQuery = (search: Partial<SearchParams>) => {
+	const { range, rest } = relativeQueryKey(search);
+	return buildFlowRunHistoryRelativeQuery(buildHistoryFilter(rest), range, () =>
+		buildHistoryFilter(search),
+	);
+};
+
 export const buildTaskRunsPaginationBody = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): TaskRunsPaginateFilter => {
 	const taskRunSearch = search?.["task-run-search"];
 	const stateFilter = buildStateFilter(
@@ -215,32 +260,28 @@ export const buildTaskRunsPaginationBody = (
 	);
 	const flowsFilter = parseFlowsFilter(search?.flows ?? "");
 	const deploymentsFilter = parseDeploymentsFilter(search?.deployments ?? "");
-	const tagsFilter = parseTagsFilter(search?.tags ?? "");
-	const dateRangeFilter = getDateRangeFilter(search);
-
-	// Build task_runs filter only if we have task-specific filters to apply
+	const tags = parseStateNames(search?.tags);
+	const dates = getDateRangeFilter(search);
+	const legacyFilters = search?.legacyRuns && (tags.length || dates);
 	const taskRunsFilter =
-		taskRunSearch || stateFilter
+		taskRunSearch || stateFilter || legacyFilters
 			? {
 					operator: "and_" as const,
 					...(taskRunSearch && { name: { like_: taskRunSearch } }),
 					...(stateFilter && { state: stateFilter }),
+					...(legacyFilters &&
+						tags.length > 0 && {
+							tags: { operator: "and_" as const, all_: tags },
+						}),
+					...(legacyFilters && dates && { expected_start_time: dates }),
 				}
 			: undefined;
 
-	// Tags and dates apply to the parent flow; states apply to each task.
-	const hasFlowRunsFilters = tagsFilter.length > 0 || dateRangeFilter;
-	const flowRunsFilter = hasFlowRunsFilters
-		? {
-				operator: "and_" as const,
-				...(tagsFilter.length > 0 && {
-					tags: { operator: "and_" as const, any_: tagsFilter },
-				}),
-				...(dateRangeFilter && {
-					expected_start_time: dateRangeFilter,
-				}),
-			}
-		: undefined;
+	// Only native V2 links filter tasks by parent flow tags and dates.
+	const flowRunsFilter =
+		!search?.legacyRuns && (tags.length || dates)
+			? { operator: "and_" as const, ...flowRunTagsAndDates(search) }
+			: undefined;
 
 	// Build flows filter for filtering by flow_id
 	const flowIds = flowsFilter.length > 0 ? flowsFilter : undefined;
@@ -269,7 +310,7 @@ export const buildTaskRunsPaginationBody = (
 };
 
 export const buildHistoryFilter = (
-	search?: SearchParams,
+	search?: Partial<SearchParams>,
 ): FlowRunHistoryFilter => {
 	const hideSubflows = search?.["hide-subflows"];
 	const flowRunSearch = search?.["flow-run-search"];
@@ -280,8 +321,7 @@ export const buildHistoryFilter = (
 	const flowsFilter = parseFlowsFilter(search?.flows ?? "");
 	const deploymentsFilter = parseDeploymentsFilter(search?.deployments ?? "");
 	const workPoolsFilter = parseWorkPoolsFilter(search?.["work-pools"] ?? "");
-	const tagsFilter = parseTagsFilter(search?.tags ?? "");
-	const dateRangeFilter = getDateRangeFilter(search);
+	const tagsAndDates = flowRunTagsAndDates(search);
 
 	const flowIds = flowsFilter.length > 0 ? flowsFilter : undefined;
 	const deploymentIds =
@@ -294,8 +334,7 @@ export const buildHistoryFilter = (
 		hideSubflows ||
 		flowRunSearch ||
 		stateFilter ||
-		tagsFilter.length > 0 ||
-		dateRangeFilter;
+		Object.keys(tagsAndDates).length > 0;
 	const flowRunsFilter = hasFilters
 		? {
 				operator: "and_" as const,
@@ -306,12 +345,7 @@ export const buildHistoryFilter = (
 					name: { like_: flowRunSearch },
 				}),
 				...(stateFilter && { state: stateFilter }),
-				...(tagsFilter.length > 0 && {
-					tags: { operator: "and_" as const, any_: tagsFilter },
-				}),
-				...(dateRangeFilter && {
-					expected_start_time: dateRangeFilter,
-				}),
+				...tagsAndDates,
 			}
 		: undefined;
 
@@ -372,6 +406,7 @@ export const Route = createFileRoute("/runs/")({
 
 			if (needsFlowRunsLimit || needsTaskRunsLimit) {
 				void navigate({
+					hash: true,
 					to: ".",
 					search: (prev) => ({
 						...prev,
@@ -464,20 +499,34 @@ export const Route = createFileRoute("/runs/")({
 
 		// Use useQuery for paginated flow runs to leverage placeholderData: keepPreviousData
 		// This prevents the page from suspending when search/filter changes
-		const { data: flowRunsPage } = useQuery(
-			buildPaginateFlowRunsQuery(buildPaginationBody(search), 30_000),
+		const {
+			data: flowRunsPage,
+			failureReason,
+			errorUpdatedAt,
+			dataUpdatedAt,
+			refetch: refetchFlowRuns,
+		} = useQuery(buildFlowRunsQuery(search));
+		// Refetching a query that has never loaded clears its error, so keep
+		// showing the last failure until runs load.
+		const [lastFailure, setLastFailure] = useState(failureReason);
+		if (failureReason && failureReason !== lastFailure) {
+			setLastFailure(failureReason);
+		}
+		const flowRunsError =
+			dataUpdatedAt === 0 && errorUpdatedAt > 0 && lastFailure
+				? categorizeError(lastFailure, "Failed to load flow runs")
+				: undefined;
+		const retryFlowRuns = useCallback(
+			() => void refetchFlowRuns(),
+			[refetchFlowRuns],
 		);
 
 		// Use useQuery for paginated task runs to leverage placeholderData: keepPreviousData
-		const { data: taskRunsPage } = useQuery(
-			buildPaginateTaskRunsQuery(buildTaskRunsPaginationBody(search), 30_000),
-		);
+		const { data: taskRunsPage } = useQuery(buildTaskRunsQuery(search));
 
 		// Use useQuery for flow run history (scatter plot) to leverage placeholderData: keepPreviousData
 		// This prevents the scatter plot from flickering when search/filter changes
-		const { data: flowRunHistory } = useQuery(
-			buildFlowRunHistoryQuery(buildHistoryFilter(search), 30_000),
-		);
+		const { data: flowRunHistory } = useQuery(buildHistoryQuery(search));
 
 		const flowRuns = flowRunsPage?.results ?? [];
 		const taskRuns = taskRunsPage?.results ?? [];
@@ -508,14 +557,10 @@ export const Route = createFileRoute("/runs/")({
 
 		const onPrefetchPage = useCallback(
 			(page: number) => {
-				const filter = buildPaginationBody({
-					...search,
-					page,
-				});
 				// Prefetch the page data, then chain prefetch of task run counts
 				void (async () => {
 					const pageData = await queryClient.ensureQueryData(
-						buildPaginateFlowRunsQuery(filter, 30_000),
+						buildFlowRunsQuery({ ...search, page }),
 					);
 					const flowRunIds = pageData?.results?.map((run) => run.id) ?? [];
 					if (flowRunIds.length > 0) {
@@ -530,12 +575,11 @@ export const Route = createFileRoute("/runs/")({
 
 		const onTaskRunsPrefetchPage = useCallback(
 			(page: number) => {
-				const filter = buildTaskRunsPaginationBody({
-					...search,
-					"task-runs-page": page,
-				});
 				void queryClient.prefetchQuery(
-					buildPaginateTaskRunsQuery(filter, 30_000),
+					buildTaskRunsQuery({
+						...search,
+						"task-runs-page": page,
+					}),
 				);
 			},
 			[queryClient, search],
@@ -573,12 +617,14 @@ export const Route = createFileRoute("/runs/")({
 			<RunsPage
 				tab={tab}
 				onTabChange={onTabChange}
-				flowRunsCount={flowRunsPage?.count ?? 0}
+				flowRunsCount={flowRunsPage?.count}
 				taskRunsCount={taskRunsPage?.count ?? 0}
 				hasAnyFlowRuns={(flowRunsCountAll ?? 0) > 0}
 				hasAnyTaskRuns={(taskRunsCountAll ?? 0) > 0}
-				flowRuns={flowRuns}
+				flowRuns={flowRunsPage?.results}
 				flowRunsPages={flowRunsPage?.pages ?? 0}
+				flowRunsError={flowRunsError}
+				onRetryFlowRuns={retryFlowRuns}
 				pagination={pagination}
 				onPaginationChange={onPaginationChange}
 				onPrefetchPage={onPrefetchPage}
@@ -631,18 +677,31 @@ export const Route = createFileRoute("/runs/")({
 			/>
 		);
 	},
-	loaderDeps: ({ search }) => ({
-		flowRunsDeps: buildPaginationBody(search),
-		taskRunsDeps: buildTaskRunsPaginationBody(search),
-		historyDeps: buildHistoryFilter(search),
-	}),
-	beforeLoad: ({ search, cause }) => {
+	loaderDeps: ({ search }) => {
+		// The loader fetches both tabs, so switching tabs needn't rerun it.
+		const { tab, ...rest } = search;
+		void tab;
+		return rest;
+	},
+	beforeLoad: ({ search, cause, location }) => {
 		if (cause === "stay") return;
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyRunsSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/runs",
+				search: { ...searchParams.parse(search), ...legacy },
+				hash: location.hash,
+				replace: true,
+				throw: true,
+			});
+		}
 		const defaults = defaultFilterSearch(search);
 		if (defaults) {
 			redirect({
 				to: "/runs",
 				search: { ...search, ...defaults },
+				hash: location.hash,
 				replace: true,
 				throw: true,
 			});
@@ -653,21 +712,15 @@ export const Route = createFileRoute("/runs/")({
 		// This allows the component to render immediately and use placeholderData
 		void context.queryClient.prefetchQuery(buildCountFlowRunsQuery());
 		void context.queryClient.prefetchQuery(buildCountTaskRunsQuery());
-		void context.queryClient.prefetchQuery(
-			buildPaginateFlowRunsQuery(deps.flowRunsDeps, 30_000),
-		);
-		void context.queryClient.prefetchQuery(
-			buildPaginateTaskRunsQuery(deps.taskRunsDeps, 30_000),
-		);
-		void context.queryClient.prefetchQuery(
-			buildFlowRunHistoryQuery(deps.historyDeps, 30_000),
-		);
+		void context.queryClient.prefetchQuery(buildFlowRunsQuery(deps));
+		void context.queryClient.prefetchQuery(buildTaskRunsQuery(deps));
+		void context.queryClient.prefetchQuery(buildHistoryQuery(deps));
 
 		// Background async chain: prefetch task run counts for each flow run
 		// This prevents suspense when FlowRunCard renders
 		void (async () => {
 			const pageData = await context.queryClient.ensureQueryData(
-				buildPaginateFlowRunsQuery(deps.flowRunsDeps, 30_000),
+				buildFlowRunsQuery(deps),
 			);
 			const flowRunIds = pageData?.results?.map((run) => run.id) ?? [];
 			if (flowRunIds.length > 0) {
@@ -675,7 +728,9 @@ export const Route = createFileRoute("/runs/")({
 					buildGetFlowRunsTaskRunsCountQuery(flowRunIds),
 				);
 			}
-		})();
+		})().catch(() => {
+			// The page shows the flow runs query's error.
+		});
 	},
 	errorComponent: function RunsErrorComponent({
 		error,

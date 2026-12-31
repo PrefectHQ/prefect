@@ -278,6 +278,7 @@ function usePagination() {
 			void navigate({
 				to: ".",
 				search: (prev) => ({ ...prev, limit: pageSize }),
+				hash: true,
 				replace: true,
 			});
 		},

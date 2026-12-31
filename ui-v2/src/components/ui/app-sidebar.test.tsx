@@ -8,12 +8,10 @@ import {
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
-import { delay, HttpResponse, http } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildUiSettingsQuery } from "@/api/ui-settings";
+import { HttpResponse, http } from "msw";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthContext, type AuthState } from "@/auth";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
-import * as uiVersionSwitch from "@/components/ui-version-switch";
 import { createFakeServerSettings } from "@/mocks";
 import { AppSidebar } from "./app-sidebar";
 
@@ -38,133 +36,8 @@ const createTestRouter = (authState: AuthState | null) => {
 };
 
 describe("AppSidebar", () => {
-	beforeEach(() => {
-		const items = new Map<string, string>();
-		vi.spyOn(localStorage, "getItem").mockImplementation(
-			(key) => items.get(key) ?? null,
-		);
-		vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
-			items.set(key, value);
-		});
-	});
 	afterEach(() => {
 		vi.restoreAllMocks();
-	});
-
-	describe("ui switching", () => {
-		it("dismisses the shortcut without switching UIs and remembers it after remount", async () => {
-			const user = userEvent.setup();
-			const switchToV1UiSpy = vi.spyOn(uiVersionSwitch, "switchToV1Ui");
-			const { unmount } = render(
-				<RouterProvider router={createTestRouter(null)} />,
-				{ wrapper: createWrapper() },
-			);
-
-			await user.click(
-				await screen.findByRole("button", {
-					name: "Hide Switch to V1 UI shortcut",
-				}),
-			);
-
-			expect(screen.queryByText("Switch to V1 UI")).not.toBeInTheDocument();
-			expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-			expect(switchToV1UiSpy).not.toHaveBeenCalled();
-			expect(
-				screen.getByRole("link", { name: "Settings" }),
-			).toBeInTheDocument();
-
-			unmount();
-			const queryClient = new QueryClient();
-			await queryClient.ensureQueryData(buildUiSettingsQuery());
-			render(<RouterProvider router={createTestRouter(null)} />, {
-				wrapper: createWrapper({ queryClient }),
-			});
-
-			await screen.findByRole("link", { name: "Settings" });
-			expect(screen.queryByText("Switch to V1 UI")).not.toBeInTheDocument();
-		});
-
-		it("renders the switch-back action when the current UI is available", async () => {
-			const router = createTestRouter(null);
-
-			render(<RouterProvider router={router} />, {
-				wrapper: createWrapper(),
-			});
-
-			await waitFor(() => {
-				expect(screen.getByText("Switch to V1 UI")).toBeTruthy();
-			});
-		});
-
-		it("hides the switch-back action when the current UI is unavailable", async () => {
-			server.use(
-				http.get(/\/ui-settings$/, () => {
-					return HttpResponse.json({
-						api_url: "http://localhost:4200/api",
-						csrf_enabled: false,
-						auth: null,
-						flags: [],
-						default_ui: "v2",
-						available_uis: ["v2"],
-						v1_base_url: null,
-						v2_base_url: "/v2",
-					});
-				}),
-			);
-
-			const router = createTestRouter(null);
-
-			render(<RouterProvider router={router} />, {
-				wrapper: createWrapper(),
-			});
-
-			await waitFor(() => {
-				expect(screen.getByText("Dashboard")).toBeTruthy();
-			});
-
-			expect(screen.queryByText("Switch to V1 UI")).toBeNull();
-		});
-
-		it("keeps analytics disabled until server settings have loaded", async () => {
-			const user = userEvent.setup();
-			const switchToV1UiSpy = vi
-				.spyOn(uiVersionSwitch, "switchToV1Ui")
-				.mockReturnValue("/");
-			const baseSettings = createFakeServerSettings();
-			const serverSettings = {
-				...baseSettings,
-				server: {
-					...(baseSettings.server as Record<string, unknown>),
-					analytics_enabled: false,
-				},
-			};
-
-			server.use(
-				http.get(buildApiUrl("/admin/settings"), async () => {
-					await delay(500);
-					return HttpResponse.json(serverSettings);
-				}),
-			);
-
-			const router = createTestRouter(null);
-
-			render(<RouterProvider router={router} />, {
-				wrapper: createWrapper(),
-			});
-
-			await waitFor(() => {
-				expect(screen.getByText("Switch to V1 UI")).toBeTruthy();
-			});
-
-			await user.click(screen.getByText("Switch to V1 UI"));
-			await user.click(screen.getByText("Skip feedback and switch"));
-
-			expect(switchToV1UiSpy).toHaveBeenCalledWith(
-				expect.objectContaining({
-					analyticsEnabled: false,
-				}),
-			);
-		});
 	});
 
 	describe("promotional content", () => {

@@ -6,9 +6,11 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { buildApiUrl, createWrapper, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
+import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { FlowRunsFilter } from "@/api/flow-runs";
@@ -104,9 +106,14 @@ const renderDeploymentDetailsTabs = ({
 	});
 
 	return {
-		...render(<RouterProvider router={router} />, {
-			wrapper: createWrapper(),
-		}),
+		...render(
+			<Suspense fallback={null}>
+				<RouterProvider router={router} />
+			</Suspense>,
+			{
+				wrapper: createWrapper(),
+			},
+		),
 		router,
 	};
 };
@@ -241,5 +248,57 @@ describe("DeploymentDetailsTabs", () => {
 		await waitFor(() => {
 			expect(router.state.location.search).toEqual({ tab: "Upcoming" });
 		});
+	});
+
+	it("explains scheduled-run lookahead in a popover on the Upcoming tab", async () => {
+		mockMatchMedia(true);
+		server.use(
+			http.get("http://localhost:4200/ui-settings", () => {
+				return HttpResponse.json({
+					api_url: "http://localhost:4200/api",
+					csrf_enabled: false,
+					auth: null,
+					flags: [],
+					scheduler_lookahead: {
+						min_runs: 5,
+						min_scheduled_time_seconds: 7200,
+						max_runs: 25,
+						max_scheduled_time_seconds: 1209600,
+					},
+					default_ui: "v2",
+					available_uis: ["v1", "v2"],
+					v1_base_url: "/",
+					v2_base_url: "/v2",
+				});
+			}),
+		);
+		renderDeploymentDetailsTabs({ initialTab: "Upcoming" });
+
+		const trigger = await screen.findByRole("button", {
+			name: "Scheduled run lookahead",
+		});
+
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+		await userEvent.setup().pointer([
+			{ keys: "[TouchA]", target: trigger },
+			{ keys: "[/TouchA]", target: trigger },
+		]);
+
+		const dialog = await screen.findByRole("dialog", {
+			name: "Scheduled run lookahead",
+		});
+
+		expect(dialog).toHaveTextContent(
+			"Prefect schedules the next 5 runs, adding more if needed to cover the next 2 hours. It stops at 25 runs or 14 days ahead, whichever comes first.",
+		);
+		expect(
+			within(dialog).getByRole("link", {
+				name: "How to change scheduling limits",
+			}),
+		).toHaveAttribute(
+			"href",
+			"https://docs.prefect.io/v3/concepts/schedules#how-scheduling-works",
+		);
 	});
 });

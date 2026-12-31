@@ -60,8 +60,9 @@ def commit_after_run_read(
     writer wait until it commits instead.
     """
     db = provide_database_interface()
-    if db.dialect.name != "sqlite":
-        pytest.skip("Covers SQLite write-lock upgrade behavior")
+    assert db.dialect.name == "sqlite", (
+        "Tests that request this fixture need @pytest.mark.sqlite_only"
+    )
 
     database = sa.engine.make_url(db.database_config.connection_url).database
     assert database is not None

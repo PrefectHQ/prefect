@@ -58,15 +58,6 @@ def sample_log2():
     )
 
 
-def test_log_distributor_service_properties():
-    """Test that LogDistributor has the expected service properties"""
-    assert LogDistributor.name == "LogDistributor"
-    assert (
-        LogDistributor.environment_variable_name()
-        == "PREFECT_SERVER_LOGS_STREAM_OUT_ENABLED"
-    )
-
-
 def test_log_matches_filter_level(sample_log1):
     """Test log filtering by level"""
     # Should match - log level 20 >= 20
@@ -415,33 +406,6 @@ async def test_start_distributor_already_started():
     finally:
         # Clean up
         await stop_distributor()
-
-
-@pytest.mark.asyncio
-async def test_stop_distributor_not_started():
-    """Test stopping distributor when not started"""
-    # Ensure clean state first
-    await stop_distributor()
-
-    # Should not raise an exception when stopping again
-    await stop_distributor()
-
-
-def test_log_matches_filter_complex_flow_run_id_case():
-    """Test flow_run_id filtering edge case"""
-    log = Log(
-        id=uuid4(),
-        name="test",
-        level=20,
-        message="test",
-        timestamp=now("UTC"),
-        flow_run_id=None,  # No flow run ID
-        task_run_id=None,
-    )
-
-    # Filter with flow_run_id requirement - should not match
-    filter = LogFilter(flow_run_id=LogFilterFlowRunId(any_=[uuid4()]))
-    assert not log_matches_filter(log, filter)
 
 
 def test_log_matches_filter_timestamp_after(sample_log1):

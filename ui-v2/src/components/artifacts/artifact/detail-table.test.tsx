@@ -1,10 +1,11 @@
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { createFakeArtifact } from "@/mocks";
 import { DetailTable } from "./detail-table";
 
-const sampleData =
-	'[{"customer_id": "12345", "name": "John Smith", "churn_probability": 0.85}, {"customer_id": "56789", "name": "Jane Jones", "churn_probability": 0.65}]';
+const sampleRows = [
+	{ customer_id: "12345", name: "John Smith", churn_probability: 0.85 },
+	{ customer_id: "56789", name: "Jane Jones", churn_probability: 0.65 },
+];
 
 describe("ArtifactDetailTable", () => {
 	it.each([{}, { "": "first" }])(
@@ -12,10 +13,10 @@ describe("ArtifactDetailTable", () => {
 		(firstRow) => {
 			const { getAllByRole } = render(
 				<DetailTable
-					tableData={JSON.stringify([
+					rows={[
 						firstRow,
 						{ "": "value", "column-0": "other", "column-1": "another" },
-					])}
+					]}
 				/>,
 			);
 
@@ -41,11 +42,7 @@ describe("ArtifactDetailTable", () => {
 		(header) => {
 			const { getAllByRole } = render(
 				<DetailTable
-					tableData={JSON.stringify([
-						{},
-						{ [header]: "Own value" },
-						{ [header]: null },
-					])}
+					rows={[{}, { [header]: "Own value" }, { [header]: null }]}
 				/>,
 			);
 
@@ -63,12 +60,7 @@ describe("ArtifactDetailTable", () => {
 		"renders columns from later rows when the first row is %j",
 		(firstRow) => {
 			const { getAllByRole } = render(
-				<DetailTable
-					tableData={JSON.stringify([
-						firstRow,
-						{ name: "Bob", result: "Passed" },
-					])}
-				/>,
+				<DetailTable rows={[firstRow, { name: "Bob", result: "Passed" }]} />,
 			);
 
 			expect(
@@ -89,14 +81,7 @@ describe("ArtifactDetailTable", () => {
 	);
 
 	it("renders artifact detail table", () => {
-		const artifact = createFakeArtifact({
-			type: "table",
-			data: sampleData,
-		});
-
-		const { getByText } = render(
-			<DetailTable tableData={artifact.data as string} />,
-		);
+		const { getByText } = render(<DetailTable rows={sampleRows} />);
 
 		expect(getByText("customer_id")).toBeTruthy();
 		expect(getByText("name")).toBeTruthy();
@@ -110,13 +95,8 @@ describe("ArtifactDetailTable", () => {
 	});
 
 	it("filters table data", async () => {
-		const artifact = createFakeArtifact({
-			type: "table",
-			data: sampleData,
-		});
-
 		const { queryByPlaceholderText, getByText, queryByText } = render(
-			<DetailTable tableData={artifact.data as string} />,
+			<DetailTable rows={sampleRows} />,
 		);
 
 		const searchInput = queryByPlaceholderText("Search");

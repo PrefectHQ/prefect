@@ -5,8 +5,13 @@ from unittest import mock
 from uuid import UUID
 
 import pytest
+import respx
 
-from prefect.client.schemas.actions import GlobalConcurrencyLimitUpdate
+from prefect.client.orchestration import PrefectClient
+from prefect.client.schemas.actions import (
+    GlobalConcurrencyLimitCreate,
+    GlobalConcurrencyLimitUpdate,
+)
 from prefect.client.schemas.objects import ConcurrencyLimit, GlobalConcurrencyLimit
 from prefect.server import models
 from prefect.server.schemas.core import ConcurrencyLimitV2
@@ -109,7 +114,7 @@ def various_global_concurrency_limits(
             slot_decay_per_second=0.1,
         ),
     ]
-    read_global_concurrency_limits.return_value = global_concurrency_limits
+    read_global_concurrency_limits.side_effect = [global_concurrency_limits, []]
     return global_concurrency_limits
 
 
@@ -139,6 +144,22 @@ def test_listing_gcl_json_output(
         ),
         expected_code=0,
     )
+
+
+async def test_listing_gcl_reads_every_page(prefect_client: PrefectClient):
+    names = [f"limit-{i:03}" for i in range(101)]
+    for name in names:
+        await prefect_client.create_global_concurrency_limit(
+            GlobalConcurrencyLimitCreate(name=name, limit=1)
+        )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        ["global-concurrency-limit", "ls", "-o", "json"],
+        expected_code=0,
+    )
+
+    assert [limit["name"] for limit in json.loads(result.stdout)] == names
 
 
 @pytest.fixture
@@ -552,6 +573,27 @@ def test_update_gcl_not_found():
         expected_output_contains="Global concurrency limit 'not-found' not found.",
         expected_code=1,
     )
+
+
+@pytest.mark.parametrize("status_code", [403, 409, 500])
+def test_update_gcl_server_error(respx_mock: respx.MockRouter, status_code: int):
+    update_route = respx_mock.patch(
+        url__regex=r".*/v2/concurrency_limits/my-gcl$"
+    ).respond(status_code, json={"detail": "nope"})
+    respx_mock.route().pass_through()
+
+    invoke_and_assert(
+        ["global-concurrency-limit", "update", "my-gcl", "--limit", "5"],
+        expected_output_contains=[
+            "Error updating global concurrency limit",
+            str(status_code),
+            "nope",
+        ],
+        expected_output_does_not_contain="Updated global concurrency limit",
+        expected_code=1,
+    )
+
+    assert update_route.called
 
 
 def test_update_gcl_no_fields():

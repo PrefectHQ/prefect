@@ -59,7 +59,7 @@ async def docket_without_worker_lifespan(
     unique_name = f"test-docket-{uuid4().hex[:8]}"
     async with Docket(
         name=unique_name,
-        url=settings.server.docket.url,
+        url=settings.server.docket.url.get_secret_value(),
         execution_ttl=timedelta(0),
     ) as docket:
         docket.register_collection(

@@ -9,7 +9,7 @@
 
 ## Welcome
 
-Build production-ready data workflows that seamlessly integrate with AWS services. `prefect-aws` provides battle-tested blocks, tasks, and infrastructure integrations for AWS, featuring support for ECS, S3, Secrets Manager, Lambda, Batch, and Glue.
+Build production-ready data workflows that seamlessly integrate with AWS services. `prefect-aws` provides battle-tested blocks, tasks, and infrastructure integrations for AWS, featuring support for ECS, S3, SNS, Secrets Manager, Lambda, Batch, and Glue.
 
 ## Why use prefect-aws?
 
@@ -77,6 +77,33 @@ S3Bucket(
     bucket_name="BUCKET-NAME-PLACEHOLDER",
     credentials=aws_credentials
 ).save("S3-BLOCK-NAME-PLACEHOLDER")
+```
+
+### SNS notifications
+
+Use the `SNS` block to publish text notifications to an SNS topic. The configured `AwsCredentials` must have `sns:Publish` permission for the topic, and its region must match the topic ARN.
+
+```python
+from prefect_aws import AwsCredentials, SNS
+
+aws_credentials = AwsCredentials.load("AWS-CREDENTIALS-BLOCK-NAME")
+SNS(
+    topic_arn="arn:aws:sns:us-east-1:123456789012:prefect-notifications",
+    aws_credentials=aws_credentials,
+).save("SNS-BLOCK-NAME")
+```
+
+Load the block in a flow and publish a message:
+
+```python
+from prefect import flow
+from prefect_aws import SNS
+
+
+@flow
+def notify_team():
+    sns = SNS.load("SNS-BLOCK-NAME")
+    sns.notify("The flow completed.", subject="Flow complete")
 ```
 
 ### Lambda
@@ -365,7 +392,7 @@ if __name__ == "__main__":
 ### Documentation
 - **[prefect-aws SDK Reference](https://reference.prefect.io/prefect_aws/)** - Complete API documentation for all blocks and tasks
 - **[ECS Deployment Guide](/integrations/prefect-aws/ecs_guide)** - Step-by-step guide for deploying workflows on ECS
-- **[Prefect Secrets Management](/v3/develop/secrets)** - Using AWS credentials with third-party services
+- **[Prefect Secrets Management](/v3/how-to-guides/configuration/store-secrets)** - Using AWS credentials with third-party services
 
 ### AWS Resources
 - **[AWS Documentation](https://docs.aws.amazon.com/)** - Official AWS service documentation

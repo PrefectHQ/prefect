@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 import warnings
+from collections import deque
 from collections.abc import Generator, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Generic
@@ -785,22 +786,40 @@ def wait(
 
     # With timeout, monitor all futures concurrently
     registered_callback: Callable[[PrefectFuture[R]], None] | None = None
-    try:
-        with timeout_context(timeout):
-            deadline = time.monotonic() + timeout
-            finished_event = threading.Event()
-            finished_lock = threading.Lock()
-            finished_futures: list[PrefectFuture[R]] = []
+    finished_event = threading.Event()
+    finished_lock = threading.Lock()
+    finished_futures: deque[PrefectFuture[R]] = deque()
 
-            def mark_done(future: PrefectFuture[R]):
-                with finished_lock:
-                    finished_futures.append(future)
-                    finished_event.set()
+    def mark_done(future: PrefectFuture[R]) -> None:
+        with finished_lock:
+            finished_futures.append(future)
+            finished_event.set()
+
+    def drain_finished() -> None:
+        while True:
+            with finished_lock:
+                if not finished_futures:
+                    finished_event.clear()
+                    return
+                future = finished_futures[0]
+
+            if future in not_done:
+                done.add(future)
+                not_done.discard(future)
+
+            with finished_lock:
+                finished_futures.popleft()
+
+    try:
+        with timeout_context(timeout or None, timeout_exc_type=_WaitTimeoutError):
+            deadline = time.monotonic() + timeout
 
             # Add callbacks to all pending futures
             registered_callback = mark_done
             for future in not_done:
                 _register_prefect_done_callback(future, mark_done)
+
+            drain_finished()
 
             # Wait for futures to complete within timeout
             while not_done:
@@ -813,28 +832,17 @@ def wait(
                 # The timeout parameter ensures we don't block indefinitely even if
                 # WatcherThreadCancelScope is used (which can't interrupt blocking calls)
                 finished_event.wait(timeout=remaining)
-
-                with finished_lock:
-                    newly_done = finished_futures[:]
-                    finished_futures.clear()
-                    finished_event.clear()
-
-                # Move completed futures to done set
-                for future in newly_done:
-                    if future in not_done:
-                        not_done.remove(future)
-                        done.add(future)
-
-            raise_if_flow_run_suspension_requested()
-            return DoneAndNotDoneFutures(done, not_done)
-    except TimeoutError:
+                drain_finished()
+    except _WaitTimeoutError:
         logger.debug("Timed out waiting for all futures to complete.")
-        raise_if_flow_run_suspension_requested()
-        return DoneAndNotDoneFutures(done, not_done)
     finally:
         if registered_callback is not None:
             for future in not_done:
                 _unregister_prefect_done_callback(future, registered_callback)
+
+    drain_finished()
+    raise_if_flow_run_suspension_requested()
+    return DoneAndNotDoneFutures(done, not_done)
 
 
 def resolve_futures_to_states(

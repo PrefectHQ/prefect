@@ -3,6 +3,7 @@ import datetime
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import Callable
 from unittest import mock
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from prefect.server.events import actions, triggers
 from prefect.server.events.ordering import get_triggers_causal_ordering
 from prefect.server.events.schemas.automations import (
     Automation,
+    CompoundTrigger,
     EventTrigger,
     Firing,
     Posture,
@@ -96,6 +98,282 @@ async def test_acting_publishes_an_action_message_from_a_proactive_trigger(
         id=parsed.id,
         automation_triggered_event_id=parsed.automation_triggered_event_id,
     )
+
+
+async def test_acting_produces_deterministic_id_for_redelivered_event(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    automation = Automation(
+        name="Multi-action automation",
+        trigger=EventTrigger(
+            expect={"animal.walked"},
+            posture=Posture.Reactive,
+            threshold=1,
+        ),
+        actions=[actions.DoNothing()],
+        actions_on_trigger=[actions.DoNothing()],
+        actions_on_resolve=[actions.DoNothing()],
+    )
+
+    firing_1 = Firing(
+        trigger=automation.trigger,
+        trigger_states={TriggerState.Triggered, TriggerState.Resolved},
+        triggered=frozen_time,
+        triggering_event=daddy_long_legs_walked,
+    )
+    firing_2 = Firing(
+        trigger=automation.trigger,
+        trigger_states={TriggerState.Triggered, TriggerState.Resolved},
+        triggered=frozen_time + timedelta(seconds=5),
+        triggering_event=daddy_long_legs_walked,
+    )
+
+    await triggers.act(firing_1)
+    await triggers.act(firing_2)
+
+    assert actions_publish.await_count == 6
+    parsed = [
+        TriggeredAction.model_validate_json(call.args[0])
+        for call in actions_publish.await_args_list
+    ]
+    first_delivery = parsed[:3]
+    second_delivery = parsed[3:]
+
+    assert [a.id for a in first_delivery] == [a.id for a in second_delivery]
+    assert [a.idempotency_key() for a in first_delivery] == [
+        a.idempotency_key() for a in second_delivery
+    ]
+    assert len({a.id for a in first_delivery}) == 3
+
+
+async def test_acting_produces_distinct_ids_for_different_events(
+    frozen_time: DateTime,
+    arachnophobia: Automation,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    second_event = daddy_long_legs_walked.model_copy(update={"id": uuid4()})
+
+    await triggers.act(
+        Firing(
+            trigger=arachnophobia.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time,
+            triggering_event=daddy_long_legs_walked,
+        )
+    )
+    await triggers.act(
+        Firing(
+            trigger=arachnophobia.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time,
+            triggering_event=second_event,
+        )
+    )
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+    assert first.idempotency_key() != second.idempotency_key()
+
+
+async def test_acting_produces_distinct_ids_for_different_compound_child_triggers(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    child_1 = EventTrigger(
+        expect={"animal.walked"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    child_2 = EventTrigger(
+        expect={"animal.walked"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    automation = Automation(
+        name="Compound any automation",
+        trigger=CompoundTrigger(
+            require="any",
+            within=timedelta(seconds=10),
+            triggers=[child_1, child_2],
+        ),
+        actions=[actions.DoNothing()],
+    )
+    assert isinstance(automation.trigger, CompoundTrigger)
+
+    child_1_firing = Firing(
+        trigger=automation.trigger.triggers[0],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=daddy_long_legs_walked,
+    )
+    child_2_firing = Firing(
+        trigger=automation.trigger.triggers[1],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=daddy_long_legs_walked,
+    )
+
+    await triggers.act(
+        Firing(
+            trigger=automation.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time,
+            triggering_firings=[child_1_firing],
+            triggering_event=daddy_long_legs_walked,
+        )
+    )
+    await triggers.act(
+        Firing(
+            trigger=automation.trigger,
+            trigger_states={TriggerState.Triggered},
+            triggered=frozen_time,
+            triggering_firings=[child_2_firing],
+            triggering_event=daddy_long_legs_walked,
+        )
+    )
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+
+
+async def test_acting_produces_distinct_ids_for_composite_trigger_firings(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    child_a = EventTrigger(
+        expect={"animal.a"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    child_b = EventTrigger(
+        expect={"animal.walked"},
+        posture=Posture.Reactive,
+        threshold=1,
+    )
+    automation = Automation(
+        name="Compound all automation",
+        trigger=CompoundTrigger(
+            require="all",
+            within=timedelta(seconds=10),
+            triggers=[child_a, child_b],
+        ),
+        actions=[actions.DoNothing()],
+    )
+    assert isinstance(automation.trigger, CompoundTrigger)
+
+    event_a = daddy_long_legs_walked.model_copy(
+        update={"id": uuid4(), "event": "animal.a"}
+    )
+    firing_a = Firing(
+        trigger=automation.trigger.triggers[0],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=event_a,
+    )
+    firing_b = Firing(
+        trigger=automation.trigger.triggers[1],
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time + timedelta(seconds=1),
+        triggering_event=daddy_long_legs_walked,
+    )
+
+    # Composite triggers retain fresh uuid7() invocation IDs.
+    for offset in (1, 2):
+        await triggers.act(
+            Firing(
+                trigger=automation.trigger,
+                trigger_states={TriggerState.Triggered},
+                triggered=frozen_time + timedelta(seconds=offset),
+                triggering_firings=[firing_a, firing_b],
+                triggering_event=daddy_long_legs_walked,
+            )
+        )
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+    assert first.idempotency_key() != second.idempotency_key()
+
+
+async def test_acting_produces_distinct_ids_for_proactive_firings_without_event(
+    frozen_time: DateTime,
+    arachnophobia: Automation,
+    actions_publish: mock.AsyncMock,
+):
+    firing = Firing(
+        trigger=arachnophobia.trigger,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=None,
+    )
+    await triggers.act(firing)
+    await triggers.act(firing)
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+
+
+async def test_acting_produces_distinct_ids_for_proactive_firings_with_same_event(
+    frozen_time: DateTime,
+    daddy_long_legs_walked: ReceivedEvent,
+    actions_publish: mock.AsyncMock,
+):
+    proactive = Automation(
+        name="proactive-with-event",
+        trigger=EventTrigger(
+            expect={"animal.walked"},
+            posture=Posture.Proactive,
+            threshold=1,
+            within=timedelta(seconds=10),
+        ),
+        actions=[actions.DoNothing()],
+    )
+    firing = Firing(
+        trigger=proactive.trigger,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_event=daddy_long_legs_walked,
+    )
+    await triggers.act(firing)
+    await triggers.act(firing)
+
+    assert actions_publish.await_count == 2
+    first = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[0].args[0]
+    )
+    second = TriggeredAction.model_validate_json(
+        actions_publish.await_args_list[1].args[0]
+    )
+    assert first.id != second.id
+    assert first.idempotency_key() != second.idempotency_key()
 
 
 @pytest.fixture(autouse=True)
@@ -257,6 +535,109 @@ async def test_loads_automations_at_startup(
         load_automations.assert_awaited_once_with(open_automations_session)
 
 
+@pytest.mark.db
+async def test_resets_the_events_clock_at_startup_and_shutdown(
+    frozen_time: DateTime,
+):
+    event = ReceivedEvent(
+        occurred=frozen_time - timedelta(hours=2),
+        event="things.happened",
+        resource={"prefect.resource.id": "something"},
+        id=uuid4(),
+    )
+    await triggers.update_events_clock(event)
+    assert await triggers.get_events_clock() is not None
+
+    async with triggers.consumer(
+        periodic_granularity=timedelta(seconds=0.0001),
+    ):
+        assert await triggers.get_events_clock() is None
+        assert await triggers.get_known_events_clock_offset(frozen_time) is None
+
+        await triggers.update_events_clock(event)
+        assert await triggers.get_known_events_clock_offset(frozen_time) is not None
+
+    assert await triggers.get_events_clock() is None
+    assert await triggers.get_known_events_clock_offset(frozen_time) is None
+
+    # A late handler from the stopped consumer cannot make the clock known again.
+    await triggers.update_events_clock(event)
+    assert await triggers.get_known_events_clock_offset(frozen_time) is None
+
+
+@pytest.mark.db
+async def test_events_clock_stays_unknown_while_the_consumer_is_stopping(
+    advance_time: Callable[[timedelta], DateTime],
+    periodic_evaluation: mock.AsyncMock,
+):
+    started = asyncio.Event()
+    offsets: list[float | None] = []
+
+    async def in_progress(now: DateTime) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # Docket can still check the clock while the consumer drains its tasks.
+            later = advance_time(triggers.EVENTS_CLOCK_IDLE_THRESHOLD)
+            offsets.append(await triggers.get_known_events_clock_offset(later))
+
+    periodic_evaluation.side_effect = in_progress
+    async with triggers.consumer(periodic_granularity=timedelta()):
+        await started.wait()
+
+    assert offsets == [None]
+
+
+async def test_events_clock_idle_timer_starts_after_reconciling(
+    advance_time: Callable[[timedelta], DateTime],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reconciled_at: list[DateTime] = []
+
+    async def slow_reconcile(force: bool = False) -> bool:
+        reconciled_at.append(advance_time(triggers.EVENTS_CLOCK_IDLE_THRESHOLD * 2))
+        return False
+
+    monkeypatch.setattr(triggers, "reconcile_automations", slow_reconcile)
+
+    async with triggers.consumer(periodic_granularity=timedelta(hours=1)):
+        assert await triggers.get_known_events_clock_offset(reconciled_at[0]) is None
+
+
+@pytest.mark.db
+async def test_events_clock_stays_unknown_while_the_consumer_is_starting(
+    advance_time: Callable[[timedelta], DateTime],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Simulate a previous consumer in this process having stopped a while ago
+    async with triggers.consumer(periodic_granularity=timedelta(hours=1)):
+        pass
+
+    threshold = triggers.EVENTS_CLOCK_IDLE_THRESHOLD
+    stopped_for = advance_time(threshold * 2)
+    assert await triggers.get_known_events_clock_offset(stopped_for) is None
+
+    reconciled_at: list[DateTime] = []
+    offsets_while_reconciling: list[float | None] = []
+
+    async def slow_reconcile(force: bool = False) -> bool:
+        reconciled_at.append(advance_time(threshold * 2))
+        offsets_while_reconciling.append(
+            await triggers.get_known_events_clock_offset(reconciled_at[0])
+        )
+        return False
+
+    monkeypatch.setattr(triggers, "reconcile_automations", slow_reconcile)
+
+    async with triggers.consumer(periodic_granularity=timedelta(hours=1)):
+        assert offsets_while_reconciling == [None]
+        ready = reconciled_at[0]
+        assert await triggers.get_known_events_clock_offset(ready) is None
+        idle = ready + threshold + timedelta(seconds=1)
+        assert await triggers.get_known_events_clock_offset(idle) == 0.0
+
+
 async def test_reconcile_automations_skips_reload_when_snapshot_matches(
     open_automations_session: mock.Mock,
     load_automations: mock.AsyncMock,
@@ -351,6 +732,7 @@ async def test_automation_update_replaces_name_matches(
     assert list(triggers.find_interested_triggers(updated_event)) == [updated.trigger]
 
 
+@pytest.mark.db
 async def test_only_considers_messages_with_attributes(
     effective_automations,
     reactive_evaluation: mock.AsyncMock,
@@ -366,6 +748,7 @@ async def test_only_considers_messages_with_attributes(
         reactive_evaluation.assert_not_awaited()
 
 
+@pytest.mark.db
 async def test_only_considers_messages_that_are_not_log_writes(
     effective_automations,
     reactive_evaluation: mock.AsyncMock,
@@ -607,6 +990,126 @@ async def test_offset_is_resilient_to_low_volume(
     mock_now.return_value = base_time + timedelta(seconds=10)
     assert await triggers.get_events_clock() == event.occurred.timestamp()
     assert await triggers.get_events_clock_offset() == -42.0
+
+
+async def test_events_clock_is_unknown_until_an_event_is_handled(
+    frozen_time: DateTime,
+):
+    await triggers.reset_events_clock()
+    assert await triggers.get_known_events_clock_offset(frozen_time) is None
+
+    event = ReceivedEvent(
+        occurred=frozen_time - timedelta(hours=2),
+        event="things.happened",
+        resource={"prefect.resource.id": "something"},
+        id=uuid4(),
+    )
+    await triggers.update_events_clock(event)
+    assert await triggers.get_known_events_clock_offset(frozen_time) is not None
+
+
+async def test_events_clock_is_known_after_being_idle(frozen_time: DateTime):
+    await triggers.reset_events_clock()
+
+    threshold = triggers.EVENTS_CLOCK_IDLE_THRESHOLD
+    assert (
+        await triggers.get_known_events_clock_offset(
+            frozen_time + threshold - timedelta(seconds=1)
+        )
+        is None
+    )
+    assert await triggers.get_known_events_clock_offset(frozen_time + threshold) == 0.0
+
+
+async def test_events_clock_starts_idling_when_first_checked(
+    frozen_time: DateTime,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # A new process that took a long time to start up hasn't been idle
+    monkeypatch.setattr(triggers, "_events_clock", None)
+    monkeypatch.setattr(triggers, "_events_clock_updated", None)
+    monkeypatch.setattr(triggers, "_events_clock_reset", None)
+
+    threshold = triggers.EVENTS_CLOCK_IDLE_THRESHOLD
+    assert await triggers.get_known_events_clock_offset(frozen_time) is None
+    assert (
+        await triggers.get_known_events_clock_offset(
+            frozen_time + threshold - timedelta(seconds=1)
+        )
+        is None
+    )
+    assert await triggers.get_known_events_clock_offset(frozen_time + threshold) == 0.0
+
+
+@pytest.fixture
+def proactive_automation() -> Automation:
+    automation = Automation(
+        name="proactive",
+        trigger=EventTrigger(
+            expect={"things.happened"},
+            posture=Posture.Proactive,
+            threshold=1,
+            within=timedelta(minutes=10),
+        ),
+        actions=[actions.DoNothing()],
+    )
+    triggers.load_automation(automation)
+    return automation
+
+
+@pytest.fixture
+def proactive_evaluation(monkeypatch: pytest.MonkeyPatch) -> mock.AsyncMock:
+    evaluate = mock.AsyncMock(spec=triggers.proactive_evaluation)
+    monkeypatch.setattr(triggers, "proactive_evaluation", evaluate)
+    return evaluate
+
+
+async def test_proactive_triggers_wait_for_the_events_clock(
+    advance_time: Callable[[timedelta], DateTime],
+    proactive_automation: Automation,
+    proactive_evaluation: mock.AsyncMock,
+):
+    await triggers.reset_events_clock()
+    await triggers.evaluate_proactive_triggers()
+    proactive_evaluation.assert_not_awaited()
+
+    proactive_evaluation.return_value = advance_time(
+        triggers.EVENTS_CLOCK_IDLE_THRESHOLD
+    )
+    await triggers.evaluate_proactive_triggers()
+    proactive_evaluation.assert_awaited_once()
+
+
+async def test_proactive_triggers_use_the_offset_they_checked(
+    frozen_time: DateTime,
+    monkeypatch: pytest.MonkeyPatch,
+    proactive_automation: Automation,
+    proactive_evaluation: mock.AsyncMock,
+):
+    proactive_evaluation.return_value = frozen_time + timedelta(minutes=10)
+    await triggers.update_events_clock(
+        ReceivedEvent(
+            occurred=frozen_time - timedelta(hours=2),
+            event="things.happened",
+            resource={"prefect.resource.id": "something"},
+            id=uuid4(),
+        )
+    )
+
+    original_get_offset = triggers.get_known_events_clock_offset
+
+    async def reset_after_checking(now: DateTime) -> float | None:
+        offset = await original_get_offset(now)
+        # Consumer shutdown can reset the clock right after the check.
+        await triggers.reset_events_clock()
+        return offset
+
+    monkeypatch.setattr(triggers, "get_known_events_clock_offset", reset_after_checking)
+    await triggers.evaluate_proactive_triggers()
+
+    proactive_evaluation.assert_awaited_once_with(
+        triggers.triggers[proactive_automation.trigger.id], frozen_time, offset=-7200.0
+    )
 
 
 async def test_reactive_triggers_service_can_stop_while_loading_automations(

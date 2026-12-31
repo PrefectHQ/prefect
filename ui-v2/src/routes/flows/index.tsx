@@ -4,7 +4,7 @@ import {
 	useSuspenseQuery,
 } from "@tanstack/react-query";
 import type { ErrorComponentProps } from "@tanstack/react-router";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import type {
 	ColumnFiltersState,
 	PaginationState,
@@ -25,6 +25,7 @@ import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageSizePreference } from "@/hooks/use-page-size-preference";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { convertLegacyFlowsSearch } from "../-legacy-search";
 
 // Route for /flows/
 
@@ -47,25 +48,20 @@ const buildPaginationBody = (search?: SearchParams): FlowsPaginateFilter => {
 	const hasNameFilter = Boolean(search?.name);
 	const hasTagsFilter = Boolean(search?.tags?.length);
 
-	if (!hasNameFilter && !hasTagsFilter) {
-		return {
-			page: search?.page ?? 1,
-			limit: search?.limit ?? 10,
-			sort: search?.sort ?? "NAME_ASC",
-		};
-	}
-
 	return {
 		page: search?.page ?? 1,
 		limit: search?.limit ?? 10,
 		sort: search?.sort ?? "NAME_ASC",
-		flows: {
-			operator: "and_",
-			...(hasNameFilter && { name: { like_: search?.name } }),
-			...(hasTagsFilter && {
+		...(hasNameFilter && {
+			flows: { operator: "and_", name: { like_: search?.name } },
+		}),
+		// Match the tags on a flow's runs, because the SDK never sets tags on flows.
+		...(hasTagsFilter && {
+			flow_runs: {
+				operator: "and_",
 				tags: { operator: "and_", all_: search?.tags },
-			}),
-		},
+			},
+		}),
 	};
 };
 
@@ -233,6 +229,18 @@ export const Route = createFileRoute("/flows/")({
 		);
 	},
 	loaderDeps: ({ search }) => buildPaginationBody(search),
+	beforeLoad: ({ search }) => {
+		// `search` still holds V1 params because the router keeps unknown keys.
+		const legacy = convertLegacyFlowsSearch(search);
+		if (legacy) {
+			redirect({
+				to: "/flows",
+				search: { ...searchParams.parse(search), ...legacy },
+				replace: true,
+				throw: true,
+			});
+		}
+	},
 	loader: ({ deps, context }) => {
 		// Prefetch current page queries without blocking the loader
 		void context.queryClient.prefetchQuery(
@@ -259,6 +267,7 @@ const usePagination = () => {
 			void navigate({
 				to: ".",
 				search: (prev) => ({ ...prev, limit: pageSize }),
+				hash: true,
 				replace: true,
 			});
 		},

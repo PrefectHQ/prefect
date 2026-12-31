@@ -5,6 +5,7 @@ Reduced schemas for accepting API actions.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import Annotated, Any, ClassVar, Dict, List, Optional, Union
 from uuid import UUID, uuid4
@@ -41,6 +42,7 @@ from prefect.types import (
     DateTime,
     KeyValueLabels,
     Name,
+    NameOrEmpty,
     NonEmptyishName,
     NonNegativeFloat,
     NonNegativeInteger,
@@ -186,7 +188,7 @@ class DeploymentScheduleUpdate(ActionBaseModel):
 class DeploymentCreate(ActionBaseModel):
     """Data used by the Prefect REST API to create a deployment."""
 
-    name: str = Field(
+    name: NameOrEmpty = Field(
         default=...,
         description="The name of the deployment.",
         examples=["my-deployment"],
@@ -239,7 +241,7 @@ class DeploymentCreate(ActionBaseModel):
     )
     pull_steps: Optional[List[dict[str, Any]]] = Field(None)
 
-    work_queue_name: Optional[str] = Field(None)
+    work_queue_name: Optional[NameOrEmpty] = Field(None)
     work_pool_name: Optional[str] = Field(
         default=None,
         description="The name of the deployment's work pool.",
@@ -287,13 +289,16 @@ class DeploymentCreate(ActionBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def remove_old_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return remove_old_deployment_fields(values)
+    def remove_old_fields(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            return remove_old_deployment_fields(dict(values))
+        return values
 
     @model_validator(mode="before")
-    def _validate_parameters_conform_to_schema(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
+    def _validate_parameters_conform_to_schema(cls, values: Any) -> Any:
+        if not isinstance(values, Mapping):
+            return values
+        values = dict(values)
         values["parameters"] = validate_parameters_conform_to_schema(
             values.get("parameters", {}), values
         )
@@ -305,8 +310,10 @@ class DeploymentCreate(ActionBaseModel):
         return values
 
     @model_validator(mode="before")
-    def _validate_concurrency_limits(cls, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_concurrency_limits(cls, values: Any) -> Any:
         """Validate that a deployment does not have both a concurrency limit and global concurrency limit."""
+        if not isinstance(values, Mapping):
+            return values
         if values.get("concurrency_limit") and values.get(
             "global_concurrency_limit_id"
         ):
@@ -321,8 +328,10 @@ class DeploymentUpdate(ActionBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def remove_old_fields(cls, values: dict[str, Any]) -> dict[str, Any]:
-        return remove_old_deployment_fields(values)
+    def remove_old_fields(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            return remove_old_deployment_fields(dict(values))
+        return values
 
     version: Optional[str] = Field(default=None)
     description: Optional[str] = Field(default=None)
@@ -356,7 +365,7 @@ class DeploymentUpdate(ActionBaseModel):
         description="A list of deployment tags.",
         examples=[["tag-1", "tag-2"]],
     )
-    work_queue_name: Optional[str] = Field(default=None)
+    work_queue_name: Optional[NameOrEmpty] = Field(default=None)
     work_pool_name: Optional[str] = Field(
         default=None,
         description="The name of the deployment's work pool.",
@@ -411,8 +420,10 @@ class DeploymentUpdate(ActionBaseModel):
                     raise error
 
     @model_validator(mode="before")
-    def _validate_concurrency_limits(cls, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_concurrency_limits(cls, values: Any) -> Any:
         """Validate that a deployment does not have both a concurrency limit and global concurrency limit."""
+        if not isinstance(values, Mapping):
+            return values
         if values.get("concurrency_limit") and values.get(
             "global_concurrency_limit_id"
         ):
@@ -702,7 +713,7 @@ class DeploymentFlowRunCreate(ActionBaseModel):
         examples=[{"key": "value1", "key2": 42}],
     )
     parent_task_run_id: Optional[UUID] = Field(None)
-    work_queue_name: Optional[str] = Field(None)
+    work_queue_name: Optional[NameOrEmpty] = Field(None)
     job_variables: Optional[Dict[str, Any]] = Field(
         default_factory=dict,
         json_schema_extra={"additionalProperties": True},
@@ -842,10 +853,10 @@ class BlockDocumentCreate(ActionBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_name_is_present_if_not_anonymous(
-        cls, values: dict[str, Any]
-    ) -> dict[str, Any]:
-        return validate_name_present_on_nonanonymous_blocks(values)
+    def validate_name_is_present_if_not_anonymous(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            return validate_name_present_on_nonanonymous_blocks(values)
+        return values
 
 
 class BlockDocumentUpdate(ActionBaseModel):
@@ -877,8 +888,10 @@ class BlockDocumentReferenceCreate(ActionBaseModel):
     )
 
     @model_validator(mode="before")
-    def validate_parent_and_ref_are_different(cls, values):
-        return validate_parent_and_ref_diff(values)
+    def validate_parent_and_ref_are_different(cls, values: Any) -> Any:
+        if isinstance(values, Mapping):
+            return validate_parent_and_ref_diff(values)
+        return values
 
 
 class LogCreate(ActionBaseModel):
@@ -1001,7 +1014,7 @@ class WorkQueueCreate(ActionBaseModel):
 class WorkQueueUpdate(ActionBaseModel):
     """Data used by the Prefect REST API to update a work queue."""
 
-    name: Optional[str] = Field(None)
+    name: Optional[Name] = Field(None)
     description: Optional[str] = Field(None)
     is_paused: bool = Field(
         default=False, description="Whether or not the work queue is paused."

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import dateutil
+import dateutil.tz
 import jsonschema
 import pytest
 from dateutil import rrule
@@ -1631,6 +1632,14 @@ class TestCreateRRuleSchedule:
         s = RRuleSchedule(rrule=RRDaily)
         assert s.timezone == "UTC"
 
+    async def test_null_timezone_is_utc(self):
+        s = RRuleSchedule(rrule=RRDaily, timezone=None)
+        assert s.timezone == "UTC"
+
+        start = datetime(2025, 1, 15, tzinfo=ZoneInfo("UTC"))
+        dates = await s.get_dates(2, start=start)
+        assert dates == [start, start + timedelta(days=1)]
+
     async def test_create_with_dtstart(self):
         s = RRuleSchedule(rrule="DTSTART:20210905T000000\nFREQ=DAILY")
         assert "DTSTART:20210905T000000" in str(s.rrule)
@@ -1857,26 +1866,6 @@ class TestRRuleSchedule:
         assert [dt.astimezone(utc) for dt in schedule.to_rrule()] == expected
         assert [dt.astimezone(utc) for dt in dates] == expected
 
-    @pytest.mark.xfail(
-        reason="we currently cannot roundtrip RRuleSchedule objects for all timezones"
-    )
-    async def test_rrule_schedule_handles_rruleset_roundtrips(self):
-        s1 = RRuleSchedule(
-            rrule=(
-                "DTSTART:19970902T090000\n"
-                "RRULE:FREQ=YEARLY;COUNT=2;BYDAY=TU\n"
-                "RRULE:FREQ=YEARLY;COUNT=1;BYDAY=TH\n"
-            )
-        )
-        s2 = RRuleSchedule.from_rrule(s1.to_rrule())
-        s1_dates = await s1.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("UTC"))
-        )
-        s2_dates = await s2.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("UTC"))
-        )
-        assert s1_dates == s2_dates
-
     async def test_rrule_schedule_rejects_rrulesets_with_many_dtstart_timezones(self):
         dt_nyc = datetime(2018, 1, 11, 4, tzinfo=ZoneInfo("America/New_York"))
         dt_chicago = datetime(2018, 1, 11, 3, tzinfo=ZoneInfo("America/Chicago"))
@@ -1896,25 +1885,6 @@ class TestRRuleSchedule:
 
         with pytest.raises(ValueError, match="too many dtstarts"):
             RRuleSchedule.from_rrule(rrset)
-
-    @pytest.mark.xfail(
-        reason="we currently cannot roundtrip RRuleSchedule objects for all timezones"
-    )
-    async def test_rrule_schedule_handles_rrule_roundtrips(self):
-        dt = datetime(2018, 3, 11, 4, tzinfo=ZoneInfo("Europe/Berlin"))
-        base_rule = rrule.rrule(rrule.HOURLY, dtstart=dt)
-        s1 = RRuleSchedule.from_rrule(base_rule)
-        s2 = RRuleSchedule.from_rrule(s1.to_rrule())
-        assert s1.timezone == "CET"
-        assert s2.timezone == "CET"
-        base_dates = list(base_rule.xafter(datetime(1900, 1, 1), count=5))
-        s1_dates = await s1.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("Europe/Berlin"))
-        )
-        s2_dates = await s2.get_dates(
-            5, start=datetime(1900, 1, 1, tzinfo=ZoneInfo("Europe/Berlin"))
-        )
-        assert base_dates == s1_dates == s2_dates
 
     async def test_rrule_from_str(self):
         # create a schedule from an RRule object
@@ -2168,3 +2138,19 @@ async def test_rrule_schedules_can_have_embedded_anchors(
     ]
     for date_obj in first_set:
         assert date_obj.weekday() == 4
+
+
+async def test_rrule_get_dates_falls_back_to_zoneinfo_when_dateutil_gettz_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(dateutil.tz, "gettz", lambda _: None)
+
+    schedule = RRuleSchedule(
+        rrule="DTSTART:20260101T090000\nRRULE:FREQ=DAILY;COUNT=3",
+        timezone="America/New_York",
+    )
+    start = datetime(2026, 1, 1, 0, 0, tzinfo=ZoneInfo("America/New_York"))
+    dates = await schedule.get_dates(n=3, start=start)
+
+    assert len(dates) == 3
+    assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [9, 9, 9]

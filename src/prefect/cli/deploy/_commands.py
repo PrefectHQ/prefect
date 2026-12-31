@@ -31,9 +31,16 @@ deploy_app: cyclopts.App = cyclopts.App(
     version_flags=[],
     help_flags=["--help"],
 )
+init_app: cyclopts.App = cyclopts.App(
+    name="init",
+    help="Initialize a Prefect project.",
+    version_flags=[],
+    help_flags=["--help"],
+)
 
 
 @deploy_app.command(name="init")
+@init_app.default
 @with_cli_exception_handling
 async def init(
     *,
@@ -439,6 +446,11 @@ async def deploy(
         )
         parsed_names: list[str] = []
         for name in names or []:
+            if name.count("/") > 1:
+                raise ValueError(
+                    f"Invalid deployment name {name!r}. Expected format"
+                    " '<flow-name>/<deployment-name>' or '<deployment-name>'."
+                )
             if "*" in name:
                 parsed_names.extend(_parse_name_from_pattern(all_deploy_configs, name))
             else:

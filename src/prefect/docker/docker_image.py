@@ -95,7 +95,10 @@ class DockerImage:
 
     @property
     def reference(self) -> str:
-        return f"{self.name}:{self.tag}"
+        # Tags can't contain ":", so a tag that does is a digest (sha256:...),
+        # which Docker expects after "@".
+        separator = "@" if ":" in self.tag else ":"
+        return f"{self.name}{separator}{self.tag}"
 
     def build(self) -> None:
         full_image_name = self.reference

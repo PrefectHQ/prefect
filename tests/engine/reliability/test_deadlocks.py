@@ -4,33 +4,9 @@ from tests.generic_tasks import (
     async_multiply_by_two,
     noop,
     sleep,
-    subtract_ten,
 )
 
 from prefect import flow
-
-
-@pytest.mark.skip(reason="This test takes multiple minutes")
-def test_map_wait_for_many_tasks():
-    @flow
-    def run(n):
-        added = add_one.map(range(n))
-        result = [subtract_ten(x, wait_for=added) for x in range(n)]
-
-        return result
-
-    run(500)
-
-
-@pytest.mark.skip(reason="This test takes multiple minutes")
-def test_loop_wait_for_many_tasks():
-    @flow
-    def run(n):
-        added = add_one.map(range(n))
-        for x in range(n):
-            subtract_ten.submit(x, wait_for=added)
-
-    run(500)
 
 
 @pytest.mark.usefixtures("use_hosted_api_server")

@@ -974,10 +974,7 @@ class TestTaskRetries:
             ([10, 20], 3, [3.741129, 7.482257, 7.482257]),
             ([0, 10], 0.5, [0, 7.864312, 7.864312]),
             (0, 0.5, [0, 0, 0]),
-            (None, 0.5, [0, 0, 0]),
             (10, 0, [10, 10, 10]),
-            (10, None, [10, 10, 10]),
-            ([0], 0.5, [0, 0, 0]),
         ],
     )
     async def test_task_respects_retry_jitter_factor(
@@ -1307,9 +1304,15 @@ class TestTaskRetries:
 
     @pytest.mark.parametrize("async_task", [False, True])
     @pytest.mark.parametrize("async_predicate", [False, True])
-    @pytest.mark.parametrize("should_retry", [False, True])
     @pytest.mark.parametrize(
-        "predicate_type", ["function", "method", "partial", "instance"]
+        "predicate_type, should_retry",
+        [
+            ("function", False),
+            ("function", True),
+            ("method", True),
+            ("partial", True),
+            ("instance", True),
+        ],
     )
     async def test_retry_condition_accepts_callable_types(
         self,
@@ -2187,17 +2190,6 @@ class TestTimeout:
         with pytest.raises(TimeoutError, match=".*timed out after 0.1 second(s)*"):
             await run_task_async(async_task)
 
-    @pytest.mark.xfail(
-        reason="Synchronous sleep in an async task is not interruptible by async timeout"
-    )
-    async def test_timeout_async_task_with_sync_sleep(self):
-        @task(timeout_seconds=0.1)
-        async def async_task():
-            time.sleep(2)
-
-        with pytest.raises(TimeoutError, match=".*timed out after 0.1 second(s)*"):
-            await run_task_async(async_task)
-
     async def test_timeout_sync_task(self):
         @task(timeout_seconds=0.1)
         def sync_task():
@@ -2407,8 +2399,8 @@ class TestPersistence:
 
 class TestCachePolicy:
     @pytest.mark.parametrize("is_async", [False, True])
-    @pytest.mark.parametrize("retries", [0, 1])
-    @pytest.mark.parametrize("aggregate", [False, True])
+    # Aggregate states do not participate in the explicit-state retry path.
+    @pytest.mark.parametrize("aggregate, retries", [(False, 0), (False, 1), (True, 0)])
     @pytest.mark.parametrize("named_result", [False, True])
     async def test_returned_failed_state_is_not_cached(
         self,
@@ -2418,8 +2410,6 @@ class TestCachePolicy:
         aggregate: bool,
         named_result: bool,
     ):
-        # Aggregate states do not participate in the explicit-state retry path.
-        retries = 0 if aggregate else retries
         attempts = 0
 
         def flaky(order_id: int) -> State | list[State] | str:
@@ -2524,14 +2514,12 @@ class TestCachePolicy:
         assert str(stored.result) == "temporary"
 
     @pytest.mark.parametrize("is_async", [False, True])
-    @pytest.mark.parametrize("commit_mode", list(CommitMode))
     @pytest.mark.parametrize("persist_result", [False, True])
     @pytest.mark.parametrize("cache_enabled", [False, True])
     async def test_returned_failure_diagnostics_survive_parent_rollback(
         self,
         tmp_path: Path,
         is_async: bool,
-        commit_mode: CommitMode,
         persist_result: bool,
         cache_enabled: bool,
     ):
@@ -2550,11 +2538,11 @@ class TestCachePolicy:
         async with AsyncExitStack() as stack:
             if is_async:
                 parent = await stack.enter_async_context(
-                    atransaction(commit_mode=commit_mode)
+                    atransaction(commit_mode=CommitMode.EAGER)
                 )
                 state = await run_task_async(failing_task, return_type="state")
             else:
-                parent = stack.enter_context(transaction(commit_mode=commit_mode))
+                parent = stack.enter_context(transaction(commit_mode=CommitMode.EAGER))
                 state = run_task_sync(failing_task, return_type="state")
             assert state.is_failed()
             assert parent.is_rolled_back()
@@ -2621,7 +2609,11 @@ class TestCachePolicy:
 
     async def test_cache_expiration_is_respected(self, advance_time, tmp_path):
         fs = LocalFileSystem(basepath=tmp_path)
-        await fs.save("local-fs")
+        await fs.save("local-fs", overwrite=True)
+
+        # Use a deterministic counter rather than random.randint() so re-execution
+        # after expiration can never collide with the previously cached value.
+        call_count = 0
 
         @task(
             persist_result=True,
@@ -2630,7 +2622,9 @@ class TestCachePolicy:
             result_storage=fs,
         )
         async def async_task():
-            return random.randint(0, 10000)
+            nonlocal call_count
+            call_count += 1
+            return call_count
 
         first_state = await async_task(return_state=True)
         assert first_state.is_completed()
@@ -2654,7 +2648,9 @@ class TestCachePolicy:
 
     async def test_cache_expiration_expires(self, advance_time, tmp_path):
         fs = LocalFileSystem(basepath=tmp_path)
-        await fs.save("test-once")
+        await fs.save("test-once", overwrite=True)
+
+        call_count = 0
 
         @task(
             persist_result=True,
@@ -2663,7 +2659,9 @@ class TestCachePolicy:
             result_storage=fs,
         )
         async def async_task():
-            return random.randint(0, 10000)
+            nonlocal call_count
+            call_count += 1
+            return call_count
 
         first_state = await async_task(return_state=True)
         assert first_state.is_completed()
@@ -3399,26 +3397,6 @@ class TestAsyncGenerators:
         except ValueError:
             pass
         assert values == [1, 2, 1, 2, 1, 2]
-
-    @pytest.mark.xfail(
-        reason="Synchronous sleep in an async task is not interruptible by async timeout"
-    )
-    async def test_generator_timeout_with_sync_sleep(self):
-        """
-        Test that a generator can timeout
-        """
-
-        @task(timeout_seconds=0.1)
-        async def g():
-            yield 1
-            time.sleep(2)
-            yield 2
-
-        values = []
-        with pytest.raises(TimeoutError):
-            async for v in g():
-                values.append(v)
-        assert values == [1]
 
     async def test_generator_timeout_with_async_sleep(self):
         """

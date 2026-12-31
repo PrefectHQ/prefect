@@ -33,7 +33,6 @@ prefect/
 │   └── prefect/                     # Core package: SDK, server, CLI (see src/prefect/AGENTS.md)
 ├── tests/                           # Test suite, mirrors src/prefect/ (see tests/AGENTS.md)
 ├── tools/                           # Build tools
-├── ui/                              # Vue UI (legacy, will be replaced by ui-v2)
 ├── ui-v2/                           # React UI rewrite (see ui-v2/AGENTS.md)
 └── uv.lock                          # Lockfile (auto-generated, do not edit manually)
 ```
@@ -85,7 +84,7 @@ docker build --build-arg EXTRA_PIP_PACKAGES="prefect-aws" -t prefect .  # With e
 | CLI | `src/prefect/cli/` | `tests/cli/` |
 | Settings | `src/prefect/settings/` | `tests/settings/` |
 | Integrations (`prefect-aws`, `prefect-dbt`, etc.) | `src/integrations/` | per-integration |
-| React UI (replacing Vue `ui/`) | `ui-v2/` | `ui-v2/e2e/` |
+| React UI | `ui-v2/` | `ui-v2/e2e/` |
 
 ## Tech Stack & Tooling
 

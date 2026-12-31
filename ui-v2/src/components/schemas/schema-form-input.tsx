@@ -1,4 +1,5 @@
 import type { SchemaObject } from "openapi-typescript";
+import { useMemo } from "react";
 import { SchemaFormInputAllOf } from "./schema-form-input-all-of";
 import { SchemaFormInputAnyOf } from "./schema-form-input-any-of";
 import { SchemaFormInputArray } from "./schema-form-input-array";
@@ -40,6 +41,17 @@ export function SchemaFormInput({
 	id,
 	nested = true,
 }: SchemaFormInputProps) {
+	// A new property makes SchemaFormInputAnyOf reselect its tab while the
+	// parent is still propagating the previous tab's value.
+	const union = useMemo(() => {
+		if (isAnyOfObject(property)) {
+			return property;
+		}
+		if (isOneOfObject(property)) {
+			return { ...property, anyOf: property.oneOf };
+		}
+	}, [property]);
+
 	if ("block_type_slug" in property) {
 		const blockTypeSlug = property.block_type_slug;
 		if (typeof blockTypeSlug === "string") {
@@ -54,31 +66,11 @@ export function SchemaFormInput({
 		}
 	}
 
-	if (isAnyOfObject(property)) {
+	if (union) {
 		return (
 			<SchemaFormInputAnyOf
 				value={value}
-				property={property}
-				onValueChange={onValueChange}
-				errors={errors}
-			/>
-		);
-	}
-
-	// According to the spec, anyOf and oneOf are different. But pydantic always uses anyOf even when it should use oneOf. So we treat them the same.
-	// This block shouldn't ever be hit because we handle anyOf above. But this offers some typesafety and a fallback in case of future changes.
-	// https://swagger.io/docs/specification/v3_0/data-models/oneof-anyof-allof-not/
-	// https://github.com/pydantic/pydantic/issues/4125
-	if (isOneOfObject(property)) {
-		const propertyWithAnyOf = {
-			...property,
-			anyOf: property.oneOf,
-		};
-
-		return (
-			<SchemaFormInputAnyOf
-				value={value}
-				property={propertyWithAnyOf}
+				property={union}
 				onValueChange={onValueChange}
 				errors={errors}
 			/>

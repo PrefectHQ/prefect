@@ -11,17 +11,19 @@ If you run `prefect cloud login` from your CLI, you can authenticate through you
 
 Authenticating through the browser directs you to an authorization page.
 After you grant approval to connect, you're redirected to the CLI and the API key is saved to your local
-[Prefect profile](/v3/develop/settings-and-profiles/).
+[Prefect profile](/v3/how-to-guides/configuration/manage-settings).
 
 If you choose to authenticate by pasting an API key, you must create an API key in the Prefect Cloud UI first.
 
 ## Create an API key
 
-1. Select the account icon at the bottom-left corner of the UI.
-2. Select **API Keys**.
-The page displays a list of previously generated keys, and allows you to create or delete API keys.
-3. Select the **+** button to create a new API key.
-Provide a name for the key and an expiration date.
+1. From any page in your workspace, open the account and workspace menu at the top of the left sidebar.
+On a narrow screen, open the sidebar first.
+The menu shows your workspace and account.
+2. Under your name in the menu, select **API Keys**.
+This opens your user settings on the **API Keys** section, which lists your existing keys and lets you create or delete them.
+3. Select **Create API Key**.
+Enter a **Name** for the key and an **Expiration Date**, or check **Never Expire**, then select **Create**.
 
 <Warning>
 Copy the key to a secure location since an API key cannot be revealed again in the UI after it is generated.
@@ -41,7 +43,7 @@ Omitting either flag in a non-interactive terminal causes the command to fail.
 
 Alternatively, if you don't have a CLI available — for example, if you are connecting to Prefect Cloud within a remote serverless environment — set the `PREFECT_API_KEY` environment variable.
 
-For more information see [Connect to Prefect Cloud](/v3/manage/cloud/connect-to-cloud).
+For more information see [Connect to Prefect Cloud](/v3/how-to-guides/cloud/connect-to-cloud).
 
 ## Service account API keys (Pro) (Enterprise)
 

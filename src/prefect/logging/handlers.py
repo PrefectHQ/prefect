@@ -8,12 +8,17 @@ import traceback
 import uuid
 import warnings
 from contextlib import asynccontextmanager
+from copy import copy
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, Callable, Dict, TextIO, Type, cast
 
-import orjson
+from pydantic import TypeAdapter
+from pydantic_core import to_json
 from rich.console import Console
 from rich.highlighter import Highlighter, NullHighlighter
+from rich.segment import Segment, Segments
 from rich.theme import Theme
+from rich.traceback import Traceback
 from typing_extensions import Self
 
 from prefect._internal.concurrency.api import create_call, from_sync
@@ -24,6 +29,7 @@ from prefect.client.base import ServerType, determine_server_type
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.actions import LogCreate
 from prefect.exceptions import MissingContextError
+from prefect.logging.formatters import JsonFormatter
 from prefect.logging.highlighters import PrefectConsoleHighlighter
 from prefect.settings import (
     PREFECT_API_URL,
@@ -50,6 +56,29 @@ if TYPE_CHECKING:
 
 
 _api_log_sink: Callable[[Dict[str, Any]], None] | None = None
+
+
+class _SerializedLog(dict[str, Any]):
+    """A log payload that keeps its encoding until the dict changes."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._serialized_log: bytes | None = None
+        self._snapshot = dict(self)
+
+    @classmethod
+    def _from_serialized_log(
+        cls, log: dict[str, Any], serialized_log: bytes
+    ) -> _SerializedLog:
+        instance = cls(log)
+        instance._serialized_log = serialized_log
+        return instance
+
+    def get_serialized_log(self) -> bytes | None:
+        """Return the cached encoding when the payload is unchanged."""
+        if self._serialized_log is not None and self == self._snapshot:
+            return self._serialized_log
+        return None
 
 
 def set_api_log_sink(sink: Callable[[Dict[str, Any]], None] | None) -> None:
@@ -92,14 +121,22 @@ class APILogWorker(BatchedQueueService[bytes]):
         so each one is held once and is not serialized again when its batch is
         sent.
         """
-        if isinstance(item, dict):
-            payload = orjson.dumps(
+        if isinstance(item, _SerializedLog):
+            serialized_log = item.get_serialized_log()
+            if serialized_log is not None:
+                item = serialized_log
+            else:
+                item = to_json(
+                    {
+                        key: value
+                        for key, value in item.items()
+                        if key != "__payload_size__"
+                    }
+                )
+        elif isinstance(item, dict):
+            item = to_json(
                 {key: value for key, value in item.items() if key != "__payload_size__"}
             )
-            # orjson output can take far more memory than its length, about 1 KiB
-            # for a short log. Copy it so a backlog of queued logs holds only the
-            # JSON.
-            item = memoryview(payload).tobytes()
         super().send(item)
 
     async def _handle_batch(self, items: list[bytes]):
@@ -230,7 +267,7 @@ class APILogHandler(logging.Handler):
         # Display a longer traceback for other errors
         return super().handleError(record)
 
-    def prepare(self, record: logging.LogRecord) -> Dict[str, Any]:
+    def prepare(self, record: logging.LogRecord) -> dict[str, Any]:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 
@@ -293,7 +330,8 @@ class APILogHandler(logging.Handler):
             message=formatted_message,
         ).model_dump(mode="json")
 
-        log_size = log["__payload_size__"] = self._get_payload_size(log)
+        serialized_log = self._serialize_log(log)
+        log_size = serialized_log["__payload_size__"]
         if log_size > PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value():
             max_size = PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value()
             oversize = log_size - max_size
@@ -313,12 +351,16 @@ class APILogHandler(logging.Handler):
                 message=truncated_message,
             ).model_dump(mode="json")
 
-            log["__payload_size__"] = self._get_payload_size(log)
+            serialized_log = self._serialize_log(log)
 
-        return log
+        return serialized_log
 
-    def _get_payload_size(self, log: Dict[str, Any]) -> int:
-        return len(orjson.dumps(log))
+    def _serialize_log(self, log: dict[str, Any]) -> _SerializedLog:
+        """Encode a log once and retain its encoded size for queueing."""
+        serialized_log = to_json(log)
+        return _SerializedLog._from_serialized_log(
+            {**log, "__payload_size__": len(serialized_log)}, serialized_log
+        )
 
 
 class WorkerAPILogHandler(APILogHandler):
@@ -331,7 +373,7 @@ class WorkerAPILogHandler(APILogHandler):
             return
         super().emit(record)
 
-    def prepare(self, record: logging.LogRecord) -> Dict[str, Any]:
+    def prepare(self, record: logging.LogRecord) -> dict[str, Any]:
         """
         Convert a `logging.LogRecord` to the API `LogCreate` schema and serialize.
 
@@ -350,14 +392,15 @@ class WorkerAPILogHandler(APILogHandler):
             message=self.format(record),
         ).model_dump(mode="json")
 
-        log_size = log["__payload_size__"] = self._get_payload_size(log)
+        serialized_log = self._serialize_log(log)
+        log_size = serialized_log["__payload_size__"]
         if log_size > PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value():
             raise ValueError(
                 f"Log of size {log_size} is greater than the max size of "
                 f"{PREFECT_LOGGING_TO_API_MAX_LOG_SIZE.value()}"
             )
 
-        return log
+        return serialized_log
 
 
 class _SafeStreamHandler(StreamHandler):
@@ -404,6 +447,10 @@ class PrefectConsoleHandler(StreamHandler):
         highlighter: type[Highlighter] = PrefectConsoleHighlighter,
         styles: dict[str, str] | None = None,
         level: int | str = logging.NOTSET,
+        *,
+        rich_tracebacks: bool | str = False,
+        tracebacks_word_wrap: bool | str = False,
+        tracebacks_extra_lines: int | str = 3,
     ):
         """
         The default console handler for Prefect, which highlights log levels,
@@ -413,12 +460,28 @@ class PrefectConsoleHandler(StreamHandler):
         Highlighting can be toggled on/off with the PREFECT_LOGGING_COLORS setting.
         For finer control, use logging.yml to add or remove styles, and/or
         adjust colors.
+
+        Set `rich_tracebacks` to render exceptions with Rich instead of the
+        formatter's plain-text traceback. Use `tracebacks_word_wrap` and
+        `tracebacks_extra_lines` to control source line wrapping and context.
         """
         super().__init__(stream=stream)
 
-        styled_console = PREFECT_LOGGING_COLORS.value()
+        self._rich_tracebacks = (
+            TypeAdapter(bool).validate_python(rich_tracebacks)
+            if isinstance(rich_tracebacks, str)
+            else rich_tracebacks
+        )
+        self._tracebacks_word_wrap = (
+            TypeAdapter(bool).validate_python(tracebacks_word_wrap)
+            if isinstance(tracebacks_word_wrap, str)
+            else tracebacks_word_wrap
+        )
+        self._tracebacks_extra_lines = int(tracebacks_extra_lines)
+
+        self._styled_console = PREFECT_LOGGING_COLORS.value()
         markup_console = PREFECT_LOGGING_MARKUP.value()
-        if styled_console:
+        if self._styled_console:
             highlighter_instance = highlighter()
             theme = Theme(styles, inherit=False)
         else:
@@ -437,10 +500,44 @@ class PrefectConsoleHandler(StreamHandler):
             markup=markup_console,
         )
 
+    def _render_traceback(
+        self,
+        exc_type: type[BaseException],
+        exc_value: BaseException,
+        exc_traceback: TracebackType | None,
+    ) -> Traceback:
+        return Traceback.from_exception(
+            exc_type,
+            exc_value,
+            exc_traceback,
+            word_wrap=self._tracebacks_word_wrap,
+            extra_lines=self._tracebacks_extra_lines,
+        )
+
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            message = self.format(record)
-            self.console.print(message, soft_wrap=True)
+            exc_info = record.exc_info
+            if (
+                self._rich_tracebacks
+                and exc_info
+                and exc_info[0] is not None
+                and not isinstance(self.formatter, JsonFormatter)
+                and not self.console.options.ascii_only
+            ):
+                traceback = self._render_traceback(*exc_info)
+                message_record = copy(record)
+                message_record.exc_info = None
+                message_record.exc_text = None
+                with self.console:
+                    self.console.print(self.format(message_record), soft_wrap=True)
+                    with self.console.use_theme(Theme()):
+                        if self._styled_console:
+                            self.console.print(traceback)
+                        else:
+                            segments = self.console.render(traceback)
+                            self.console.print(Segments(Segment.strip_styles(segments)))
+            else:
+                self.console.print(self.format(record), soft_wrap=True)
         except RecursionError:
             # This was copied over from logging.StreamHandler().emit()
             # https://bugs.python.org/issue36272

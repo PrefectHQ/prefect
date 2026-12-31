@@ -17,6 +17,7 @@ from prefect.deployments.steps.core import (
     _PULL_STEP_SOURCE_CWD,
     StepExecutionError,
     _observe_step_completion,
+    _pull_deployment_code_from_storage,
     run_steps,
 )
 from prefect.filesystems import LocalFileSystem
@@ -290,7 +291,9 @@ async def _pull_storage_into_workspace(
         storage_block = LocalFileSystem(basepath=from_path)
 
     logger.info("Downloading flow code from storage at %r", from_path)
-    await storage_block.get_directory(from_path=from_path, local_path=str(local_path))
+    await _pull_deployment_code_from_storage(
+        storage_block, from_path, str(local_path), logger
+    )
     return local_path
 
 

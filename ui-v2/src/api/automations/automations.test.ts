@@ -367,6 +367,12 @@ describe("automations queries and mutations", () => {
 							csrf_enabled: true,
 							auth: "BASIC",
 							flags: [],
+							scheduler_lookahead: {
+								min_runs: 3,
+								min_scheduled_time_seconds: 3600,
+								max_runs: 100,
+								max_scheduled_time_seconds: 8640000,
+							},
 						});
 					}),
 					http.post(

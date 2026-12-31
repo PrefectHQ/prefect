@@ -1197,7 +1197,8 @@ class ECSWorker(BaseWorker[ECSJobConfiguration, ECSVariables, ECSWorkerResult]):
             assert container is not None
 
         # Image is required so make sure it's present
-        container.setdefault("image", get_prefect_image_name())
+        if "image" not in container:
+            container["image"] = get_prefect_image_name()
 
         # Remove any keys that have been explicitly "unset"
         unset_keys = {key for key, value in configuration.env.items() if value is None}

@@ -8,10 +8,8 @@ ARG PYTHON_VERSION=3.11
 ARG BASE_IMAGE=python:${PYTHON_VERSION}-slim
 # The version used to build the Python distributable.
 ARG BUILD_PYTHON_VERSION=3.11
-# The version used to build the V1 UI distributable.
-ARG NODE_VERSION=26.13.1
 # The version used to build the V2 UI distributable (requires Node 22+).
-ARG NODE_V2_VERSION=26.13.1
+ARG NODE_VERSION=26.15.1
 # SQLite version — must match the tag published to prefecthq/prefect-sqlite on DockerHub
 # See Dockerfile.sqlite-builder and .github/workflows/sqlite-builder.yaml
 ARG SQLITE_VERSION=3.50.4
@@ -23,29 +21,8 @@ ARG EXTRA_PIP_PACKAGES=""
 # To publish a new version: bump SQLITE_VERSION and run the sqlite-builder workflow.
 FROM prefecthq/prefect-sqlite:${SQLITE_VERSION} AS sqlite-builder
 
-# Build the V1 UI distributable.
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS ui-builder
-
-WORKDIR /opt/ui
-
-RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries && \
-    apt-get update && \
-    apt-get upgrade --no-install-recommends -y && \
-    apt-get install --no-install-recommends -y \
-    # Required for arm64 builds
-    chromium \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
-
-# Install dependencies separately so they cache
-COPY ./ui/package*.json ./
-RUN npm ci --legacy-peer-deps
-
-# Build static UI files
-COPY ./ui .
-RUN npm run build
-
 # Build the V2 UI distributable.
-FROM --platform=$BUILDPLATFORM node:${NODE_V2_VERSION}-bookworm-slim AS ui-v2-builder
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS ui-v2-builder
 
 # Optional Amplitude API key for analytics (build still works without it)
 ARG VITE_AMPLITUDE_API_KEY=""
@@ -87,13 +64,10 @@ RUN echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries && \
     (echo "ERROR: git version must be >= 1:2.47.3" && exit 1)
 
 # Install UV from official image - pin to specific version for build caching
-COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /bin/uv
 
 # Copy the repository in; requires full git history for versions to generate correctly
 COPY . ./
-
-# Package the V1 UI into the distributable.
-COPY --from=ui-builder /opt/ui/dist ./src/prefect/server/ui
 
 # Package the V2 UI into the distributable.
 COPY --from=ui-v2-builder /opt/ui-v2/dist ./src/prefect/server/ui-v2
@@ -111,7 +85,7 @@ RUN uv export --frozen --no-dev --all-extras --no-emit-project --no-hashes -o di
 # Setup a base final image from miniconda
 FROM continuumio/miniconda3:26.7.1 AS prefect-conda
 
-RUN --mount=from=ghcr.io/astral-sh/uv:0.13.10,source=/uv,target=/tmp/uv \
+RUN --mount=from=ghcr.io/astral-sh/uv:0.14.0,source=/uv,target=/tmp/uv \
     /tmp/uv pip install --python /opt/conda/bin/python --upgrade \
         "certifi>=2026.10.19" "pip>=26.2.2" && \
     conda update --name base --yes ca-certificates
@@ -192,7 +166,7 @@ COPY --from=sqlite-builder /usr/local/lib/pkgconfig/sqlite3.pc /usr/local/lib/pk
 RUN ldconfig
 
 # Install UV from official image - pin to specific version for build caching
-COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /bin/uv
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --upgrade "pip>=26.2.2"

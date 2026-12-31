@@ -5,6 +5,7 @@ This module provides shared WebSocket proxy connection logic and SSL configurati
 to avoid duplication between events and logs clients.
 """
 
+import base64
 import ssl
 import warnings
 from functools import wraps
@@ -12,11 +13,34 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 import certifi
+import httpx
+from websockets import Subprotocol
 from websockets.asyncio.client import connect
+from websockets.datastructures import Headers
+from websockets.uri import parse_uri
 
 import prefect
 from prefect.client.constants import SERVER_API_VERSION
 from prefect.settings import get_current_settings
+
+
+class _SubscriberBasicAuthConnect(connect):
+    """Strip the generated subscriber Basic header on cross-origin redirects."""
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        redirect = super().process_redirect(exc)
+        if isinstance(redirect, str) and self.additional_headers:
+            current = parse_uri(self.uri)
+            target = parse_uri(redirect)
+            if (current.secure, current.host, current.port) != (
+                target.secure,
+                target.host,
+                target.port,
+            ):
+                headers = Headers(self.additional_headers)
+                headers.pop("Authorization", None)
+                self.additional_headers = headers
+        return redirect
 
 
 def create_ssl_context_for_websocket(uri: str) -> Optional[ssl.SSLContext]:
@@ -40,6 +64,31 @@ def create_ssl_context_for_websocket(uri: str) -> Optional[ssl.SSLContext]:
         return ssl.create_default_context(cafile=cert_file)
 
 
+def basic_auth_token(auth_string: str) -> str:
+    """Encode an auth string of the form 'user:password' for basic authentication"""
+    return base64.b64encode(auth_string.encode("utf-8")).decode("utf-8")
+
+
+def subscriber_connect(uri: str, *, cloud: bool = False) -> connect:
+    """Use self-hosted Basic auth as a fallback for the subscriber upgrade."""
+    settings = get_current_settings()
+    kwargs = _websocket_connect_kwargs(uri, subprotocols=[Subprotocol("prefect")])
+    if settings.api.auth_string and not cloud:
+        destination = httpx.URL(uri)
+        cloud_api = httpx.URL(settings.cloud.api_url)
+        cloud_path = cloud_api.path.rstrip("/") + "/"
+        is_cloud_api = destination.netloc == cloud_api.netloc and (
+            destination.path.rstrip("/") + "/"
+        ).startswith(cloud_path)
+        # URL credentials or custom headers may authenticate the gateway separately.
+        if not (is_cloud_api or destination.userinfo or settings.client.custom_headers):
+            token = basic_auth_token(settings.api.auth_string.get_secret_value())
+            kwargs["additional_headers"] = {"Authorization": f"Basic {token}"}
+            return _SubscriberBasicAuthConnect(uri, **kwargs)
+
+    return connect(uri, **kwargs)
+
+
 @wraps(connect)
 def websocket_connect(uri: str, **kwargs: Any) -> connect:
     """
@@ -48,6 +97,11 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
     Proxy support is automatic via HTTP_PROXY/HTTPS_PROXY environment variables.
     The websockets library handles proxy detection and connection automatically.
     """
+    return connect(uri, **_websocket_connect_kwargs(uri, **kwargs))
+
+
+def _websocket_connect_kwargs(uri: str, **kwargs: Any) -> dict[str, Any]:
+    """Apply shared TLS, user agent, and custom header settings."""
     # Configure SSL context for HTTPS connections
     ssl_context = create_ssl_context_for_websocket(uri)
     if ssl_context:
@@ -90,8 +144,13 @@ def websocket_connect(uri: str, **kwargs: Any) -> connect:
                     stacklevel=2,
                 )
             else:
+                # Header names are case-insensitive, so replace any existing
+                # header with the same name instead of sending both
+                for existing_name in list(additional_headers):
+                    if existing_name.lower() == header_name.lower():
+                        del additional_headers[existing_name]
                 additional_headers[header_name] = header_value
 
         kwargs["additional_headers"] = additional_headers
 
-    return connect(uri, **kwargs)
+    return kwargs

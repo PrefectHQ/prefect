@@ -13,15 +13,19 @@ import { RouteErrorState } from "@/components/ui/route-error-state";
 
 const searchParams = z.object({
 	tab: z
-		.enum([
-			"Logs",
-			"TaskRuns",
-			"SubflowRuns",
-			"Artifacts",
-			"Details",
-			"Parameters",
-			"JobVariables",
-		])
+		.string()
+		.transform((value) => value.replaceAll(" ", ""))
+		.pipe(
+			z.enum([
+				"Logs",
+				"TaskRuns",
+				"SubflowRuns",
+				"Artifacts",
+				"Details",
+				"Parameters",
+				"JobVariables",
+			]),
+		)
 		.default("Logs")
 		.catch("Logs"),
 });

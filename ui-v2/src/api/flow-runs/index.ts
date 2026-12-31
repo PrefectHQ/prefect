@@ -84,10 +84,14 @@ type SetFlowRunStateParams = {
  * lists  	=>  ['flowRuns', 'list']
  * filter	=>	['flowRuns', 'list', 'filter', {...filters}]
  * paginate	=>	['flowRuns', 'list', 'paginate', {...filters}]
+ * paginateRelative	=>	['flowRuns', 'list', 'paginate', {...filters}, range]
  * counts	=>	['flowRuns', 'count']
  * count	=>	['flowRuns', 'count', {...filters}]
  * lateness	=>	['flowRuns', 'lateness']
  * latenessWithFilter	=>	['flowRuns', 'lateness', {...filters}]
+ * history	=>	['flowRuns', 'history']
+ * historyWithFilter	=>	['flowRuns', 'history', {...filters}]
+ * historyRelative	=>	['flowRuns', 'history', {...filters}, range]
  * details	=>	['flowRuns', 'details']
  * detail	=>	['flowRuns', 'details', id]
  * ```
@@ -99,6 +103,8 @@ export const queryKeyFactory = {
 		[...queryKeyFactory.lists(), "filter", filter] as const,
 	paginate: (filter: FlowRunsPaginateFilter) =>
 		[...queryKeyFactory.lists(), "paginate", filter] as const,
+	paginateRelative: (filter: FlowRunsPaginateFilter, range?: string) =>
+		[...queryKeyFactory.lists(), "paginate", filter, range] as const,
 	counts: () => [...queryKeyFactory.all(), "count"] as const,
 	count: (filter: FlowRunsCountFilter) =>
 		[...queryKeyFactory.counts(), filter] as const,
@@ -108,6 +114,8 @@ export const queryKeyFactory = {
 	history: () => [...queryKeyFactory.all(), "history"] as const,
 	historyWithFilter: (filter: FlowRunHistoryFilter) =>
 		[...queryKeyFactory.history(), filter] as const,
+	historyRelative: (filter: FlowRunHistoryFilter, range?: string) =>
+		[...queryKeyFactory.history(), filter, range] as const,
 	details: () => [...queryKeyFactory.all(), "details"] as const,
 	detail: (id: string) => [...queryKeyFactory.details(), id] as const,
 	input: (id: string, key: string) =>
@@ -171,19 +179,40 @@ export const buildPaginateFlowRunsQuery = (
 ) => {
 	return queryOptions({
 		queryKey: queryKeyFactory.paginate(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST("/flow_runs/paginate", {
-				body: filter,
-			});
-			if (!res.data) {
-				throw new Error("'data' expected");
-			}
-			return res.data;
-		},
+		queryFn: () => paginateFlowRuns(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+};
+
+/**
+ * Like `buildPaginateFlowRunsQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildPaginateFlowRunsRelativeQuery = (
+	filter: FlowRunsPaginateFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunsPaginateFilter,
+) => {
+	return queryOptions({
+		queryKey: queryKeyFactory.paginateRelative(filter, range),
+		queryFn: () => paginateFlowRuns(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval: 30_000,
+	});
+};
+
+const paginateFlowRuns = async (filter: FlowRunsPaginateFilter) => {
+	const res = await (await getQueryService()).POST("/flow_runs/paginate", {
+		body: filter,
+	});
+	if (!res.data) {
+		throw new Error("'data' expected");
+	}
+	return res.data;
 };
 
 /**
@@ -334,19 +363,37 @@ export const buildFlowRunHistoryQuery = (
 ) =>
 	queryOptions({
 		queryKey: queryKeyFactory.historyWithFilter(filter),
-		queryFn: async () => {
-			const res = await (await getQueryService()).POST(
-				"/ui/flow_runs/history",
-				{
-					body: filter,
-				},
-			);
-			return res.data ?? ([] satisfies SimpleFlowRun[]);
-		},
+		queryFn: () => fetchFlowRunHistory(filter),
 		placeholderData: keepPreviousData,
 		staleTime: 1000,
 		refetchInterval,
 	});
+
+/**
+ * Like `buildFlowRunHistoryQuery`, for a relative date range such as
+ * "past-7-days". The key holds `range` in place of its dates, which change every
+ * second; `getFilter` builds the full filter on each fetch.
+ */
+export const buildFlowRunHistoryRelativeQuery = (
+	filter: FlowRunHistoryFilter,
+	range: string | undefined,
+	getFilter: () => FlowRunHistoryFilter,
+	refetchInterval = 30_000,
+) =>
+	queryOptions({
+		queryKey: queryKeyFactory.historyRelative(filter, range),
+		queryFn: () => fetchFlowRunHistory(getFilter()),
+		placeholderData: keepPreviousData,
+		staleTime: 1000,
+		refetchInterval,
+	});
+
+const fetchFlowRunHistory = async (filter: FlowRunHistoryFilter) => {
+	const res = await (await getQueryService()).POST("/ui/flow_runs/history", {
+		body: filter,
+	});
+	return res.data ?? ([] satisfies SimpleFlowRun[]);
+};
 
 // ----- ✍🏼 Mutations 🗄️
 // ----------------------------

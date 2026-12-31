@@ -20,6 +20,7 @@ export const DATE_RANGE_PRESETS = [
 export type DateRangePreset = (typeof DATE_RANGE_PRESETS)[number];
 
 export type DateRangeUrlState = {
+	spanSeconds?: number;
 	range?: DateRangePreset | undefined;
 	start?: string | undefined;
 	end?: string | undefined;
@@ -31,6 +32,9 @@ export type DateRangeUrlState = {
 export function urlStateToDateRangeValue(
 	state: DateRangeUrlState,
 ): DateRangeSelectValue {
+	if (state.spanSeconds !== undefined)
+		return { type: "span", seconds: state.spanSeconds };
+
 	// If we have custom start/end dates, use range type
 	if (state.start && state.end) {
 		return {

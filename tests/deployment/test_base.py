@@ -18,7 +18,12 @@ TEST_PROJECTS_DIR = prefect.__development_base_path__ / "tests" / "test-projects
 @pytest.fixture(autouse=True)
 def project_dir(tmp_path):
     with tmpchdir(tmp_path):
-        shutil.copytree(TEST_PROJECTS_DIR, tmp_path, dirs_exist_ok=True)
+        shutil.copytree(
+            TEST_PROJECTS_DIR,
+            tmp_path,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
         (tmp_path / ".prefect").mkdir(exist_ok=True, mode=0o0700)
         yield tmp_path
 

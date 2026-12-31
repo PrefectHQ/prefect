@@ -371,7 +371,7 @@ async def read_block_documents(
         block_schema_filter=block_schema_filter,
     )
     filtered_block_documents_query = filtered_block_documents_query.order_by(
-        *sort.as_sql_sort()
+        *sort.as_sql_sort(), db.BlockDocument.id.asc()
     )
 
     if offset is not None:
@@ -426,7 +426,7 @@ async def read_block_documents(
         )
         .select_from(all_block_documents_query)
         .join(db.BlockDocument, db.BlockDocument.id == all_block_documents_query.c.id)
-        .order_by(*sort.as_sql_sort())
+        .order_by(*sort.as_sql_sort(), db.BlockDocument.id.asc())
     )
 
     result = await session.execute(

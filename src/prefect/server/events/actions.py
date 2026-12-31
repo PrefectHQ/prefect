@@ -34,7 +34,6 @@ from typing import (
 from uuid import UUID
 
 import jinja2
-import orjson
 from cachetools import TTLCache
 from httpx import Response
 from pydantic import (
@@ -46,6 +45,7 @@ from pydantic import (
 )
 from typing_extensions import Self, TypeAlias
 
+from prefect._internal.schemas.serializers import to_json_bytes
 from prefect._internal.uuid7 import uuid7
 from prefect.blocks.abstract import NotificationBlock, NotificationError
 from prefect.blocks.core import Block
@@ -911,7 +911,7 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
 
         return response
 
-    @field_validator("parameters")
+    @classmethod
     def validate_parameters(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         if not value:
             return value
@@ -938,6 +938,14 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
                 f"{k + ':' if k else ''} {e.message}" for k, e in problems.items()
             )
         )
+
+    @field_validator("parameters")
+    def _validate_parameters(
+        cls, value: dict[str, Any] | None, info: ValidationInfo
+    ) -> dict[str, Any] | None:
+        if info.context and info.context.get("from_db"):
+            return value
+        return cls.validate_parameters(value)
 
     @classmethod
     def _collect_errors(
@@ -1347,7 +1355,7 @@ class CallWebhook(JinjaTemplateAction):
         if isinstance(value, str):
             return value
 
-        return orjson.dumps(value, option=orjson.OPT_INDENT_2).decode()
+        return to_json_bytes(value, indent=2).decode()
 
     @field_validator("payload")
     @classmethod
@@ -1918,7 +1926,9 @@ async def consumer() -> AsyncGenerator[MessageHandler, None]:
             if not message.data:
                 return
 
-            triggered_action = TriggeredAction.model_validate_json(message.data)
+            triggered_action = TriggeredAction.model_validate_json(
+                message.data, context={"from_db": True}
+            )
             action = triggered_action.action
 
             if await action_has_already_happened(triggered_action.id):

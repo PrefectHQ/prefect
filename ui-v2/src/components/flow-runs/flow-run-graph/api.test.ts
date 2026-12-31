@@ -1,6 +1,7 @@
 import { buildApiUrl, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { getColumns } from "@/graphs/utilities/columns";
 import { fetchFlowRunGraph } from "./api";
 
 describe("fetchFlowRunGraph", () => {
@@ -107,6 +108,271 @@ describe("fetchFlowRunGraph", () => {
 			const result = await fetchFlowRunGraph("test-flow-run-id");
 
 			expect(result.states).toEqual([]);
+		});
+	});
+
+	describe("nested task run graphs", () => {
+		const createMockNode = (
+			id: string,
+			overrides: Record<string, unknown> = {},
+		) =>
+			[
+				id,
+				{
+					kind: "task-run",
+					id,
+					label: id,
+					state_type: "COMPLETED",
+					start_time: "2023-09-27T15:50:40.000000+00:00",
+					end_time: "2023-09-27T15:50:45.000000+00:00",
+					parents: [],
+					children: [],
+					encapsulating: [],
+					artifacts: [],
+					...overrides,
+				},
+			] as const;
+
+		it("folds nested task runs into their encapsulating parent and filters top-level root_node_ids", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["job-1", "step-1", "step-2"],
+							nodes: [
+								createMockNode("job-1", {
+									start_time: "2023-09-27T15:50:40.000000+00:00",
+									end_time: "2023-09-27T15:50:50.000000+00:00",
+								}),
+								createMockNode("step-1", {
+									encapsulating: [{ id: "job-1" }],
+									children: [{ id: "step-3" }],
+								}),
+								createMockNode("step-2", {
+									encapsulating: [{ id: "job-1" }],
+								}),
+								createMockNode("step-3", {
+									encapsulating: [{ id: "job-1" }],
+									parents: [{ id: "step-1" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(Array.from(result.nodes.keys())).toEqual(["job-1"]);
+			expect(result.root_node_ids).toEqual(["job-1"]);
+
+			const nestedGraph = result.nested_task_run_graphs?.get("job-1");
+			expect(nestedGraph).toBeDefined();
+			expect(Array.from(nestedGraph?.nodes.keys() ?? [])).toEqual([
+				"step-1",
+				"step-2",
+				"step-3",
+			]);
+			expect(nestedGraph?.root_node_ids).toEqual(["step-1", "step-2"]);
+			expect(nestedGraph?.start_time).toEqual(
+				new Date("2023-09-27T15:50:40.000000+00:00"),
+			);
+			expect(nestedGraph?.end_time).toEqual(
+				new Date("2023-09-27T15:50:50.000000+00:00"),
+			);
+
+			// Dependency layout column calculation succeeds on both top-level and nested graphs
+			expect(getColumns(result)).toEqual(new Map([["job-1", 0]]));
+			expect(nestedGraph && getColumns(nestedGraph)).toEqual(
+				new Map([
+					["step-1", 0],
+					["step-2", 0],
+					["step-3", 1],
+				]),
+			);
+		});
+
+		it("supports multi-level nesting with a shared nested_task_run_graphs map", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["outer", "middle", "inner"],
+							nodes: [
+								createMockNode("outer"),
+								createMockNode("middle", {
+									encapsulating: [{ id: "outer" }],
+								}),
+								createMockNode("inner", {
+									encapsulating: [{ id: "middle" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(Array.from(result.nodes.keys())).toEqual(["outer"]);
+			expect(result.root_node_ids).toEqual(["outer"]);
+
+			const outerNested = result.nested_task_run_graphs?.get("outer");
+			const middleNested = result.nested_task_run_graphs?.get("middle");
+
+			expect(Array.from(outerNested?.nodes.keys() ?? [])).toEqual(["middle"]);
+			expect(outerNested?.root_node_ids).toEqual(["middle"]);
+			expect(Array.from(middleNested?.nodes.keys() ?? [])).toEqual(["inner"]);
+			expect(middleNested?.root_node_ids).toEqual(["inner"]);
+			expect(outerNested?.nested_task_run_graphs).toBe(
+				result.nested_task_run_graphs,
+			);
+			expect(middleNested?.nested_task_run_graphs).toBe(
+				result.nested_task_run_graphs,
+			);
+		});
+
+		it("keeps nodes with zero or multiple encapsulating entries at top level", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["parent-1", "parent-2", "shared-child"],
+							nodes: [
+								createMockNode("parent-1", { encapsulating: [] }),
+								createMockNode("parent-2", { encapsulating: [] }),
+								createMockNode("shared-child", {
+									encapsulating: [{ id: "parent-1" }, { id: "parent-2" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(Array.from(result.nodes.keys())).toEqual([
+				"parent-1",
+				"parent-2",
+				"shared-child",
+			]);
+			expect(result.root_node_ids).toEqual([
+				"parent-1",
+				"parent-2",
+				"shared-child",
+			]);
+			expect(result.nested_task_run_graphs?.size).toBe(0);
+		});
+
+		it("keeps a node at top level without throwing when its encapsulating parent is missing", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["orphan"],
+							nodes: [
+								createMockNode("orphan", {
+									encapsulating: [{ id: "missing-parent" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(Array.from(result.nodes.keys())).toEqual(["orphan"]);
+			expect(result.root_node_ids).toEqual(["orphan"]);
+			expect(result.nested_task_run_graphs?.size).toBe(0);
+		});
+
+		it("preserves flat graphs with an empty nested_task_run_graphs map", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(createMockGraphResponse());
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+
+			expect(Array.from(result.nodes.keys())).toEqual(["node-1"]);
+			expect(result.root_node_ids).toEqual(["node-1"]);
+			expect(result.nested_task_run_graphs?.size).toBe(0);
+		});
+
+		it("reconciles cross-boundary dependencies and graph-local roots", async () => {
+			server.use(
+				http.get(buildApiUrl("/flow_runs/:id/graph-v2"), () => {
+					return HttpResponse.json(
+						createMockGraphResponse({
+							root_node_ids: ["upstream", "job"],
+							nodes: [
+								createMockNode("upstream", {
+									children: [{ id: "step-1" }],
+								}),
+								createMockNode("job", {
+									encapsulating: [],
+								}),
+								createMockNode("step-1", {
+									parents: [{ id: "upstream" }],
+									children: [{ id: "step-2" }],
+									encapsulating: [{ id: "job" }],
+								}),
+								createMockNode("step-2", {
+									parents: [{ id: "step-1" }],
+									children: [{ id: "downstream" }],
+									encapsulating: [{ id: "job" }],
+								}),
+								createMockNode("downstream", {
+									parents: [{ id: "step-2" }],
+								}),
+							],
+						}),
+					);
+				}),
+			);
+
+			const result = await fetchFlowRunGraph("test-flow-run-id");
+			const nestedGraph = result.nested_task_run_graphs?.get("job");
+
+			expect(Array.from(result.nodes.keys())).toEqual([
+				"upstream",
+				"job",
+				"downstream",
+			]);
+			expect(result.root_node_ids).toEqual(["upstream", "job", "downstream"]);
+			expect(result.nodes.get("upstream")?.children).toEqual([]);
+			expect(result.nodes.get("downstream")?.parents).toEqual([]);
+
+			expect(nestedGraph).toBeDefined();
+			if (!nestedGraph) {
+				throw new Error("Expected nested graph for job");
+			}
+			expect(nestedGraph.root_node_ids).toEqual(["step-1"]);
+			expect(nestedGraph.nodes.get("step-1")?.parents).toEqual([]);
+			expect(nestedGraph.nodes.get("step-1")?.children).toEqual([
+				{ id: "step-2" },
+			]);
+			expect(nestedGraph.nodes.get("step-2")?.parents).toEqual([
+				{ id: "step-1" },
+			]);
+			expect(nestedGraph.nodes.get("step-2")?.children).toEqual([]);
+
+			expect(getColumns(result)).toEqual(
+				new Map([
+					["upstream", 0],
+					["job", 0],
+					["downstream", 0],
+				]),
+			);
+			expect(getColumns(nestedGraph)).toEqual(
+				new Map([
+					["step-1", 0],
+					["step-2", 1],
+				]),
+			);
 		});
 	});
 });

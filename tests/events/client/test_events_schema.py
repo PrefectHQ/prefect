@@ -237,6 +237,145 @@ def test_finding_resource_label_fallsback_to_resource(example_event: Event):
     assert example_event.find_resource_label("related:psychout:name") == "Psych!"
 
 
+def test_finding_resource_label_with_colon_in_label():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={"prefect.resource.id": "hello"},
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "flow",
+                "aws:account": "123456789012",
+                "k8s:pod:name": "worker-1",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:flow:aws:account") == "123456789012"
+    assert event.find_resource_label("related:flow:k8s:pod:name") == "worker-1"
+
+
+def test_finding_resource_label_with_colon_in_role():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={"prefect.resource.id": "hello"},
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "aws:ecs",
+                "name": "my-service",
+                "aws:region": "us-east-1",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:aws:ecs:name") == "my-service"
+    assert event.find_resource_label("related:aws:ecs:aws:region") == "us-east-1"
+
+
+def test_finding_resource_label_prefers_most_specific_role():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={"prefect.resource.id": "hello"},
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "aws",
+            },
+            {
+                "prefect.resource.id": "related-2",
+                "prefect.resource.role": "aws:ecs",
+                "name": "my-service",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:aws:ecs:name") == "my-service"
+
+
+def test_finding_resource_label_prefers_most_specific_role_when_both_have_label():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={"prefect.resource.id": "hello"},
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "aws",
+                "ecs:name": "from-aws",
+            },
+            {
+                "prefect.resource.id": "related-2",
+                "prefect.resource.role": "aws:ecs",
+                "name": "from-ecs",
+            },
+            {
+                "prefect.resource.id": "related-3",
+                "prefect.resource.role": "aws:ecs",
+                "name": "from-second-ecs",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:aws:ecs:name") == "from-ecs"
+
+
+def test_finding_resource_label_uses_first_related_in_most_specific_role():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={
+            "prefect.resource.id": "hello",
+            "related:aws:ecs:name": "should-not-fallback",
+        },
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "aws",
+                "ecs:name": "from-aws",
+            },
+            {
+                "prefect.resource.id": "related-2",
+                "prefect.resource.role": "aws:ecs",
+            },
+            {
+                "prefect.resource.id": "related-3",
+                "prefect.resource.role": "aws:ecs",
+                "name": "from-second-ecs",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:aws:ecs:name") is None
+
+
+def test_finding_resource_label_uses_first_related_in_role():
+    event = Event(
+        occurred=now("UTC"),
+        event="hello",
+        resource={
+            "prefect.resource.id": "hello",
+            "related:role-1:missing": "should-not-fallback",
+        },
+        related=[
+            {
+                "prefect.resource.id": "related-1",
+                "prefect.resource.role": "role-1",
+            },
+            {
+                "prefect.resource.id": "related-2",
+                "prefect.resource.role": "role-1",
+                "missing": "later",
+            },
+        ],
+        id=uuid4(),
+    )
+    assert event.find_resource_label("related:role-1:missing") is None
+
+
 def test_finding_resource_in_role(example_event: Event):
     assert example_event.resource_in_role["role-1"].id == "related-1"
     assert example_event.resource_in_role["role-2"].id == "related-3"

@@ -54,35 +54,34 @@ def test_is_not_state_iterable_if_empty(iterable_type):
     assert not is_state_iterable(iterable_type())
 
 
-@pytest.mark.parametrize("state_cls", [Failed, Crashed, Cancelled])
 class TestRaiseStateException:
-    def test_works_in_sync_context(self, state_cls):
+    def test_works_in_sync_context(self):
         with pytest.raises(ValueError, match="Test"):
 
             @flow(flow_run_name=f"test_flow_{uuid.uuid4()}")
             def test_flow():
-                raise_state_exception(state_cls(data=ValueError("Test")))
+                raise_state_exception(Failed(data=ValueError("Test")))
 
             test_flow()
 
-    async def test_raises_state_exception(self, state_cls):
+    async def test_raises_state_exception(self):
         with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(state_cls(data=ValueError("Test")))
+            await raise_state_exception(Failed(data=ValueError("Test")))
 
-    async def test_returns_without_error_for_completed_states(self, state_cls):
+    async def test_returns_without_error_for_completed_states(self):
         assert await raise_state_exception(Completed()) is None
 
-    async def test_raises_nested_state_exception(self, state_cls):
+    async def test_raises_nested_state_exception(self):
         with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(state_cls(data=Failed(data=ValueError("Test"))))
+            await raise_state_exception(Failed(data=Failed(data=ValueError("Test"))))
 
-    async def test_raises_value_error_if_nested_state_is_not_failed(self, state_cls):
+    async def test_raises_value_error_if_nested_state_is_not_failed(self):
         with pytest.raises(
             ValueError, match="Expected failed or crashed state got Completed"
         ):
-            await raise_state_exception(state_cls(data=Completed(data="test")))
+            await raise_state_exception(Failed(data=Completed(data="test")))
 
-    async def test_raises_first_nested_multistate_exception(self, state_cls):
+    async def test_raises_first_nested_multistate_exception(self):
         # TODO: We may actually want to raise a "multi-error" here where we have several
         #       exceptions displayed at once
         inner_states = [
@@ -91,9 +90,9 @@ class TestRaiseStateException:
             Failed(data=ValueError("Should not be raised")),
         ]
         with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(state_cls(data=inner_states))
+            await raise_state_exception(Failed(data=inner_states))
 
-    async def test_value_error_if_all_multistates_are_not_failed(self, state_cls):
+    async def test_value_error_if_all_multistates_are_not_failed(self):
         inner_states = [
             Completed(),
             Completed(),
@@ -103,21 +102,17 @@ class TestRaiseStateException:
             ValueError,
             match="Failed state result was an iterable of states but none were failed",
         ):
-            await raise_state_exception(state_cls(data=inner_states))
+            await raise_state_exception(Failed(data=inner_states))
 
-    async def test_raises_first_doubly_nested_multistate_exception(
-        self, state_cls: type[State]
-    ):
+    async def test_raises_first_doubly_nested_multistate_exception(self):
         inner_states = [
             [Completed(data="test"), Failed(data=ValueError("Test"))],
             [Failed(data=ValueError("Should not be raised"))],
         ]
         with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(state_cls(data=inner_states))
+            await raise_state_exception(Failed(data=inner_states))
 
-    async def test_value_error_if_all_doubly_nested_multistates_are_not_failed(
-        self, state_cls: type[State]
-    ):
+    async def test_value_error_if_all_doubly_nested_multistates_are_not_failed(self):
         inner_states = [
             [Completed(), Completed()],
             [Completed(data=ValueError("Should not be raised"))],
@@ -126,8 +121,9 @@ class TestRaiseStateException:
             ValueError,
             match="Failed state result was an iterable of states but none were failed",
         ):
-            await raise_state_exception(state_cls(data=inner_states))
+            await raise_state_exception(Failed(data=inner_states))
 
+    @pytest.mark.parametrize("state_cls", [Failed, Crashed, Cancelled])
     async def test_raises_wrapper_with_message_if_result_is_string(self, state_cls):
         state_to_exception = {
             Failed: FailedRun,
@@ -138,10 +134,11 @@ class TestRaiseStateException:
         with pytest.raises(state_to_exception[state_cls]):
             await raise_state_exception(state_cls(data="foo"))
 
-    async def test_raises_base_exception(self, state_cls):
+    async def test_raises_base_exception(self):
         with pytest.raises(BaseException):
-            await raise_state_exception(state_cls(data=BaseException("foo")))
+            await raise_state_exception(Failed(data=BaseException("foo")))
 
+    @pytest.mark.parametrize("state_cls", [Failed, Crashed, Cancelled])
     async def test_raises_wrapper_with_state_message_if_result_is_null(self, state_cls):
         state_to_exception = {
             Failed: FailedRun,
@@ -152,53 +149,52 @@ class TestRaiseStateException:
         with pytest.raises(state_to_exception[state_cls]):
             await raise_state_exception(state_cls(data=None, message="foo"))
 
-    async def test_raises_error_if_failed_state_does_not_contain_exception(
-        self, state_cls
-    ):
+    async def test_raises_error_if_failed_state_does_not_contain_exception(self):
         with pytest.raises(TypeError, match="int cannot be resolved into an exception"):
-            await raise_state_exception(state_cls(data=2))
+            await raise_state_exception(Failed(data=2))
 
-    async def test_quoted_state_does_not_raise_state_exception(self, state_cls):
+    async def test_quoted_state_does_not_raise_state_exception(self):
         @flow(flow_run_name=f"test_flow_{uuid.uuid4()}")
         def test_flow():
-            return quote(state_cls())
+            return quote(Failed())
 
         actual = test_flow()
         assert isinstance(actual, quote)
         assert isinstance(actual.unquote(), State)
 
-    async def test_aget_state_exception_from_result_record_metadata(self, state_cls):
+    async def test_aget_state_exception_from_result_record_metadata(self):
         store = ResultStore()
         exception = ValueError("persisted error")
         record = store.create_result_record(exception)
         await store.apersist_result_record(record)
-        state = state_cls(data=record.metadata)
+        state = Failed(data=record.metadata)
 
         result = await aget_state_exception(state)
         assert isinstance(result, ValueError)
         assert str(result) == "persisted error"
 
-    def test_get_state_exception_from_result_record_metadata(self, state_cls):
+    def test_get_state_exception_from_result_record_metadata(self):
         store = ResultStore()
         exception = ValueError("persisted error")
         record = store.create_result_record(exception)
         store.persist_result_record(record)
-        state = state_cls(data=record.metadata)
+        state = Failed(data=record.metadata)
 
         result = get_state_exception(state)
         assert isinstance(result, ValueError)
         assert str(result) == "persisted error"
 
-    async def test_araise_state_exception_from_result_record_metadata(self, state_cls):
+    async def test_araise_state_exception_from_result_record_metadata(self):
         store = ResultStore()
         exception = ValueError("persisted error")
         record = store.create_result_record(exception)
         await store.apersist_result_record(record)
-        state = state_cls(data=record.metadata)
+        state = Failed(data=record.metadata)
 
         with pytest.raises(ValueError, match="persisted error"):
             await araise_state_exception(state)
 
+    @pytest.mark.parametrize("state_cls", [Failed, Crashed, Cancelled])
     def test_raise_state_exception_from_result_record_metadata(self, state_cls):
         store = ResultStore()
         exception = ValueError("persisted error")

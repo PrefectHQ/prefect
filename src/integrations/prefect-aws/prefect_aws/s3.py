@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import stat
 import uuid
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union, get_args
@@ -963,6 +964,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         else:
             local_path = str(Path(local_path).expanduser())
 
+        from_path = self._folder_prefix(from_path)
         bucket = self._get_bucket_resource()
         for obj in bucket.objects.filter(Prefix=from_path):
             if obj.key[-1] == "/":
@@ -1000,6 +1002,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         else:
             local_path = str(Path(local_path).expanduser())
 
+        from_path = self._folder_prefix(from_path)
         bucket = self._get_bucket_resource()
         for obj in bucket.objects.filter(Prefix=from_path):
             if obj.key[-1] == "/":
@@ -1040,7 +1043,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -1052,7 +1055,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -1095,7 +1098,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         included_files = None
         if ignore_file:
-            with open(ignore_file, "r") as f:
+            with open(os.fspath(ignore_file), "r") as f:
                 ignore_patterns = f.readlines()
 
             included_files = filter_files(local_path, ignore_patterns)
@@ -1107,7 +1110,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
                 and str(local_file_path.relative_to(local_path)) not in included_files
             ):
                 continue
-            elif not local_file_path.is_dir():
+            elif stat.S_ISREG(local_file_path.stat().st_mode):
                 remote_file_path = Path(to_path) / local_file_path.relative_to(
                     local_path
                 )
@@ -1328,6 +1331,15 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
         return (Path(self.bucket_folder) / bucket_path).as_posix() + (
             "" if not bucket_path.endswith("/") else "/"
         )
+
+    @staticmethod
+    def _folder_prefix(folder: str) -> str:
+        """
+        Returns the prefix that matches only objects inside `folder`. Without the
+        trailing slash, S3 also matches sibling keys such as `folder-2/` and
+        `folder.txt`.
+        """
+        return f"{folder}/" if folder and not folder.endswith("/") else folder
 
     def _list_objects_setup(
         self,
@@ -1705,6 +1717,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         async_coros = []
         for object in objects:
+            if not object["Key"].startswith(self._folder_prefix(bucket_folder)):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
@@ -1775,6 +1789,8 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
 
         assert isinstance(objects, list), "list of objects expected"
         for object in objects:
+            if not object["Key"].startswith(self._folder_prefix(bucket_folder)):
+                continue
             bucket_path = Path(object["Key"]).relative_to(bucket_folder)
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
@@ -2166,7 +2182,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)
@@ -2236,7 +2252,7 @@ class S3Bucket(WritableFileSystem, WritableDeploymentStorage, ObjectStorageBlock
             # this skips the actual directory itself, e.g.
             # `my_folder/` will be skipped
             # `my_folder/notes.txt` will be uploaded
-            if from_path.is_dir():
+            if not stat.S_ISREG(from_path.stat().st_mode):
                 continue
             bucket_path = (
                 Path(bucket_folder) / from_path.relative_to(from_folder)

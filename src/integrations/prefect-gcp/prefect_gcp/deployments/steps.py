@@ -2,6 +2,7 @@
 Prefect deployment steps for code storage in and retrieval from Google Cloud Storage.
 """
 
+import stat
 from pathlib import Path, PurePosixPath
 from typing import Dict, Optional, TypedDict
 
@@ -104,6 +105,11 @@ def push_to_gcs(
         ```
 
     """
+    if not isinstance(delete_stale_files, bool):
+        raise TypeError(
+            f"delete_stale_files must be a boolean, got {type(delete_stale_files).__name__}"
+        )
+
     folder_path = Path(folder)
     if delete_stale_files and folder_path == Path("."):
         raise ValueError("delete_stale_files requires a non-empty folder")
@@ -144,7 +150,7 @@ def push_to_gcs(
             and str(relative_local_file_path) not in included_files
         ):
             continue
-        elif not local_file_path.is_dir():
+        elif stat.S_ISREG(local_file_path.stat().st_mode):
             remote_key = (folder_path / relative_local_file_path).as_posix()
 
             blob_resource = bucket_resource.blob(remote_key)
@@ -238,7 +244,8 @@ def pull_from_gcs(
 
     storage_client = StorageClient(credentials=gcp_creds, project=project)
 
-    blobs = storage_client.list_blobs(bucket, prefix=folder)
+    prefix = f"{folder}/" if folder and not folder.endswith("/") else folder
+    blobs = storage_client.list_blobs(bucket, prefix=prefix)
 
     for blob in blobs:
         if blob.name.endswith("/"):
@@ -246,7 +253,7 @@ def pull_from_gcs(
             continue
         local_blob_download_path = PurePosixPath(
             local_path
-            / relative_path_to_current_platform(blob.name).relative_to(folder)
+            / relative_path_to_current_platform(blob.name).relative_to(prefix)
         )
         Path.mkdir(Path(local_blob_download_path.parent), parents=True, exist_ok=True)
 

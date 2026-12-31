@@ -59,6 +59,7 @@ pytest.register_assert_rewrite("prefect.testing.utilities")
 import prefect
 from prefect._internal.server_maintenance import reset_maintenance_backoff
 from prefect.logging.configuration import setup_logging
+from prefect.server.utilities.database import get_dialect
 from prefect.settings import (
     PREFECT_API_BLOCKS_REGISTER_ON_START,
     PREFECT_API_LOG_RETRYABLE_ERRORS,
@@ -96,6 +97,7 @@ from prefect.utilities.dispatch import get_registry_for_type
 from prefect.testing.cli import *
 from prefect.testing.fixtures import *
 
+from . import database_guard
 from .fixtures.api import *
 from .fixtures.client import *
 from .fixtures.collections_registry import *
@@ -107,6 +109,11 @@ from .fixtures.logging import *
 from .fixtures.storage import *
 from .fixtures.telemetry import *
 from .fixtures.time import *
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    database_guard.install()
+    config.pluginmanager.register(database_guard, "prefect-database-guard")
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -172,6 +179,18 @@ def pytest_collection_modifyitems(
     session_scope_marker = pytest.mark.asyncio(loop_scope="session")
     for async_test in pytest_asyncio_tests:
         async_test.add_marker(session_scope_marker, append=False)
+
+    dialect = get_dialect(PREFECT_SERVER_DATABASE_CONNECTION_URL.value()).name
+    other_dialect_markers = {
+        "postgresql": "sqlite_only",
+        "sqlite": "postgres_only",
+    }
+    marker_name = other_dialect_markers.get(dialect)
+    for item in items:
+        marker = item.get_closest_marker(marker_name) if marker_name else None
+        if marker:
+            reason = marker.kwargs.get("reason") or f"Test is marked {marker_name}"
+            item.add_marker(pytest.mark.skip(reason=reason))
 
     # Skip tests marked with @pytest.mark.windows on non-Windows platforms
     if sys.platform != "win32":

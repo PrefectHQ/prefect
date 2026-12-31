@@ -5,6 +5,7 @@ compatible services.
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 
@@ -93,6 +94,11 @@ def push_to_s3(
         ```
 
     """
+    if not isinstance(delete_stale_files, bool):
+        raise TypeError(
+            f"delete_stale_files must be a boolean, got {type(delete_stale_files).__name__}"
+        )
+
     folder_path = Path(folder)
     if delete_stale_files and folder_path == Path("."):
         raise ValueError("delete_stale_files requires a non-empty folder")
@@ -115,7 +121,7 @@ def push_to_s3(
             and str(local_file_path.relative_to(local_path)) not in included_files
         ):
             continue
-        elif not local_file_path.is_dir():
+        elif stat.S_ISREG(local_file_path.stat().st_mode):
             remote_key = (
                 folder_path / local_file_path.relative_to(local_path)
             ).as_posix()

@@ -1,9 +1,8 @@
 ---
-title: jobs
+title: prefect_kubernetes.jobs
 sidebarTitle: jobs
+description: "Module to define tasks for interacting with Kubernetes jobs."
 ---
-
-# `prefect_kubernetes.jobs`
 
 
 Module to define tasks for interacting with Kubernetes jobs.
@@ -13,7 +12,7 @@ Module to define tasks for interacting with Kubernetes jobs.
 ### `create_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L38" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-create_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, new_job: Union[V1Job, Dict[str, Any]], namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Job
+create_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, new_job: V1Job | dict[str, Any], namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Job
 ```
 
 
@@ -34,7 +33,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `delete_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L82" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-delete_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, delete_options: Optional[V1DeleteOptions] = None, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Status
+delete_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, delete_options: V1DeleteOptions | None = None, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Status
 ```
 
 
@@ -56,7 +55,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `list_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L132" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-list_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1JobList
+list_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1JobList
 ```
 
 
@@ -76,7 +75,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `patch_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L172" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-patch_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, job_updates: V1Job, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Job
+patch_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, job_updates: V1Job, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Job
 ```
 
 
@@ -101,7 +100,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `read_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L225" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Job
+read_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Job
 ```
 
 
@@ -125,7 +124,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `replace_namespaced_job` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L271" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-replace_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, new_job: V1Job, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Job
+replace_namespaced_job(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, new_job: V1Job, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Job
 ```
 
 
@@ -147,7 +146,7 @@ Kubernetes API (e.g. `{"pretty"\: "...", "dry_run"\: "..."}`).
 ### `read_namespaced_job_status` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L318" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-read_namespaced_job_status(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, namespace: Optional[str] = 'default', **kube_kwargs: Dict[str, Any]) -> V1Job
+read_namespaced_job_status(kubernetes_credentials: BaseKubernetesCredentials, job_name: str, namespace: str | None = 'default', **kube_kwargs: dict[str, Any]) -> V1Job
 ```
 
 
@@ -178,7 +177,7 @@ A container representing a run of a Kubernetes job.
 #### `afetch_result` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L511" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-afetch_result(self) -> Dict[str, Any]
+afetch_result(self) -> dict[str, Any]
 ```
 
 Async implementation: fetch the results of the job.
@@ -194,7 +193,7 @@ a non-terminal state.
 #### `await_for_completion` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L397" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-await_for_completion(self, print_func: Optional[Callable] = None)
+await_for_completion(self, print_func: Callable | None = None)
 ```
 
 Async implementation: waits for the job to complete.
@@ -211,7 +210,7 @@ to enter a completed state.
 #### `fetch_result` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L530" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-fetch_result(self) -> Dict[str, Any]
+fetch_result(self) -> dict[str, Any]
 ```
 
 Fetch the results of the job.
@@ -233,7 +232,7 @@ v1_job_model(self) -> dict[str, Any]
 #### `wait_for_completion` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L496" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-wait_for_completion(self, print_func: Optional[Callable] = None)
+wait_for_completion(self, print_func: Callable | None = None)
 ```
 
 Waits for the job to complete.
@@ -268,7 +267,7 @@ Async implementation: create a Kubernetes job and return a
 #### `from_yaml_file` <sup><a href="https://github.com/PrefectHQ/prefect/blob/main/src/integrations/prefect-kubernetes/prefect_kubernetes/jobs.py#L644" target="_blank"><Icon icon="github" style="width: 14px; height: 14px;" /></a></sup>
 
 ```python
-from_yaml_file(cls: Type[Self], manifest_path: Union[Path, str], **kwargs) -> Self
+from_yaml_file(cls: type[Self], manifest_path: Path | str, **kwargs) -> Self
 ```
 
 Create a `KubernetesJob` from a YAML file.

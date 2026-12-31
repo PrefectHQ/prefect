@@ -56,6 +56,12 @@ If it passes, delete the `pytestmark` (or per-test marker) and commit.
 
 `clear_db` clears the database and the in-memory lease storage only. Other process-global in-memory server singletons (e.g. `task_worker_tracker`, the in-memory worker cleanup queue) persist across tests on the same xdist worker, so tests asserting on their full contents must reset them in a fixture.
 
+### Server tests without a database
+
+Pytest automatically marks tests in `tests/server/` and `tests/events/server/` as `no_db` when their fixtures don't require the database. The SQLite job skips these tests. The canonical job runs them with a guard that fails on SQL, dialect resolution, `create_app()`, or requests to the hosted API.
+
+If a test uses the database without a database fixture, add `@pytest.mark.db` to the test, class, or module. Dialect-specific markers already imply database use. Don't apply `no_db` by hand. Use `clear_db` separately when a test needs an empty database.
+
 ### PREFECT_HOME cleanup
 
 `PREFECT_HOME` is a single temp directory created once per test session (`pytest_sessionstart`), not reset between tests. A test that writes a file directly into it (e.g. a PID file) must delete it in fixture teardown, or later tests in the same session can see it as real state.
@@ -75,9 +81,13 @@ Creating a domain object emits a lifecycle event: building a `flow`, `work_pool`
 ### Flaky Tests
 We have a workflow that identifies and fixes tests that flake after merging to main. Check CI test output to see which tests are currently slow or flaky.
 
-**Flow timeout tests**: `pytest-timeout` defaults to SIGALRM on Unix, which interferes with Prefect's own SIGALRM-based flow timeout mechanism. Any test that exercises flow timeouts must opt into thread-based timeouts:
+**Sync flow timeout tests**: the `pytest-timeout` method determines how Prefect enforces `timeout_seconds` on a sync flow that runs in the main thread. Async flows do not use this mechanism and need no marker.
+
+- `method="thread"`: Prefect uses `AlarmCancelScope`, which can interrupt a blocking call. Use this when the flow blocks in one long call, such as `time.sleep(10)`.
+- `method="signal"` (the default on Unix): `pytest-timeout` installs a SIGALRM handler, so Prefect uses `WatcherThreadCancelScope`. It raises the timeout only after the current blocking call returns, so the flow must loop over short calls. Set this method explicitly when the test must cover `WatcherThreadCancelScope`.
+
 ```python
-@pytest.mark.timeout(method="thread")  # alarm-based pytest-timeout will interfere
+@pytest.mark.timeout(method="thread")  # AlarmCancelScope interrupts the long sleep
 async def test_flows_fail_with_timeout(self): ...
 ```
 

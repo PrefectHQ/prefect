@@ -1,6 +1,8 @@
 import re
 from functools import partial
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from httpx import Response
 from prefect_databricks.credentials import DatabricksCredentials
@@ -11,6 +13,7 @@ from prefect_databricks.flows import (
     DatabricksJobTerminated,
     jobs_runs_submit_and_wait_for_completion,
     jobs_runs_submit_by_id_and_wait_for_completion,
+    jobs_runs_wait_for_completion,
 )
 
 from prefect.testing.utilities import prefect_test_harness
@@ -681,3 +684,168 @@ class TestJobsRunsIdSubmitAndWaitForCompletion:
         )
         assert result == {"prefect-task": {"cell": "output"}}
         assert "result" in global_state
+
+
+class TestJobsRunsWaitForCompletion:
+    GET_RUN_URL = "https://dbc-abcdefgh-123d.cloud.databricks.com/api/2.1/jobs/runs/get?run_id=36108"  # noqa
+
+    @staticmethod
+    def run_response(life_cycle_state, result_state=""):
+        return Response(
+            200,
+            json={
+                "run_id": 36108,
+                "state": {
+                    "life_cycle_state": life_cycle_state,
+                    "state_message": "",
+                    "result_state": result_state,
+                },
+                "tasks": [],
+            },
+        )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectError("connection failed"),
+            httpx.ReadError("connection reset"),
+            httpx.ReadTimeout("timed out"),
+            httpx.RemoteProtocolError("server disconnected"),
+            Response(429),
+            Response(500),
+            Response(502),
+            Response(503, json={"error_code": "TEMPORARILY_UNAVAILABLE"}),
+            Response(504),
+        ],
+        ids=lambda e: str(getattr(e, "status_code", type(e).__name__)),
+    )
+    async def test_transient_error_is_retried(
+        self, error, respx_mock_with_pass_through, databricks_credentials, caplog
+    ):
+        route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+            side_effect=[
+                self.run_response("RUNNING"),
+                error,
+                error,
+                self.run_response("RUNNING"),
+                self.run_response("TERMINATED", "SUCCESS"),
+            ]
+        )
+
+        state, _ = await jobs_runs_wait_for_completion(
+            multi_task_jobs_runs_id=36108,
+            databricks_credentials=databricks_credentials,
+            run_name="prefect-job",
+            poll_frequency_seconds=0,
+        )
+
+        assert state["result_state"] == "SUCCESS"
+        assert route.call_count == 5
+        warnings = [
+            record
+            for record in caplog.records
+            if record.levelname == "WARNING"
+            and "Failed to check the status of job run" in record.getMessage()
+        ]
+        assert len(warnings) == 2
+
+    async def test_transient_error_does_not_resubmit_job(
+        self, common_mocks, respx_mock_with_pass_through, databricks_credentials
+    ):
+        respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+            side_effect=[
+                httpx.ConnectError("connection failed"),
+                self.run_response("TERMINATED", "SUCCESS"),
+            ]
+        )
+
+        result = await jobs_runs_submit_and_wait_for_completion(
+            databricks_credentials=databricks_credentials,
+            run_name="prefect-job",
+            poll_frequency_seconds=0,
+        )
+
+        assert result == {}
+        submissions = [
+            call
+            for call in respx_mock_with_pass_through.calls
+            if call.request.url.path == "/api/2.1/jobs/runs/submit"
+        ]
+        assert len(submissions) == 1
+
+    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+    async def test_permanent_error_is_not_retried(
+        self, status_code, respx_mock_with_pass_through, databricks_credentials
+    ):
+        route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+            return_value=Response(status_code)
+        )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await jobs_runs_wait_for_completion(
+                multi_task_jobs_runs_id=36108,
+                databricks_credentials=databricks_credentials,
+                poll_frequency_seconds=0,
+            )
+
+        assert route.call_count == 1
+
+    @pytest.mark.parametrize(
+        "error, check_seconds, max_wait, poll_frequency, expected_checks, expected_end",
+        [
+            pytest.param(True, 3, 2, 60, 1, 3, id="slow-error-past-deadline"),
+            pytest.param(True, 0.25, 2, 60, 1, 2, id="error-poll-longer-than-limit"),
+            pytest.param(False, 0.25, 2, 60, 1, 2, id="running-poll-longer-than-limit"),
+            pytest.param(True, 5, 40, 10, 3, 40, id="slow-errors-count-towards-limit"),
+            pytest.param(True, 0.25, 1, 0, 4, 1, id="no-wait-between-checks"),
+        ],
+    )
+    async def test_stops_at_max_wait_seconds(
+        self,
+        error,
+        check_seconds,
+        max_wait,
+        poll_frequency,
+        expected_checks,
+        expected_end,
+        respx_mock_with_pass_through,
+        databricks_credentials,
+        monkeypatch,
+    ):
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        async def sleep(seconds):
+            advance(seconds)
+
+        def check_status(request):
+            advance(check_seconds)
+            if error:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return self.run_response("RUNNING")
+
+        # only replaces the clock used by the polling loop
+        monkeypatch.setattr(
+            "prefect_databricks.flows.time", SimpleNamespace(monotonic=lambda: now)
+        )
+        monkeypatch.setattr(
+            "prefect_databricks.flows.asyncio", SimpleNamespace(sleep=sleep)
+        )
+        route = respx_mock_with_pass_through.get(self.GET_RUN_URL).mock(
+            side_effect=check_status
+        )
+
+        with pytest.raises(DatabricksJobRunTimedOut) as exc_info:
+            await jobs_runs_wait_for_completion(
+                multi_task_jobs_runs_id=36108,
+                databricks_credentials=databricks_credentials,
+                max_wait_seconds=max_wait,
+                poll_frequency_seconds=poll_frequency,
+            )
+
+        assert route.call_count == expected_checks
+        assert now == expected_end
+        assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout) is error

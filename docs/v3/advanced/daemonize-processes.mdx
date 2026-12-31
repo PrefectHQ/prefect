@@ -29,7 +29,7 @@ AWS Linux image, you can install Python and pip with `sudo yum install -y python
 
 A systemd service is ideal for running a long-lived process on a Linux VM or physical Linux server.
 You will use systemd and learn how to automatically start a
-[Prefect worker](/v3/deploy/infrastructure-concepts/workers/) or
+[Prefect worker](/v3/concepts/workers) or
 long-lived [`serve` process](/v3/how-to-guides/deployment_infra/run-flows-in-local-processes) when Linux starts.
 This approach provides resilience by automatically restarting the process if it crashes.
 
@@ -143,6 +143,8 @@ code to git-based cloud storage (GitHub, BitBucket, GitLab) and use `flow.from_s
 as in the example below.
 
 ```python my_remote_flow_code_file.py
+from prefect import flow
+
 if __name__ == "__main__":
     flow.from_source(
         source="https://github.com/org/repo.git",

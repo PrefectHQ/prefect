@@ -14,6 +14,106 @@ RELEASE_WORKFLOWS = (
 )
 
 
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ('{"id":123}', "true"),
+        ('{"id":456}', "false"),
+        ("{}", None),
+        ('{"id":null}', None),
+        ('{"id":"123"}', None),
+        ('{"id":0}', None),
+        ('{"id":1.5}', None),
+        ("invalid JSON", None),
+        ("", None),
+        (None, None),  # gh api failed
+    ],
+)
+def test_latest_release_check(
+    response: str | None, expected: str | None, tmp_path: Path
+):
+    workflow = yaml.safe_load(
+        (REPOSITORY_ROOT / ".github/workflows/check-latest-release.yaml").read_text()
+    )
+    step = next(s for s in workflow["jobs"]["check"]["steps"] if s["id"] == "latest")
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        '[ "$*" = "api repos/PrefectHQ/prefect/releases/latest" ] || exit 1\n'
+        '[ -n "${RESPONSE+x}" ] || exit 1\n'
+        'echo "$RESPONSE"\n'
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "PrefectHQ/prefect",
+            "GITHUB_OUTPUT": str(output),
+            "RELEASE_ID": step["env"]["RELEASE_ID"].replace(
+                "${{ github.event.release.id }}", "123"
+            ),
+            **({"RESPONSE": response} if response is not None else {}),
+        },
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    if expected is None:
+        assert result.returncode != 0
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text().strip() == f"is_latest={expected}"
+
+
+def test_docker_downstream_release_gates():
+    jobs = yaml.safe_load(
+        (REPOSITORY_ROOT / ".github/workflows/docker-images.yaml").read_text()
+    )["jobs"]
+    check = jobs["check-latest-release"]
+    assert check["needs"] == "publish-docker-images"
+    assert check["if"] == "github.event_name == 'release'"
+    assert check["uses"] == "./.github/workflows/check-latest-release.yaml"
+
+    # A skipped version lookup also skips its dependent image build.
+    gated_jobs = [jobs["trigger-integration-test-update"]]
+    for integration in ("aws", "azure", "gcp"):
+        lookup = f"get-prefect-{integration}-version"
+        gated_jobs.append(jobs[lookup])
+        assert lookup in jobs[f"trigger-prefect-{integration}-build"]["needs"]
+
+    for job in gated_jobs:
+        assert job["needs"] == "check-latest-release"
+        assert job["if"] == (
+            "needs.check-latest-release.outputs.is_latest == 'true' || "
+            "(github.event.release.prerelease && "
+            "github.event.release.target_commitish == github.event.repository.default_branch)"
+        )
+
+    microvm = jobs["trigger-prefect-aws-microvm-build"]
+    assert "check-latest-release" in microvm["needs"]
+    assert microvm["if"] == (
+        "github.event_name == 'release' && !github.event.release.prerelease && "
+        "needs.check-latest-release.outputs.is_latest == 'true' && "
+        "needs.get-prefect-aws-version.outputs.PREFECT_AWS_FINAL_VERSION != ''"
+    )
+
+
+def test_helm_requires_latest_3x_release():
+    jobs = yaml.safe_load(
+        (REPOSITORY_ROOT / ".github/workflows/helm-chart-release.yaml").read_text()
+    )["jobs"]
+    check = jobs["check-latest-release"]
+    assert check["if"] == "startsWith(github.ref, 'refs/tags/3.')"
+    assert check["uses"] == "./.github/workflows/check-latest-release.yaml"
+    dispatch = jobs["create_helm_release"]
+    assert dispatch["needs"] == "check-latest-release"
+    assert dispatch["if"] == "needs.check-latest-release.outputs.is_latest == 'true'"
+
+
 @pytest.fixture(params=RELEASE_WORKFLOWS)
 def prerelease_tag_validation_step(
     request: pytest.FixtureRequest,

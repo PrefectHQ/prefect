@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Union, cast
 from uuid import UUID
 
+import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from prefect.blocks.core import Block
@@ -11,6 +12,10 @@ from prefect.blocks.webhook import Webhook
 from prefect.filesystems import LocalFileSystem
 from prefect.logging import get_logger
 from prefect.server import models, schemas
+from prefect.server.database import (
+    PrefectDBInterface,
+    db_injector,
+)
 
 if TYPE_CHECKING:
     import logging
@@ -23,6 +28,46 @@ logger: "logging.Logger" = get_logger("server")
 COLLECTIONS_BLOCKS_DATA_PATH = (
     Path(__file__).parent.parent / "collection_blocks_data.json"
 )
+
+BLOCK_AUTO_REGISTRATION_CONFIGURATION_KEY = "block-auto-registration"
+
+
+@db_injector
+async def read_block_auto_registration_hash(
+    db: PrefectDBInterface, session: AsyncSession
+) -> str | None:
+    """Read the block auto-registration memo hash from the server database."""
+    query = sa.select(db.Configuration.value).where(
+        db.Configuration.key == BLOCK_AUTO_REGISTRATION_CONFIGURATION_KEY
+    )
+    configured_value = await session.scalar(query)
+    if configured_value is None:
+        return None
+
+    memo_hash = configured_value.get("hash")
+    return memo_hash if isinstance(memo_hash, str) else None
+
+
+@db_injector
+async def write_block_auto_registration_hash(
+    db: PrefectDBInterface, session: AsyncSession, memo_hash: str
+) -> None:
+    """Write the block auto-registration memo hash to the server database."""
+    value = {"hash": memo_hash}
+    await session.execute(
+        db.queries.insert(db.Configuration)
+        .values(
+            key=BLOCK_AUTO_REGISTRATION_CONFIGURATION_KEY,
+            value=value,
+        )
+        .on_conflict_do_update(
+            index_elements=[db.Configuration.key],
+            set_={"value": value},
+        )
+    )
+    db.queries.clear_configuration_value_cache_for_key(
+        key=BLOCK_AUTO_REGISTRATION_CONFIGURATION_KEY
+    )
 
 
 async def _install_protected_system_blocks(session: AsyncSession) -> None:

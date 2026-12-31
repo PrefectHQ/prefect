@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -581,6 +582,66 @@ async def test_ephemeral_subscription_does_not_skip_messages_received_during_han
     assert [message.data for message in captured_messages] == ["first", "second"]
 
 
+@pytest.fixture
+def immediate_trim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PREFECT_REDIS_MESSAGING_CONSUMER_TRIM_MIN_AGE", "0")
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("existing", [False, True])
+async def test_trim_keeps_recent_messages_for_live_readers(
+    redis: Redis, broker: str, durable: bool, existing: bool
+):
+    topic = "recent"
+    if existing:
+        await redis.xadd(topic, {"n": "expired"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        first = await redis.xadd(topic, {"n": "first"})
+        second = await redis.xadd(topic, {"n": "second"})
+        if durable:
+            await redis.xgroup_create(topic, "fast", id="0")
+            await redis.xreadgroup("fast", "c", {topic: ">"}, noack=True)
+        await _trim_stream_to_lowest_delivered_id(topic, None if durable else second)
+
+        entries = await redis.xread({topic: subscription["starting_message_id"]})
+        assert [i for _, messages in entries for i, _ in messages] == [first, second]
+        assert await redis.xlen(topic) == 2
+
+
+@pytest.mark.parametrize("missed", [0, 1, 3])
+async def test_only_signal_a_gap_when_unread_messages_were_trimmed(
+    redis: Redis, broker: str, missed: int
+):
+    topic = "lag"
+    await redis.xadd(topic, {"data": "before subscription"}, id="1000-0")
+    async with ephemeral_subscription(topic) as subscription:
+        seen = await redis.xadd(
+            topic, {"data": "seen", "attributes": "{}"}, id="1000-1"
+        )
+        observed: list[str] = []
+        consumer = create_consumer(**subscription)
+        consumer.on_gap = lambda: observed.append("gap")
+
+        async def handle(message: Message) -> None:
+            observed.append(str(message.data))
+            if message.data == "seen":
+                # Simulate a reader falling behind while processing a message.
+                clock.monotonic.return_value += 301
+                for i in range(missed):
+                    await redis.xadd(topic, {"data": "expired"}, id=f"1001-{i}")
+                for value in ["first", "second"]:
+                    await redis.xadd(topic, {"data": value, "attributes": "{}"})
+                await _trim_stream_to_lowest_delivered_id(topic, seen)
+            if message.data == "second":
+                raise StopConsumer(ack=True)
+
+        with anyio.fail_after(2), patch("prefect_redis.messaging.time") as clock:
+            clock.monotonic.return_value = time.monotonic()
+            await consumer.run(handle)
+        assert observed == ["seen"] + (["gap"] if missed else []) + ["first", "second"]
+
+
+@pytest.mark.usefixtures("immediate_trim")
 async def test_ephemeral_subscription_trims_stream_without_consumer_groups(
     redis: Redis, broker: str, publisher: Publisher
 ):
@@ -647,6 +708,7 @@ async def test_publisher_respects_batch_size(
         assert message.attributes == {"id": str(i)}
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_streams(
     redis: Redis, publisher: Publisher, consumer_a: Consumer, consumer_b: Consumer
 ) -> None:
@@ -751,6 +813,7 @@ class TestRedisMessagingSettings:
         assert settings.min_idle_time == timedelta(seconds=5)
         assert settings.max_retries == 3
         assert settings.trim_every == timedelta(seconds=60)
+        assert settings.trim_min_age == timedelta(minutes=5)
         assert settings.should_process_pending_messages is True
         assert settings.starting_message_id == "0"
         assert settings.automatically_acknowledge is True
@@ -842,6 +905,7 @@ async def test_ephemeral_subscription_on_empty_topic_does_not_error(broker: str)
     mock_warning.assert_not_called()
 
 
+@pytest.mark.usefixtures("immediate_trim")
 async def test_trimming_skips_idle_consumer_groups(
     redis: Redis, monkeypatch: pytest.MonkeyPatch
 ):

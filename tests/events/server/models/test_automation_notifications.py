@@ -22,7 +22,6 @@ from prefect.server.events.schemas.automations import (
     Posture,
 )
 from prefect.server.events.triggers import listen_for_automation_changes
-from prefect.server.utilities.database import get_dialect
 from prefect.settings import PREFECT_API_SERVICES_TRIGGERS_ENABLED, temporary_settings
 
 pytestmark = pytest.mark.clear_db
@@ -120,6 +119,9 @@ async def test_automation_crud_operations_complete_successfully(
         assert created.id not in triggers.automations_by_id
 
 
+@pytest.mark.sqlite_only(
+    reason="PostgreSQL uses NOTIFY and has no after_commit listener"
+)
 async def test_automation_commit_does_not_block_event_loop_while_lock_held(
     automations_session: AsyncSession, sample_automation: Automation
 ):
@@ -131,9 +133,6 @@ async def test_automation_commit_does_not_block_event_loop_while_lock_held(
     event loop (as `reconcile_automations` does across its database reads),
     the commit must not block the event loop waiting for it.
     """
-    if get_dialect(automations_session.sync_session).name == "postgresql":
-        pytest.skip("PostgreSQL uses NOTIFY and has no after_commit listener")
-
     from prefect.server.events import triggers
 
     triggers.automations_by_id.clear()
@@ -158,6 +157,7 @@ async def test_automation_commit_does_not_block_event_loop_while_lock_held(
             assert created.id in triggers.automations_by_id
 
 
+@pytest.mark.postgres_only(reason="This test requires PostgreSQL for NOTIFY/LISTEN")
 async def test_automation_listener_receives_notifications_and_processes_them(
     automations_session: AsyncSession, sample_automation: Automation
 ):
@@ -168,9 +168,6 @@ async def test_automation_listener_receives_notifications_and_processes_them(
     2. The listener receives these notifications
     3. The automation_changed function is called with correct parameters
     """
-    if get_dialect(automations_session.sync_session).name != "postgresql":
-        pytest.skip("This test requires PostgreSQL for NOTIFY/LISTEN")
-
     with temporary_settings({PREFECT_API_SERVICES_TRIGGERS_ENABLED: True}):
         # Track all calls to automation_changed
         automation_changed_calls = []

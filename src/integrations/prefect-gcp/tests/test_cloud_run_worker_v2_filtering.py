@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 import pytest
@@ -6,6 +7,15 @@ from prefect_gcp.models.cloud_run_v2 import SecretKeySelector
 from prefect_gcp.workers.cloud_run_v2 import CloudRunWorkerJobV2Configuration
 
 from prefect.client.schemas.objects import FlowRun
+
+
+def _warning_log_text(caplog: pytest.LogCaptureFixture) -> str:
+    """Return warning messages, excluding asynchronous debug output from log shipping."""
+    return "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    )
 
 
 @pytest.fixture
@@ -381,10 +391,12 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
 
         assert (
             "PREFECT_API_KEY is provided as a plaintext environment variable"
-            in caplog.text
+            in _warning_log_text(caplog)
         )
-        assert "consider providing it as a secret using" in caplog.text
-        assert "'prefect_api_key_secret' or 'env_from_secrets'" in caplog.text
+        assert "consider providing it as a secret using" in _warning_log_text(caplog)
+        assert "'prefect_api_key_secret' or 'env_from_secrets'" in _warning_log_text(
+            caplog
+        )
 
     def test_warn_about_plaintext_auth_string(
         self, cloud_run_worker_v2_job_config, flow_run, caplog
@@ -400,10 +412,13 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
 
         assert (
             "PREFECT_API_AUTH_STRING is provided as a plaintext environment variable"
-            in caplog.text
+            in _warning_log_text(caplog)
         )
-        assert "consider providing it as a secret using" in caplog.text
-        assert "'prefect_api_auth_string_secret' or 'env_from_secrets'" in caplog.text
+        assert "consider providing it as a secret using" in _warning_log_text(caplog)
+        assert (
+            "'prefect_api_auth_string_secret' or 'env_from_secrets'"
+            in _warning_log_text(caplog)
+        )
 
     def test_warn_about_both_plaintext_credentials(
         self, cloud_run_worker_v2_job_config, flow_run, caplog
@@ -419,8 +434,11 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
         )
 
         # Should warn about both
-        assert "PREFECT_API_KEY is provided as a plaintext" in caplog.text
-        assert "PREFECT_API_AUTH_STRING is provided as a plaintext" in caplog.text
+        assert "PREFECT_API_KEY is provided as a plaintext" in _warning_log_text(caplog)
+        assert (
+            "PREFECT_API_AUTH_STRING is provided as a plaintext"
+            in _warning_log_text(caplog)
+        )
 
     def test_no_warning_when_api_key_secret_configured(
         self, cloud_run_worker_v2_job_config, flow_run, caplog
@@ -436,7 +454,9 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
         )
 
         # Should not warn since secret is configured
-        assert "PREFECT_API_KEY is provided as a plaintext" not in caplog.text
+        assert "PREFECT_API_KEY is provided as a plaintext" not in _warning_log_text(
+            caplog
+        )
 
     def test_no_warning_when_auth_string_in_env_from_secrets(
         self, cloud_run_worker_v2_job_config, flow_run, caplog
@@ -456,7 +476,10 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
         )
 
         # Should not warn since secret is configured via env_from_secrets
-        assert "PREFECT_API_AUTH_STRING is provided as a plaintext" not in caplog.text
+        assert (
+            "PREFECT_API_AUTH_STRING is provided as a plaintext"
+            not in _warning_log_text(caplog)
+        )
 
     def test_no_warning_when_no_plaintext_credentials(
         self, cloud_run_worker_v2_job_config, flow_run, caplog
@@ -467,4 +490,7 @@ class TestCloudRunWorkerJobV2ConfigurationWarnings:
         )
 
         # Should not warn since no plaintext credentials are present
-        assert "is provided as a plaintext environment variable" not in caplog.text
+        assert (
+            "is provided as a plaintext environment variable"
+            not in _warning_log_text(caplog)
+        )

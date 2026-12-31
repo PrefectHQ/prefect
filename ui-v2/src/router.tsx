@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter, type RouterHistory } from "@tanstack/react-router";
 import type { AuthState } from "@/auth";
+import { parseSearch } from "@/utils/parse-search";
 import {
 	normalizeBasePath,
 	resolveVisibleUiBasePath,
@@ -50,6 +51,7 @@ export function createAppRouter({
 		routeTree,
 		basepath: resolveRouterBasePath(),
 		history,
+		parseSearch,
 		context: {
 			queryClient: routerQueryClient,
 			auth: undefined as unknown as AuthState, // Will be provided by App

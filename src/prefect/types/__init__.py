@@ -4,8 +4,9 @@ from datetime import timedelta
 from functools import partial
 from typing import Annotated, Any, Dict, Optional, TypeVar, Union
 from typing_extensions import Literal
-import orjson
 import pydantic
+
+from prefect._internal.schemas.serializers import from_json, to_json_bytes
 
 from ._datetime import DateTime, Date, Interval, PositiveInterval
 from .names import (
@@ -135,11 +136,11 @@ VariableValue = Union[
 
 def check_variable_value(value: object) -> object:
     try:
-        json_string = orjson.dumps(value)
-    except orjson.JSONEncodeError:
-        raise ValueError("Variable value must be serializable to JSON")
+        encoded = to_json_bytes(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Variable value must be serializable to JSON") from exc
 
-    if value is not None and len(json_string) > MAX_VARIABLE_VALUE_LENGTH:
+    if value is not None and len(encoded) > MAX_VARIABLE_VALUE_LENGTH:
         raise ValueError(
             f"Variable value must be less than {MAX_VARIABLE_VALUE_LENGTH} characters"
         )
@@ -183,6 +184,10 @@ def validate_set_T_from_delim_string(
 
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429,502,503` -> `{429, 502, 503}`
     e.g. `PREFECT_CLIENT_RETRY_EXTRA_CODES=429` -> `{429}`
+
+    Empty items, e.g. from a trailing comma in `429,502,`, are ignored as long as at
+    least one item is not empty. A value made only of separators, such as `,`, is
+    validated as before, so e.g. `PREFECT_PLUGINS_ALLOW=,` still allows no plugin.
     """
     if not value:
         return set()
@@ -190,7 +195,10 @@ def validate_set_T_from_delim_string(
     T_adapter = TypeAdapter(type_)
     delim = delim or ","
     if isinstance(value, str):
-        return {T_adapter.validate_strings(s.strip()) for s in value.split(delim)}
+        items = [s.strip() for s in value.split(delim)]
+        if any(items):
+            items = [s for s in items if s]
+        return {T_adapter.validate_strings(s) for s in items}
     errors: list[pydantic.ValidationError] = []
     try:
         return {T_adapter.validate_python(value)}
@@ -285,7 +293,7 @@ def _deserialize_dict_if_string(value: Any) -> dict[str, str]:
     ```
     """
     if isinstance(value, str):
-        return orjson.loads(value)
+        return from_json(value)
     return value
 
 

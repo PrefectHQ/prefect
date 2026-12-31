@@ -1,7 +1,7 @@
 ---
 title: prefect-aws
-description: Build production-ready data workflows that seamlessly integrate with AWS services. `prefect-aws` provides battle-tested blocks, tasks, and infrastructure integrations for AWS, including ECS orchestration, S3 storage, Secrets Manager, Lambda functions, Batch computing, and Glue ETL operations.
-keywords: ["aws", "integration", "s3", "ecs", "lambda"]
+description: Build production-ready data workflows that seamlessly integrate with AWS services. `prefect-aws` provides battle-tested blocks, tasks, and infrastructure integrations for AWS, including ECS orchestration, S3 storage, SNS notifications, Secrets Manager, Lambda functions, Batch computing, and Glue ETL operations.
+keywords: ["topic arn", "sns publish", "aws credentials", "notification block", "boto3 sns"]
 ---
 
 ## Why use prefect-aws?
@@ -89,6 +89,35 @@ Available `assume_role_kwargs` parameters include:
 - `Tags`: Session tags for attribution
 - `SerialNumber` and `TokenCode`: For MFA authentication
 
+### SNS notifications
+
+Use the `SNS` block to publish a notification to an Amazon SNS topic. The configured `AwsCredentials` must have `sns:Publish` permission for the topic, and its region must match the topic ARN.
+
+```python
+from prefect_aws import AwsCredentials, SNS
+
+aws_credentials = AwsCredentials.load("aws-credentials")
+SNS(
+    topic_arn="arn:aws:sns:us-east-1:123456789012:prefect-notifications",
+    aws_credentials=aws_credentials,
+).save("prefect-notifications")
+```
+
+Send a notification from a flow:
+
+```python
+from prefect import flow
+from prefect_aws import SNS
+
+
+@flow
+def notify_team():
+    sns = SNS.load("prefect-notifications")
+    sns.notify("The flow completed.", subject="Flow complete")
+```
+
+SNS notifications contain the message body and optional subject as text. Use `raise_on_failure()` when a failed publish should raise a `NotificationError`.
+
 ### S3
 
 Create a block for reading and writing files to S3.
@@ -96,6 +125,30 @@ Create a block for reading and writing files to S3.
 ```python
 from prefect_aws import AwsCredentials
 from prefect_aws.s3 import S3Bucket
+
+S3Bucket(
+    bucket_name="BUCKET-NAME-PLACEHOLDER",
+    credentials=aws_credentials
+).save("S3-BLOCK-NAME-PLACEHOLDER")
+```
+
+#### S3-compatible object storage
+
+`S3Bucket` also works with object stores that implement the S3 API, such as Backblaze B2, Cloudflare R2, or MinIO.
+Set `endpoint_url` through `AwsClientParameters` on the credentials block, and set `region_name` to the region the endpoint expects:
+
+```python
+from prefect_aws import AwsClientParameters, AwsCredentials
+from prefect_aws.s3 import S3Bucket
+
+aws_credentials = AwsCredentials(
+    aws_access_key_id="PLACEHOLDER",
+    aws_secret_access_key="PLACEHOLDER",
+    region_name="REGION-PLACEHOLDER",
+    aws_client_parameters=AwsClientParameters(
+        endpoint_url="https://S3-ENDPOINT-PLACEHOLDER"
+    ),
+)
 
 S3Bucket(
     bucket_name="BUCKET-NAME-PLACEHOLDER",
@@ -191,6 +244,7 @@ The plugin will automatically generate and inject an IAM authentication token as
 | Service | Integration Type | Use Cases |
 |---------|-----------------|-----------|
 | **S3** | `S3Bucket` block | File storage, data lake operations, deployment storage |
+| **SNS** | `SNS` block | Publish text notifications to an SNS topic |
 | **Secrets Manager** | `AwsSecret` block | Secure credential storage, API key management |
 | **Lambda** | `LambdaFunction` block | Serverless function execution, event-driven processing |
 | **Glue** | `GlueJobBlock` block | ETL operations, data transformation pipelines |
@@ -385,7 +439,7 @@ if __name__ == "__main__":
 ### Documentation
 - **[prefect-aws SDK Reference](/integrations/prefect-aws/api-ref/prefect_aws-credentials)** - Complete API documentation for all blocks and tasks
 - **[ECS Deployment Guide](/integrations/prefect-aws/ecs-worker)** - Step-by-step guide for deploying workflows on ECS
-- **[Prefect Secrets Management](/v3/develop/secrets)** - Using AWS credentials with third-party services
+- **[Prefect Secrets Management](/v3/how-to-guides/configuration/store-secrets)** - Using AWS credentials with third-party services
 
 ### AWS Resources
 - **[AWS Documentation](https://docs.aws.amazon.com/)** - Official AWS service documentation

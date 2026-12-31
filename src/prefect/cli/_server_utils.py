@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import os
 import shlex
@@ -92,7 +93,7 @@ def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
         """
     )
 
-    if not os.path.exists(prefect.__ui_static_path__):
+    if not os.path.exists(prefect.__ui_v2_static_path__):
         blurb += dashboard_not_built
     elif not ui_enabled:
         blurb += dashboard_disabled
@@ -303,15 +304,27 @@ def _run_in_background(
     if no_services:
         env["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
 
-    process = subprocess.Popen(
-        command,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-
-    process_id = process.pid
-    pid_file.write_text(str(process_id))
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        pid_file.write_text(str(process.pid))
+    except BaseException:
+        # Without a valid PID file, `prefect server stop` cannot find the server,
+        # so don't leave a running process or an empty PID file behind
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        pid_file.unlink(missing_ok=True)
+        raise
 
     console.print(
         "The Prefect server is running in the background. Run `prefect"
@@ -409,15 +422,24 @@ async def _run_all_services() -> None:
     """Run Service-based services and docket-based perpetual services."""
     from docket import Docket
 
-    from prefect.server.api.background_workers import background_worker
+    from prefect.server.api.background_workers import (
+        background_worker_with_services,
+    )
     from prefect.server.services.base import Service
     from prefect.settings.context import get_current_settings
 
-    docket_url = get_current_settings().server.docket.url
+    docket_url = get_current_settings().server.docket.url.get_secret_value()
 
-    async with Docket(
-        name="prefect", url=docket_url, execution_ttl=timedelta(0)
-    ) as docket:
-        async with background_worker(docket, ephemeral=False, webserver_only=False):
-            # Run Service-based services (will block until shutdown)
-            await Service.run_services()
+    # Same shutdown ordering as the API server: background jobs finish
+    # and publish their deferred state events before the services
+    # consuming those events stop.
+    async with (
+        Docket(name="prefect", url=docket_url, execution_ttl=timedelta(0)) as docket,
+        background_worker_with_services(
+            docket, Service.running(), ephemeral=False, webserver_only=False
+        ),
+    ):
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            logger.info("Received cancellation, stopping services...")

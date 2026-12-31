@@ -605,6 +605,8 @@ class DbtCoreExecutor:
             if self._run_deps:
                 self.run_deps()
             self._run_parse(path)
+        if not path.is_file():
+            raise ValueError(f"Manifest must be a regular file: {path}")
         return path
 
     def _run_parse(self, expected_path: Path) -> None:

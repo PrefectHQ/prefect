@@ -76,17 +76,97 @@ type GraphResponseArtifact = GraphResponse["artifacts"][number];
 type GraphResponseState = NonNullable<GraphResponse["states"]>[number];
 type EventsResponse = components["schemas"]["EventPage"];
 
+function createRunGraphDataForNode(
+	node: RunGraphNode,
+	nestedTaskRunGraphs: Map<string, RunGraphData>,
+): RunGraphData {
+	return {
+		root_node_ids: [],
+		start_time: node.start_time,
+		end_time: node.end_time,
+		nodes: new Map(),
+		nested_task_run_graphs: nestedTaskRunGraphs,
+	};
+}
+
+function reconcileGraphEdgesAndRoots(
+	nodes: Map<string, RunGraphNode>,
+	originalRootIds: Set<string>,
+): string[] {
+	const rootNodeIds: string[] = [];
+
+	for (const [nodeId, node] of nodes) {
+		const hadParents = node.parents.length > 0;
+		node.parents = node.parents.filter((parent) => nodes.has(parent.id));
+		node.children = node.children.filter((child) => nodes.has(child.id));
+
+		if (
+			originalRootIds.has(nodeId) ||
+			(hadParents && node.parents.length === 0)
+		) {
+			rootNodeIds.push(nodeId);
+		}
+	}
+
+	return rootNodeIds;
+}
+
 function mapApiResponseToRunGraphData(response: GraphResponse): RunGraphData {
 	if (!response.start_time) {
 		throw new Error("Start time is required");
 	}
 
+	const nodes = new Map(response.nodes.map((node) => mapNode(node)));
+	const nestedTaskRunGraphs = new Map<string, RunGraphData>();
+	const rootNodeIdSet = new Set(response.root_node_ids);
+	const movedNodeIds = new Set<string>();
+
+	for (const [nodeId, rawNode] of response.nodes) {
+		if (rawNode.encapsulating?.length !== 1) {
+			continue;
+		}
+
+		const parentRunId = rawNode.encapsulating[0].id;
+		const parentNode = nodes.get(parentRunId);
+		const node = nodes.get(nodeId);
+
+		if (!parentNode || !node || parentRunId === nodeId) {
+			continue;
+		}
+
+		const parentRunGraph =
+			nestedTaskRunGraphs.get(parentRunId) ??
+			createRunGraphDataForNode(parentNode, nestedTaskRunGraphs);
+
+		parentRunGraph.nodes.set(nodeId, node);
+		nestedTaskRunGraphs.set(parentRunId, parentRunGraph);
+		movedNodeIds.add(nodeId);
+	}
+
+	for (const nodeId of movedNodeIds) {
+		nodes.delete(nodeId);
+	}
+
+	let rootNodeIds = response.root_node_ids;
+
+	if (movedNodeIds.size > 0) {
+		rootNodeIds = reconcileGraphEdgesAndRoots(nodes, rootNodeIdSet);
+
+		for (const nestedGraph of nestedTaskRunGraphs.values()) {
+			nestedGraph.root_node_ids = reconcileGraphEdgesAndRoots(
+				nestedGraph.nodes,
+				rootNodeIdSet,
+			);
+		}
+	}
+
 	return {
-		root_node_ids: response.root_node_ids,
+		root_node_ids: rootNodeIds,
 		start_time: parseISO(response.start_time),
 		end_time: response.end_time ? parseISO(response.end_time) : null,
-		nodes: new Map(response.nodes.map((node) => mapNode(node))),
+		nodes,
 		states: response.states?.map(mapState) ?? [],
+		nested_task_run_graphs: nestedTaskRunGraphs,
 	};
 }
 

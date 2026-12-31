@@ -339,6 +339,9 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
                 elif response.status_code not in retry_codes:
                     return response
 
+                if try_count > PREFECT_CLIENT_MAX_RETRIES.value():
+                    return response
+
                 if "Retry-After" in response.headers:
                     retry_seconds = _parse_retry_after(response.headers["Retry-After"])
 
@@ -648,6 +651,9 @@ class PrefectHttpxSyncClient(httpx.Client):
                         if self.csrf_token == request.headers.get("Prefect-Csrf-Token"):
                             self.csrf_token = None
                 elif response.status_code not in retry_codes:
+                    return response
+
+                if try_count > PREFECT_CLIENT_MAX_RETRIES.value():
                     return response
 
                 if "Retry-After" in response.headers:

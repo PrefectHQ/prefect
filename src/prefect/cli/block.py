@@ -14,14 +14,15 @@ from typing import TYPE_CHECKING, Annotated, Any, Optional
 from uuid import UUID
 
 import cyclopts
-import orjson
 import yaml
 from rich.table import Table
+from rich.text import Text
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
     exit_with_error,
     exit_with_success,
+    format_json,
     print_verbatim,
     with_cli_exception_handling,
 )
@@ -287,7 +288,7 @@ async def block_ls(
         blocks = await client.read_block_documents()
     if output and output.lower() == "json":
         blocks_json = [block.model_dump(mode="json") for block in blocks]
-        json_output = orjson.dumps(blocks_json, option=orjson.OPT_INDENT_2).decode()
+        json_output = format_json(blocks_json)
         print_verbatim(json_output)
     else:
         table = Table(
@@ -464,7 +465,7 @@ async def block_inspect(
 
         if output and output.lower() == "json":
             block_json = block_document.model_dump(mode="json")
-            json_output = orjson.dumps(block_json, option=orjson.OPT_INDENT_2).decode()
+            json_output = format_json(block_json)
             print_verbatim(json_output)
         else:
             _cli.console.print(_display_block(block_document))
@@ -493,15 +494,15 @@ async def list_types(
 
     if output and output.lower() != "json":
         exit_with_error("Only 'json' output format is supported.")
+    block_types = []
     async with get_client() as client:
-        block_types = await client.read_block_types()
+        while page := await client.read_block_types(offset=len(block_types)):
+            block_types.extend(page)
     if output and output.lower() == "json":
         block_types_json = [
             block_type.model_dump(mode="json") for block_type in block_types
         ]
-        json_output = orjson.dumps(
-            block_types_json, option=orjson.OPT_INDENT_2
-        ).decode()
+        json_output = format_json(block_types_json)
         print_verbatim(json_output)
     else:
         table = Table(
@@ -515,10 +516,10 @@ async def list_types(
             "Generate creation link", style="italic cyan", no_wrap=False, justify="left"
         )
 
-        for blocktype in sorted(block_types, key=lambda x: x.name):
+        for blocktype in sorted(block_types, key=lambda x: (x.name, x.slug)):
             table.add_row(
                 str(blocktype.slug),
-                (
+                Text(
                     str(blocktype.description.splitlines()[0].partition(".")[0])
                     if blocktype.description
                     else ""
@@ -569,10 +570,9 @@ async def blocktype_inspect(
         if output and output.lower() == "json":
             block_type_json = block_type.model_dump(mode="json")
             schema_json = latest_schema.model_dump(mode="json")
-            json_output = orjson.dumps(
-                {"block_type": block_type_json, "schema": schema_json},
-                option=orjson.OPT_INDENT_2,
-            ).decode()
+            json_output = format_json(
+                {"block_type": block_type_json, "schema": schema_json}
+            )
             print_verbatim(json_output)
             return
 

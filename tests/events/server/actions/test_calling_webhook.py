@@ -1,10 +1,10 @@
+import json
 import re
 from datetime import timedelta
 from unittest import mock
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
-import orjson
 import pytest
 from httpx import Response
 from pydantic import TypeAdapter
@@ -34,6 +34,9 @@ from prefect.server.events.schemas.events import (
     Resource,
 )
 from prefect.server.models import deployments, flow_runs, flows, work_queues
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.schemas.actions import WorkQueueCreate
 from prefect.server.schemas.core import Deployment, Flow, FlowRun, WorkQueue
 from prefect.types import DateTime
@@ -296,12 +299,9 @@ async def test_sending_webhook_with_payload(
 
     assert call_webhook_with_templated_payload.triggering_event
     call.assert_called_once_with(
-        payload=orjson.dumps(
-            {
-                "automation": tell_me_about_the_culprit.name,
-            },
-            option=orjson.OPT_INDENT_2,
-        ).decode()
+        payload=json.dumps(
+            {"automation": tell_me_about_the_culprit.name}, indent=2, ensure_ascii=False
+        )
     )
     assert action._result_details["status_code"] == 200
     response_headers = action._result_details["response_headers"]
@@ -385,8 +385,14 @@ async def test_success_event(
         ),
     ]
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert call_webhook.triggering_event is not None

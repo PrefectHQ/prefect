@@ -282,6 +282,7 @@ class DaskTaskRunner(TaskRunner):
         # Runtime attributes
         self._client: PrefectDaskClient | None = None
         self._cluster: distributed.deploy.cluster.Cluster | None = cluster
+        self._cancel_all_called = False
 
         self._exit_stack = ExitStack()
 
@@ -481,6 +482,21 @@ class DaskTaskRunner(TaskRunner):
             return expr
 
         return visit_collection(expr, visit_fn=visit_fn, return_data=True)
+
+    def cancel_all(self) -> None:
+        """Cancel Prefect tasks and close a cluster created by this runner."""
+        if self._client is None or self._cancel_all_called:
+            return
+        self._cancel_all_called = True
+
+        self._client.cancel_all()
+        try:
+            self._exit_stack.pop_all().close()
+        except Exception:
+            self.logger.warning(
+                "Failed to cleanly close Dask task runner during cancellation",
+                exc_info=True,
+            )
 
     def __enter__(self):
         """

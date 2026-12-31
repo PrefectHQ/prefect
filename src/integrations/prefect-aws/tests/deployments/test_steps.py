@@ -109,7 +109,9 @@ def test_push_to_s3(s3_setup, tmp_files, mock_aws_credentials):
     assert set(object_keys) == set(expected_keys)
 
 
-@pytest.mark.parametrize("cleanup_options", [{}, {"delete_stale_files": True}])
+@pytest.mark.parametrize(
+    "cleanup_options", [{}, {"delete_stale_files": False}, {"delete_stale_files": True}]
+)
 def test_push_to_s3_stale_files(
     s3_setup, tmp_files, mock_aws_credentials, monkeypatch, cleanup_options
 ):
@@ -130,11 +132,28 @@ def test_push_to_s3_stale_files(
         f"{folder}/testfile3.txt",
         f"{folder}/testdir2/testfile5.txt",
     }
-    if not cleanup_options:
+    if not cleanup_options.get("delete_stale_files"):
         expected_keys |= stale_keys
     assert {obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket)["Contents"]} == (
         expected_keys
     )
+
+
+@pytest.mark.parametrize("delete_stale_files", ["false", "true", 0, 1, None])
+def test_push_to_s3_rejects_non_boolean_cleanup(
+    s3_setup, tmp_files, mock_aws_credentials, monkeypatch, delete_stale_files
+):
+    s3, bucket = s3_setup
+    stale_key = "deployment/old.py"
+    s3.put_object(Bucket=bucket, Key=stale_key, Body=b"old")
+    monkeypatch.chdir(tmp_files)
+
+    with pytest.raises(TypeError, match="delete_stale_files must be a boolean"):
+        push_to_s3(bucket, "deployment", delete_stale_files=delete_stale_files)
+
+    assert [obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket)["Contents"]] == [
+        stale_key
+    ]
 
 
 def test_push_to_s3_cleanup_empty_local_directory(
@@ -152,6 +171,25 @@ def test_push_to_s3_cleanup_empty_local_directory(
 def test_push_to_s3_cleanup_requires_folder():
     with pytest.raises(ValueError, match="requires a non-empty folder"):
         push_to_s3("my-bucket", "", delete_stale_files=True)
+
+
+def test_push_to_s3_cleanup_skipped_on_stat_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "data.txt"
+    entry.write_text("data")
+    original_stat = Path.stat
+
+    def stat_entry(path, *args, **kwargs):
+        if path == entry:
+            raise FileNotFoundError("file no longer available")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_entry)
+    with patch("prefect_aws.deployments.steps.get_s3_client") as get_client:
+        with pytest.raises(FileNotFoundError, match="file no longer available"):
+            push_to_s3("my-bucket", "deployment", delete_stale_files=True)
+
+        get_client.return_value.get_paginator.assert_not_called()
 
 
 def test_push_to_s3_cleanup_skipped_on_upload_failure(tmp_files, monkeypatch):

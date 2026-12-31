@@ -194,6 +194,16 @@ class WorkPoolAction(Action):
         description="The identifier of the work pool to pause",
     )
 
+    @model_validator(mode="after")
+    def selected_work_pool_requires_id(self) -> Self:
+        wants_selected_work_pool = self.source == "selected"
+        has_work_pool_id = bool(self.work_pool_id)
+        if wants_selected_work_pool != has_work_pool_id:
+            raise ValueError(
+                "work_pool_id is " + ("not allowed" if has_work_pool_id else "required")
+            )
+        return self
+
 
 class PauseWorkPool(WorkPoolAction):
     """Pauses a Work Pool"""

@@ -63,7 +63,7 @@ If you're approaching your rate limits, consider the following:
 
 ### SDK retry behavior
 
-The Prefect SDK automatically retries rate-limited requests up to 5 times, using the delay specified in the `Retry-After` header. You can customize this behavior through [client settings](/v3/develop/settings-ref#clientsettings).
+The Prefect SDK automatically retries rate-limited requests up to 5 times, using the delay specified in the `Retry-After` header. You can customize this behavior through [client settings](/v3/api-ref/settings-ref#clientsettings).
 
 ## Request size limits
 
@@ -102,6 +102,6 @@ Prefect Cloud retains flow run, task run, and artifact metadata for a limited ti
 - **Pro**: 30 days
 - **Enterprise**: Custom retention periods
 
-Metadata is retained from creation until the specified period expires. For flow and task runs, retention is calculated from when the run reaches a [terminal state](/v3/develop/manage-states/#state-types). Subflow runs are retained independently from their parent flows.
+Metadata is retained from creation until the specified period expires. For flow and task runs, retention is calculated from when the run reaches a [terminal state](/v3/concepts/states#state-types). Subflow runs are retained independently from their parent flows.
 
 For custom retention periods, [contact Prefect's sales team](https://www.prefect.io/pricing).
