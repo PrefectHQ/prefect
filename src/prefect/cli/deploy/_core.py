@@ -87,7 +87,7 @@ async def _run_single_deploy(
         variable_overrides,
     ) = _apply_cli_options_to_deploy_config(deploy_config, options, console=console)
 
-    if get_from_dict(deploy_config, "work_pool.name") is None:
+    if get_from_dict(deploy_config, "work_pool.name") in (None, ""):
         default_work_pool_name = (
             get_current_settings().deployments.default_work_pool_name
         )

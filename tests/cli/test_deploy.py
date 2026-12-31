@@ -716,12 +716,12 @@ class TestProjectDeploy:
         )
         assert deployment.work_pool_name == "cli-pool"
 
-    @pytest.mark.parametrize("include_null_work_pool", [False, True])
+    @pytest.mark.parametrize("work_pool_value", ["omit", None, {"name": ""}])
     async def test_project_deploy_single_yaml_without_work_pool_falls_back_to_default_setting(
         self,
         project_dir: Path,
         prefect_client: PrefectClient,
-        include_null_work_pool: bool,
+        work_pool_value: Any,
     ):
         await prefect_client.create_work_pool(
             WorkPoolCreate(name="default-pool", type="test")
@@ -735,8 +735,8 @@ class TestProjectDeploy:
             "entrypoint": "./flows/hello.py:my_flow",
             "name": "test-name",
         }
-        if include_null_work_pool:
-            deployment_entry["work_pool"] = None
+        if work_pool_value != "omit":
+            deployment_entry["work_pool"] = work_pool_value
         contents["deployments"] = [deployment_entry]
         with prefect_file.open(mode="w") as f:
             yaml.safe_dump(contents, f)
