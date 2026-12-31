@@ -14,6 +14,7 @@ from prefect.flows import Flow, load_flow_from_entrypoint
 from prefect.logging.loggers import flow_run_logger
 from prefect.utilities.asyncutils import is_async_fn, run_sync_in_worker_thread
 from prefect.utilities.filesystem import relative_path_to_current_platform
+from prefect.utilities.importtools import use_import_root
 
 if TYPE_CHECKING:
     from prefect.client.orchestration import PrefectClient
@@ -115,6 +116,11 @@ class HookRunner:
             )
 
 
+def _load_checkout_flow(entrypoint: str, root: str) -> Flow[Any, Any]:
+    with use_import_root(root):
+        return load_flow_from_entrypoint(entrypoint)
+
+
 @contextmanager
 def _checkout_imports(roots: list[str]) -> Generator[None, None, None]:
     sys.path[:0] = roots
@@ -171,9 +177,9 @@ class ServedHookRunner(HookRunner):
         )
         if ":" in entrypoint:
             path = directory / relative_path_to_current_platform(entrypoint)
-            with _checkout_imports(roots):
+            with _checkout_imports([str(path.parent), *roots]):
                 yield await run_sync_in_worker_thread(
-                    load_flow_from_entrypoint, str(path)
+                    _load_checkout_flow, str(path), str(directory)
                 )
             return
 
@@ -187,7 +193,7 @@ class ServedHookRunner(HookRunner):
         try:
             with _checkout_imports(roots):
                 flow = await run_sync_in_worker_thread(
-                    load_flow_from_entrypoint, f"{name}.{entrypoint}"
+                    _load_checkout_flow, f"{name}.{entrypoint}", str(directory)
                 )
             yield flow
         finally:

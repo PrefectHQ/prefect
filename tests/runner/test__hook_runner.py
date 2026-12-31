@@ -433,6 +433,10 @@ async def test_served_hook_uses_checkout_import_roots(
     tmp_path, monkeypatch, entrypoint
 ):
     """The engine starts in the checkout, so PYTHONPATH=src refers to its src."""
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+    (launch / "checkout_helper.py").write_text("MARKER = 'wrong'")
     source = tmp_path / "src"
     source.mkdir()
     monkeypatch.setattr(sys, "path", sys.path.copy())
