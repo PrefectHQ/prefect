@@ -4791,14 +4791,14 @@ wheels = [
 
 [[package]]
 name = "prefect-shell"
-version = "0.4.0"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "prefect" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/87/4c/a6c596467c086830746cb5279a22616abfe21422410a68307e90fd5f5e00/prefect_shell-0.4.0.tar.gz", hash = "sha256:1b76028269cff82617f1e5d4fa6395ed6bb0217d536fbf70c8c9b6b814d82817", size = 23331, upload-time = "2026-12-11T23:46:05.205Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ca/75/41572b0a20167a915e20865c90ab7c76cdec572b37628274eb2f82760418/prefect_shell-0.4.1.tar.gz", hash = "sha256:8bdfdab9d28e42bde2c2ce5a452ad3f59d2cff092edbd598359666bddca86fb9", size = 23793, upload-time = "2026-12-30T22:00:59.078Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/6f/f8207029b16ea8538a72d85c4f2fcae7748005e64786015c26f42cf80189/prefect_shell-0.4.0-py3-none-any.whl", hash = "sha256:6b1837e8417e706cf92bb67da7b58e7565a831ae0db181bf21aa8a655974b081", size = 14181, upload-time = "2026-12-11T23:46:04.063Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/c1/05f38604ad329c6b98774bd2ed952a34851112ea3e7cf2565160c2654d45/prefect_shell-0.4.1-py3-none-any.whl", hash = "sha256:91e334e4bdeaa77236443360706ef1e8a49c7a8d0322caa39dea4b593dbd8d7f", size = 14402, upload-time = "2026-12-30T22:00:58.019Z" },
 ]
 
 [[package]]
