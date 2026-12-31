@@ -1518,7 +1518,7 @@ class RRuleSchedule(PrefectBaseModel):
                                 for _s, _e in ex_spans
                             ):
                                 continue
-                            rd_plain = datetime.datetime(
+                            rd_src = datetime.datetime(
                                 rd.year,
                                 rd.month,
                                 rd.day,
@@ -1528,10 +1528,14 @@ class RRuleSchedule(PrefectBaseModel):
                                 rd.microsecond,
                                 tzinfo=rd.tzinfo,
                                 fold=rd.fold,
-                            ).astimezone(adopted_tz)
-                            if not dateutil.tz.datetime_exists(
-                                rd_plain
-                            ) or dateutil.tz.datetime_ambiguous(rd_plain):
+                            )
+                            rd_plain = rd_src.astimezone(adopted_tz)
+                            if (
+                                not dateutil.tz.datetime_exists(rd_src)
+                                or dateutil.tz.datetime_ambiguous(rd_src)
+                                or not dateutil.tz.datetime_exists(rd_plain)
+                                or dateutil.tz.datetime_ambiguous(rd_plain)
+                            ):
                                 raise ValueError(
                                     "Cannot adopt timezone from an EXRULE when an "
                                     "RDATE falls on an ambiguous repeated-hour "

@@ -2668,6 +2668,21 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(9999, 12, 31, 14, 0, tzinfo=datetime.timezone.utc),
         ]
 
+    def test_rdate_only_source_zone_ambiguity_blocks_exrule_zone_adoption(self):
+        ny = ZoneInfo("America/New_York")
+        berlin = ZoneInfo("Europe/Berlin")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 11, 1, 6, 30, tzinfo=berlin),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(rset)
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
