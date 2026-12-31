@@ -151,15 +151,6 @@ class ServedHookRunner(HookRunner):
             raise ValueError(f"Deployment {deployment_id} has no entrypoint")
 
         directory = storage.destination
-        if ":" in entrypoint:
-            path = directory / relative_path_to_current_platform(entrypoint)
-            yield await run_sync_in_worker_thread(load_flow_from_entrypoint, str(path))
-            return
-
-        # Registration can cache the module from a temporary checkout. Use
-        # a private package to avoid that copy and same-named local modules.
-        name = f"__prefect_hooks_{uuid4().hex}"
-        package = ModuleType(name)
         # The engine starts with the checkout as its working directory.
         roots = [str(directory)]
         roots.extend(
@@ -167,16 +158,30 @@ class ServedHookRunner(HookRunner):
             for path in os.environ.get("PYTHONPATH", "").split(os.pathsep)
             if path
         )
-        package.__path__ = roots
-        sys.modules[name] = package
         sys.path[:0] = roots
         try:
-            yield await run_sync_in_worker_thread(
-                load_flow_from_entrypoint, f"{name}.{entrypoint}"
-            )
+            if ":" in entrypoint:
+                path = directory / relative_path_to_current_platform(entrypoint)
+                yield await run_sync_in_worker_thread(
+                    load_flow_from_entrypoint, str(path)
+                )
+                return
+
+            # Registration can cache the module from a temporary checkout.
+            # Avoid that copy and same-named local modules.
+            name = f"__prefect_hooks_{uuid4().hex}"
+            package = ModuleType(name)
+            package.__path__ = roots
+            sys.modules[name] = package
+            try:
+                yield await run_sync_in_worker_thread(
+                    load_flow_from_entrypoint, f"{name}.{entrypoint}"
+                )
+            finally:
+                for key in tuple(sys.modules):
+                    if key == name or key.startswith(f"{name}."):
+                        sys.modules.pop(key, None)
         finally:
             for root in roots:
-                sys.path.remove(root)
-            for key in tuple(sys.modules):
-                if key == name or key.startswith(f"{name}."):
-                    sys.modules.pop(key, None)
+                if root in sys.path:
+                    sys.path.remove(root)

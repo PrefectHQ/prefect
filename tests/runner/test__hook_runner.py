@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -426,15 +427,23 @@ class TestCancellationHooksWithClientInjector:
         assert "on_cancellation hooks" in caplog.text
 
 
-async def test_served_hook_uses_pythonpath_relative_to_checkout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("entrypoint", ["stored.example", "src/stored.py:example"])
+async def test_served_hook_uses_checkout_import_roots(
+    tmp_path, monkeypatch, entrypoint
+):
     """The engine starts in the checkout, so PYTHONPATH=src refers to its src."""
     source = tmp_path / "src"
     source.mkdir()
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "checkout_helper", None)
+    del sys.modules["checkout_helper"]
+    (tmp_path / "checkout_helper.py").write_text("MARKER = 'notified'")
     (source / "stored.py").write_text(
         "from pathlib import Path\n"
         "from prefect import flow\n"
         "def notify(flow, flow_run, state):\n"
-        "    Path(__file__).with_name('notified').touch()\n"
+        "    from checkout_helper import MARKER\n"
+        "    Path(__file__).with_name(MARKER).touch()\n"
         "@flow(on_crashed=[notify])\n"
         "def example(): pass\n"
     )
@@ -444,7 +453,7 @@ async def test_served_hook_uses_pythonpath_relative_to_checkout(tmp_path, monkey
     registry = DeploymentRegistry()
     registry.register_storage(run.deployment_id, LocalStorage(str(tmp_path)))
     client = AsyncMock()
-    client.read_deployment.return_value.entrypoint = "stored.example"
+    client.read_deployment.return_value.entrypoint = entrypoint
     runner = ServedHookRunner(
         registry=registry, client=client, resolve_flow=AsyncMock()
     )
