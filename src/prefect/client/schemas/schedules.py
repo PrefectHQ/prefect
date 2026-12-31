@@ -789,7 +789,11 @@ def _normalize_rrule_dtstart(
                     occ_utc = occ.astimezone(datetime.timezone.utc)
                     if occ_utc > end_utc:
                         break
-                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                    local_occ = occ_utc.astimezone(target_tz)
+                    if (
+                        local_occ.utcoffset() != base_offset
+                        or dateutil.tz.datetime_ambiguous(local_occ)
+                    ):
                         offset_changes = True
                         break
             elif (
@@ -850,7 +854,11 @@ def _normalize_rrule_dtstart(
                         year += interval
                         continue
                     occ_utc = occ.astimezone(datetime.timezone.utc)
-                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                    local_occ = occ_utc.astimezone(target_tz)
+                    if (
+                        local_occ.utcoffset() != base_offset
+                        or dateutil.tz.datetime_ambiguous(local_occ)
+                    ):
                         offset_changes = True
                         break
                     seen += 1
@@ -971,6 +979,16 @@ def _normalize_rrule_dtstart(
                                 offset_changes = True
                                 break
         if offset_changes:
+            if (
+                (u := _rrule_dt(r, "_until")) is not None
+                and u.tzinfo is not None
+                and (su := _convert_until_to_target_tz(u, target_tz)).fold
+                and dateutil.tz.datetime_ambiguous(su)
+            ):
+                raise ValueError(
+                    "Cannot serialize EXRULE with an ambiguous repeated-hour "
+                    f"UNTIL bound in timezone {target_timezone!r}"
+                )
             raise ValueError(
                 "Cannot normalize fixed-offset rrule into timezone "
                 f"{target_timezone!r} whose UTC offset changes across occurrences"
@@ -1000,6 +1018,9 @@ def _normalize_rrule_dtstart(
                     f"UNTIL bound in timezone {target_timezone!r}"
                 )
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
+                _validate_dst_gap_until_shift(
+                    r, shifted, plain_until, target_tz, target_timezone
+                )
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if shifted.date() != plain_dtstart.date() and has_calendar_selector:

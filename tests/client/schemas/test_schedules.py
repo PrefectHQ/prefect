@@ -2734,6 +2734,52 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 7, 14, 0, tzinfo=datetime.timezone.utc)
         ]
 
+    def test_fixed_offset_exrule_until_dst_gap_rejected(self):
+        berlin = dateutil.tz.gettz("Europe/Berlin")
+        plus_one = datetime.timezone(datetime.timedelta(hours=1))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 3, 28, 2, 30, tzinfo=berlin),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 3, 28, 2, 30, tzinfo=plus_one),
+                until=datetime.datetime(
+                    2026, 3, 29, 1, 15, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_bare_yearly_exrule_ambiguous_occurrence_rejected(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                byhour=1,
+                dtstart=datetime.datetime(2025, 11, 1, 1, 30, tzinfo=ny),
+                until=datetime.datetime(2026, 11, 1, 1, 30, tzinfo=ny),
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(
+                    2025, 11, 1, 5, 30, tzinfo=datetime.timezone.utc
+                ),
+                count=2,
+            )
+        )
+        with pytest.raises(ValueError, match="UTC offset changes"):
+            RRuleSchedule.from_rrule(rset)
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
