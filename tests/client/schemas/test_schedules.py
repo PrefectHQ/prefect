@@ -2620,6 +2620,54 @@ class TestRRuleScheduleFromRRule:
             schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "America/New_York"
 
+    def test_yearly_filtered_exrule_with_until_checks_actual_dates(self):
+        ny = ZoneInfo("America/New_York")
+        fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                until=datetime.datetime(
+                    2026, 1, 6, 15, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                bymonth=1,
+                bymonthday=5,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=fixed_est),
+                until=datetime.datetime(
+                    2027, 1, 5, 14, 0, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 14, 0, tzinfo=datetime.timezone.utc)
+        ]
+
+    def test_zoneinfo_fallback_etc_gmt_max_until_does_not_overflow(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        tz = ZoneInfo("Etc/GMT+5")
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda name: None)
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(9999, 12, 30, 9, 0, tzinfo=tz),
+            until=datetime.datetime.max.replace(tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "Etc/GMT+5"
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert actual == [
+            datetime.datetime(9999, 12, 30, 14, 0, tzinfo=datetime.timezone.utc),
+            datetime.datetime(9999, 12, 31, 14, 0, tzinfo=datetime.timezone.utc),
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(

@@ -414,16 +414,19 @@ def _find_nearby_spring_transition(
         return None
     lo = int(end_ts) - 86400
     hi = int(end_ts) + 86400
-    lo_off = (
-        datetime.datetime.fromtimestamp(lo, tz=datetime.timezone.utc)
-        .astimezone(target_tz)
-        .utcoffset()
-    )
-    hi_off = (
-        datetime.datetime.fromtimestamp(hi, tz=datetime.timezone.utc)
-        .astimezone(target_tz)
-        .utcoffset()
-    )
+    try:
+        lo_off = (
+            datetime.datetime.fromtimestamp(lo, tz=datetime.timezone.utc)
+            .astimezone(target_tz)
+            .utcoffset()
+        )
+        hi_off = (
+            datetime.datetime.fromtimestamp(hi, tz=datetime.timezone.utc)
+            .astimezone(target_tz)
+            .utcoffset()
+        )
+    except (ValueError, OverflowError, OSError):
+        return None
     if lo_off is None or hi_off is None or hi_off <= lo_off:
         return None
     while lo < hi:
@@ -448,6 +451,8 @@ def _validate_dst_gap_until_shift(
     effective_tz: str,
 ) -> None:
     """Reject UNTIL normalization when a cutoff-changing DST gap is generated."""
+    if _is_constant_offset_zone_name(effective_tz):
+        return
     end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
     trans = getattr(target_tz, "_trans_list_utc", None)
     if trans is None:
@@ -784,6 +789,18 @@ def _normalize_rrule_dtstart(
                     occ_utc = occ.astimezone(datetime.timezone.utc)
                     if occ_utc > end_utc:
                         break
+                    if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                        offset_changes = True
+                        break
+            elif (
+                freq is not None
+                and freq <= dateutil.rrule.DAILY
+                and not getattr(r, "_bysetpos", None)
+                and not has_explicit_clock
+                and (end_utc - start_utc).days <= 366 * 4
+            ):
+                for occ in r.replace(dtstart=plain_dtstart, until=end_utc):
+                    occ_utc = occ.astimezone(datetime.timezone.utc)
                     if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
                         offset_changes = True
                         break
