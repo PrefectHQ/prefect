@@ -176,10 +176,11 @@ class ServedHookRunner(HookRunner):
             if path
         )
         if ":" in entrypoint:
-            path = directory / relative_path_to_current_platform(entrypoint)
-            with _checkout_imports([str(path.parent), *roots]):
+            script, obj = entrypoint.rsplit(":", 1)
+            path = directory / relative_path_to_current_platform(script)
+            with _checkout_imports([str(path.resolve().parent), *roots]):
                 yield await run_sync_in_worker_thread(
-                    _load_checkout_flow, str(path), str(directory)
+                    _load_checkout_flow, f"{path}:{obj}", str(directory)
                 )
             return
 

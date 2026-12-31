@@ -428,7 +428,9 @@ class TestCancellationHooksWithClientInjector:
         assert "on_cancellation hooks" in caplog.text
 
 
-@pytest.mark.parametrize("entrypoint", ["stored.example", "src/stored.py:example"])
+@pytest.mark.parametrize(
+    "entrypoint", ["stored.example", "src/stored.py:example", "linked.py:example"]
+)
 async def test_served_hook_uses_checkout_import_roots(
     tmp_path, monkeypatch, entrypoint
 ):
@@ -450,11 +452,16 @@ async def test_served_hook_uses_checkout_import_roots(
         "from pathlib import Path\n"
         "from prefect import flow\n"
         + hook
-        + "    Path(__file__).with_name(MARKER).touch()\n"
+        + "    Path(__file__).resolve().with_name(MARKER).touch()\n"
         "@flow(on_crashed=[notify])\n"
         "def example(): pass\n"
     )
-    monkeypatch.setenv("PYTHONPATH", "src")
+    if entrypoint == "linked.py:example":
+        (tmp_path / "linked.py").symlink_to(source / "stored.py")
+        (tmp_path / "checkout_helper.py").rename(source / "checkout_helper.py")
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONPATH", "src")
     run = _make_flow_run()
     run.deployment_id = uuid4()
     registry = DeploymentRegistry()
