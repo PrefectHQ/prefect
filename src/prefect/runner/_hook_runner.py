@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
@@ -73,7 +74,9 @@ class HookRunner:
         self._resolve_flow = resolve_flow
 
     @asynccontextmanager
-    async def _flow_for_hooks(self, flow_run: FlowRun) -> AsyncIterator[Flow]:
+    async def _flow_for_hooks(
+        self, flow_run: FlowRun
+    ) -> AsyncGenerator[Flow[Any, Any], None]:
         """Keep the flow's import context available until its hooks finish."""
         yield await self._resolve_flow(flow_run)
 
@@ -127,7 +130,9 @@ class ServedHookRunner(HookRunner):
         self._client = client
 
     @asynccontextmanager
-    async def _flow_for_hooks(self, flow_run: FlowRun) -> AsyncIterator[Flow]:
+    async def _flow_for_hooks(
+        self, flow_run: FlowRun
+    ) -> AsyncGenerator[Flow[Any, Any], None]:
         deployment_id = flow_run.deployment_id
         if deployment_id is not None:
             flow = self._registry.get_flow(deployment_id)
@@ -155,15 +160,23 @@ class ServedHookRunner(HookRunner):
         # a private package to avoid that copy and same-named local modules.
         name = f"__prefect_hooks_{uuid4().hex}"
         package = ModuleType(name)
-        package.__path__ = [str(directory)]
+        # The engine starts with the checkout as its working directory.
+        roots = [str(directory)]
+        roots.extend(
+            str(directory / path)
+            for path in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            if path
+        )
+        package.__path__ = roots
         sys.modules[name] = package
-        sys.path.insert(0, str(directory))
+        sys.path[:0] = roots
         try:
             yield await run_sync_in_worker_thread(
                 load_flow_from_entrypoint, f"{name}.{entrypoint}"
             )
         finally:
-            sys.path.remove(str(directory))
+            for root in roots:
+                sys.path.remove(root)
             for key in tuple(sys.modules):
                 if key == name or key.startswith(f"{name}."):
                     sys.modules.pop(key, None)

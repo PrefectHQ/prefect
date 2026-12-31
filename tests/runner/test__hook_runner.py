@@ -8,7 +8,9 @@ import pytest
 
 from prefect import flows as flows_mod
 from prefect.flows import load_flow_from_flow_run
-from prefect.runner._hook_runner import HookRunner, _run_hooks
+from prefect.runner._deployment_registry import DeploymentRegistry
+from prefect.runner._hook_runner import HookRunner, ServedHookRunner, _run_hooks
+from prefect.runner.storage import LocalStorage
 
 pytestmark = pytest.mark.clear_db
 
@@ -422,3 +424,31 @@ class TestCancellationHooksWithClientInjector:
                 await runner.run_cancellation_hooks(flow_run, state)
 
         assert "on_cancellation hooks" in caplog.text
+
+
+async def test_served_hook_uses_pythonpath_relative_to_checkout(tmp_path, monkeypatch):
+    """The engine starts in the checkout, so PYTHONPATH=src refers to its src."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "stored.py").write_text(
+        "from pathlib import Path\n"
+        "from prefect import flow\n"
+        "def notify(flow, flow_run, state):\n"
+        "    Path(__file__).with_name('notified').touch()\n"
+        "@flow(on_crashed=[notify])\n"
+        "def example(): pass\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", "src")
+    run = _make_flow_run()
+    run.deployment_id = uuid4()
+    registry = DeploymentRegistry()
+    registry.register_storage(run.deployment_id, LocalStorage(str(tmp_path)))
+    client = AsyncMock()
+    client.read_deployment.return_value.entrypoint = "stored.example"
+    runner = ServedHookRunner(
+        registry=registry, client=client, resolve_flow=AsyncMock()
+    )
+
+    await runner.run_crashed_hooks(run, _make_state(name="Crashed", is_crashed=True))
+
+    assert (source / "notified").exists()
