@@ -87,6 +87,15 @@ async def _run_single_deploy(
         variable_overrides,
     ) = _apply_cli_options_to_deploy_config(deploy_config, options, console=console)
 
+    if get_from_dict(deploy_config, "work_pool.name") in (None, ""):
+        default_work_pool_name = (
+            get_current_settings().deployments.default_work_pool_name
+        )
+        if default_work_pool_name:
+            if not isinstance(deploy_config.get("work_pool"), dict):
+                deploy_config["work_pool"] = {}
+            deploy_config["work_pool"]["name"] = default_work_pool_name
+
     build_steps = deploy_config.get("build", actions.get("build")) or []
     push_steps = deploy_config.get("push", actions.get("push")) or []
     pull_steps = deploy_config.get("pull", actions.get("pull")) or []

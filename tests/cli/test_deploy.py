@@ -583,6 +583,257 @@ class TestProjectDeploy:
         assert deployment.job_variables == {"env": "prod"}
         assert deployment.enforce_parameter_schema
 
+    @pytest.mark.parametrize(
+        "command",
+        ["deploy --all", "deploy -n test-name", "deploy"],
+    )
+    async def test_project_deploy_prefers_yaml_work_pool_over_default_setting(
+        self, project_dir: Path, prefect_client: PrefectClient, command: str
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="default-pool", type="test")
+        )
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="yaml-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+                "work_pool": {"name": "yaml-pool"},
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command=command,
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name",
+                    "prefect worker start --pool 'yaml-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == "yaml-pool"
+
+    async def test_project_deploy_single_named_deployment_from_multi_yaml_prefers_yaml_work_pool(
+        self, project_dir: Path, prefect_client: PrefectClient
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="default-pool", type="test")
+        )
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="yaml-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-1",
+                "work_pool": {"name": "yaml-pool"},
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-2",
+                "work_pool": {"name": "yaml-pool"},
+            },
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy -n test-name-1",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name-1",
+                    "prefect worker start --pool 'yaml-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-1"
+        )
+        assert deployment.work_pool_name == "yaml-pool"
+
+    async def test_project_deploy_cli_pool_overrides_yaml_and_default_setting(
+        self, project_dir: Path, prefect_client: PrefectClient
+    ):
+        for pool_name in ("default-pool", "yaml-pool", "cli-pool"):
+            await prefect_client.create_work_pool(
+                WorkPoolCreate(name=pool_name, type="test")
+            )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+                "work_pool": {"name": "yaml-pool"},
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy -n test-name --pool cli-pool",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name",
+                    "prefect worker start --pool 'cli-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == "cli-pool"
+
+    @pytest.mark.parametrize("work_pool_value", ["omit", None, {"name": ""}])
+    async def test_project_deploy_single_yaml_without_work_pool_falls_back_to_default_setting(
+        self,
+        project_dir: Path,
+        prefect_client: PrefectClient,
+        work_pool_value: Any,
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="default-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        deployment_entry: dict[str, Any] = {
+            "entrypoint": "./flows/hello.py:my_flow",
+            "name": "test-name",
+        }
+        if work_pool_value != "omit":
+            deployment_entry["work_pool"] = work_pool_value
+        contents["deployments"] = [deployment_entry]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name",
+                    "prefect worker start --pool 'default-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == "default-pool"
+
+    async def test_project_deploy_missing_variable_work_pool_does_not_fall_back_to_default(
+        self, project_dir: Path, prefect_client: PrefectClient
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="default-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+                "work_pool": {"name": "{{ prefect.variables.missing_pool }}"},
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=1,
+                expected_output_contains=[
+                    "A work pool is required to deploy this flow",
+                ],
+            )
+
+    async def test_project_deploy_templated_default_work_pool_resolves_env_var(
+        self,
+        project_dir: Path,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="env-pool", type="test")
+        )
+        monkeypatch.setenv("DEPLOY_POOL", "env-pool")
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name",
+            }
+        ]
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "{{ $DEPLOY_POOL }}"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name",
+                    "prefect worker start --pool 'env-pool'",
+                ],
+            )
+
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.work_pool_name == "env-pool"
+
     async def test_project_deploy_with_no_deployment_file(
         self, project_dir: Path, prefect_client: PrefectClient
     ):
@@ -4011,6 +4262,128 @@ class TestMultiDeploy:
         )
 
         assert deployment1.work_pool_name == "test-default-pool"
+        assert deployment2.work_pool_name == "test-default-pool"
+
+    @pytest.mark.usefixtures("project_dir")
+    async def test_deploy_all_mixed_work_pools_prefers_yaml_and_falls_back_to_default(
+        self, prefect_client: PrefectClient
+    ):
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="test-default-pool", type="test")
+        )
+        await prefect_client.create_work_pool(
+            WorkPoolCreate(name="test-yaml-pool", type="test")
+        )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-1",
+                "work_pool": {"name": "test-yaml-pool"},
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-2",
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-3",
+                "work_pool": None,
+            },
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "test-default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all",
+                expected_code=0,
+                expected_output_contains=[
+                    "An important name/test-name-1",
+                    "An important name/test-name-2",
+                    "An important name/test-name-3",
+                ],
+                expected_output_does_not_contain=[
+                    "You have passed options to the deploy command, but you are"
+                    " creating or updating multiple deployments. These options"
+                    " will be ignored."
+                ],
+            )
+
+        deployment1 = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-1"
+        )
+        deployment2 = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-2"
+        )
+        deployment3 = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-3"
+        )
+
+        assert deployment1.work_pool_name == "test-yaml-pool"
+        assert deployment2.work_pool_name == "test-default-pool"
+        assert deployment3.work_pool_name == "test-default-pool"
+
+    @pytest.mark.usefixtures("project_dir")
+    async def test_deploy_all_explicit_cli_pool_warns_and_is_ignored(
+        self, prefect_client: PrefectClient
+    ):
+        for pool_name in ("test-default-pool", "test-yaml-pool", "test-cli-pool"):
+            await prefect_client.create_work_pool(
+                WorkPoolCreate(name=pool_name, type="test")
+            )
+
+        prefect_file = Path("prefect.yaml")
+        with prefect_file.open(mode="r") as f:
+            contents = yaml.safe_load(f)
+
+        contents["deployments"] = [
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-1",
+                "work_pool": {"name": "test-yaml-pool"},
+            },
+            {
+                "entrypoint": "./flows/hello.py:my_flow",
+                "name": "test-name-2",
+            },
+        ]
+
+        with prefect_file.open(mode="w") as f:
+            yaml.safe_dump(contents, f)
+
+        with temporary_settings(
+            updates={PREFECT_DEFAULT_WORK_POOL_NAME: "test-default-pool"}
+        ):
+            await run_sync_in_worker_thread(
+                invoke_and_assert,
+                command="deploy --all --pool test-cli-pool",
+                expected_code=0,
+                expected_output_contains=[
+                    "You have passed options to the deploy command, but you are"
+                    " creating or updating multiple deployments. These options"
+                    " will be ignored.",
+                    "An important name/test-name-1",
+                    "An important name/test-name-2",
+                ],
+            )
+
+        deployment1 = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-1"
+        )
+        deployment2 = await prefect_client.read_deployment_by_name(
+            "An important name/test-name-2"
+        )
+
+        assert deployment1.work_pool_name == "test-yaml-pool"
         assert deployment2.work_pool_name == "test-default-pool"
 
     @pytest.mark.usefixtures("project_dir")
