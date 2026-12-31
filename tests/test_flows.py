@@ -1908,6 +1908,20 @@ class TestFlowParameterTypes:
 
         with pytest.raises(ParameterTypeError):
             my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3}})
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3, "args": 4}})
+
+    def test_empty_var_positional_with_a_default_before_it(self):
+        @flow
+        def my_flow(a=0, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"args": [], "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 0,
+            "args": [],
+            "kwargs": {"args": 2},
+        }
 
     def test_empty_var_positional_next_to_a_keyword_named_after_it(self):
         @flow

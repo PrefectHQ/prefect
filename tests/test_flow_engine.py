@@ -1377,6 +1377,58 @@ class TestFlowRunsAsync:
         result = await run_flow(flow=bar, flow_run=flow_run)
         assert result == ("hello", 42, "nate")
 
+    @pytest.mark.parametrize(
+        "parameters",
+        [
+            {"args": [1], "kwargs": {"a": 3}},
+            {"args": [1], "kwargs": {"a": 3, "args": 4}},
+            {"a": 1, "args": "ab"},
+        ],
+    )
+    async def test_stored_var_positional_values_that_change_meaning_fail(
+        self, prefect_client: PrefectClient, parameters: dict[str, Any]
+    ):
+        @flow
+        async def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = await prefect_client.create_flow_run(bar, parameters=parameters)
+        state = await run_flow(flow=bar, flow_run=flow_run, return_type="state")
+
+        assert state.is_failed()
+        with pytest.raises(
+            ParameterTypeError, match="Flow run received invalid parameters"
+        ):
+            await state.result()
+
+    async def test_stored_keyword_named_after_var_positional(
+        self, prefect_client: PrefectClient
+    ):
+        @flow
+        async def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = await prefect_client.create_flow_run(
+            bar, parameters={"a": 1, "args": [2, 3], "kwargs": {"args": 4}}
+        )
+        result = await run_flow(flow=bar, flow_run=flow_run)
+        assert result == (1, (2, 3), {"args": 4})
+
+    async def test_stored_var_positional_values_that_change_meaning_raise_without_validation(
+        self, prefect_client: PrefectClient
+    ):
+        @flow(validate_parameters=False)
+        async def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = await prefect_client.create_flow_run(
+            bar, parameters={"args": [1], "kwargs": {"a": 3}}
+        )
+        with pytest.raises(
+            ParameterTypeError, match="Flow run received invalid parameters"
+        ):
+            await run_flow(flow=bar, flow_run=flow_run)
+
     async def test_with_param_validation(self):
         @flow
         async def bar(x: int):
@@ -1576,6 +1628,24 @@ class TestFlowRunsSync:
         )
         result = run_flow(flow=bar, flow_run=flow_run)
         assert result == ("hello", 42, "nate")
+
+    async def test_stored_var_positional_values_that_change_meaning_fail(
+        self, prefect_client: PrefectClient
+    ):
+        @flow
+        def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = await prefect_client.create_flow_run(
+            bar, parameters={"args": [1], "kwargs": {"a": 3}}
+        )
+        state = run_flow(flow=bar, flow_run=flow_run, return_type="state")
+
+        assert state.is_failed()
+        with pytest.raises(
+            ParameterTypeError, match="Flow run received invalid parameters"
+        ):
+            await state.result()
 
     async def test_with_param_validation(self):
         @flow

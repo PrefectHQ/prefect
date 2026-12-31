@@ -11,6 +11,7 @@ import asyncio
 import datetime
 import importlib.util
 import inspect
+import itertools
 import os
 import re
 import sys
@@ -34,6 +35,7 @@ from typing import (
     Optional,
     Protocol,
     Sequence,
+    Sized,
     Tuple,
     Type,
     TypeVar,
@@ -653,44 +655,7 @@ class Flow(Generic[P, R]):
                 "Failed to resolve block references in parameters."
             ) from exc
 
-        signature_parameters = inspect.signature(self.fn).parameters.values()
-        var_positional = next(
-            (p for p in signature_parameters if p.kind == p.VAR_POSITIONAL), None
-        )
-        var_keyword = next(
-            (p for p in signature_parameters if p.kind == p.VAR_KEYWORD), None
-        )
-        if var_positional is not None and var_positional.name in parameters:
-            value = parameters[var_positional.name]
-            if not isiterable(value) or isinstance(value, Mapping):
-                raise ParameterTypeError(
-                    f"Flow run received invalid parameters:\n - {var_positional.name}:"
-                    f" expected an iterable of values for *{var_positional.name}, got"
-                    f" {type(value).__name__}"
-                )
-
-        args, kwargs = parameters_to_args_kwargs(self.fn, parameters)
-
-        given_var_keyword = (
-            parameters.get(var_keyword.name) if var_keyword is not None else None
-        )
-        if (
-            var_positional is not None
-            and var_positional.name in kwargs
-            and not (
-                isinstance(given_var_keyword, dict)
-                and var_positional.name in given_var_keyword
-            )
-        ):
-            # The values of *args are passed as a keyword when a parameter
-            # before *args is missing, so they cannot be passed by position. A
-            # flow that takes **kwargs would accept that keyword, and the values
-            # would silently change meaning.
-            raise ParameterTypeError(
-                f"Flow run received invalid parameters:\n - {var_positional.name}:"
-                f" every parameter before *{var_positional.name} must be given to"
-                f" pass values for *{var_positional.name}"
-            )
+        args, kwargs = _check_var_positional_parameters(self.fn, parameters)
 
         if sys.version_info >= (3, 14):  # Pydantic v1 is not supported in Python 3.14+
             has_v1_models = False
@@ -2940,6 +2905,51 @@ class InfrastructureBoundFlow(Flow[P, R]):
             else self.include_files_base_dir,
         )
         return new_infrastructure_bound_flow
+
+
+def _check_var_positional_parameters(
+    fn: Callable[..., Any], parameters: Mapping[str, Any]
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """
+    Check that the values given for a function's *args can be passed by position,
+    then split the parameters into call arguments.
+
+    Raises ParameterTypeError when the values for *args are not an iterable of
+    values, or when a parameter before *args is missing, so the values would be
+    passed as a keyword instead and change meaning.
+    """
+    signature_parameters = inspect.signature(fn).parameters.values()
+    var_positional = next(
+        (p for p in signature_parameters if p.kind == p.VAR_POSITIONAL), None
+    )
+    if var_positional is not None and var_positional.name in parameters:
+        value = parameters[var_positional.name]
+        if not isiterable(value) or isinstance(value, Mapping):
+            raise ParameterTypeError(
+                f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                f" expected an iterable of values for *{var_positional.name}, got"
+                f" {type(value).__name__}"
+            )
+
+        before_var_positional = itertools.takewhile(
+            lambda p: p.kind != p.VAR_POSITIONAL, signature_parameters
+        )
+        # No values for *args means nothing can change meaning, and a
+        # parameter before *args may keep its default.
+        empty = isinstance(value, Sized) and len(value) == 0
+        if not empty and not all(p.name in parameters for p in before_var_positional):
+            # The values of *args are passed as a keyword when a parameter
+            # before *args is missing, so they cannot be passed by position. A
+            # flow that takes **kwargs would accept that keyword, and the
+            # values would silently change meaning or be replaced by a
+            # **kwargs key of the same name.
+            raise ParameterTypeError(
+                f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                f" every parameter before *{var_positional.name} must be given to"
+                f" pass values for *{var_positional.name}"
+            )
+
+    return parameters_to_args_kwargs(fn, dict(parameters))
 
 
 def bind_flow_to_infrastructure(
