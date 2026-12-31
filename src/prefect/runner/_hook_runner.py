@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
+from uuid import uuid4
 
 from prefect._internal.concurrency.api import create_call, from_async
 from prefect._internal.engine import get_hook_name, resolve_flow_hook_arguments
+from prefect.flows import Flow, load_flow_from_entrypoint
 from prefect.logging.loggers import flow_run_logger
-from prefect.utilities.asyncutils import is_async_fn
+from prefect.utilities.asyncutils import is_async_fn, run_sync_in_worker_thread
+from prefect.utilities.filesystem import relative_path_to_current_platform
 
 if TYPE_CHECKING:
+    from prefect.client.orchestration import PrefectClient
     from prefect.client.schemas.objects import FlowRun
-    from prefect.flows import Flow
+    from prefect.runner._deployment_registry import DeploymentRegistry
     from prefect.states import State
 
 
@@ -64,15 +72,20 @@ class HookRunner:
     ) -> None:
         self._resolve_flow = resolve_flow
 
+    @asynccontextmanager
+    async def _flow_for_hooks(self, flow_run: FlowRun) -> AsyncIterator[Flow]:
+        """Keep the flow's import context available until its hooks finish."""
+        yield await self._resolve_flow(flow_run)
+
     async def run_cancellation_hooks(self, flow_run: FlowRun, state: State) -> None:
         """Run on_cancellation hooks. No-op if state is not cancelling.
         Swallows flow resolution errors with a WARNING log."""
         if not state.is_cancelling():
             return
         try:
-            flow = await self._resolve_flow(flow_run)
-            hooks = flow.on_cancellation_hooks or []
-            await _run_hooks(hooks, flow_run, flow, state)
+            async with self._flow_for_hooks(flow_run) as flow:
+                hooks = flow.on_cancellation_hooks or []
+                await _run_hooks(hooks, flow_run, flow, state)
         except Exception:
             flow_run_logger(flow_run).warning(
                 "Runner failed to retrieve flow to execute on_cancellation hooks"
@@ -87,9 +100,9 @@ class HookRunner:
         if not state.is_crashed():
             return
         try:
-            flow = await self._resolve_flow(flow_run)
-            hooks = flow.on_crashed_hooks or []
-            await _run_hooks(hooks, flow_run, flow, state)
+            async with self._flow_for_hooks(flow_run) as flow:
+                hooks = flow.on_crashed_hooks or []
+                await _run_hooks(hooks, flow_run, flow, state)
         except Exception:
             flow_run_logger(flow_run).warning(
                 "Runner failed to retrieve flow to execute on_crashed hooks"
@@ -97,3 +110,60 @@ class HookRunner:
                 flow_run.id,
                 exc_info=True,
             )
+
+
+class ServedHookRunner(HookRunner):
+    """Resolve served flows without copying the checkout over the user's cwd."""
+
+    def __init__(
+        self,
+        *,
+        registry: DeploymentRegistry,
+        client: PrefectClient,
+        resolve_flow: Callable[[FlowRun], Awaitable[Flow[Any, Any]]],
+    ) -> None:
+        super().__init__(resolve_flow=resolve_flow)
+        self._registry = registry
+        self._client = client
+
+    @asynccontextmanager
+    async def _flow_for_hooks(self, flow_run: FlowRun) -> AsyncIterator[Flow]:
+        deployment_id = flow_run.deployment_id
+        if deployment_id is not None:
+            flow = self._registry.get_flow(deployment_id)
+            if flow is not None:
+                yield flow
+                return
+
+        storage = self._registry.get_storage(deployment_id) if deployment_id else None
+        if deployment_id is None or storage is None:
+            yield await self._resolve_flow(flow_run)
+            return
+
+        deployment = await self._client.read_deployment(deployment_id)
+        entrypoint = deployment.entrypoint
+        if not entrypoint:
+            raise ValueError(f"Deployment {deployment_id} has no entrypoint")
+
+        directory = storage.destination
+        if ":" in entrypoint:
+            path = directory / relative_path_to_current_platform(entrypoint)
+            yield await run_sync_in_worker_thread(load_flow_from_entrypoint, str(path))
+            return
+
+        # Registration can cache the module from a temporary checkout. Use
+        # a private package to avoid that copy and same-named local modules.
+        name = f"__prefect_hooks_{uuid4().hex}"
+        package = ModuleType(name)
+        package.__path__ = [str(directory)]
+        sys.modules[name] = package
+        sys.path.insert(0, str(directory))
+        try:
+            yield await run_sync_in_worker_thread(
+                load_flow_from_entrypoint, f"{name}.{entrypoint}"
+            )
+        finally:
+            sys.path.remove(str(directory))
+            for key in tuple(sys.modules):
+                if key == name or key.startswith(f"{name}."):
+                    sys.modules.pop(key, None)

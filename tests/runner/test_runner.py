@@ -227,6 +227,7 @@ class MockStorage:
     def set_base_path(self, path: Path):
         self._base_path = path
 
+    helper_code: str | None = None
     code = dedent(
         """\
         from prefect import flow
@@ -250,6 +251,8 @@ class MockStorage:
             self._pull_code_spy()
 
         if self._base_path:
+            if self.helper_code:
+                (self._base_path / "helpers.py").write_text(self.helper_code)
             with open(self._base_path / "flows.py", "w") as f:
                 f.write(self.code)
 
@@ -1129,7 +1132,9 @@ class TestRunner:
 
     @pytest.mark.usefixtures("use_hosted_api_server")
     @pytest.mark.parametrize("entrypoint", ["flows.py:stored", "flows.stored"])
-    @pytest.mark.parametrize("cancel", [False, True], ids=["crash", "cancel"])
+    @pytest.mark.parametrize(
+        "state, hook", [("Crashed", "on_crashed"), ("Cancelled", "on_cancellation")]
+    )
     async def test_stored_flow_hooks_keep_working_directory(
         self,
         prefect_client: PrefectClient,
@@ -1138,9 +1143,12 @@ class TestRunner:
         tmp_path: Path,
         temp_storage: MockStorage,
         entrypoint: str,
-        cancel: bool,
+        state: str,
+        hook: str,
     ):
         """Load hooks from the active checkout, not the launch or registration directory."""
+        temp_storage.helper_code = "def check(): pass"
+        cancel = state == "Cancelled"
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(sys, "path", [*sys.path])
         monkeypatch.delitem(sys.modules, "flows", raising=False)
@@ -1155,15 +1163,15 @@ class TestRunner:
             """\
             import os
             import time
-            from pathlib import Path
-
             from prefect import flow
 
             def on_crashed(flow, flow_run, state):
-                assert Path(__file__).is_file()
+                from .helpers import check
+                check()
 
             def on_cancellation(flow, flow_run, state):
-                assert Path(__file__).is_file()
+                from .helpers import check
+                check()
 
             @flow(on_crashed=[on_crashed], on_cancellation=[on_cancellation])
             def stored(cancel: bool):
@@ -1197,9 +1205,7 @@ class TestRunner:
             await task
 
             run = await prefect_client.read_flow_run(run.id)
-            assert run.state
-            assert run.state.is_cancelled() if cancel else run.state.is_crashed()
-            hook = "on_cancellation" if cancel else "on_crashed"
+            assert run.state and run.state.name == state
             assert f"Hook '{hook}' finished running successfully" in caplog.text
             assert Path.cwd() == tmp_path
             assert user_file.read_text() == "# my work"
