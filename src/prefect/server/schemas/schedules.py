@@ -8,7 +8,7 @@ import calendar
 import datetime
 import sys
 from collections.abc import Callable, Iterator
-from heapq import merge
+from heapq import heappop, heappush, merge
 from itertools import islice, takewhile
 from math import gcd
 from typing import (
@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import dateutil
 import dateutil.rrule
+import dateutil.tz
 import whenever
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from typing_extensions import TypeAlias
@@ -782,6 +783,41 @@ class CronSchedule(PrefectBaseModel):
 DEFAULT_ANCHOR_DATE = datetime.date(2020, 1, 1)
 
 
+def _rrule_lookback_start(start: datetime.datetime) -> datetime.datetime:
+    """Return an earlier `xafter` start when `start` is near a spring-forward gap.
+
+    `dateutil` interprets nonexistent wall-clock times with the post-transition
+    offset, placing them `gap` seconds earlier than their RFC 5545 forward-shifted
+    instant. Looking back to `transition - gap` ensures `xafter` visits those
+    occurrences when `start` falls within `gap` before or after a forward transition.
+    """
+    start_std = datetime.datetime.combine(start, start.timetz()).replace(
+        fold=start.fold
+    )
+    start_zdt = _whenever_zdt_from_py(start_std)
+    query_start = start_zdt
+
+    prev = start_zdt.add(seconds=1).prev_transition()
+    if prev is not None:
+        gap = (prev.offset - prev.subtract(seconds=1).offset).total("seconds")
+        if gap > 0 and 0 <= (start_zdt - prev).total("seconds") < gap:
+            candidate = prev.subtract(seconds=gap)
+            if candidate < query_start:
+                query_start = candidate
+
+    nxt = start_zdt.next_transition()
+    if nxt is not None:
+        gap = (nxt.offset - nxt.subtract(seconds=1).offset).total("seconds")
+        if gap > 0 and 0 < (nxt - start_zdt).total("seconds") <= gap:
+            candidate = nxt.subtract(seconds=gap)
+            if candidate < query_start:
+                query_start = candidate
+
+    if query_start == start_zdt:
+        return start
+    return _whenever_to_stdlib(query_start)
+
+
 def _get_tzinfo(timezone: Optional[str]) -> Optional[datetime.tzinfo]:
     tz = dateutil.tz.gettz(timezone)
     if tz is not None or not timezone:
@@ -1035,32 +1071,58 @@ class RRuleSchedule(PrefectBaseModel):
             else:
                 n = 1
 
-        dates = set()
+        tz = ZoneInfo(self.timezone)
+        start_utc = start.astimezone(datetime.UTC)
+        end_utc = end.astimezone(datetime.UTC) if end is not None else None
+        query_start = _rrule_lookback_start(start)
+
+        dates: set[datetime.datetime] = set()
+        pending: list[tuple[datetime.datetime, int, DateTime]] = []
         counter = 0
+        seq = 0
+
+        def emit_pending(
+            limit_utc: datetime.datetime | None = None,
+        ) -> Generator[DateTime, None, bool]:
+            nonlocal counter
+            while pending and (limit_utc is None or pending[0][0] <= limit_utc):
+                item_utc, _, item_date = heappop(pending)
+                if end_utc is not None and item_utc > end_utc:
+                    return True
+                # ensure no duplicates; weird things can happen with DST. Compare
+                # instants: datetimes in the same timezone compare by wall-clock
+                # time, so both 01:30s of a fall-back day would count as one.
+                if item_utc not in dates:
+                    dates.add(item_utc)
+                    yield item_date
+                if len(dates) >= n or counter > MAX_ITERATIONS:
+                    return True
+                counter += 1
+            return False
 
         # pass count = None to account for discrepancies with duplicates around DST
         # boundaries
-        for next_date in self.to_rrule().xafter(start, count=None, inc=True):
-            next_date = create_datetime_instance(next_date).astimezone(
-                ZoneInfo(self.timezone)
-            )
+        for next_date in self.to_rrule().xafter(query_start, count=None, inc=True):
+            exists = dateutil.tz.datetime_exists(next_date)
+            if not exists:
+                next_date = dateutil.tz.resolve_imaginary(next_date)
 
-            # if the end date was exceeded, exit
-            if end and next_date > end:
-                break
+            resolved = create_datetime_instance(next_date).astimezone(tz)
+            resolved_utc = resolved.astimezone(datetime.UTC)
 
-            # ensure no duplicates; weird things can happen with DST. Compare
-            # instants: datetimes in the same timezone compare by wall-clock
-            # time, so both 01:30s of a fall-back day would count as one.
-            if next_date.timestamp() not in dates:
-                dates.add(next_date.timestamp())
-                yield next_date
+            if resolved_utc >= start_utc and (
+                end_utc is None or resolved_utc <= end_utc
+            ):
+                heappush(pending, (resolved_utc, seq, resolved))
+                seq += 1
 
-            # if enough dates have been collected or enough attempts were made, exit
-            if len(dates) >= n or counter > MAX_ITERATIONS:
-                break
+            if exists:
+                if (yield from emit_pending(resolved_utc)):
+                    return
+                if end_utc is not None and resolved_utc > end_utc:
+                    break
 
-            counter += 1
+        yield from emit_pending()
 
 
 SCHEDULE_TYPES = Union[IntervalSchedule, CronSchedule, RRuleSchedule]
