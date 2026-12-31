@@ -681,7 +681,7 @@ def test_shield_sync_in_worker_thread_nested():
 
 def test_cancel_sync_after_uses_watcher_scope_on_windows(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+):
     from prefect._internal.concurrency.cancellation import WatcherThreadCancelScope
 
     monkeypatch.setattr(
