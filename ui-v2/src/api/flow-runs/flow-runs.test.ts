@@ -6,11 +6,13 @@ import { describe, expect, it, vi } from "vitest";
 import { createFakeFlowRun, createFakeSimpleFlowRun } from "@/mocks";
 import {
 	buildFilterFlowRunsQuery,
+	buildFilterFlowRunsRelativeQuery,
 	buildFlowRunHistoryQuery,
 	buildFlowRunHistoryRelativeQuery,
 	buildPaginateFlowRunsQuery,
 	type FlowRun,
 	type FlowRunHistoryFilter,
+	type FlowRunsFilter,
 	queryKeyFactory,
 	type SimpleFlowRun,
 	useDeleteFlowRun,
@@ -86,6 +88,85 @@ describe("flow runs api", () => {
 			);
 
 			expect(refetchInterval).toBe(customRefetchInterval);
+		});
+	});
+
+	describe("buildFilterFlowRunsRelativeQuery", () => {
+		it("keys on the range label and evaluates getFilter on each fetch", async () => {
+			const receivedBodies: FlowRunsFilter[] = [];
+			const flowRun = createFakeFlowRun();
+			server.use(
+				http.post(buildApiUrl("/flow_runs/filter"), async ({ request }) => {
+					receivedBodies.push((await request.json()) as FlowRunsFilter);
+					return HttpResponse.json([flowRun]);
+				}),
+			);
+
+			const baseFilter: FlowRunsFilter = {
+				sort: "START_TIME_DESC",
+				limit: 20,
+				offset: 0,
+			};
+			let fetchCount = 0;
+			const getFilter = (): FlowRunsFilter => {
+				fetchCount += 1;
+				return {
+					...baseFilter,
+					flow_runs: {
+						operator: "and_",
+						start_time: {
+							after_: `2026-12-09T12:00:0${fetchCount}.000Z`,
+							before_: `2026-12-16T12:00:0${fetchCount}.000Z`,
+						},
+					},
+				};
+			};
+
+			const options = buildFilterFlowRunsRelativeQuery(
+				baseFilter,
+				"past-7-days",
+				getFilter,
+			);
+			expect(options.queryKey).toEqual(
+				queryKeyFactory.filterRelative(baseFilter, "past-7-days"),
+			);
+			expect(options.refetchInterval).toBe(30_000);
+
+			const queryClient = new QueryClient();
+			const { result } = renderHook(() => useSuspenseQuery(options), {
+				wrapper: createWrapper({ queryClient }),
+			});
+
+			await waitFor(() => expect(result.current.isSuccess).toBe(true));
+			expect(result.current.data).toEqual([flowRun]);
+
+			await act(async () => {
+				await result.current.refetch();
+			});
+
+			expect(receivedBodies).toHaveLength(2);
+			expect(receivedBodies[0].flow_runs?.start_time?.before_).toBe(
+				"2026-12-16T12:00:01.000Z",
+			);
+			expect(receivedBodies[1].flow_runs?.start_time?.before_).toBe(
+				"2026-12-16T12:00:02.000Z",
+			);
+		});
+
+		it("uses the provided refetch interval", () => {
+			const baseFilter: FlowRunsFilter = {
+				sort: "START_TIME_DESC",
+				limit: 20,
+				offset: 0,
+			};
+			const { refetchInterval } = buildFilterFlowRunsRelativeQuery(
+				baseFilter,
+				"past-7-days",
+				() => baseFilter,
+				60_000,
+			);
+
+			expect(refetchInterval).toBe(60_000);
 		});
 	});
 
