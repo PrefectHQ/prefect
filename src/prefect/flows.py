@@ -2934,10 +2934,24 @@ def _check_var_positional_parameters(
         before_var_positional = itertools.takewhile(
             lambda p: p.kind != p.VAR_POSITIONAL, signature_parameters
         )
-        # No values for *args means nothing can change meaning, and a
-        # parameter before *args may keep its default.
+        # A parameter before *args that is missing and has no default (or a
+        # required pydantic Field) stops the values from being passed by
+        # position. A missing parameter with
+        # a default keeps it, and an empty *args has nothing to pass.
         empty = isinstance(value, Sized) and len(value) == 0
-        if not empty and not all(p.name in parameters for p in before_var_positional):
+        missing = [
+            p
+            for p in before_var_positional
+            if p.name not in parameters
+            and (
+                p.default is p.empty
+                or (
+                    isinstance(p.default, pydantic.fields.FieldInfo)
+                    and p.default.is_required()
+                )
+            )
+        ]
+        if not empty and missing:
             # The values of *args are passed as a keyword when a parameter
             # before *args is missing, so they cannot be passed by position. A
             # flow that takes **kwargs would accept that keyword, and the

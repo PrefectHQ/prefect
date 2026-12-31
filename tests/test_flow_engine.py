@@ -1401,6 +1401,17 @@ class TestFlowRunsAsync:
         ):
             await state.result()
 
+    async def test_stored_var_positional_values_with_a_default_before_them(
+        self, prefect_client: PrefectClient
+    ):
+        @flow
+        async def bar(a=0, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = await prefect_client.create_flow_run(bar, parameters={"args": [1]})
+        result = await run_flow(flow=bar, flow_run=flow_run)
+        assert result == (0, (1,), {})
+
     async def test_stored_keyword_named_after_var_positional(
         self, prefect_client: PrefectClient
     ):

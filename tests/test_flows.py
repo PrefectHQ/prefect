@@ -1911,6 +1911,25 @@ class TestFlowParameterTypes:
         with pytest.raises(ParameterTypeError):
             my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3, "args": 4}})
 
+    def test_var_positional_values_after_a_required_field_are_rejected(self):
+        @flow
+        def my_flow(a: int = pydantic.Field(...), *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3}})
+
+    def test_var_positional_values_with_a_default_before_them(self):
+        @flow
+        def my_flow(a=0, *args, **kwargs):
+            return a, args, kwargs
+
+        assert my_flow.validate_parameters({"args": [1]}) == {
+            "a": 0,
+            "args": [1],
+            "kwargs": {},
+        }
+
     def test_empty_var_positional_with_a_default_before_it(self):
         @flow
         def my_flow(a=0, *args, **kwargs):
