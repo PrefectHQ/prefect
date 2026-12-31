@@ -2938,7 +2938,6 @@ def _check_var_positional_parameters(
         # required pydantic Field) stops the values from being passed by
         # position. A missing parameter with
         # a default keeps it, and an empty *args has nothing to pass.
-        empty = isinstance(value, Sized) and len(value) == 0
         missing = [
             p
             for p in before_var_positional
@@ -2951,6 +2950,15 @@ def _check_var_positional_parameters(
                 )
             )
         ]
+        if missing and not isinstance(value, Sized):
+            # Only the first value of an iterator or generator is read, to see
+            # whether it has any, and the values are passed on unchanged.
+            iterator = iter(value)
+            no_value = object()
+            first = next(iterator, no_value)
+            value = () if first is no_value else itertools.chain((first,), iterator)
+            parameters = {**parameters, var_positional.name: value}
+        empty = isinstance(value, Sized) and len(value) == 0
         if not empty and missing:
             # The values of *args are passed as a keyword when a parameter
             # before *args is missing, so they cannot be passed by position. A

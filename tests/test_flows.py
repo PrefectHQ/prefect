@@ -3,6 +3,7 @@ import dataclasses
 import datetime
 import enum
 import inspect
+import itertools
 import os
 import shutil
 import signal
@@ -1952,6 +1953,50 @@ class TestFlowParameterTypes:
             "a": 1,
             "args": [],
             "kwargs": {"args": 2},
+        }
+
+    def test_empty_var_positional_iterator_next_to_a_missing_parameter(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"args": iter(()), "kwargs": {"a": 3}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 3,
+            "args": [],
+            "kwargs": {},
+        }
+
+    def test_var_positional_iterator_values_after_a_missing_parameter_are_rejected(
+        self,
+    ):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError, match="must be given"):
+            my_flow.validate_parameters({"args": iter([1]), "kwargs": {"a": 3}})
+
+    def test_endless_var_positional_iterator_after_a_missing_parameter(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        values = itertools.count()
+        with pytest.raises(ParameterTypeError, match="must be given"):
+            my_flow.validate_parameters({"args": values, "kwargs": {"a": 3}})
+        assert next(values) == 1
+
+    def test_var_positional_generator_values_are_passed_once(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        values = (value for value in [2, 3])
+        assert my_flow.validate_parameters({"a": 1, "args": values}) == {
+            "a": 1,
+            "args": [2, 3],
+            "kwargs": {},
         }
 
 
