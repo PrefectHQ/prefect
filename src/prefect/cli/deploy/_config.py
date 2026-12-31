@@ -103,7 +103,9 @@ def _merge_with_default_deploy_config(deploy_config: dict[str, Any]) -> dict[str
     }
 
     for key, value in DEFAULT_DEPLOY_CONFIG.items():
-        if key not in deploy_config:
+        if key not in deploy_config or (
+            isinstance(value, dict) and deploy_config[key] is None
+        ):
             deploy_config[key] = value
         if isinstance(value, dict):
             for k, v in value.items():

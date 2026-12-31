@@ -127,6 +127,15 @@ async def _run_single_deploy(
     deploy_config["parameter_openapi_schema"] = parameter_schema(flow)
 
     work_pool_name = get_from_dict(deploy_config, "work_pool.name")
+    if not work_pool_name:
+        default_work_pool_name = (
+            get_current_settings().deployments.default_work_pool_name
+        )
+        if default_work_pool_name:
+            if not isinstance(deploy_config.get("work_pool"), dict):
+                deploy_config["work_pool"] = {}
+            deploy_config["work_pool"]["name"] = default_work_pool_name
+            work_pool_name = default_work_pool_name
 
     # determine work pool
     if work_pool_name:
