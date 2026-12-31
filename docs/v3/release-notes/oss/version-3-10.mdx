@@ -10,6 +10,8 @@ When a served flow crashes or is cancelled, Prefect now loads its hooks from the
 Previously, loading hooks could overwrite local files and Git history in the directory where you started `serve()`.
 If your hook reads a file next to its Python module, use `Path(__file__).with_name("config.json")` instead of a path relative to the working directory.
 
+For module entrypoints, use relative imports such as `from .helpers import notify` inside hooks for helpers that exist only in the checkout. Absolute imports inside callbacks use the runner’s Python environment.
+
 ## 3.10.0 - A room without a Vue
 
 *Released on December 30, 2026*

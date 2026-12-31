@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 from uuid import uuid4
@@ -115,6 +115,17 @@ class HookRunner:
             )
 
 
+@contextmanager
+def _checkout_imports(roots: list[str]) -> Generator[None, None, None]:
+    sys.path[:0] = roots
+    try:
+        yield
+    finally:
+        for root in roots:
+            if root in sys.path:
+                sys.path.remove(root)
+
+
 class ServedHookRunner(HookRunner):
     """Resolve served flows without copying the checkout over the user's cwd."""
 
@@ -158,30 +169,28 @@ class ServedHookRunner(HookRunner):
             for path in os.environ.get("PYTHONPATH", "").split(os.pathsep)
             if path
         )
-        sys.path[:0] = roots
-        try:
-            if ":" in entrypoint:
-                path = directory / relative_path_to_current_platform(entrypoint)
+        if ":" in entrypoint:
+            path = directory / relative_path_to_current_platform(entrypoint)
+            with _checkout_imports(roots):
                 yield await run_sync_in_worker_thread(
                     load_flow_from_entrypoint, str(path)
                 )
-                return
+            return
 
-            # Registration can cache the module from a temporary checkout.
-            # Avoid that copy and same-named local modules.
-            name = f"__prefect_hooks_{uuid4().hex}"
-            package = ModuleType(name)
-            package.__path__ = roots
-            sys.modules[name] = package
-            try:
-                yield await run_sync_in_worker_thread(
+        # Registration can cache the module from a temporary checkout.
+        # Keep a private package for relative imports, but don't shadow
+        # other callbacks' absolute imports while this callback awaits.
+        name = f"__prefect_hooks_{uuid4().hex}"
+        package = ModuleType(name)
+        package.__path__ = roots
+        sys.modules[name] = package
+        try:
+            with _checkout_imports(roots):
+                flow = await run_sync_in_worker_thread(
                     load_flow_from_entrypoint, f"{name}.{entrypoint}"
                 )
-            finally:
-                for key in tuple(sys.modules):
-                    if key == name or key.startswith(f"{name}."):
-                        sys.modules.pop(key, None)
+            yield flow
         finally:
-            for root in roots:
-                if root in sys.path:
-                    sys.path.remove(root)
+            for key in tuple(sys.modules):
+                if key == name or key.startswith(f"{name}."):
+                    sys.modules.pop(key, None)
