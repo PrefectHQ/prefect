@@ -1,7 +1,20 @@
 ---
 title: prefect-gcp release notes
 sidebarTitle: prefect-gcp
-description: Release notes for prefect-gcp 0.6.11 through 0.7.1, including opt-in stale-file cleanup for GCS deployment pushes.
+description: Release notes for prefect-gcp 0.6.11 through 0.7.3, including Cloud Run retries, Cloud SQL volume configuration, and safer GCS folder operations.
+---
+
+## 0.7.3
+
+_Released on December 31, 2026_
+
+**Bug Fixes**
+
+- Scope GCS folder downloads to the requested folder and reject conflicting destinations before writing [#24680](https://github.com/PrefectHQ/prefect/pull/24680) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+- Scope GCS deployment pull steps to the requested folder [#24678](https://github.com/PrefectHQ/prefect/pull/24678) by [@kamalbuilds](https://github.com/kamalbuilds)
+- Use the `cloud_sql_instance` key for Cloud Run V2 Cloud SQL volumes [#24598](https://github.com/PrefectHQ/prefect/pull/24598) by [@shengwei-peng](https://github.com/shengwei-peng)
+- Retry transient transport errors in Cloud Run workers and handle `HttpError` safely [#24453](https://github.com/PrefectHQ/prefect/pull/24453) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
 ---
 
 ## 0.7.2
