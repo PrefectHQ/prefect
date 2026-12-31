@@ -16,6 +16,7 @@ from uuid import UUID
 import cyclopts
 import yaml
 from rich.table import Table
+from rich.text import Text
 
 import prefect.cli._app as _cli
 from prefect.cli._utilities import (
@@ -493,8 +494,10 @@ async def list_types(
 
     if output and output.lower() != "json":
         exit_with_error("Only 'json' output format is supported.")
+    block_types = []
     async with get_client() as client:
-        block_types = await client.read_block_types()
+        while page := await client.read_block_types(offset=len(block_types)):
+            block_types.extend(page)
     if output and output.lower() == "json":
         block_types_json = [
             block_type.model_dump(mode="json") for block_type in block_types
@@ -513,10 +516,10 @@ async def list_types(
             "Generate creation link", style="italic cyan", no_wrap=False, justify="left"
         )
 
-        for blocktype in sorted(block_types, key=lambda x: x.name):
+        for blocktype in sorted(block_types, key=lambda x: (x.name, x.slug)):
             table.add_row(
                 str(blocktype.slug),
-                (
+                Text(
                     str(blocktype.description.splitlines()[0].partition(".")[0])
                     if blocktype.description
                     else ""

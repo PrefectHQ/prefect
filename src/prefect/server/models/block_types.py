@@ -168,7 +168,7 @@ async def read_block_types(
     Returns:
         List[BlockType]: List of
     """
-    query = sa.select(db.BlockType).order_by(db.BlockType.name)
+    query = sa.select(db.BlockType).order_by(db.BlockType.name, db.BlockType.slug)
 
     if block_type_filter is not None:
         query = query.where(block_type_filter.as_sql_filter())

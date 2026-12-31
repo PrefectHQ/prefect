@@ -158,6 +158,32 @@ class TestReadBlockTypes:
 
         assert len(block_types) == 0
 
+    async def test_read_block_types_orders_equal_names_by_slug_across_pages(
+        self, session
+    ):
+        for slug in ["dup-c", "dup-a", "dup-d", "dup-b"]:
+            await models.block_types.create_block_type(
+                session=session,
+                block_type=schemas.actions.BlockTypeCreate(
+                    name="Duplicate Name", slug=slug
+                ),
+            )
+        await session.commit()
+
+        page_1 = await models.block_types.read_block_types(
+            session=session, limit=2, offset=0
+        )
+        page_2 = await models.block_types.read_block_types(
+            session=session, limit=2, offset=2
+        )
+        page_3 = await models.block_types.read_block_types(
+            session=session, limit=2, offset=4
+        )
+
+        assert [bt.slug for bt in page_1] == ["dup-a", "dup-b"]
+        assert [bt.slug for bt in page_2] == ["dup-c", "dup-d"]
+        assert page_3 == []
+
     async def test_read_block_types_filter_by_name(
         self, session, block_types_with_associated_capabilities
     ):
