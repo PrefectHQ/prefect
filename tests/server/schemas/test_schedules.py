@@ -1920,6 +1920,72 @@ class TestRRuleScheduleDaylightSavingsTime:
         assert dates[0].isoformat() == "2024-03-10T03:00:00-04:00"
         assert dates[-1].isoformat() == "2024-03-10T03:16:39-04:00"
 
+    async def test_rrule_gap_does_not_collide_with_explicit_pre_gap_rdate_or_exdate(
+        self,
+    ):
+        ny = ZoneInfo("America/New_York")
+
+        # An unresolved 02:30 gap occurrence has the same dateutil instant as
+        # 01:30-05:00; resolving before rruleset deduplication preserves both.
+        with_rdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=1\n"
+                "RDATE:20240310T013000-0500"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await with_rdate.get_dates(
+                n=3, start=datetime(2024, 3, 10, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+        ]
+
+        # Explicit pre-gap EXDATE at 01:30-05:00 must not exclude the shifted 03:30-04:00.
+        with_pre_gap_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240309T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=3\n"
+                "EXDATE:20240310T013000-0500"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await with_pre_gap_exdate.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T02:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+            "2024-03-11T02:30:00-04:00",
+        ]
+
+        # Nominal gap EXDATE on an hourly schedule excludes only the gap occurrence,
+        # not the distinct 03:30-04:00 occurrence.
+        hourly_nominal_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T013000\n"
+                "RRULE:FREQ=HOURLY;COUNT=4\n"
+                "EXDATE:20240310T023000"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await hourly_nominal_exdate.get_dates(
+                n=4, start=datetime(2024, 3, 10, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+            "2024-03-10T04:30:00-04:00",
+        ]
+
 
 class TestCreateRRuleSchedule:
     async def test_rrule_is_required(self):

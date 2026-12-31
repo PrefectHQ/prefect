@@ -818,6 +818,58 @@ def _rrule_lookback_start(start: datetime.datetime) -> datetime.datetime:
     return _whenever_to_stdlib(query_start)
 
 
+def _rrule_wall_time_key(
+    dt: datetime.datetime,
+) -> tuple[int, int, int, int, int, int, int]:
+    return (
+        dt.year,
+        dt.month,
+        dt.day,
+        dt.hour,
+        dt.minute,
+        dt.second,
+        dt.microsecond,
+    )
+
+
+def _iter_resolved_rrule(
+    rr: dateutil.rrule.rrule,
+    query_start: datetime.datetime,
+    tz: ZoneInfo,
+    excluded_imaginary_wall_times: set[tuple[int, int, int, int, int, int, int]]
+    | None = None,
+) -> Generator[tuple[datetime.datetime, DateTime], None, None]:
+    """Yield `(utc_instant, local_datetime)` in UTC order, shifting gap times forward."""
+    pending: list[tuple[datetime.datetime, int, DateTime]] = []
+    seq = 0
+
+    # pass count = None to account for discrepancies with duplicates around DST
+    # boundaries
+    for next_date in rr.xafter(query_start, count=None, inc=True):
+        exists = dateutil.tz.datetime_exists(next_date)
+        if not exists:
+            if (
+                excluded_imaginary_wall_times
+                and _rrule_wall_time_key(next_date) in excluded_imaginary_wall_times
+            ):
+                continue
+            next_date = dateutil.tz.resolve_imaginary(next_date)
+
+        resolved = create_datetime_instance(next_date).astimezone(tz)
+        resolved_utc = resolved.astimezone(datetime.UTC)
+        heappush(pending, (resolved_utc, seq, resolved))
+        seq += 1
+
+        if exists:
+            while pending and pending[0][0] <= resolved_utc:
+                item_utc, _, item_date = heappop(pending)
+                yield item_utc, item_date
+
+    while pending:
+        item_utc, _, item_date = heappop(pending)
+        yield item_utc, item_date
+
+
 def _get_tzinfo(timezone: Optional[str]) -> Optional[datetime.tzinfo]:
     tz = dateutil.tz.gettz(timezone)
     if tz is not None or not timezone:
@@ -1078,62 +1130,87 @@ class RRuleSchedule(PrefectBaseModel):
 
         rrule = self.to_rrule()
         excluded_instants: set[datetime.datetime] = set()
-        if isinstance(rrule, dateutil.rrule.rruleset) and rrule._exdate:
-            excluded_instants = {
-                exd.astimezone(datetime.UTC)
-                for exd in rrule._exdate
-                if dateutil.tz.datetime_exists(exd)
-            }
+        excluded_imaginary_wall_times: set[tuple[int, int, int, int, int, int, int]] = (
+            set()
+        )
+        exrule_stream: Iterator[datetime.datetime] = iter(())
+
+        if isinstance(rrule, dateutil.rrule.rruleset):
+            # Resolve each rruleset component before deduplicating so an
+            # unresolved gap candidate (which dateutil maps to `gap` earlier)
+            # cannot collide with an explicit-offset RDATE or EXDATE at that
+            # earlier instant.
+            for exd in rrule._exdate:
+                if dateutil.tz.datetime_exists(exd):
+                    excluded_instants.add(exd.astimezone(datetime.UTC))
+                else:
+                    excluded_imaginary_wall_times.add(_rrule_wall_time_key(exd))
+
+            if rrule._exrule:
+                exrule_stream = merge(
+                    *(
+                        (
+                            ex_utc
+                            for ex_utc, _ in _iter_resolved_rrule(exr, query_start, tz)
+                        )
+                        for exr in rrule._exrule
+                    )
+                )
+
+            streams: list[Iterator[tuple[datetime.datetime, DateTime]]] = [
+                _iter_resolved_rrule(rr, query_start, tz, excluded_imaginary_wall_times)
+                for rr in rrule._rrule
+            ]
+            if rrule._rdate:
+                resolved_rdates: list[tuple[datetime.datetime, DateTime]] = []
+                for rd in rrule._rdate:
+                    if not dateutil.tz.datetime_exists(rd):
+                        if _rrule_wall_time_key(rd) in excluded_imaginary_wall_times:
+                            continue
+                        rd = dateutil.tz.resolve_imaginary(rd)
+                    resolved_rd = create_datetime_instance(rd).astimezone(tz)
+                    resolved_rdates.append(
+                        (resolved_rd.astimezone(datetime.UTC), resolved_rd)
+                    )
+                resolved_rdates.sort(key=lambda item: item[0])
+                streams.append(iter(resolved_rdates))
+
+            candidates: Iterator[tuple[datetime.datetime, DateTime]] = (
+                merge(*streams, key=lambda item: item[0])
+                if len(streams) > 1
+                else (streams[0] if streams else iter(()))
+            )
+        else:
+            candidates = _iter_resolved_rrule(rrule, query_start, tz)
 
         seen: set[datetime.datetime] = set()
-        pending: list[tuple[datetime.datetime, int, DateTime]] = []
         emitted = 0
         counter = 0
-        seq = 0
+        next_ex_utc = next(exrule_stream, None)
 
-        def emit_pending(
-            limit_utc: datetime.datetime | None = None,
-        ) -> Generator[DateTime, None, bool]:
-            nonlocal emitted, counter
-            while pending and (limit_utc is None or pending[0][0] <= limit_utc):
-                _, _, item_date = heappop(pending)
-                emitted += 1
-                yield item_date
-                if emitted >= n or counter > MAX_ITERATIONS:
-                    return True
-                counter += 1
-            return False
+        for resolved_utc, resolved in candidates:
+            if end_utc is not None and resolved_utc > end_utc:
+                break
+            if resolved_utc < start_utc:
+                continue
 
-        # pass count = None to account for discrepancies with duplicates around DST
-        # boundaries
-        for next_date in rrule.xafter(query_start, count=None, inc=True):
-            exists = dateutil.tz.datetime_exists(next_date)
-            if not exists:
-                next_date = dateutil.tz.resolve_imaginary(next_date)
+            while next_ex_utc is not None and next_ex_utc < resolved_utc:
+                next_ex_utc = next(exrule_stream, None)
+            if next_ex_utc == resolved_utc or resolved_utc in excluded_instants:
+                continue
 
-            resolved = create_datetime_instance(next_date).astimezone(tz)
-            resolved_utc = resolved.astimezone(datetime.UTC)
-
-            if (
-                resolved_utc >= start_utc
-                and (end_utc is None or resolved_utc <= end_utc)
-                and (exists or resolved_utc not in excluded_instants)
-                and resolved_utc not in seen
-            ):
+            if resolved_utc not in seen:
                 # ensure no duplicates; weird things can happen with DST. Compare
                 # instants: datetimes in the same timezone compare by wall-clock
                 # time, so both 01:30s of a fall-back day would count as one.
                 seen.add(resolved_utc)
-                heappush(pending, (resolved_utc, seq, resolved))
-                seq += 1
+                emitted += 1
+                yield resolved
 
-            if exists:
-                if (yield from emit_pending(resolved_utc)):
-                    return
-                if end_utc is not None and resolved_utc > end_utc:
+                if emitted >= n or counter > MAX_ITERATIONS:
                     break
 
-        yield from emit_pending()
+                counter += 1
 
 
 SCHEDULE_TYPES = Union[IntervalSchedule, CronSchedule, RRuleSchedule]
