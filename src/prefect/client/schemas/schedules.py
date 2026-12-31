@@ -406,6 +406,230 @@ def _convert_until_to_target_tz(
         return bound.replace(tzinfo=target_tz)
 
 
+def _find_nearby_spring_transition(
+    end_ts: float, target_tz: Optional[datetime.tzinfo]
+) -> Optional[float]:
+    """Binary-search for a spring-forward DST transition within +-24h of *end_ts*."""
+    if target_tz is None:
+        return None
+    lo = int(end_ts) - 86400
+    hi = int(end_ts) + 86400
+    lo_off = (
+        datetime.datetime.fromtimestamp(lo, tz=datetime.timezone.utc)
+        .astimezone(target_tz)
+        .utcoffset()
+    )
+    hi_off = (
+        datetime.datetime.fromtimestamp(hi, tz=datetime.timezone.utc)
+        .astimezone(target_tz)
+        .utcoffset()
+    )
+    if lo_off is None or hi_off is None or hi_off <= lo_off:
+        return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        mid_off = (
+            datetime.datetime.fromtimestamp(mid, tz=datetime.timezone.utc)
+            .astimezone(target_tz)
+            .utcoffset()
+        )
+        if mid_off == lo_off:
+            lo = mid + 1
+        else:
+            hi = mid
+    return float(lo)
+
+
+def _validate_dst_gap_until_shift(
+    r: dateutil.rrule.rrule,
+    plain_dtstart: datetime.datetime,
+    plain_until: datetime.datetime,
+    target_tz: Optional[datetime.tzinfo],
+    effective_tz: str,
+) -> None:
+    """Reject UNTIL normalization when a cutoff-changing DST gap is generated."""
+    end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
+    trans = getattr(target_tz, "_trans_list_utc", None)
+    if trans is None:
+        nearby = _find_nearby_spring_transition(end_ts, target_tz)
+        trans = (nearby,) if nearby is not None else ()
+    if not trans:
+        return
+    start_ts = plain_dtstart.astimezone(datetime.timezone.utc).timestamp()
+    freq = getattr(r, "_freq", None)
+    interval = int(getattr(r, "_interval", 1) or 1)
+    orig_rule: dict[str, Any] = getattr(r, "_original_rule", {})
+    allowed_hours: Optional[set[int]] = None
+    raw_byhour = orig_rule.get("byhour")
+    if raw_byhour is not None:
+        allowed_hours = {raw_byhour} if isinstance(raw_byhour, int) else set(raw_byhour)
+    elif freq in (
+        dateutil.rrule.YEARLY,
+        dateutil.rrule.MONTHLY,
+        dateutil.rrule.WEEKLY,
+        dateutil.rrule.DAILY,
+    ):
+        allowed_hours = {plain_dtstart.hour}
+    elif freq == dateutil.rrule.HOURLY and interval > 0:
+        hour_step = math.gcd(interval, 24)
+        allowed_hours = {
+            (plain_dtstart.hour + k * hour_step) % 24 for k in range(24 // hour_step)
+        }
+    elif (
+        freq == dateutil.rrule.MINUTELY
+        and interval > 0
+        and interval % 60 == 0
+        and orig_rule.get("byminute") is None
+    ):
+        hour_step = math.gcd(interval // 60, 24)
+        allowed_hours = {
+            (plain_dtstart.hour + k * hour_step) % 24 for k in range(24 // hour_step)
+        }
+    elif (
+        freq == dateutil.rrule.SECONDLY
+        and interval > 0
+        and interval % 3600 == 0
+        and orig_rule.get("byminute") is None
+        and orig_rule.get("bysecond") is None
+    ):
+        hour_step = math.gcd(interval // 3600, 24)
+        allowed_hours = {
+            (plain_dtstart.hour + k * hour_step) % 24 for k in range(24 // hour_step)
+        }
+    unit_seconds = (
+        {
+            dateutil.rrule.HOURLY: 3600,
+            dateutil.rrule.MINUTELY: 60,
+            dateutil.rrule.SECONDLY: 1,
+        }.get(freq)
+        if isinstance(freq, int)
+        else None
+    )
+    has_subdaily_filters = (
+        any(
+            orig_rule.get(k) is not None
+            for k in (
+                "bymonth",
+                "bymonthday",
+                "byyearday",
+                "byweekno",
+                "byweekday",
+                "byeaster",
+                "byhour",
+                "byminute",
+                "bysecond",
+            )
+        )
+        or bool(getattr(r, "_bynweekday", None))
+        or bool(getattr(r, "_bysetpos", None))
+    )
+    allowed_months: Optional[set[int]] = (
+        set(getattr(r, "_bymonth", ()) or ())
+        if orig_rule.get("bymonth") is not None
+        else None
+    )
+    allowed_weekdays: Optional[set[int]] = (
+        set(getattr(r, "_byweekday", ()) or ())
+        if orig_rule.get("byweekday") is not None
+        and not getattr(r, "_bynweekday", None)
+        else None
+    )
+    allowed_monthdays: set[int] = (
+        set(getattr(r, "_bymonthday", ()) or ())
+        if orig_rule.get("bymonthday") is not None
+        else set()
+    )
+    allowed_nmonthdays: set[int] = (
+        set(getattr(r, "_bynmonthday", ()) or ())
+        if orig_rule.get("bymonthday") is not None
+        else set()
+    )
+    naive_dtstart = plain_dtstart.replace(tzinfo=None)
+    naive_rule = None
+    for ts in trans:
+        if ts <= start_ts:
+            continue
+        if ts - 86400 > end_ts:
+            break
+        before_local = datetime.datetime.fromtimestamp(
+            ts - 1, tz=datetime.timezone.utc
+        ).astimezone(target_tz)
+        probe_local = datetime.datetime.fromtimestamp(
+            ts, tz=datetime.timezone.utc
+        ).astimezone(target_tz)
+        before_off = before_local.utcoffset()
+        after_off = probe_local.utcoffset()
+        if before_off is None or after_off is None or after_off <= before_off:
+            continue
+        gap_seconds = int((after_off - before_off).total_seconds())
+        if not (ts - gap_seconds <= end_ts < ts + gap_seconds):
+            continue
+        gap_end = probe_local.replace(tzinfo=None)
+        gap_start = gap_end - datetime.timedelta(seconds=gap_seconds)
+        gap_hours: set[int] = set()
+        cursor = gap_start.replace(minute=0, second=0, microsecond=0)
+        while cursor < gap_end:
+            gap_hours.add(cursor.hour)
+            cursor += datetime.timedelta(hours=1)
+        if allowed_hours is not None and allowed_hours.isdisjoint(gap_hours):
+            continue
+        gap_last = gap_end - datetime.timedelta(microseconds=1)
+        gap_dates = {
+            gap_start.date() + datetime.timedelta(days=offset)
+            for offset in range((gap_last.date() - gap_start.date()).days + 1)
+        }
+        if allowed_months is not None and allowed_months.isdisjoint(
+            d.month for d in gap_dates
+        ):
+            continue
+        if allowed_weekdays is not None and allowed_weekdays.isdisjoint(
+            d.weekday() for d in gap_dates
+        ):
+            continue
+        if (allowed_monthdays or allowed_nmonthdays) and not any(
+            d.day in allowed_monthdays
+            or (d.day - calendar.monthrange(d.year, d.month)[1] - 1)
+            in allowed_nmonthdays
+            for d in gap_dates
+        ):
+            continue
+        if unit_seconds is not None and interval > 0 and not has_subdaily_filters:
+            step_td = datetime.timedelta(seconds=interval * unit_seconds)
+            delta = gap_start - naive_dtstart
+            k = (
+                0
+                if delta <= datetime.timedelta(0)
+                else (delta + step_td - datetime.timedelta(microseconds=1)) // step_td
+            )
+            first_in_gap = naive_dtstart + k * step_td
+            if first_in_gap >= gap_end:
+                continue
+            if not dateutil.tz.datetime_exists(first_in_gap.replace(tzinfo=target_tz)):
+                raise ValueError(
+                    "Cannot normalize rrule UNTIL across a generated "
+                    f"DST gap in timezone {effective_tz!r}"
+                )
+            continue
+        if freq is not None and freq <= dateutil.rrule.DAILY:
+            if naive_rule is None:
+                naive_rule = r.replace(dtstart=naive_dtstart, until=None)
+            if any(
+                not dateutil.tz.datetime_exists(occ.replace(tzinfo=target_tz))
+                for occ in naive_rule.between(
+                    gap_start, gap_end - datetime.timedelta(microseconds=1), inc=True
+                )
+            ):
+                raise ValueError(
+                    "Cannot normalize rrule UNTIL across a generated "
+                    f"DST gap in timezone {effective_tz!r}"
+                )
+        else:
+            raise ValueError(
+                "Cannot normalize rrule UNTIL across a generated "
+                f"DST gap in timezone {effective_tz!r}"
+            )
+
+
 def _normalize_rrule_dtstart(
     r: dateutil.rrule.rrule,
     target_timezone: Optional[str] = None,
@@ -466,218 +690,9 @@ def _normalize_rrule_dtstart(
                         "Cannot serialize rrule with a nonexistent gap-time "
                         f"DTSTART in timezone {effective_tz!r}"
                     )
-                trans = getattr(target_tz, "_trans_list_utc", None)
-                if trans:
-                    start_ts = plain_dtstart.astimezone(
-                        datetime.timezone.utc
-                    ).timestamp()
-                    end_ts = plain_until.astimezone(datetime.timezone.utc).timestamp()
-                    freq = getattr(r, "_freq", None)
-                    interval = int(getattr(r, "_interval", 1) or 1)
-                    orig_rule: dict[str, Any] = getattr(r, "_original_rule", {})
-                    allowed_hours: Optional[set[int]] = None
-                    raw_byhour = orig_rule.get("byhour")
-                    if raw_byhour is not None:
-                        allowed_hours = (
-                            {raw_byhour}
-                            if isinstance(raw_byhour, int)
-                            else set(raw_byhour)
-                        )
-                    elif freq in (
-                        dateutil.rrule.YEARLY,
-                        dateutil.rrule.MONTHLY,
-                        dateutil.rrule.WEEKLY,
-                        dateutil.rrule.DAILY,
-                    ):
-                        allowed_hours = {plain_dtstart.hour}
-                    elif freq == dateutil.rrule.HOURLY and interval > 0:
-                        hour_step = math.gcd(interval, 24)
-                        allowed_hours = {
-                            (plain_dtstart.hour + k * hour_step) % 24
-                            for k in range(24 // hour_step)
-                        }
-                    elif (
-                        freq == dateutil.rrule.MINUTELY
-                        and interval > 0
-                        and interval % 60 == 0
-                        and orig_rule.get("byminute") is None
-                    ):
-                        hour_step = math.gcd(interval // 60, 24)
-                        allowed_hours = {
-                            (plain_dtstart.hour + k * hour_step) % 24
-                            for k in range(24 // hour_step)
-                        }
-                    elif (
-                        freq == dateutil.rrule.SECONDLY
-                        and interval > 0
-                        and interval % 3600 == 0
-                        and orig_rule.get("byminute") is None
-                        and orig_rule.get("bysecond") is None
-                    ):
-                        hour_step = math.gcd(interval // 3600, 24)
-                        allowed_hours = {
-                            (plain_dtstart.hour + k * hour_step) % 24
-                            for k in range(24 // hour_step)
-                        }
-                    unit_seconds = (
-                        {
-                            dateutil.rrule.HOURLY: 3600,
-                            dateutil.rrule.MINUTELY: 60,
-                            dateutil.rrule.SECONDLY: 1,
-                        }.get(freq)
-                        if isinstance(freq, int)
-                        else None
-                    )
-                    has_subdaily_filters = (
-                        any(
-                            orig_rule.get(k) is not None
-                            for k in (
-                                "bymonth",
-                                "bymonthday",
-                                "byyearday",
-                                "byweekno",
-                                "byweekday",
-                                "byeaster",
-                                "byhour",
-                                "byminute",
-                                "bysecond",
-                            )
-                        )
-                        or bool(getattr(r, "_bynweekday", None))
-                        or bool(getattr(r, "_bysetpos", None))
-                    )
-                    allowed_months: Optional[set[int]] = (
-                        set(getattr(r, "_bymonth", ()) or ())
-                        if orig_rule.get("bymonth") is not None
-                        else None
-                    )
-                    allowed_weekdays: Optional[set[int]] = (
-                        set(getattr(r, "_byweekday", ()) or ())
-                        if orig_rule.get("byweekday") is not None
-                        and not getattr(r, "_bynweekday", None)
-                        else None
-                    )
-                    allowed_monthdays: set[int] = (
-                        set(getattr(r, "_bymonthday", ()) or ())
-                        if orig_rule.get("bymonthday") is not None
-                        else set()
-                    )
-                    allowed_nmonthdays: set[int] = (
-                        set(getattr(r, "_bynmonthday", ()) or ())
-                        if orig_rule.get("bymonthday") is not None
-                        else set()
-                    )
-                    naive_dtstart = plain_dtstart.replace(tzinfo=None)
-                    naive_until = shifted_until.replace(tzinfo=None)
-                    naive_rule = None
-                    for ts in trans:
-                        if ts <= start_ts:
-                            continue
-                        if ts - 86400 > end_ts:
-                            break
-                        before_local = datetime.datetime.fromtimestamp(
-                            ts - 1, tz=datetime.timezone.utc
-                        ).astimezone(target_tz)
-                        probe_local = datetime.datetime.fromtimestamp(
-                            ts, tz=datetime.timezone.utc
-                        ).astimezone(target_tz)
-                        before_off = before_local.utcoffset()
-                        after_off = probe_local.utcoffset()
-                        if (
-                            before_off is None
-                            or after_off is None
-                            or after_off <= before_off
-                        ):
-                            continue
-                        gap_seconds = int((after_off - before_off).total_seconds())
-                        if not (ts - gap_seconds <= end_ts < ts + gap_seconds):
-                            continue
-                        gap_end = probe_local.replace(tzinfo=None)
-                        gap_start = gap_end - datetime.timedelta(seconds=gap_seconds)
-                        gap_hours: set[int] = set()
-                        cursor = gap_start.replace(minute=0, second=0, microsecond=0)
-                        while cursor < gap_end:
-                            gap_hours.add(cursor.hour)
-                            cursor += datetime.timedelta(hours=1)
-                        if allowed_hours is not None and allowed_hours.isdisjoint(
-                            gap_hours
-                        ):
-                            continue
-                        gap_last = gap_end - datetime.timedelta(microseconds=1)
-                        gap_dates = {
-                            gap_start.date() + datetime.timedelta(days=offset)
-                            for offset in range(
-                                (gap_last.date() - gap_start.date()).days + 1
-                            )
-                        }
-                        if allowed_months is not None and allowed_months.isdisjoint(
-                            d.month for d in gap_dates
-                        ):
-                            continue
-                        if allowed_weekdays is not None and allowed_weekdays.isdisjoint(
-                            d.weekday() for d in gap_dates
-                        ):
-                            continue
-                        if (allowed_monthdays or allowed_nmonthdays) and not any(
-                            d.day in allowed_monthdays
-                            or (d.day - calendar.monthrange(d.year, d.month)[1] - 1)
-                            in allowed_nmonthdays
-                            for d in gap_dates
-                        ):
-                            continue
-                        if (
-                            unit_seconds is not None
-                            and interval > 0
-                            and not has_subdaily_filters
-                        ):
-                            step_td = datetime.timedelta(
-                                seconds=interval * unit_seconds
-                            )
-                            delta = gap_start - naive_dtstart
-                            k = (
-                                0
-                                if delta <= datetime.timedelta(0)
-                                else (
-                                    delta + step_td - datetime.timedelta(microseconds=1)
-                                )
-                                // step_td
-                            )
-                            first_in_gap = naive_dtstart + k * step_td
-                            if first_in_gap >= gap_end:
-                                continue
-                            if not dateutil.tz.datetime_exists(
-                                first_in_gap.replace(tzinfo=target_tz)
-                            ):
-                                raise ValueError(
-                                    "Cannot normalize rrule UNTIL across a generated "
-                                    f"DST gap in timezone {effective_tz!r}"
-                                )
-                            continue
-                        if freq is not None and freq <= dateutil.rrule.DAILY:
-                            if naive_rule is None:
-                                naive_rule = r.replace(
-                                    dtstart=naive_dtstart,
-                                    until=None,
-                                )
-                            if any(
-                                not dateutil.tz.datetime_exists(
-                                    occ.replace(tzinfo=target_tz)
-                                )
-                                for occ in naive_rule.between(
-                                    gap_start,
-                                    gap_end - datetime.timedelta(microseconds=1),
-                                    inc=True,
-                                )
-                            ):
-                                raise ValueError(
-                                    "Cannot normalize rrule UNTIL across a generated "
-                                    f"DST gap in timezone {effective_tz!r}"
-                                )
-                        else:
-                            raise ValueError(
-                                "Cannot normalize rrule UNTIL across a generated "
-                                f"DST gap in timezone {effective_tz!r}"
-                            )
+                _validate_dst_gap_until_shift(
+                    r, plain_dtstart, plain_until, target_tz, effective_tz
+                )
                 return r.replace(dtstart=plain_dtstart, until=shifted_until)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
         return r
     if target_timezone is None:
@@ -1570,6 +1585,9 @@ class RRuleSchedule(PrefectBaseModel):
                                 "Cannot serialize EXRULE with a nonexistent "
                                 f"gap-time DTSTART in timezone {timezone!r}"
                             )
+                        _validate_dst_gap_until_shift(
+                            rr, plain_ex_dt, plain_until, target_tz, timezone
+                        )
                         rr = rr.replace(  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
                             dtstart=plain_ex_dt,
                             until=shifted_until,

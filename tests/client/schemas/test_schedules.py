@@ -2547,6 +2547,41 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 6, 14, 0, tzinfo=datetime.timezone.utc)
         ]
 
+    def test_named_exrule_pre_transition_dst_gap_cutoff_rejected(self):
+        ny = dateutil.tz.gettz("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+                until=datetime.datetime(
+                    2026, 3, 8, 6, 45, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_zoneinfo_fallback_generated_dst_gap_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        berlin = ZoneInfo("Europe/Berlin")
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda name: None)
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 3, 28, 2, 30, tzinfo=berlin),
+            until=datetime.datetime(2026, 3, 29, 1, 15, tzinfo=datetime.timezone.utc),
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(r)
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
