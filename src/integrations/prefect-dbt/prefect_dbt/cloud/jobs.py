@@ -11,12 +11,13 @@ from pydantic import Field
 from typing_extensions import Literal
 
 from prefect import flow, task
+from prefect._internal.compatibility.async_dispatch import async_dispatch
 from prefect.assets import Asset
 from prefect.blocks.abstract import JobBlock, JobRun
 from prefect.context import AssetContext, FlowRunContext
 from prefect.events import emit_event
 from prefect.logging import get_run_logger
-from prefect.utilities.asyncutils import sync_compatible
+from prefect.utilities.asyncutils import run_coro_as_sync
 from prefect_dbt.cloud.credentials import DbtCloudCredentials
 from prefect_dbt.cloud.exceptions import (
     DbtCloudCreateJobFailed,
@@ -979,10 +980,9 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
                 )
             await asyncio.sleep(interval_seconds)
 
-    @sync_compatible
-    async def get_run(self) -> dict[str, Any]:
+    async def aget_run(self) -> dict[str, Any]:
         """
-        Makes a request to the dbt Cloud API to get the run data.
+        Makes a request to the dbt Cloud API to get the run data asynchronously.
 
         Returns:
             The run data.
@@ -996,36 +996,60 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
         run_data = response.json()["data"]
         return run_data
 
-    @sync_compatible
-    async def get_status_code(self) -> int:
+    @async_dispatch(aget_run)
+    def get_run(self) -> dict[str, Any]:
+        """
+        Makes a request to the dbt Cloud API to get the run data.
+
+        Returns:
+            The run data.
+        """
+        return run_coro_as_sync(self.aget_run())
+
+    async def aget_status_code(self) -> int:
+        """
+        Makes a request to the dbt Cloud API to get the run status asynchronously.
+
+        Returns:
+            The run status code.
+        """
+        run_data = await self.aget_run()
+        run_status_code = run_data.get("status")
+        return run_status_code
+
+    @async_dispatch(aget_status_code)
+    def get_status_code(self) -> int:
         """
         Makes a request to the dbt Cloud API to get the run status.
 
         Returns:
             The run status code.
         """
-        run_data = await self.get_run()
-        run_status_code = run_data.get("status")
-        return run_status_code
+        return run_coro_as_sync(self.aget_status_code())
 
-    @sync_compatible
-    async def wait_for_completion(self) -> None:
+    async def await_for_completion(self) -> None:
         """
-        Waits for the job run to reach a terminal state.
+        Waits for the job run to reach a terminal state asynchronously.
         """
         await self._wait_until_state(
             in_final_state_fn=DbtCloudJobRunStatus.is_terminal_status_code,
-            get_state_fn=self.get_status_code,
+            get_state_fn=self.aget_status_code,
             log_state_fn=DbtCloudJobRunStatus,
             timeout_seconds=self._dbt_cloud_job.timeout_seconds,
             interval_seconds=self._dbt_cloud_job.interval_seconds,
         )
 
-    @sync_compatible
-    async def fetch_result(self, step: int | None = None) -> dict[str, Any]:
+    @async_dispatch(await_for_completion)
+    def wait_for_completion(self) -> None:
         """
-        Gets the results from the job run. Since the results
-        may not be ready, use wait_for_completion before calling this method.
+        Waits for the job run to reach a terminal state.
+        """
+        run_coro_as_sync(self.await_for_completion())
+
+    async def afetch_result(self, step: int | None = None) -> dict[str, Any]:
+        """
+        Gets the results from the job run asynchronously. Since the results
+        may not be ready, use await_for_completion before calling this method.
 
         Args:
             step: The index of the step in the run to query for artifacts. The
@@ -1033,7 +1057,7 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
                 omitted, then this method will return the artifacts compiled
                 for the last step in the run.
         """
-        run_data = await self.get_run()
+        run_data = await self.aget_run()
         run_status = DbtCloudJobRunStatus(run_data.get("status"))
         if run_status == DbtCloudJobRunStatus.SUCCESS:
             try:
@@ -1058,14 +1082,27 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
                 "use wait_for_completion() to wait until results are ready."
             )
 
-    @sync_compatible
-    async def get_run_artifacts(
+    @async_dispatch(afetch_result)
+    def fetch_result(self, step: int | None = None) -> dict[str, Any]:
+        """
+        Gets the results from the job run. Since the results
+        may not be ready, use wait_for_completion before calling this method.
+
+        Args:
+            step: The index of the step in the run to query for artifacts. The
+                first step in the run has the index 1. If the step parameter is
+                omitted, then this method will return the artifacts compiled
+                for the last step in the run.
+        """
+        return run_coro_as_sync(self.afetch_result(step=step))
+
+    async def aget_run_artifacts(
         self,
         path: Literal["manifest.json", "catalog.json", "run_results.json"],
         step: int | None = None,
     ) -> dict[str, Any] | str:
         """
-        Get an artifact generated for a completed run.
+        Get an artifact generated for a completed run asynchronously.
 
         Args:
             path: The relative path to the run artifact.
@@ -1092,6 +1129,28 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
         else:
             artifact_contents = response.text
         return artifact_contents
+
+    @async_dispatch(aget_run_artifacts)
+    def get_run_artifacts(
+        self,
+        path: Literal["manifest.json", "catalog.json", "run_results.json"],
+        step: int | None = None,
+    ) -> dict[str, Any] | str:
+        """
+        Get an artifact generated for a completed run.
+
+        Args:
+            path: The relative path to the run artifact.
+            step: The index of the step in the run to query for artifacts. The
+                first step in the run has the index 1. If the step parameter is
+                omitted, then this method will return the artifacts compiled
+                for the last step in the run.
+
+        Returns:
+            The contents of the requested manifest. Returns a `Dict` if the
+                requested artifact is a JSON file and a `str` otherwise.
+        """
+        return run_coro_as_sync(self.aget_run_artifacts(path=path, step=step))
 
     def _select_unsuccessful_commands(
         self,
@@ -1190,7 +1249,7 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
                 # errors and failures are when we need to inspect to figure
                 # out the point of failure
                 try:
-                    run_artifact = await self.get_run_artifacts(
+                    run_artifact = await self.aget_run_artifacts(
                         "run_results.json", run_step["index"]
                     )
                 except JSONDecodeError:
@@ -1224,16 +1283,15 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
             trigger_job_run_options_override.steps_override = steps_override
         return trigger_job_run_options_override
 
-    @sync_compatible
-    async def retry_failed_steps(self) -> "DbtCloudJobRun":  # noqa: F821
+    async def aretry_failed_steps(self) -> "DbtCloudJobRun":  # noqa: F821
         """
-        Retries steps that did not complete successfully in a run.
+        Retries steps that did not complete successfully in a run asynchronously.
 
         Returns:
             A representation of the dbt Cloud job run.
         """
-        job = await self._dbt_cloud_job.get_job()
-        run = await self.get_run()
+        job = await self._dbt_cloud_job.aget_job()
+        run = await self.aget_run()
 
         trigger_job_run_options_override = await self._build_trigger_job_run_options(
             job=job, run=run
@@ -1244,10 +1302,20 @@ class DbtCloudJobRun(JobRun):  # NOT A BLOCK
             self.logger.info(f"{self._log_prefix} does not have any steps to retry.")
         else:
             self.logger.info(f"{self._log_prefix} has {num_steps} steps to retry.")
-            run = await self._dbt_cloud_job.trigger(
+            run = await self._dbt_cloud_job.atrigger(
                 trigger_job_run_options=trigger_job_run_options_override,
             )
         return run
+
+    @async_dispatch(aretry_failed_steps)
+    def retry_failed_steps(self) -> "DbtCloudJobRun":  # noqa: F821
+        """
+        Retries steps that did not complete successfully in a run.
+
+        Returns:
+            A representation of the dbt Cloud job run.
+        """
+        return run_coro_as_sync(self.aretry_failed_steps())
 
 
 class DbtCloudJob(JobBlock):
@@ -1315,10 +1383,9 @@ class DbtCloudJob(JobBlock):
         description="The options to use when triggering a job run.",
     )
 
-    @sync_compatible
-    async def get_job(self, order_by: str | None = None) -> dict[str, Any]:
+    async def aget_job(self, order_by: str | None = None) -> dict[str, Any]:
         """
-        Retrieve information about a dbt Cloud job.
+        Retrieve information about a dbt Cloud job asynchronously.
 
         Args:
             order_by: The field to order the results by.
@@ -1336,12 +1403,24 @@ class DbtCloudJob(JobBlock):
             raise DbtCloudGetJobFailed(extract_user_message(ex)) from ex
         return response.json()["data"]
 
-    @sync_compatible
-    async def trigger(
+    @async_dispatch(aget_job)
+    def get_job(self, order_by: str | None = None) -> dict[str, Any]:
+        """
+        Retrieve information about a dbt Cloud job.
+
+        Args:
+            order_by: The field to order the results by.
+
+        Returns:
+            The job data.
+        """
+        return run_coro_as_sync(self.aget_job(order_by=order_by))
+
+    async def atrigger(
         self, trigger_job_run_options: TriggerJobRunOptions | None = None
     ) -> DbtCloudJobRun:
         """
-        Triggers a dbt Cloud job.
+        Triggers a dbt Cloud job asynchronously.
 
         Returns:
             A representation of the dbt Cloud job run.
@@ -1371,6 +1450,20 @@ class DbtCloudJob(JobBlock):
             f"{run_data['project_id']}/runs/{run_id}/"
         )
         return run
+
+    @async_dispatch(atrigger)
+    def trigger(
+        self, trigger_job_run_options: TriggerJobRunOptions | None = None
+    ) -> DbtCloudJobRun:
+        """
+        Triggers a dbt Cloud job.
+
+        Returns:
+            A representation of the dbt Cloud job run.
+        """
+        return run_coro_as_sync(
+            self.atrigger(trigger_job_run_options=trigger_job_run_options)
+        )
 
 
 @flow

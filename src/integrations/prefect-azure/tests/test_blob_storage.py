@@ -282,7 +282,7 @@ class TestAzureBlobStorageContainer:
             container_name="container", credentials=mock_blob_storage_credentials
         )
         with patch.object(
-            AzureBlobStorageContainer, "write_path", new_callable=AsyncMock
+            AzureBlobStorageContainer, "awrite_path", new_callable=AsyncMock
         ) as write:
             await container.put_directory(local_path=str(tmp_path))
             write.assert_awaited_once_with("data.txt", content=b"data")
