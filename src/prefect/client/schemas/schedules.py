@@ -668,12 +668,12 @@ def _normalize_rrule_dtstart(
                 fold=until.fold,
             )
             shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
-            if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
-                raise ValueError(
-                    "Cannot serialize rrule with an ambiguous repeated-hour "
-                    f"UNTIL bound in timezone {effective_tz!r}"
-                )
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
+                if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
+                    raise ValueError(
+                        "Cannot serialize rrule with an ambiguous repeated-hour "
+                        f"UNTIL bound in timezone {effective_tz!r}"
+                    )
                 plain_dtstart = datetime.datetime(
                     dtstart.year,
                     dtstart.month,
@@ -883,12 +883,42 @@ def _normalize_rrule_dtstart(
                     and freq <= dateutil.rrule.DAILY
                     and not getattr(r, "_bysetpos", None)
                 ):
-                    for occ in r.replace(dtstart=plain_dtstart):
-                        occ_utc = occ.astimezone(datetime.timezone.utc)
-                        if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
-                            offset_changes = True
-                            break
-                    bounded_checked = True
+                    months: tuple[int, ...] = tuple(getattr(r, "_bymonth", ()) or ())
+                    monthdays: tuple[int, ...] = tuple(
+                        getattr(r, "_bymonthday", ()) or ()
+                    )
+                    nmonthdays: tuple[int, ...] = tuple(
+                        getattr(r, "_bynmonthday", ()) or ()
+                    )
+                    max_days = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+                    if (
+                        months
+                        and monthdays
+                        and not nmonthdays
+                        and all(d > max_days[m] for m in months for d in monthdays)
+                    ):
+                        bounded_checked = True
+                    else:
+                        try:
+                            scan_until = plain_dtstart + datetime.timedelta(
+                                days=366 * 4
+                            )
+                        except OverflowError:
+                            scan_until = datetime.datetime.max.replace(
+                                tzinfo=plain_dtstart.tzinfo
+                            )
+                        matched = 0
+                        for occ in r.replace(
+                            dtstart=plain_dtstart, count=None, until=scan_until
+                        ):
+                            matched += 1
+                            occ_utc = occ.astimezone(datetime.timezone.utc)
+                            if occ_utc.astimezone(target_tz).utcoffset() != base_offset:
+                                offset_changes = True
+                                break
+                            if matched == count:
+                                break
+                        bounded_checked = offset_changes or matched == count
                 if bounded_checked:
                     pass
                 elif end_utc is not None:
@@ -1559,16 +1589,16 @@ class RRuleSchedule(PrefectBaseModel):
                         fold=ex_until.fold,
                     )
                     shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
-                    if shifted_until.fold and dateutil.tz.datetime_ambiguous(
-                        shifted_until
-                    ):
-                        raise ValueError(
-                            "Cannot serialize EXRULE with an ambiguous repeated-hour "
-                            f"UNTIL bound in timezone {timezone!r}"
-                        )
                     if shifted_until.replace(tzinfo=None) != plain_until.replace(
                         tzinfo=None
                     ):
+                        if shifted_until.fold and dateutil.tz.datetime_ambiguous(
+                            shifted_until
+                        ):
+                            raise ValueError(
+                                "Cannot serialize EXRULE with an ambiguous "
+                                f"repeated-hour UNTIL bound in timezone {timezone!r}"
+                            )
                         plain_ex_dt = datetime.datetime(
                             ex_dt.year,
                             ex_dt.month,

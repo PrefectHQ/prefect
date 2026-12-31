@@ -2,6 +2,7 @@ import datetime
 import time
 import warnings
 from itertools import combinations
+from unittest.mock import patch
 from zoneinfo import ZoneInfo, available_timezones
 
 import dateutil.rrule
@@ -2376,8 +2377,6 @@ class TestRRuleScheduleFromRRule:
             RRuleSchedule.from_rrule(rset)
 
     def test_secondly_byhour_long_span_does_not_replay_full_history(self):
-        from unittest.mock import patch
-
         ny = ZoneInfo("America/New_York")
         r = dateutil.rrule.rrule(
             dateutil.rrule.SECONDLY,
@@ -2581,6 +2580,45 @@ class TestRRuleScheduleFromRRule:
         )
         with pytest.raises(ValueError, match="generated DST gap"):
             RRuleSchedule.from_rrule(r)
+
+    def test_same_zone_repeated_hour_until_fold_1_preserved(self):
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.HOURLY,
+            dtstart=datetime.datetime(2026, 11, 1, 0, 0, tzinfo=ny),
+            until=datetime.datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=1),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        actual = [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()]
+        assert actual == expected
+
+    def test_impossible_bymonth_bymonthday_count_exrule_does_not_scan_horizon(self):
+        ny = ZoneInfo("America/New_York")
+        fixed_est = datetime.timezone(datetime.timedelta(hours=-5))
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=ny),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                bymonth=2,
+                bymonthday=30,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=fixed_est),
+                count=1,
+            )
+        )
+        with patch.object(
+            dateutil.rrule.rrule, "_iter", side_effect=AssertionError("should not scan")
+        ):
+            schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
 
 
 class TestIsValidTimezone:
