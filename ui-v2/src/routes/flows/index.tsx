@@ -12,7 +12,6 @@ import type {
 import { useCallback, useMemo } from "react";
 import { z } from "zod";
 import { categorizeError } from "@/api/error-utils";
-import { buildFilterFlowRunsQuery } from "@/api/flow-runs";
 import {
 	buildCountFlowsFilteredQuery,
 	buildDeploymentsCountByFlowQuery,
@@ -21,6 +20,7 @@ import {
 	type FlowsPaginateFilter,
 } from "@/api/flows";
 import FlowsPage from "@/components/flows/flows-page";
+import { buildFlowRecentRunsQuery } from "@/components/flows/flows-table-batch-context";
 import { PrefectLoading } from "@/components/ui/loading";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { usePageSizePreference } from "@/hooks/use-page-size-preference";
@@ -64,8 +64,6 @@ const buildPaginationBody = (search?: SearchParams): FlowsPaginateFilter => {
 		}),
 	};
 };
-
-const NUMBER_OF_ACTIVITY_BARS = 16;
 
 export const Route = createFileRoute("/flows/")({
 	validateSearch: searchParams,
@@ -125,45 +123,15 @@ export const Route = createFileRoute("/flows/")({
 
 						if (flowIds.length === 0) return;
 
-						// Prefetch child component queries for each flow individually
-						// Using individual flow IDs ensures query keys match what components use
+						// Prefetch batched queries matching FlowsTable
+						void queryClient.prefetchQuery(buildNextRunsByFlowQuery(flowIds));
+						void queryClient.prefetchQuery(
+							buildDeploymentsCountByFlowQuery(flowIds),
+						);
+
+						// Prefetch shared recent runs query (used by FlowLastRun and FlowActivity)
 						for (const flowId of flowIds) {
-							// FlowNextRun query - uses single flow ID array for query key matching
-							void queryClient.prefetchQuery(
-								buildNextRunsByFlowQuery([flowId]),
-							);
-
-							// FlowDeploymentCount query - uses single flow ID array for query key matching
-							void queryClient.prefetchQuery(
-								buildDeploymentsCountByFlowQuery([flowId]),
-							);
-							// FlowLastRun query - last completed run
-							void queryClient.prefetchQuery(
-								buildFilterFlowRunsQuery({
-									flows: { operator: "and_", id: { any_: [flowId] } },
-									flow_runs: {
-										operator: "and_",
-										start_time: { is_null_: false },
-									},
-									offset: 0,
-									limit: 1,
-									sort: "START_TIME_DESC",
-								}),
-							);
-
-							// FlowActivity query - recent runs for activity chart
-							void queryClient.prefetchQuery(
-								buildFilterFlowRunsQuery({
-									flows: { operator: "and_", id: { any_: [flowId] } },
-									flow_runs: {
-										operator: "and_",
-										start_time: { is_null_: false },
-									},
-									offset: 0,
-									limit: NUMBER_OF_ACTIVITY_BARS,
-									sort: "START_TIME_DESC",
-								}),
-							);
+							void queryClient.prefetchQuery(buildFlowRecentRunsQuery(flowId));
 						}
 					});
 			},

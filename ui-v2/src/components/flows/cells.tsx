@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { subWeeks } from "date-fns";
-import { useMemo, useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { buildFilterFlowRunsQuery } from "@/api/flow-runs";
 import {
 	buildDeploymentsCountByFlowQuery,
 	buildNextRunsByFlowQuery,
@@ -25,6 +24,11 @@ import { Icon } from "@/components/ui/icons";
 import { StateIcon } from "@/components/ui/state-badge";
 import { pluralize } from "@/utils";
 import { formatDate } from "@/utils/date";
+import {
+	buildFlowRecentRunsQuery,
+	FlowsTableBatchDataContext,
+	NUMBER_OF_ACTIVITY_BARS,
+} from "./flows-table-batch-context";
 
 type Flow = components["schemas"]["Flow"];
 
@@ -52,16 +56,7 @@ export const FlowName = ({ row }: { row: { original: Flow } }) => {
 export const FlowLastRun = ({ row }: { row: { original: Flow } }) => {
 	const flowId = row.original.id;
 	const { data: flowRuns } = useQuery({
-		...buildFilterFlowRunsQuery({
-			flows: { operator: "and_", id: { any_: [flowId ?? ""] } },
-			flow_runs: {
-				operator: "and_",
-				start_time: { is_null_: false },
-			},
-			offset: 0,
-			limit: 1,
-			sort: "START_TIME_DESC",
-		}),
+		...buildFlowRecentRunsQuery(flowId ?? ""),
 		enabled: !!flowId,
 	});
 
@@ -87,9 +82,13 @@ export const FlowLastRun = ({ row }: { row: { original: Flow } }) => {
 
 export const FlowNextRun = ({ row }: { row: { original: Flow } }) => {
 	const flowId = row.original.id;
-	const { data: nextRunsMap } = useQuery(
-		buildNextRunsByFlowQuery(flowId ? [flowId] : [], { enabled: !!flowId }),
+	const batchData = useContext(FlowsTableBatchDataContext);
+	const fallbackQuery = useQuery(
+		buildNextRunsByFlowQuery(flowId ? [flowId] : [], {
+			enabled: !batchData && !!flowId,
+		}),
 	);
+	const nextRunsMap = batchData ? batchData.nextRunsMap : fallbackQuery.data;
 
 	const nextRun = flowId ? nextRunsMap?.[flowId] : null;
 	if (!flowId || !nextRun) return null;
@@ -110,11 +109,15 @@ export const FlowNextRun = ({ row }: { row: { original: Flow } }) => {
 
 export const FlowDeploymentCount = ({ row }: { row: { original: Flow } }) => {
 	const flowId = row.original.id;
-	const { data: countsMap } = useQuery(
+	const batchData = useContext(FlowsTableBatchDataContext);
+	const fallbackQuery = useQuery(
 		buildDeploymentsCountByFlowQuery(flowId ? [flowId] : [], {
-			enabled: !!flowId,
+			enabled: !batchData && !!flowId,
 		}),
 	);
+	const countsMap = batchData
+		? batchData.deploymentsCount.data
+		: fallbackQuery.data;
 	if (!flowId) return null;
 
 	const count = countsMap?.[flowId] ?? 0;
@@ -142,13 +145,21 @@ export const FlowActionMenu = ({ row }: { row: { original: Flow } }) => {
 	const [runOpen, setRunOpen] = useState(false);
 	const { deleteFlow } = useDeleteFlowById();
 
-	const {
-		data: countsMap,
-		isSuccess,
-		isPlaceholderData,
-	} = useQuery(
-		buildDeploymentsCountByFlowQuery(id ? [id] : [], { enabled: !!id }),
+	const batchData = useContext(FlowsTableBatchDataContext);
+	const fallbackQuery = useQuery(
+		buildDeploymentsCountByFlowQuery(id ? [id] : [], {
+			enabled: !batchData && !!id,
+		}),
 	);
+	const countsMap = batchData
+		? batchData.deploymentsCount.data
+		: fallbackQuery.data;
+	const isSuccess = batchData
+		? batchData.deploymentsCount.isSuccess
+		: fallbackQuery.isSuccess;
+	const isPlaceholderData = batchData
+		? batchData.deploymentsCount.isPlaceholderData
+		: fallbackQuery.isPlaceholderData;
 	const canRun =
 		isSuccess && !isPlaceholderData && (countsMap?.[id ?? ""] ?? 0) > 0;
 
@@ -198,8 +209,6 @@ export const FlowActionMenu = ({ row }: { row: { original: Flow } }) => {
 	);
 };
 
-const NUMBER_OF_ACTIVITY_BARS = 16;
-
 export const FlowActivity = ({ row }: { row: { original: Flow } }) => {
 	const flowId = row.original.id;
 
@@ -215,16 +224,7 @@ export const FlowActivity = ({ row }: { row: { original: Flow } }) => {
 	}, []);
 
 	const { data: flowRuns } = useQuery({
-		...buildFilterFlowRunsQuery({
-			flows: { operator: "and_", id: { any_: [flowId ?? ""] } },
-			flow_runs: {
-				operator: "and_",
-				start_time: { is_null_: false },
-			},
-			offset: 0,
-			limit: NUMBER_OF_ACTIVITY_BARS,
-			sort: "START_TIME_DESC",
-		}),
+		...buildFlowRecentRunsQuery(flowId ?? ""),
 		enabled: !!flowId,
 	});
 
