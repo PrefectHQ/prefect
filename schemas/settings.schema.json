@@ -2210,6 +2210,7 @@
                 "deployment_batch_size": {
                     "default": 100,
                     "description": "\n        The number of deployments the scheduler will attempt to\n        schedule in a single batch. If there are more deployments than the batch\n        size, the scheduler immediately attempts to schedule the next batch; it\n        does not sleep for `scheduler_loop_seconds` until it has visited every\n        deployment once. Defaults to `100`.\n        ",
+                    "exclusiveMinimum": 0,
                     "supported_environment_variables": [
                         "PREFECT_SERVER_SERVICES_SCHEDULER_DEPLOYMENT_BATCH_SIZE",
                         "PREFECT_API_SERVICES_SCHEDULER_DEPLOYMENT_BATCH_SIZE"
@@ -2262,6 +2263,7 @@
                 "insert_batch_size": {
                     "default": 500,
                     "description": "\n        The number of runs the scheduler will attempt to insert in a single batch.\n        Defaults to `500`.\n        ",
+                    "exclusiveMinimum": 0,
                     "supported_environment_variables": [
                         "PREFECT_SERVER_SERVICES_SCHEDULER_INSERT_BATCH_SIZE",
                         "PREFECT_API_SERVICES_SCHEDULER_INSERT_BATCH_SIZE"

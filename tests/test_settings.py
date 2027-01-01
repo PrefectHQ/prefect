@@ -3418,6 +3418,42 @@ def test_clear_schedules_on_empty_defaults_to_false():
     assert Settings().deployments.clear_schedules_on_empty is False
 
 
+class TestSchedulerBatchSizeSettings:
+    @pytest.fixture(params=["deployment_batch_size", "insert_batch_size"])
+    def field(self, request: pytest.FixtureRequest) -> str:
+        return request.param
+
+    @pytest.mark.parametrize("value", [0, -1])
+    @pytest.mark.parametrize(
+        "prefix",
+        ["PREFECT_SERVER_SERVICES_SCHEDULER", "PREFECT_API_SERVICES_SCHEDULER"],
+    )
+    def test_non_positive_env_var_is_rejected(
+        self, monkeypatch: pytest.MonkeyPatch, prefix: str, field: str, value: int
+    ):
+        monkeypatch.setenv(f"{prefix}_{field.upper()}", str(value))
+
+        with pytest.raises(pydantic.ValidationError, match="greater than 0"):
+            Settings()
+
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_non_positive_temporary_setting_is_rejected(self, field: str, value: int):
+        with pytest.raises(pydantic.ValidationError, match="greater than 0"):
+            with temporary_settings({f"server.services.scheduler.{field}": value}):
+                pass
+
+    @pytest.mark.parametrize(
+        "prefix",
+        ["PREFECT_SERVER_SERVICES_SCHEDULER", "PREFECT_API_SERVICES_SCHEDULER"],
+    )
+    def test_minimum_positive_env_var_is_accepted(
+        self, monkeypatch: pytest.MonkeyPatch, prefix: str, field: str
+    ):
+        monkeypatch.setenv(f"{prefix}_{field.upper()}", "1")
+
+        assert getattr(Settings().server.services.scheduler, field) == 1
+
+
 class TestWorkerDebugMode:
     def test_worker_debug_mode_defaults_to_false(self):
         settings = Settings()
