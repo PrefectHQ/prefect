@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List, Optional, Sequence, Union
 from uuid import UUID
 
@@ -44,14 +45,25 @@ async def emit_concurrency_limit_v2_deleted_event(
         )
 
 
+def _seconds_since_update(db: PrefectDBInterface) -> ColumnElement[float]:
+    # On PostgreSQL `now()` is the start of the transaction, so it can be earlier than
+    # an `updated` written by a transaction that started later and committed first.
+    return greatest(0.0, sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated))
+
+
+def _latest_updated(db: PrefectDBInterface) -> ColumnElement[datetime]:
+    # Every write that stores decayed slots must set `updated` to this. If `updated`
+    # moved backward, the same seconds would decay twice.
+    return greatest(db.ConcurrencyLimitV2.updated, sa.func.now())
+
+
 def active_slots_after_decay(db: PrefectDBInterface) -> ColumnElement[float]:
     # Active slots will decay at a rate of `slot_decay_per_second` per second.
     return greatest(
         0,
         db.ConcurrencyLimitV2.active_slots
         - sa.func.floor(
-            db.ConcurrencyLimitV2.slot_decay_per_second
-            * sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated)
+            db.ConcurrencyLimitV2.slot_decay_per_second * _seconds_since_update(db)
         ),
     )
 
@@ -102,10 +114,7 @@ def denied_slots_after_decay(db: PrefectDBInterface) -> ColumnElement[float]:
     return greatest(
         0,
         db.ConcurrencyLimitV2.denied_slots
-        - sa.func.floor(
-            decay_rate_per_second
-            * sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated)
-        ),
+        - sa.func.floor(decay_rate_per_second * _seconds_since_update(db)),
     )
 
 
@@ -197,10 +206,16 @@ async def update_concurrency_limit(
         else db.ConcurrencyLimitV2.name == name
     )
 
+    # Decay is measured from `updated`, which this update resets. Write the decayed
+    # slots along with it, or slots that have already decayed become active again.
+    values = {
+        "active_slots": active_slots_after_decay(db),
+        "denied_slots": denied_slots_after_decay(db),
+        "updated": _latest_updated(db),
+        **concurrency_limit.model_dump(exclude_unset=True),
+    }
     await session.execute(
-        sa.update(db.ConcurrencyLimitV2)
-        .where(where)
-        .values(**concurrency_limit.model_dump(exclude_unset=True))
+        sa.update(db.ConcurrencyLimitV2).where(where).values(**values)
     )
 
     await session.refresh(current_concurrency_limit)
@@ -272,6 +287,7 @@ async def bulk_increment_active_slots(
         .values(
             active_slots=active_slots + slots,
             denied_slots=denied_slots,
+            updated=_latest_updated(db),
         )
     ).execution_options(synchronize_session=False)
 
@@ -301,6 +317,7 @@ async def bulk_decrement_active_slots(
                 else_=active_slots_after_decay(db) - slots,
             ),
             denied_slots=denied_slots_after_decay(db),
+            updated=_latest_updated(db),
         )
     )
 
@@ -344,7 +361,10 @@ async def bulk_update_denied_slots(
                 db.ConcurrencyLimitV2.active == True,  # noqa
             )
         )
-        .values(denied_slots=denied_slots_after_decay(db) + slots)
+        .values(
+            denied_slots=denied_slots_after_decay(db) + slots,
+            updated=_latest_updated(db),
+        )
     )
 
     result = await session.execute(query)

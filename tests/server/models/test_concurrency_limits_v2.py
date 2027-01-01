@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -204,6 +205,269 @@ async def test_update_concurrency_limit_with_id_not_found(
         concurrency_limit=ConcurrencyLimitV2Update(),
         concurrency_limit_id=UUID("00000000-0000-0000-0000-000000000000"),
     ), "Concurrency limit with id 9999 should not be found"
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        ConcurrencyLimitV2Update(limit=11),
+        ConcurrencyLimitV2Update(slot_decay_per_second=2.0),
+        ConcurrencyLimitV2Update(slot_decay_per_second=0.0),
+    ],
+    ids=["limit", "faster-decay", "no-decay"],
+)
+async def test_update_concurrency_limit_keeps_decayed_slots_available(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    update: ConcurrencyLimitV2Update,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="test-update-after-decay",
+            limit=10,
+            active_slots=10,
+            denied_slots=10,
+            slot_decay_per_second=1.0,
+        ),
+    )
+    await session.commit()
+
+    # Backdate `updated` so that every slot has decayed before the update.
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == limit.id)
+        .values(updated=datetime.now(timezone.utc) - timedelta(seconds=60))
+    )
+    await session.commit()
+
+    assert await update_concurrency_limit(
+        session=session, concurrency_limit=update, concurrency_limit_id=limit.id
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=limit.id
+    )
+    assert refreshed
+    assert refreshed.active_slots == 0
+    assert refreshed.denied_slots == 0
+
+    assert await bulk_increment_active_slots(
+        session=session, concurrency_limit_ids=[limit.id], slots=10
+    )
+
+
+async def test_update_concurrency_limit_keeps_held_slots_without_decay(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    locked_concurrency_limit: ConcurrencyLimitV2,
+):
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == locked_concurrency_limit.id)
+        .values(updated=datetime.now(timezone.utc) - timedelta(seconds=60))
+    )
+    await session.commit()
+
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=11),
+        concurrency_limit_id=locked_concurrency_limit.id,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=locked_concurrency_limit.id
+    )
+    assert refreshed
+    assert refreshed.active_slots == 10
+
+
+async def test_update_concurrency_limit_sets_explicit_slots(
+    session: AsyncSession, concurrency_limit_with_decay: ConcurrencyLimitV2
+):
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2Update(active_slots=4, denied_slots=3),
+        concurrency_limit_id=concurrency_limit_with_decay.id,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=concurrency_limit_with_decay.id
+    )
+    assert refreshed
+    assert refreshed.active_slots == 4
+    assert refreshed.denied_slots == 3
+
+
+async def test_update_concurrency_limit_when_updated_is_in_the_future(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    concurrency_limit_with_decay: ConcurrencyLimitV2,
+):
+    """A negative elapsed time must not add slots or move `updated` backward."""
+    future = datetime.now(timezone.utc) + timedelta(seconds=60)
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == concurrency_limit_with_decay.id)
+        .values(active_slots=3, denied_slots=2, updated=future)
+    )
+    await session.commit()
+
+    assert await update_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2Update(limit=11),
+        concurrency_limit_id=concurrency_limit_with_decay.id,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=concurrency_limit_with_decay.id
+    )
+    assert refreshed
+    assert refreshed.active_slots == 3
+    assert refreshed.denied_slots == 2
+    assert refreshed.updated == future
+
+
+@pytest.mark.parametrize(
+    "write, active_slots, denied_slots",
+    [
+        (bulk_increment_active_slots, 4, 2),
+        (bulk_decrement_active_slots, 2, 2),
+        (bulk_update_denied_slots, 3, 3),
+    ],
+    ids=["increment", "decrement", "denied"],
+)
+async def test_bulk_writes_when_updated_is_in_the_future(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    concurrency_limit_with_decay: ConcurrencyLimitV2,
+    write: Callable[..., Awaitable[bool]],
+    active_slots: int,
+    denied_slots: int,
+):
+    """If `updated` moved backward, the slots written here would decay too early."""
+    future = datetime.now(timezone.utc) + timedelta(seconds=60)
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == concurrency_limit_with_decay.id)
+        .values(active_slots=3, denied_slots=2, updated=future)
+    )
+    await session.commit()
+
+    assert await write(
+        session=session,
+        concurrency_limit_ids=[concurrency_limit_with_decay.id],
+        slots=1,
+    )
+    await session.commit()
+
+    refreshed = await read_concurrency_limit(
+        session=session, concurrency_limit_id=concurrency_limit_with_decay.id
+    )
+    assert refreshed
+    await session.refresh(refreshed)
+    assert refreshed.active_slots == active_slots
+    assert refreshed.denied_slots == denied_slots
+    assert refreshed.updated == future
+
+
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
+async def test_increment_started_before_another_does_not_move_updated_backward(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+):
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"overlapping-increments-{uuid4()}",
+            limit=2,
+            slot_decay_per_second=0.01,
+        ),
+    )
+    await session.commit()
+
+    async with db.session_context(begin_transaction=True) as older_session:
+        # The first statement starts the transaction and fixes its `now()`.
+        await older_session.execute(sa.select(sa.func.now()))
+
+        async with db.session_context(begin_transaction=True) as newer_session:
+            assert await bulk_increment_active_slots(
+                session=newer_session, concurrency_limit_ids=[limit.id], slots=1
+            )
+
+        async with db.session_context() as read_session:
+            after_newer = await read_concurrency_limit(
+                session=read_session, concurrency_limit_id=limit.id
+            )
+            assert after_newer
+
+        assert await bulk_increment_active_slots(
+            session=older_session, concurrency_limit_ids=[limit.id], slots=1
+        )
+
+    async with db.session_context() as final_session:
+        final_limit = await read_concurrency_limit(
+            session=final_session, concurrency_limit_id=limit.id
+        )
+        assert final_limit
+        assert final_limit.active_slots == 2
+        assert final_limit.updated == after_newer.updated
+
+
+@pytest.mark.postgres_only(reason="Test requires PostgreSQL")
+async def test_update_started_before_a_release_does_not_restore_the_slot(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+):
+    """`now()` is the start of the transaction, so an update that began before a
+    release, but runs after it commits, sees an `updated` later than its own `now()`."""
+    limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name=f"update-before-release-{uuid4()}",
+            limit=1,
+            active_slots=1,
+            slot_decay_per_second=0.01,
+        ),
+    )
+    await session.commit()
+
+    async with db.session_context(begin_transaction=True) as update_session:
+        # The first statement starts the transaction and fixes its `now()`.
+        await update_session.execute(sa.select(sa.func.now()))
+
+        async with db.session_context(begin_transaction=True) as release_session:
+            assert await bulk_decrement_active_slots(
+                session=release_session, concurrency_limit_ids=[limit.id], slots=1
+            )
+
+        async with db.session_context() as read_session:
+            released = await read_concurrency_limit(
+                session=read_session, concurrency_limit_id=limit.id
+            )
+            assert released
+            assert released.active_slots == 0
+
+        assert await update_concurrency_limit(
+            session=update_session,
+            concurrency_limit=ConcurrencyLimitV2Update(name=f"renamed-{uuid4()}"),
+            concurrency_limit_id=limit.id,
+        )
+
+    async with db.session_context(begin_transaction=True) as final_session:
+        final_limit = await read_concurrency_limit(
+            session=final_session, concurrency_limit_id=limit.id
+        )
+        assert final_limit
+        assert final_limit.active_slots == 0
+        assert final_limit.updated >= released.updated
+        assert await bulk_increment_active_slots(
+            session=final_session, concurrency_limit_ids=[limit.id], slots=1
+        )
 
 
 async def test_update_concurrency_limit_with_name_not_found(

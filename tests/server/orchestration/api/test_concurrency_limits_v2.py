@@ -274,7 +274,7 @@ async def test_update_concurrency_limit_by_id(
     assert str(limit.name) == "new-name"
 
 
-async def test_update_concurrency_limit_does_not_persist_decayed_active_slots(
+async def test_update_concurrency_limit_does_not_restore_decayed_active_slots(
     session: AsyncSession,
     db: PrefectDBInterface,
     client: AsyncClient,
@@ -310,7 +310,9 @@ async def test_update_concurrency_limit_does_not_persist_decayed_active_slots(
         )
         assert limit
         assert limit.name == "renamed-limit"
-        assert limit.active_slots == 10
+        # The update resets `updated`, which decay is measured from, so the 3 slots
+        # that decayed over 30.5 seconds have to be written along with it.
+        assert limit.active_slots == 7
 
 
 async def test_update_concurrency_limit_by_name(
