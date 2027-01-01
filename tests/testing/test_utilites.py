@@ -49,6 +49,7 @@ def test_assert_does_not_warn_raises_assertion_error():
             warnings.warn("Test")
 
 
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
 async def test_prefect_test_harness():
     # TODO: This test fails intermittently with a directory error in Windows
     # due to temporary directory differences
@@ -95,6 +96,9 @@ async def test_prefect_test_harness():
         )
         assert len(flows) == 0
 
+    # Regression test for https://github.com/PrefectHQ/prefect/issues/19762.
+    gc.collect()
+
 
 def test_prefect_test_harness_settings_visible_in_isolated_asyncio_test_case():
     """
@@ -130,25 +134,14 @@ def test_prefect_test_harness_settings_visible_in_isolated_asyncio_test_case():
     assert observed["async"] == harness_api_url
 
 
-def test_prefect_test_harness_restores_global_settings_context():
-    """The process-global settings context is restored when the harness exits."""
-    before = _api_url_without_settings_context()
-
-    with prefect_test_harness():
-        during = _api_url_without_settings_context()
-        harness_api_url = str(get_current_settings().api.url)
-
-    assert during == harness_api_url
-    assert during != before
-    assert _api_url_without_settings_context() == before
-
-
 def test_prefect_test_harness_nested_restores_outer_settings_context():
     """Nested harnesses restore the enclosing harness settings, not the import-time global."""
     before = _api_url_without_settings_context()
 
     with prefect_test_harness():
         outer_api_url = _api_url_without_settings_context()
+        assert outer_api_url == str(get_current_settings().api.url)
+        assert outer_api_url != before
         with prefect_test_harness():
             inner_api_url = _api_url_without_settings_context()
         assert _api_url_without_settings_context() == outer_api_url
@@ -216,6 +209,18 @@ def test_multiprocessing_after_test_harness():
     # Use test harness which starts background threads
     with prefect_test_harness():
         test_flow()
+        # All instance entries should point to the same server object.
+        # If a SubprocessASGIServer() call during flow execution created a
+        # separate instance (different object), it means an unmanaged server
+        # subprocess was spawned that would never be explicitly stopped.
+        unique_instances = set(
+            id(inst) for inst in SubprocessASGIServer._instances.values()
+        )
+        assert len(unique_instances) == 1, (
+            f"Expected all SubprocessASGIServer entries to be the same instance, "
+            f"but found {len(unique_instances)} distinct instances "
+            f"across keys {list(SubprocessASGIServer._instances.keys())}"
+        )
 
     # This should not deadlock
     process = multiprocessing.Process(target=_multiprocessing_worker)
@@ -251,53 +256,3 @@ def test_prefect_test_harness_multiple_runs():
     with prefect_test_harness():
         result2 = example_flow()
         assert result2 == "task completed"
-
-
-def test_prefect_test_harness_does_not_spawn_second_server():
-    """
-    Test that prefect_test_harness does not spawn a second SubprocessASGIServer.
-
-    Regression test for issue #21544 - when prefect_test_harness passed a specific
-    port to SubprocessASGIServer, the singleton keyed by that port did not match
-    subsequent SubprocessASGIServer() calls (keyed by None), causing a second
-    unmanaged server subprocess to be spawned. This second server was never
-    explicitly stopped, causing pytest to hang on CI after all tests completed.
-    """
-
-    @task
-    def simple_task():
-        return 1
-
-    @flow
-    def simple_flow():
-        return simple_task.submit()
-
-    with prefect_test_harness():
-        simple_flow()
-        # All instance entries should point to the same server object.
-        # If a SubprocessASGIServer() call during flow execution created a
-        # separate instance (different object), it means an unmanaged server
-        # subprocess was spawned that would never be explicitly stopped.
-        unique_instances = set(
-            id(inst) for inst in SubprocessASGIServer._instances.values()
-        )
-        assert len(unique_instances) == 1, (
-            f"Expected all SubprocessASGIServer entries to be the same instance, "
-            f"but found {len(unique_instances)} distinct instances "
-            f"across keys {list(SubprocessASGIServer._instances.keys())}"
-        )
-
-
-@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
-async def test_prefect_test_harness_async_cleanup():
-    """
-    Test that prefect_test_harness properly cleans up in async contexts.
-
-    Regression test for issue #19762 - when prefect_test_harness is used in an
-    async context, the drain_all() and drain() calls return coroutines that were
-    never awaited, causing RuntimeWarning: coroutine 'wait' was never awaited.
-    """
-    with prefect_test_harness():
-        pass
-    # Force garbage collection to trigger finalization of any unawaited coroutines
-    gc.collect()

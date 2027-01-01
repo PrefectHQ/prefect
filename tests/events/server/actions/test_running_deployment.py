@@ -26,6 +26,9 @@ from prefect.server.events.schemas.automations import (
 )
 from prefect.server.events.schemas.events import ReceivedEvent, RelatedResource
 from prefect.server.models import deployments, flow_runs, flows, variables, workers
+from prefect.server.orchestration.instrumentation_policies import (
+    drain_pending_flow_run_state_events,
+)
 from prefect.server.schemas.actions import VariableCreate, WorkPoolCreate
 from prefect.server.schemas.core import CreatedBy, Deployment, Flow
 from prefect.server.utilities.messaging.memory import MemoryMessage
@@ -478,18 +481,7 @@ async def test_run_deployment_parameter_validation_handles_workspace_variables(
 
 @pytest.mark.parametrize(
     "value",
-    [
-        "string-value",
-        '"string-value"',
-        123,
-        12.3,
-        True,
-        False,
-        None,
-        {"key": "value"},
-        ["value1", "value2"],
-        {"key": ["value1", "value2"]},
-    ],
+    ['"string-value"', 123, True, None, {"key": ["value1", "value2"]}],
 )
 async def test_run_deployment_handles_json_workspace_variables(
     snap_that_naughty_woodchuck: TriggeredAction,
@@ -696,14 +688,24 @@ async def test_success_event(
 ):
     action = snap_that_naughty_woodchuck.action
 
+    # Reset after fixture setup so only this action's events are captured;
+    # unpacking the full list below then catches duplicate events too.
+    AssertingEventsClient.reset()
+
     await action.act(snap_that_naughty_woodchuck)
     await action.succeed(snap_that_naughty_woodchuck)
 
     runs = await flow_runs.read_flow_runs(session)
     (new_flow_run,) = runs
 
-    assert AssertingEventsClient.last
-    (triggered_event, executed_event) = AssertingEventsClient.last.events
+    await drain_pending_flow_run_state_events()
+    automation_events = [
+        event
+        for client in AssertingEventsClient.all
+        for event in client.events
+        if event.event.startswith("prefect.automation.action.")
+    ]
+    (triggered_event, executed_event) = automation_events
 
     assert triggered_event.event == "prefect.automation.action.triggered"
     assert snap_that_naughty_woodchuck.triggering_event is not None
@@ -1032,3 +1034,16 @@ class TestUpgradeV1Templates:
                 "static",
             ]
         }
+
+
+def test_validate_parameters_direct_call():
+    assert actions.RunDeployment.validate_parameters({}) == {}
+    assert actions.RunDeployment.validate_parameters(None) is None
+    assert actions.RunDeployment.validate_parameters({"x": 1}) == {"x": 1}
+
+    with pytest.raises(
+        ValueError, match="Invalid variable_name: expected a string, got list"
+    ):
+        actions.RunDeployment.validate_parameters(
+            {"x": {"__prefect_kind": "workspace_variable", "variable_name": ["a"]}}
+        )

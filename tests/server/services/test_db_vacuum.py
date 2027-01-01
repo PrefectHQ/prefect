@@ -447,12 +447,10 @@ class TestVacuumOldFlowRuns:
             assert await _count(new_session, db, db.FlowRun) == 0
             assert await _count(new_session, db, db.Log) == 0
 
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
     async def test_locked_run_is_skipped(self, session, flow):
         """A locked state change prevents vacuum from selecting the run."""
         db = provide_database_interface()
-        if db.dialect.name != "postgresql":
-            pytest.skip("Row-level locking is PostgreSQL-only")
-
         flow_run = await _create_flow_run(session, flow, end_time=OLD)
         async with db.session_context(
             begin_transaction=True, with_for_update=True
@@ -701,6 +699,7 @@ def maintenance_work(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return work
 
 
+@pytest.mark.db
 async def test_vacuum_tasks_run_one_at_a_time_on_the_maintenance_pool(
     maintenance_work: SimpleNamespace,
 ):
@@ -721,6 +720,7 @@ async def test_vacuum_tasks_run_one_at_a_time_on_the_maintenance_pool(
     assert maintenance_work.ran == {task.__name__ for task in VACUUM_TASKS}
 
 
+@pytest.mark.db
 async def test_vacuum_tasks_all_run_once_after_a_hold_across_scheduler_cycles(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -826,6 +826,7 @@ async def test_released_worker_runs_calls_from_the_vacuum_schedulers():
     assert ran == {task.__name__ for task in VACUUM_TASKS}
 
 
+@pytest.mark.db
 async def test_upgraded_worker_runs_calls_from_a_released_server_one_at_a_time(
     maintenance_work: SimpleNamespace,
 ):
@@ -961,14 +962,15 @@ class TestVacuumOrphanedLogs:
         assert len(remaining) == 10
         assert set(remaining) == set(live_ids) | {None}
 
+    @pytest.mark.sqlite_only(
+        reason="Maintenance statements on Postgres use a separate engine"
+    )
     async def test_large_configured_batch_bounds_query_parameters(
         self, session, flow, monkeypatch: pytest.MonkeyPatch
     ):
         """A batch size above the bind-parameter budget still keeps every
         statement within that budget."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("Maintenance statements on Postgres use a separate engine")
         monkeypatch.setattr(
             get_current_settings().server.services.db_vacuum, "batch_size", 1_000
         )
@@ -1128,6 +1130,7 @@ class TestVacuumArtifactCollections:
             assert await _count(new_session, db, db.ArtifactCollection) == 1
 
 
+@pytest.mark.db
 class TestVacuumHeartbeatEvents:
     async def test_deletes_old_heartbeat_events(self):
         """Old heartbeat events and their resources should be deleted."""
@@ -1247,6 +1250,7 @@ class TestVacuumHeartbeatEvents:
             assert result.scalar_one() == 0
 
 
+@pytest.mark.db
 class TestVacuumOldEvents:
     async def test_deletes_old_events(self, monkeypatch):
         """Events and resources past the events retention period should be deleted."""
@@ -1308,14 +1312,12 @@ class TestVacuumBatching:
         async with db.session_context() as new_session:
             assert await _count(new_session, db, db.FlowRun) == 0
 
+    @pytest.mark.sqlite_only(reason="SQLite query-parameter regression")
     async def test_large_configured_batch_chunks_delete_parameters(
         self, session, flow, monkeypatch
     ):
         """A configured batch over SQLite's legacy limit still bounds each DELETE."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("SQLite query-parameter regression")
-
         settings = get_current_settings()
         monkeypatch.setattr(settings.server.services.db_vacuum, "batch_size", 1_001)
         monkeypatch.setattr(db_vacuum, "get_max_query_parameters", lambda: 4)
@@ -1394,6 +1396,7 @@ class TestVacuumIdempotency:
 
 
 class TestNoOp:
+    @pytest.mark.db
     async def test_empty_database_does_not_error(self):
         """Running vacuum tasks on an empty database should complete without error."""
         db = provide_database_interface()
@@ -1449,6 +1452,7 @@ class TestMaintenanceSession:
 
         assert _maintenance_database_config(db) is None
 
+    @pytest.mark.db
     async def test_maintenance_session_is_usable(self):
         """The maintenance session yields a working transactional session
         regardless of backend (falls back to the default on non-Postgres)."""
@@ -1457,12 +1461,10 @@ class TestMaintenanceSession:
         async with _maintenance_session(db) as session:
             assert await session.execute(sa.select(sa.literal(1))) is not None
 
+    @pytest.mark.sqlite_only(reason="SQLite transaction-mode regression")
     async def test_flow_run_vacuum_uses_immediate_sqlite_transaction(self):
         """The selection lock requests an immediate SQLite write transaction."""
         db = provide_database_interface()
-        if db.dialect.name != "sqlite":
-            pytest.skip("SQLite transaction-mode regression")
-
         begin_statements: list[str] = []
         engine = await db.engine()
 

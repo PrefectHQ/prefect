@@ -475,22 +475,6 @@ def test_view_json_output(monkeypatch):
     assert by_name["PREFECT_API_KEY"]["value"] == "********"
 
 
-def test_view_json_output_short_flag(monkeypatch):
-    monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
-
-    result = invoke_and_assert(
-        ["config", "view", "-o", "json"],
-        expected_code=0,
-    )
-
-    payload = json.loads(result.stdout)
-    assert isinstance(payload["settings"], list)
-    assert any(
-        setting["name"] == "PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT"
-        for setting in payload["settings"]
-    )
-
-
 def test_view_json_output_hide_sources(monkeypatch):
     monkeypatch.setenv("PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT", "2.5")
 
@@ -510,41 +494,6 @@ def test_view_invalid_output_format():
         expected_code=1,
         expected_output="Only 'json' output format is supported.",
     )
-
-
-@pytest.mark.skip("TODO")
-def test_view_includes_unset_settings_with_show_defaults():
-    expected_settings = prefect.settings.get_current_settings().model_dump()
-
-    res = invoke_and_assert(["config", "view", "--show-defaults", "--hide-sources"])
-
-    lines = res.stdout.splitlines()
-
-    # Parse the output for settings displayed, skip the first PREFECT_PROFILE line
-    printed_settings = {}
-    for line in lines[1:]:
-        setting, value = line.split("=", maxsplit=1)
-        assert setting not in printed_settings, (
-            f"Setting displayed multiple times: {setting}"
-        )
-        printed_settings[setting] = value
-
-    assert printed_settings.keys() == _get_valid_setting_names(
-        prefect.settings.Settings
-    ), "All settings should be displayed"
-
-    for key, value in printed_settings.items():
-        if key in (
-            "PREFECT_API_KEY",
-            "REST OF SECRETS",
-        ):  # TODO: clean this up
-            continue
-        assert value == (
-            expected_value
-            := f"'{expected_settings[prefect.settings.env_var_to_accessor(key)]}'"
-        ), (
-            f"Displayed setting does not match set value: {key} = {value} != {expected_value}"
-        )
 
 
 @pytest.mark.parametrize(

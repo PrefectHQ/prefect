@@ -246,148 +246,6 @@ class TestExecuteBundleInSubprocess:
         assert flow_run.state is not None
         assert flow_run.state.is_running()
 
-    def test_extract_and_run_flow_configures_listener_before_bundle_deserialization(
-        self,
-        engine_type: Literal["sync", "async"],
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        calls: list[str] = []
-
-        # This subprocess entrypoint mutates its environment; isolate the test process.
-        monkeypatch.setattr(bundles_module.os, "environ", os.environ.copy())
-        monkeypatch.setattr(
-            bundles_module, "configure_from_env", lambda: calls.append("configure")
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "_deserialize_bundle_object",
-            lambda value: calls.append(f"deserialize:{value}") or MagicMock(),
-        )
-        monkeypatch.setattr(
-            bundles_module.FlowRun,
-            "model_validate",
-            lambda value: MagicMock(id="flow-run-id"),
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "get_settings_context",
-            lambda: MagicMock(profile="test-profile"),
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "SettingsContext",
-            lambda **kwargs: nullcontext(),
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "handle_engine_signals",
-            lambda flow_run_id: nullcontext(),
-        )
-        monkeypatch.setattr(bundles_module, "run_flow", lambda **kwargs: None)
-
-        bundles_module._extract_and_run_flow(
-            bundle={
-                "function": "function-payload",
-                "context": "context-payload",
-                "flow_run": {},
-                "dependencies": "",
-            }
-        )
-
-        assert calls == [
-            "configure",
-            "deserialize:function-payload",
-            "deserialize:context-payload",
-        ]
-
-    def test_execute_bundle_in_subprocess_drops_none_env_values(
-        self,
-        engine_type: Literal["sync", "async"],
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        captured: dict[str, Any] = {}
-
-        class _FakeProcess:
-            def __init__(self, *, target: Any, kwargs: dict[str, Any]) -> None:
-                captured["target"] = target
-                captured["kwargs"] = kwargs
-
-            def start(self) -> None:
-                captured["started"] = True
-
-        class _FakeContext:
-            def Process(self, target: Any, kwargs: dict[str, Any]) -> _FakeProcess:
-                return _FakeProcess(target=target, kwargs=kwargs)
-
-        monkeypatch.setattr(
-            bundles_module.multiprocessing,
-            "get_context",
-            lambda method: _FakeContext(),
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "get_current_settings",
-            lambda: MagicMock(to_environment_variables=MagicMock(return_value={})),
-        )
-        monkeypatch.setattr(bundles_module.os, "environ", {"INHERITED": "present"})
-
-        process = execute_bundle_in_subprocess(
-            {
-                "function": "function-payload",
-                "context": "context-payload",
-                "flow_run": {},
-                "dependencies": "",
-            },
-            env={"KEEP_ME": "value", "DROP_ME": None},
-        )
-
-        assert isinstance(process, _FakeProcess)
-        assert captured["started"] is True
-        assert captured["target"] is bundles_module._extract_and_run_flow
-        assert captured["kwargs"]["env"] == {
-            "INHERITED": "present",
-            "KEEP_ME": "value",
-        }
-
-    def test_extract_and_run_flow_removes_none_env_values(
-        self,
-        engine_type: Literal["sync", "async"],
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        monkeypatch.setattr(
-            bundles_module.os,
-            "environ",
-            {"PREFECT__DEPLOYMENT_NAME": "stale-deployment"},
-        )
-        monkeypatch.setattr(bundles_module, "configure_from_env", MagicMock())
-        monkeypatch.setattr(
-            bundles_module, "_deserialize_bundle_object", MagicMock(return_value=flow)
-        )
-        monkeypatch.setattr(
-            bundles_module.FlowRun,
-            "model_validate",
-            MagicMock(return_value=MagicMock()),
-        )
-        monkeypatch.setattr(
-            bundles_module,
-            "handle_engine_signals",
-            lambda flow_run_id: nullcontext(),
-        )
-        monkeypatch.setattr(bundles_module, "run_flow", MagicMock())
-
-        bundles_module._extract_and_run_flow(
-            bundle={
-                "function": "function-payload",
-                "context": "context-payload",
-                "flow_run": {},
-                "dependencies": "",
-            },
-            env={"PREFECT__DEPLOYMENT_NAME": None, "KEEP_ME": "value"},
-        )
-
-        assert "PREFECT__DEPLOYMENT_NAME" not in bundles_module.os.environ
-        assert bundles_module.os.environ["KEEP_ME"] == "value"
-
     async def test_flow_raises_a_base_exception(
         self, prefect_client: PrefectClient, engine_type: Literal["sync", "async"]
     ):
@@ -453,40 +311,165 @@ class TestExecuteBundleInSubprocess:
         assert flow_run.state is not None
         assert flow_run.state.is_running()
 
-    async def test_filters_local_file_dependencies(
-        self,
-        prefect_client: PrefectClient,
-        engine_type: Literal["sync", "async"],
-        monkeypatch: pytest.MonkeyPatch,
-    ):
-        mock_dependencies_output = b"package1==1.0.0\nfile:///path/to/local/package\npackage2==2.0.0\n-e file:///path/to/another/local\npackage3==3.0.0"
-        mock_subprocess_check_output = MagicMock(return_value=mock_dependencies_output)
-        monkeypatch.setattr(subprocess, "check_output", mock_subprocess_check_output)
 
-        if engine_type == "sync":
+def test_extract_and_run_flow_configures_listener_before_bundle_deserialization(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    calls: list[str] = []
 
-            @flow(
-                name="TestExecuteBundleInSubprocess.test_filters_local_file_dependencies[sync]"
-            )
-            def simple_flow():
-                return "test"
-        else:
+    # This subprocess entrypoint mutates its environment; isolate the test process.
+    monkeypatch.setattr(bundles_module.os, "environ", os.environ.copy())
+    monkeypatch.setattr(
+        bundles_module, "configure_from_env", lambda: calls.append("configure")
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "_deserialize_bundle_object",
+        lambda value: calls.append(f"deserialize:{value}") or MagicMock(),
+    )
+    monkeypatch.setattr(
+        bundles_module.FlowRun,
+        "model_validate",
+        lambda value: MagicMock(id="flow-run-id"),
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "get_settings_context",
+        lambda: MagicMock(profile="test-profile"),
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "SettingsContext",
+        lambda **kwargs: nullcontext(),
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "handle_engine_signals",
+        lambda flow_run_id: nullcontext(),
+    )
+    monkeypatch.setattr(bundles_module, "run_flow", lambda **kwargs: None)
 
-            @flow(
-                name="TestExecuteBundleInSubprocess.test_filters_local_file_dependencies[async]"
-            )
-            async def simple_flow():
-                return "test"
+    bundles_module._extract_and_run_flow(
+        bundle={
+            "function": "function-payload",
+            "context": "context-payload",
+            "flow_run": {},
+            "dependencies": "",
+        }
+    )
 
-        flow_run = await prefect_client.create_flow_run(flow=simple_flow)
-        result = create_bundle_for_flow_run(simple_flow, flow_run)
-        bundle = result["bundle"]
+    assert calls == [
+        "configure",
+        "deserialize:function-payload",
+        "deserialize:context-payload",
+    ]
 
-        # Verify that local file dependencies are filtered out
-        assert (
-            bundle["dependencies"]
-            == "package1==1.0.0\npackage2==2.0.0\npackage3==3.0.0"
-        )
+
+def test_execute_bundle_in_subprocess_drops_none_env_values(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured: dict[str, Any] = {}
+
+    class _FakeProcess:
+        def __init__(self, *, target: Any, kwargs: dict[str, Any]) -> None:
+            captured["target"] = target
+            captured["kwargs"] = kwargs
+
+        def start(self) -> None:
+            captured["started"] = True
+
+    class _FakeContext:
+        def Process(self, target: Any, kwargs: dict[str, Any]) -> _FakeProcess:
+            return _FakeProcess(target=target, kwargs=kwargs)
+
+    monkeypatch.setattr(
+        bundles_module.multiprocessing,
+        "get_context",
+        lambda method: _FakeContext(),
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "get_current_settings",
+        lambda: MagicMock(to_environment_variables=MagicMock(return_value={})),
+    )
+    monkeypatch.setattr(bundles_module.os, "environ", {"INHERITED": "present"})
+
+    process = execute_bundle_in_subprocess(
+        {
+            "function": "function-payload",
+            "context": "context-payload",
+            "flow_run": {},
+            "dependencies": "",
+        },
+        env={"KEEP_ME": "value", "DROP_ME": None},
+    )
+
+    assert isinstance(process, _FakeProcess)
+    assert captured["started"] is True
+    assert captured["target"] is bundles_module._extract_and_run_flow
+    assert captured["kwargs"]["env"] == {
+        "INHERITED": "present",
+        "KEEP_ME": "value",
+    }
+
+
+def test_extract_and_run_flow_removes_none_env_values(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        bundles_module.os,
+        "environ",
+        {"PREFECT__DEPLOYMENT_NAME": "stale-deployment"},
+    )
+    monkeypatch.setattr(bundles_module, "configure_from_env", MagicMock())
+    monkeypatch.setattr(
+        bundles_module, "_deserialize_bundle_object", MagicMock(return_value=flow)
+    )
+    monkeypatch.setattr(
+        bundles_module.FlowRun,
+        "model_validate",
+        MagicMock(return_value=MagicMock()),
+    )
+    monkeypatch.setattr(
+        bundles_module,
+        "handle_engine_signals",
+        lambda flow_run_id: nullcontext(),
+    )
+    monkeypatch.setattr(bundles_module, "run_flow", MagicMock())
+
+    bundles_module._extract_and_run_flow(
+        bundle={
+            "function": "function-payload",
+            "context": "context-payload",
+            "flow_run": {},
+            "dependencies": "",
+        },
+        env={"PREFECT__DEPLOYMENT_NAME": None, "KEEP_ME": "value"},
+    )
+
+    assert "PREFECT__DEPLOYMENT_NAME" not in bundles_module.os.environ
+    assert bundles_module.os.environ["KEEP_ME"] == "value"
+
+
+@pytest.mark.usefixtures("use_hosted_api_server")
+async def test_filters_local_file_dependencies(
+    prefect_client: PrefectClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    mock_dependencies_output = b"package1==1.0.0\nfile:///path/to/local/package\npackage2==2.0.0\n-e file:///path/to/another/local\npackage3==3.0.0"
+    mock_subprocess_check_output = MagicMock(return_value=mock_dependencies_output)
+    monkeypatch.setattr(subprocess, "check_output", mock_subprocess_check_output)
+
+    @flow(name="test_filters_local_file_dependencies")
+    def simple_flow():
+        return "test"
+
+    flow_run = await prefect_client.create_flow_run(flow=simple_flow)
+    result = create_bundle_for_flow_run(simple_flow, flow_run)
+    bundle = result["bundle"]
+
+    # Verify that local file dependencies are filtered out
+    assert bundle["dependencies"] == "package1==1.0.0\npackage2==2.0.0\npackage3==3.0.0"
 
 
 class TestConvertStepToCommand:

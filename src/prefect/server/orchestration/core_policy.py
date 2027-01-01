@@ -367,6 +367,7 @@ class MinimalFlowPolicy(FlowRunOrchestrationPolicy):
         return [
             PreserveDeploymentConcurrencyLeaseId,
             PreventResultDataLoss,
+            RescheduleManualRetries,
             BypassCancellingFlowRunsWithNoInfra,  # cancel scheduled or suspended runs from the UI
             InstrumentFlowRunStateTransitions,
             ReleaseFlowConcurrencySlots,
@@ -1862,6 +1863,34 @@ class HandleFlowTerminalStateTransitions(FlowRunOrchestrationRule):
         context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
     ) -> None:
         context.run.empirical_policy = core.FlowRunPolicy(**self.original_flow_policy)
+
+
+class RescheduleManualRetries(FlowRunUniversalTransform):
+    """Let workers pick up forced retries after an in-process attempt has ended.
+
+    Forced retries skip `HandleFlowTerminalStateTransitions`, so the pause metadata
+    is also reset here. Only do this when leaving a terminal state since a scheduled
+    run may still be waiting to retry in its original process.
+    """
+
+    async def after_transition(
+        self,
+        context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
+    ) -> None:
+        if (
+            context.initial_state_type in TERMINAL_STATES
+            and context.validated_state_type == StateType.SCHEDULED
+        ):
+            updated_policy = context.run.empirical_policy.model_dump()
+            updated_policy["resuming"] = False
+            updated_policy["pause_keys"] = set()
+            # A retry via --entrypoint can run locally even if it has a work queue.
+            if (
+                context.run.deployment_id is not None
+                and updated_policy["retry_type"] == "in_process"
+            ):
+                updated_policy["retry_type"] = "reschedule"
+            context.run.empirical_policy = core.FlowRunPolicy(**updated_policy)
 
 
 class PreventResultDataLoss(FlowRunOrchestrationRule):

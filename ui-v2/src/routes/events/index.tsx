@@ -10,9 +10,15 @@ import {
 	type EventsSearchParams,
 } from "@/api/events/filters";
 import { EventsPage } from "@/components/events/events-page";
+import { mapValueToRange } from "@/components/ui/date-range-select";
 import { RouteErrorState } from "@/components/ui/route-error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePageTitle } from "@/hooks/use-page-title";
+import { legacyDateRange } from "../-legacy-search";
+
+const filterValues = z
+	.union([z.string().transform((value) => [value]), z.array(z.string())])
+	.optional();
 
 /**
  * Schema for validating URL search parameters for the events page.
@@ -20,8 +26,8 @@ import { usePageTitle } from "@/hooks/use-page-title";
  */
 const searchParams = z
 	.object({
-		resource: z.array(z.string()).optional(),
-		events: z.array(z.string()).optional(),
+		resource: filterValues,
+		events: filterValues,
 		rangeType: z.enum(["span", "range", "period"]).optional().default("span"),
 		seconds: z.number().optional(),
 		start: z.string().optional(),
@@ -61,7 +67,23 @@ const eventsPageSkeleton = () => {
 };
 
 export const Route = createFileRoute("/events/")({
-	validateSearch: searchParams,
+	// Login builds its return URL from validated search before beforeLoad runs.
+	validateSearch: z.preprocess((search: Record<string, unknown>) => {
+		if ("rangeType" in search) return search;
+		const { data } = legacyDateRange.safeParse(search);
+		if (!data) return search;
+		if (data.type === "period" || data.type === "span")
+			return { ...search, rangeType: data.type };
+		const range = mapValueToRange(data);
+		return range
+			? {
+					...search,
+					rangeType: "range",
+					start: range.startDate.toISOString(),
+					end: range.endDate.toISOString(),
+				}
+			: search;
+	}, searchParams),
 	loaderDeps: ({ search }) => search,
 	wrapInSuspense: true,
 	pendingComponent: eventsPageSkeleton,

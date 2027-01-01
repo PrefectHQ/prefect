@@ -21,6 +21,7 @@ import { Route as BlocksCatalogRouteImport } from './routes/blocks/catalog'
 import { Route as ConcurrencyLimitsIndexRouteImport } from './routes/concurrency-limits/index'
 import { Route as DeploymentsIndexRouteImport } from './routes/deployments/index'
 import { Route as EventsIndexRouteImport } from './routes/events/index'
+import { Route as FlowRunsIndexRouteImport } from './routes/flow-runs/index'
 import { Route as FlowsIndexRouteImport } from './routes/flows/index'
 import { Route as RunsIndexRouteImport } from './routes/runs/index'
 import { Route as VariablesIndexRouteImport } from './routes/variables/index'
@@ -39,6 +40,7 @@ import { Route as FlowsFlowIdRouteImport } from './routes/flows/flow.$id'
 import { Route as RunsFlowRunIdRouteImport } from './routes/runs/flow-run.$id'
 import { Route as RunsTaskRunIdRouteImport } from './routes/runs/task-run.$id'
 import { Route as WorkPoolsWorkPoolWorkPoolNameRouteImport } from './routes/work-pools/work-pool.$workPoolName'
+import { Route as WorkQueuesWorkQueueIdRouteImport } from './routes/work-queues/work-queue.$id'
 import { Route as AutomationsAutomationIdEditRouteImport } from './routes/automations/automation_.$id.edit'
 import { Route as BlocksBlockIdEditRouteImport } from './routes/blocks/block_.$id.edit'
 import { Route as BlocksCatalogSlugCreateRouteImport } from './routes/blocks/catalog_.$slug_.create'
@@ -109,6 +111,11 @@ const DeploymentsIndexRoute = DeploymentsIndexRouteImport.update({
 const EventsIndexRoute = EventsIndexRouteImport.update({
   id: '/events/',
   path: '/events/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FlowRunsIndexRoute = FlowRunsIndexRouteImport.update({
+  id: '/flow-runs/',
+  path: '/flow-runs/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FlowsIndexRoute = FlowsIndexRouteImport.update({
@@ -203,6 +210,11 @@ const WorkPoolsWorkPoolWorkPoolNameRoute =
     path: '/work-pools/work-pool/$workPoolName',
     getParentRoute: () => rootRouteImport,
   } as any)
+const WorkQueuesWorkQueueIdRoute = WorkQueuesWorkQueueIdRouteImport.update({
+  id: '/work-queues/work-queue/$id',
+  path: '/work-queues/work-queue/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AutomationsAutomationIdEditRoute =
   AutomationsAutomationIdEditRouteImport.update({
     id: '/automations/automation_/$id/edit',
@@ -282,6 +294,7 @@ export interface FileRoutesByFullPath {
   '/concurrency-limits/': typeof ConcurrencyLimitsIndexRoute
   '/deployments/': typeof DeploymentsIndexRoute
   '/events/': typeof EventsIndexRoute
+  '/flow-runs/': typeof FlowRunsIndexRoute
   '/flows/': typeof FlowsIndexRoute
   '/runs/': typeof RunsIndexRoute
   '/variables/': typeof VariablesIndexRoute
@@ -299,6 +312,7 @@ export interface FileRoutesByFullPath {
   '/runs/flow-run/$id': typeof RunsFlowRunIdRoute
   '/runs/task-run/$id': typeof RunsTaskRunIdRoute
   '/work-pools/work-pool/$workPoolName': typeof WorkPoolsWorkPoolWorkPoolNameRoute
+  '/work-queues/work-queue/$id': typeof WorkQueuesWorkQueueIdRoute
   '/automations/automation/$id/edit': typeof AutomationsAutomationIdEditRoute
   '/blocks/block/$id/edit': typeof BlocksBlockIdEditRoute
   '/blocks/catalog/$slug/create': typeof BlocksCatalogSlugCreateRoute
@@ -325,6 +339,7 @@ export interface FileRoutesByTo {
   '/concurrency-limits': typeof ConcurrencyLimitsIndexRoute
   '/deployments': typeof DeploymentsIndexRoute
   '/events': typeof EventsIndexRoute
+  '/flow-runs': typeof FlowRunsIndexRoute
   '/flows': typeof FlowsIndexRoute
   '/runs': typeof RunsIndexRoute
   '/variables': typeof VariablesIndexRoute
@@ -342,6 +357,7 @@ export interface FileRoutesByTo {
   '/runs/flow-run/$id': typeof RunsFlowRunIdRoute
   '/runs/task-run/$id': typeof RunsTaskRunIdRoute
   '/work-pools/work-pool/$workPoolName': typeof WorkPoolsWorkPoolWorkPoolNameRoute
+  '/work-queues/work-queue/$id': typeof WorkQueuesWorkQueueIdRoute
   '/automations/automation/$id/edit': typeof AutomationsAutomationIdEditRoute
   '/blocks/block/$id/edit': typeof BlocksBlockIdEditRoute
   '/blocks/catalog/$slug/create': typeof BlocksCatalogSlugCreateRoute
@@ -369,6 +385,7 @@ export interface FileRoutesById {
   '/concurrency-limits/': typeof ConcurrencyLimitsIndexRoute
   '/deployments/': typeof DeploymentsIndexRoute
   '/events/': typeof EventsIndexRoute
+  '/flow-runs/': typeof FlowRunsIndexRoute
   '/flows/': typeof FlowsIndexRoute
   '/runs/': typeof RunsIndexRoute
   '/variables/': typeof VariablesIndexRoute
@@ -386,6 +403,7 @@ export interface FileRoutesById {
   '/runs/flow-run/$id': typeof RunsFlowRunIdRoute
   '/runs/task-run/$id': typeof RunsTaskRunIdRoute
   '/work-pools/work-pool/$workPoolName': typeof WorkPoolsWorkPoolWorkPoolNameRoute
+  '/work-queues/work-queue/$id': typeof WorkQueuesWorkQueueIdRoute
   '/automations/automation_/$id/edit': typeof AutomationsAutomationIdEditRoute
   '/blocks/block_/$id/edit': typeof BlocksBlockIdEditRoute
   '/blocks/catalog_/$slug_/create': typeof BlocksCatalogSlugCreateRoute
@@ -414,6 +432,7 @@ export interface FileRouteTypes {
     | '/concurrency-limits/'
     | '/deployments/'
     | '/events/'
+    | '/flow-runs/'
     | '/flows/'
     | '/runs/'
     | '/variables/'
@@ -431,6 +450,7 @@ export interface FileRouteTypes {
     | '/runs/flow-run/$id'
     | '/runs/task-run/$id'
     | '/work-pools/work-pool/$workPoolName'
+    | '/work-queues/work-queue/$id'
     | '/automations/automation/$id/edit'
     | '/blocks/block/$id/edit'
     | '/blocks/catalog/$slug/create'
@@ -457,6 +477,7 @@ export interface FileRouteTypes {
     | '/concurrency-limits'
     | '/deployments'
     | '/events'
+    | '/flow-runs'
     | '/flows'
     | '/runs'
     | '/variables'
@@ -474,6 +495,7 @@ export interface FileRouteTypes {
     | '/runs/flow-run/$id'
     | '/runs/task-run/$id'
     | '/work-pools/work-pool/$workPoolName'
+    | '/work-queues/work-queue/$id'
     | '/automations/automation/$id/edit'
     | '/blocks/block/$id/edit'
     | '/blocks/catalog/$slug/create'
@@ -500,6 +522,7 @@ export interface FileRouteTypes {
     | '/concurrency-limits/'
     | '/deployments/'
     | '/events/'
+    | '/flow-runs/'
     | '/flows/'
     | '/runs/'
     | '/variables/'
@@ -517,6 +540,7 @@ export interface FileRouteTypes {
     | '/runs/flow-run/$id'
     | '/runs/task-run/$id'
     | '/work-pools/work-pool/$workPoolName'
+    | '/work-queues/work-queue/$id'
     | '/automations/automation_/$id/edit'
     | '/blocks/block_/$id/edit'
     | '/blocks/catalog_/$slug_/create'
@@ -544,6 +568,7 @@ export interface RootRouteChildren {
   ConcurrencyLimitsIndexRoute: typeof ConcurrencyLimitsIndexRoute
   DeploymentsIndexRoute: typeof DeploymentsIndexRoute
   EventsIndexRoute: typeof EventsIndexRoute
+  FlowRunsIndexRoute: typeof FlowRunsIndexRoute
   FlowsIndexRoute: typeof FlowsIndexRoute
   RunsIndexRoute: typeof RunsIndexRoute
   VariablesIndexRoute: typeof VariablesIndexRoute
@@ -561,6 +586,7 @@ export interface RootRouteChildren {
   RunsFlowRunIdRoute: typeof RunsFlowRunIdRoute
   RunsTaskRunIdRoute: typeof RunsTaskRunIdRoute
   WorkPoolsWorkPoolWorkPoolNameRoute: typeof WorkPoolsWorkPoolWorkPoolNameRoute
+  WorkQueuesWorkQueueIdRoute: typeof WorkQueuesWorkQueueIdRoute
   AutomationsAutomationIdEditRoute: typeof AutomationsAutomationIdEditRoute
   BlocksBlockIdEditRoute: typeof BlocksBlockIdEditRoute
   BlocksCatalogSlugCreateRoute: typeof BlocksCatalogSlugCreateRoute
@@ -658,6 +684,13 @@ declare module '@tanstack/react-router' {
       path: '/events'
       fullPath: '/events/'
       preLoaderRoute: typeof EventsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/flow-runs/': {
+      id: '/flow-runs/'
+      path: '/flow-runs'
+      fullPath: '/flow-runs/'
+      preLoaderRoute: typeof FlowRunsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/flows/': {
@@ -786,6 +819,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkPoolsWorkPoolWorkPoolNameRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/work-queues/work-queue/$id': {
+      id: '/work-queues/work-queue/$id'
+      path: '/work-queues/work-queue/$id'
+      fullPath: '/work-queues/work-queue/$id'
+      preLoaderRoute: typeof WorkQueuesWorkQueueIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/automations/automation_/$id/edit': {
       id: '/automations/automation_/$id/edit'
       path: '/automations/automation/$id/edit'
@@ -880,6 +920,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConcurrencyLimitsIndexRoute: ConcurrencyLimitsIndexRoute,
   DeploymentsIndexRoute: DeploymentsIndexRoute,
   EventsIndexRoute: EventsIndexRoute,
+  FlowRunsIndexRoute: FlowRunsIndexRoute,
   FlowsIndexRoute: FlowsIndexRoute,
   RunsIndexRoute: RunsIndexRoute,
   VariablesIndexRoute: VariablesIndexRoute,
@@ -898,6 +939,7 @@ const rootRouteChildren: RootRouteChildren = {
   RunsFlowRunIdRoute: RunsFlowRunIdRoute,
   RunsTaskRunIdRoute: RunsTaskRunIdRoute,
   WorkPoolsWorkPoolWorkPoolNameRoute: WorkPoolsWorkPoolWorkPoolNameRoute,
+  WorkQueuesWorkQueueIdRoute: WorkQueuesWorkQueueIdRoute,
   AutomationsAutomationIdEditRoute: AutomationsAutomationIdEditRoute,
   BlocksBlockIdEditRoute: BlocksBlockIdEditRoute,
   BlocksCatalogSlugCreateRoute: BlocksCatalogSlugCreateRoute,

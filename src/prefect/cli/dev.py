@@ -98,7 +98,7 @@ def build_ui(
         cyclopts.Parameter(
             "--include-v2",
             negative="",
-            help="Also build the React UI v2 bundle into the Prefect package.",
+            help="Deprecated. The React UI is always built.",
         ),
     ] = False,
 ):
@@ -108,53 +108,30 @@ def build_ui(
 
     _exit_with_error_if_not_editable_install()
 
-    def build_ui_bundle(
-        *,
-        label: str,
-        source_dir: str,
-        dist_dir: str,
-        target_dir: str,
-    ) -> None:
-        with tmpchdir(_prefect.__development_base_path__ / source_dir):
-            if not no_install:
-                _cli.console.print(f"Installing {label} npm packages...")
-                try:
-                    subprocess.check_output(
-                        ["npm", "ci"], shell=sys.platform == "win32"
-                    )
-                except Exception:
-                    _cli.console.print(
-                        "npm call failed - try running `nvm use` first.", style="red"
-                    )
-                    raise
-            _cli.console.print(f"Building {label} for distribution...")
-            env = os.environ.copy()
-            subprocess.check_output(
-                ["npm", "run", "build"], env=env, shell=sys.platform == "win32"
-            )
-
-        with tmpchdir(_prefect.__development_base_path__):
-            if os.path.exists(target_dir):
-                _cli.console.print(f"Removing existing {label} build files...")
-                shutil.rmtree(target_dir)
-
-            _cli.console.print(f"Copying {label} build into src...")
-            shutil.copytree(dist_dir, target_dir)
-
-    build_ui_bundle(
-        label="UI",
-        source_dir="ui",
-        dist_dir="ui/dist",
-        target_dir=str(_prefect.__ui_static_path__),
-    )
-
-    if include_v2:
-        build_ui_bundle(
-            label="UI v2",
-            source_dir="ui-v2",
-            dist_dir="ui-v2/dist",
-            target_dir=str(_prefect.__ui_v2_static_path__),
+    with tmpchdir(_prefect.__development_base_path__ / "ui-v2"):
+        if not no_install:
+            _cli.console.print("Installing UI npm packages...")
+            try:
+                subprocess.check_output(["npm", "ci"], shell=sys.platform == "win32")
+            except Exception:
+                _cli.console.print(
+                    "npm call failed - try running `nvm use` first.", style="red"
+                )
+                raise
+        _cli.console.print("Building UI for distribution...")
+        env = os.environ.copy()
+        subprocess.check_output(
+            ["npm", "run", "build"], env=env, shell=sys.platform == "win32"
         )
+
+    target_dir = _prefect.__ui_v2_static_path__
+    with tmpchdir(_prefect.__development_base_path__):
+        if os.path.exists(target_dir):
+            _cli.console.print("Removing existing UI build files...")
+            shutil.rmtree(target_dir)
+
+        _cli.console.print("Copying UI build into src...")
+        shutil.copytree("ui-v2/dist", target_dir)
 
     _cli.console.print("Complete!")
 
@@ -168,12 +145,12 @@ async def ui():
 
     _exit_with_error_if_not_editable_install()
     npm = "npm.cmd" if sys.platform == "win32" else "npm"
-    with tmpchdir(_prefect.__development_base_path__ / "ui"):
+    with tmpchdir(_prefect.__development_base_path__ / "ui-v2"):
         _cli.console.print("Installing npm packages...")
         await run_process([npm, "install"], stream_output=True)
 
         _cli.console.print("Starting UI development server...")
-        await run_process(command=[npm, "run", "serve"], stream_output=True)
+        await run_process(command=[npm, "run", "dev"], stream_output=True)
 
 
 @dev_app.command(name="api")

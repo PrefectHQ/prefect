@@ -1,12 +1,18 @@
+import { useQuery } from "@tanstack/react-query";
 import type {
 	ColumnFiltersState,
 	OnChangeFn,
 	PaginationState,
 } from "@tanstack/react-table";
 import type React from "react";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { ServerError } from "@/api/error-utils";
-import { type Flow, useDeleteFlowById } from "@/api/flows";
+import {
+	buildDeploymentsCountByFlowQuery,
+	buildNextRunsByFlowQuery,
+	type Flow,
+	useDeleteFlowById,
+} from "@/api/flows";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
 import {
@@ -30,6 +36,7 @@ import { TagsInput } from "@/components/ui/tags-input";
 import { useTable } from "@/lib/tanstack-table";
 import { pluralize } from "@/utils";
 import { columns } from "./columns";
+import { FlowsTableBatchDataContext } from "./flows-table-batch-context";
 
 const FLOW_SORT_OPTIONS = [
 	{ label: "A to Z", value: "NAME_ASC" },
@@ -76,6 +83,36 @@ export default function FlowsTable({
 
 	const showFilteredEmptyState =
 		count === 0 && !isPending && !isPlaceholderData && Boolean(onClearFilters);
+
+	const flowIds = useMemo(
+		() => flows.map((flow) => flow.id).filter(Boolean),
+		[flows],
+	);
+	const shouldFetchBatchData = !error && !showFilteredEmptyState;
+	const nextRunsQuery = useQuery(
+		buildNextRunsByFlowQuery(flowIds, { enabled: shouldFetchBatchData }),
+	);
+	const deploymentsCountQuery = useQuery(
+		buildDeploymentsCountByFlowQuery(flowIds, {
+			enabled: shouldFetchBatchData,
+		}),
+	);
+	const batchData = useMemo(
+		() => ({
+			nextRunsMap: nextRunsQuery.data,
+			deploymentsCount: {
+				data: deploymentsCountQuery.data,
+				isSuccess: deploymentsCountQuery.isSuccess,
+				isPlaceholderData: deploymentsCountQuery.isPlaceholderData,
+			},
+		}),
+		[
+			nextRunsQuery.data,
+			deploymentsCountQuery.data,
+			deploymentsCountQuery.isSuccess,
+			deploymentsCountQuery.isPlaceholderData,
+		],
+	);
 
 	const nameSearchValue = (columnFilters.find((filter) => filter.id === "name")
 		?.value ?? "") as string;
@@ -201,7 +238,9 @@ export default function FlowsTable({
 			) : showFilteredEmptyState ? (
 				<FlowsFilteredEmptyState onClearFilters={onClearFilters} />
 			) : (
-				<DataTable table={table} onPrefetchPage={onPrefetchPage} />
+				<FlowsTableBatchDataContext.Provider value={batchData}>
+					<DataTable table={table} onPrefetchPage={onPrefetchPage} />
+				</FlowsTableBatchDataContext.Provider>
 			)}
 		</div>
 	);

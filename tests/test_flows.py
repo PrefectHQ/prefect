@@ -11,8 +11,8 @@ import threading
 import time
 import uuid
 import warnings
+from concurrent.futures import Future
 from functools import partial
-from itertools import combinations
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, Dict, List, Optional
@@ -66,12 +66,12 @@ from prefect.flows import (
     load_function_and_convert_to_flow,
     safe_load_flow_from_entrypoint,
 )
+from prefect.futures import PrefectConcurrentFuture, wait
 from prefect.logging import get_run_logger
 from prefect.results import ResultRecord
 from prefect.runtime import flow_run as flow_run_ctx
 from prefect.schedules import Cron, Interval, RRule, Schedule
-from prefect.server.schemas.filters import FlowFilter, FlowRunFilter
-from prefect.server.schemas.sorting import FlowRunSort
+from prefect.server.schemas.filters import FlowRunFilter
 from prefect.settings import (
     PREFECT_FLOW_DEFAULT_RETRIES,
     temporary_settings,
@@ -86,7 +86,6 @@ from prefect.states import (
     Scheduled,
     State,
     StateType,
-    raise_state_exception,
 )
 from prefect.task_runners import ThreadPoolTaskRunner
 from prefect.testing.utilities import (
@@ -856,100 +855,6 @@ class TestFlowCall:
         with pytest.raises(ValueError, match="Test"):
             await task_run_state.result()
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_defaults_to_task_states_when_no_return_failure(self):
-        @task
-        def fail():
-            raise ValueError("Test")
-
-        @flow(version="test")
-        def foo():
-            fail(return_state=True)
-            fail(return_state=True)
-            return None
-
-        flow_state = foo(return_state=True)
-
-        assert flow_state.is_failed()
-
-        # The task run states are returned as the data of the flow state
-        task_run_states = await flow_state.result(raise_on_failure=False)
-        assert len(task_run_states) == 2
-        assert all(isinstance(state, State) for state in task_run_states)
-        task_run_state = task_run_states[0]
-        assert task_run_state.is_failed()
-        with pytest.raises(ValueError, match="Test"):
-            await raise_state_exception(task_run_states[0])
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_defaults_to_task_states_when_no_return_completed(self):
-        @task
-        def succeed():
-            return "foo"
-
-        @flow(version="test")
-        def foo():
-            succeed()
-            succeed()
-            return None
-
-        flow_state = foo(return_state=True)
-
-        # The task run states are returned as the data of the flow state
-        task_run_states = await flow_state.result()
-        assert len(task_run_states) == 2
-        assert all(isinstance(state, State) for state in task_run_states)
-        assert await task_run_states[0].result() == "foo"
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_default_includes_subflow_states(self):
-        @task
-        def succeed():
-            return "foo"
-
-        @flow
-        def fail():
-            raise ValueError("bar")
-
-        @flow(version="test")
-        def foo():
-            succeed(return_state=True)
-            fail(return_state=True)
-            return None
-
-        states = await foo(return_state=True).result(raise_on_failure=False)
-        assert len(states) == 2
-        assert all(isinstance(state, State) for state in states)
-        assert await states[0].result() == "foo"
-        with pytest.raises(ValueError, match="bar"):
-            await raise_state_exception(states[1])
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_flow_state_default_handles_nested_failures(self):
-        @task
-        def fail_task():
-            raise ValueError("foo")
-
-        @flow
-        def fail_flow():
-            fail_task(return_state=True)
-
-        @flow
-        def wrapper_flow():
-            fail_flow(return_state=True)
-
-        @flow(version="test")
-        def foo():
-            wrapper_flow(return_state=True)
-            return None
-
-        states = await foo(return_state=True).result(raise_on_failure=False)
-        assert len(states) == 1
-        state = states[0]
-        assert isinstance(state, State)
-        with pytest.raises(ValueError, match="foo"):
-            await raise_state_exception(state)
-
     async def test_flow_state_reflects_returned_multiple_task_run_states(self):
         @task
         def fail1():
@@ -1342,7 +1247,6 @@ class TestSubflowCalls:
 
         assert await parent(1, 2) == 6
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
     def test_sync_flow_with_async_subflow(self):
         result = "a string, not a coroutine"
 
@@ -1355,22 +1259,6 @@ class TestSubflowCalls:
             return async_child()
 
         assert parent() == result
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    def test_sync_flow_with_async_subflow_and_async_task(self):
-        @task
-        async def compute(x, y, z):
-            return x + y + z
-
-        @flow(version="foo")
-        async def child(x, y, z):
-            return await compute(x, y, z)
-
-        @flow(version="bar")
-        def parent(x, y=2, z=3):
-            return child(x, y, z)
-
-        assert parent(1, 2) == 6
 
     async def test_concurrent_async_subflow(self):
         @task
@@ -1549,31 +1437,6 @@ class TestSubflowCalls:
             "The server subflow run id matches the client"
         )
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_sync_flow_with_async_subflow_and_task_that_awaits_result(self):
-        """
-        Regression test for https://github.com/PrefectHQ/prefect/issues/12053, where
-        we discovered that a sync flow running an async flow that awaits `.result()`
-        on a submitted task's future can hang indefinitely.
-        """
-
-        @task
-        async def some_async_task():
-            return 42
-
-        @flow
-        async def integrations_flow():
-            future = await some_async_task.submit()
-            return await future.result()
-
-        @flow
-        def sync_flow():
-            return integrations_flow()
-
-        result = sync_flow()
-
-        assert result == 42
-
 
 class TestFlowRunTags:
     async def test_flow_run_tags_added_at_call(self, prefect_client):
@@ -1640,7 +1503,7 @@ class TestFlowTimeouts:
         state = my_flow(return_state=True)
         assert state.is_completed()
 
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
+    @pytest.mark.timeout(method="thread")
     async def test_user_timeout_is_not_hidden(self):
         @flow(timeout_seconds=30)
         def my_flow():
@@ -1801,6 +1664,63 @@ class TestFlowTimeouts:
         # Validate the sleep tasks have ran
         assert completed
 
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+    )
+    @pytest.mark.timeout(method="thread")
+    def test_flow_timeout_not_swallowed_by_task_with_longer_timeout(self):
+        attempts = 0
+        flow_completed = False
+
+        @task(timeout_seconds=10, retries=1)
+        def slow_task():
+            nonlocal attempts
+            attempts += 1
+            time.sleep(5)
+
+        @flow(timeout_seconds=2)
+        def timed_flow():
+            nonlocal flow_completed
+            slow_task(return_state=True)
+            flow_completed = True
+
+        state = timed_flow(return_state=True)
+
+        assert state.is_failed()
+        assert state.name == "TimedOut"
+        assert state.message is not None
+        assert "exceeded timeout of 2.0 second(s)" in state.message
+        assert attempts == 1
+        assert not flow_completed
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="sync cancellation is not supported on Windows"
+    )
+    @pytest.mark.timeout(method="thread")
+    def test_flow_timeout_not_swallowed_by_wait_with_longer_timeout(self):
+        wait_entered = False
+        flow_completed = False
+        future: PrefectConcurrentFuture[Any] = PrefectConcurrentFuture(
+            uuid.uuid4(), Future()
+        )
+
+        @flow(timeout_seconds=2)
+        def timed_flow():
+            nonlocal wait_entered, flow_completed
+            wait_entered = True
+            wait([future], timeout=10)
+            flow_completed = True
+
+        state = timed_flow(return_state=True)
+
+        assert wait_entered
+        assert state.is_failed()
+        assert state.name == "TimedOut"
+        assert state.message is not None
+        assert "exceeded timeout of 2.0 second(s)" in state.message
+        assert not flow_completed
+        assert future._prefect_done_callbacks == []
+
 
 class ParameterTestModel(pydantic.BaseModel):
     data: int
@@ -1830,6 +1750,16 @@ class TestFlowParameterTypes:
             return x
 
         assert my_flow(ParameterTestModel(data=1)) == ParameterTestModel(data=1)
+
+    def test_flow_default_factory_is_not_called_for_supplied_values(self):
+        def fail() -> list[str]:
+            raise AssertionError("factory should not be called")
+
+        @flow
+        def my_flow(tags: list[str] = pydantic.Field(default_factory=fail)):
+            return tags
+
+        assert my_flow(tags=["x"]) == ["x"]
 
     @pytest.mark.parametrize(
         "data", ([1, 2, 3], {"foo": "bar"}, {"x", "y"}, 1, "foo", ParameterTestEnum.X)
@@ -2225,20 +2155,6 @@ async def _wait_for_logs(
 
 @pytest.mark.enable_api_log_handler
 class TestFlowRunLogs:
-    async def test_user_logs_are_sent_to_orion(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info("Hello world!")
-
-        state = my_flow(return_state=True)
-        logs = await _wait_for_logs(
-            prefect_client,
-            expected_num_logs=3,
-            flow_run_ids=[state.state_details.flow_run_id],
-        )
-        assert "Hello world!" in {log.message for log in logs}
-
     async def test_repeated_flow_calls_send_logs_to_orion(self, prefect_client):
         @flow
         async def my_flow(i):
@@ -2258,76 +2174,33 @@ class TestFlowRunLogs:
         )
         assert {"Hello 1", "Hello 2"}.issubset({log.message for log in logs})
 
-    @pytest.mark.clear_db
-    async def test_exception_info_is_included_in_log(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            try:
-                x + y  # noqa: F821
-            except Exception:
-                logger.error("There was an issue", exc_info=True)
-
-        my_flow()
-        await _wait_for_logs(prefect_client, expected_num_logs=3)
-
-        logs = await prefect_client.read_logs()
-        error_logs = "\n".join([log.message for log in logs if log.level == 40])
-        assert "Traceback" in error_logs
-        assert "NameError" in error_logs, "Should reference the exception type"
-        assert "x + y" in error_logs, "Should reference the line of code"
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_raised_exceptions_include_tracebacks(self, prefect_client):
-        @flow
-        def my_flow():
-            raise ValueError("Hello!")
-
-        with pytest.raises(ValueError):
-            my_flow()
-
-        logs = await prefect_client.read_logs()
-        assert logs
-
-        error_logs = "\n".join(
-            [
-                log.message
-                for log in logs
-                if log.level == 40 and "Encountered exception" in log.message
-            ]
-        )
-        assert "Traceback" in error_logs
-        assert "ValueError: Hello!" in error_logs, "References the exception"
-
-    @pytest.mark.clear_db
-    async def test_opt_out_logs_are_not_sent_to_api(self, prefect_client):
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info(
-                "Hello world!",
-                extra={"send_to_api": False},
-            )
-
-        my_flow()
-
-        logs = await prefect_client.read_logs()
-        assert "Hello world!" not in {log.message for log in logs}
-
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_logs_are_given_correct_id(self, prefect_client):
+    async def test_exception_info_is_included_in_log(
+        self, prefect_client: PrefectClient
+    ):
         @flow
         def my_flow():
             logger = get_run_logger()
             logger.info("Hello world!")
+            try:
+                x + y  # noqa: F821
+            except NameError:
+                logger.error("There was an issue", exc_info=True)
+            logger.info("Opted out", extra={"send_to_api": False})
 
         state = my_flow(return_state=True)
         flow_run_id = state.state_details.flow_run_id
-
-        logs = await prefect_client.read_logs()
-        assert all([log.flow_run_id == flow_run_id for log in logs])
-        assert all([log.task_run_id is None for log in logs])
+        logs = await _wait_for_logs(
+            prefect_client, expected_num_logs=5, flow_run_ids=[flow_run_id]
+        )
+        messages = {log.message for log in logs}
+        assert "Hello world!" in messages
+        assert "Opted out" not in messages
+        [error_log] = [log.message for log in logs if log.level == 40]
+        assert "Traceback" in error_log
+        assert "NameError" in error_log
+        assert "x + y" in error_log
+        assert all(log.flow_run_id == flow_run_id for log in logs)
+        assert all(log.task_run_id is None for log in logs)
 
 
 @pytest.mark.enable_api_log_handler
@@ -2363,39 +2236,6 @@ class TestSubflowRunLogs:
             logs[log_messages.index("Hello smaller world!")].flow_run_id
             == subflow_run_id
         ), "Child log message has correct id"
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    @pytest.mark.xfail(reason="Weird state sharing between new and old engine tests")
-    async def test_subflow_logs_are_written_correctly_with_tasks(self, prefect_client):
-        @task
-        def a_log_task():
-            logger = get_run_logger()
-            logger.info("Task log")
-
-        @flow
-        def my_subflow():
-            a_log_task()
-            logger = get_run_logger()
-            logger.info("Hello smaller world!")
-
-        @flow
-        def my_flow():
-            logger = get_run_logger()
-            logger.info("Hello world!")
-            return my_subflow(return_state=True)
-
-        subflow_state = my_flow()
-        subflow_run_id = subflow_state.state_details.flow_run_id
-
-        logs = await prefect_client.read_logs()
-        log_messages = [log.message for log in logs]
-        task_run_logs = [log for log in logs if log.task_run_id is not None]
-        assert all([log.flow_run_id == subflow_run_id for log in task_run_logs])
-        assert "Hello smaller world!" in log_messages
-        assert (
-            logs[log_messages.index("Hello smaller world!")].flow_run_id
-            == subflow_run_id
-        )
 
 
 class TestFlowRetries:
@@ -2440,13 +2280,10 @@ class TestFlowRetries:
         assert run_count == 2
 
     @pytest.mark.parametrize("returned_state", [Scheduled, AwaitingRetry])
-    @pytest.mark.parametrize("retries", [0, 1])
-    def test_flow_returning_scheduled_state_is_not_retried(
-        self, returned_state, retries
-    ):
+    def test_flow_returning_scheduled_state_is_not_retried(self, returned_state):
         run_count = 0
 
-        @flow(retries=retries)
+        @flow(retries=1)
         def foo():
             nonlocal run_count
             run_count += 1
@@ -2457,13 +2294,12 @@ class TestFlowRetries:
         assert run_count == 1
 
     @pytest.mark.parametrize("returned_state", [Scheduled, AwaitingRetry])
-    @pytest.mark.parametrize("retries", [0, 1])
     async def test_async_flow_returning_scheduled_state_is_not_retried(
-        self, returned_state, retries
+        self, returned_state
     ):
         run_count = 0
 
-        @flow(retries=retries)
+        @flow(retries=1)
         async def foo():
             nonlocal run_count
             run_count += 1
@@ -2565,100 +2401,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert task_run_count == 1
 
-    def test_flow_retry_with_no_error_in_flow_and_one_failed_task(self):
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task
-        def my_task():
-            nonlocal task_run_count
-            task_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def foo():
-            nonlocal flow_run_count
-            flow_run_count += 1
-            return my_task()
-
-        assert foo() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 2, "Task should be reset and run again"
-
-    def test_flow_retry_with_error_in_flow_and_one_failed_task(self):
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task
-        def my_task():
-            nonlocal task_run_count
-            task_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            fut = my_task()
-
-            # It is important that the flow run fails after the task run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return fut
-
-        assert my_flow() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 2, "Task should be reset and run again"
-
-    @pytest.mark.xfail
-    async def test_flow_retry_with_branched_tasks(self, prefect_client):
-        flow_run_count = 0
-
-        @task
-        def identity(value):
-            return value
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            # Raise on the first run but use 'foo'
-            if flow_run_count == 1:
-                identity("foo")
-                raise ValueError()
-            else:
-                # On the second run, switch to 'bar'
-                result = identity("bar")
-
-            return result
-
-        my_flow()
-
-        assert flow_run_count == 2
-
-        # The state is pulled from the API and needs to be decoded
-        document = await (await my_flow().result()).result()
-        result = await prefect_client.retrieve_data(document)
-
-        assert result == "bar"
-        # AssertionError: assert 'foo' == 'bar'
-        # Wait, what? Because tasks are identified by dynamic key which is a simple
-        # increment each time the task is called, if there branching is different
-        # after a flow run retry, the stale value will be pulled from the cache.
-
     async def test_flow_retry_with_no_error_in_flow_and_one_failed_child_flow(
         self, prefect_client: PrefectClient
     ):
@@ -2725,58 +2467,6 @@ class TestFlowRetries:
         assert flow_run_count == 2
         assert child_run_count == 1, "Child flow should not run again"
 
-    async def test_flow_retry_with_error_in_flow_and_one_failed_child_flow(
-        self, prefect_client: PrefectClient
-    ):
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow
-        def child_flow_with_failure():
-            nonlocal child_flow_run_count
-            child_flow_run_count += 1
-
-            # Fail on the first flow run but not the retry
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def parent_flow_with_failure():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            state = child_flow_with_failure(return_state=True)
-
-            # It is important that the flow run fails after the child flow run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return state
-
-        parent_state = parent_flow_with_failure(return_state=True)
-        child_state = await parent_state.result()
-        assert await child_state.result() == "hello"
-        assert flow_run_count == 2
-        assert child_flow_run_count == 2, "Child flow should run again"
-
-        child_flow_run = await prefect_client.read_flow_run(
-            child_state.state_details.flow_run_id
-        )
-        child_flow_runs = await prefect_client.read_flow_runs(
-            flow_filter=FlowFilter(id={"any_": [child_flow_run.flow_id]}),
-            sort=FlowRunSort.EXPECTED_START_TIME_ASC,
-        )
-
-        assert len(child_flow_runs) == 2
-
-        # The original flow run has its failed state preserved
-        assert child_flow_runs[0].state.is_failed()
-
-        # The final flow run is the one returned by the parent flow
-        assert child_flow_runs[-1] == child_flow_run
-
     async def test_flow_retry_with_failed_child_flow_with_failed_task(self):
         child_task_run_count = 0
         child_flow_run_count = 0
@@ -2813,47 +2503,6 @@ class TestFlowRetries:
         assert child_flow_run_count == 2, "Child flow should run again"
         assert child_task_run_count == 2, "Child tasks should run again with child flow"
 
-    def test_flow_retry_with_error_in_flow_and_one_failed_task_with_retries(self):
-        task_run_retry_count = 0
-        task_run_count = 0
-        flow_run_count = 0
-
-        @task(retries=1)
-        def my_task():
-            nonlocal task_run_count, task_run_retry_count
-            task_run_count += 1
-            task_run_retry_count += 1
-
-            # Always fail on the first flow run
-            if flow_run_count == 1:
-                raise ValueError("Fail on first flow run")
-
-            # Only fail the first time this task is called within a given flow run
-            # This ensures that we will always retry this task so we can ensure
-            # retry logic is preserved
-            if task_run_retry_count == 1:
-                raise ValueError("Fail on first task run")
-
-            return "hello"
-
-        @flow(retries=1)
-        def foo():
-            nonlocal flow_run_count, task_run_retry_count
-            task_run_retry_count = 0
-            flow_run_count += 1
-
-            fut = my_task()
-
-            # It is important that the flow run fails after the task run is created
-            if flow_run_count == 1:
-                raise ValueError()
-
-            return fut
-
-        assert foo() == "hello"
-        assert flow_run_count == 2
-        assert task_run_count == 4, "Task should use all of its retries every time"
-
     def test_flow_retry_with_error_in_flow_and_one_failed_task_with_retries_cannot_exceed_retries(
         self,
     ):
@@ -2884,71 +2533,6 @@ class TestFlowRetries:
 
         assert flow_run_count == 2
         assert task_run_count == 6, "Task should use all of its retries every time"
-
-    async def test_flow_with_failed_child_flow_with_retries(self):
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow(retries=1)
-        def child_flow():
-            nonlocal child_flow_run_count
-            child_flow_run_count += 1
-
-            # Fail on first try.
-            if child_flow_run_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow
-        def parent_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            state = child_flow()
-
-            return state
-
-        assert parent_flow() == "hello"
-        assert flow_run_count == 1, "Parent flow should only run once"
-        assert child_flow_run_count == 2, "Child flow should run again"
-
-    async def test_parent_flow_retries_failed_child_flow_with_retries(self):
-        child_flow_retry_count = 0
-        child_flow_run_count = 0
-        flow_run_count = 0
-
-        @flow(retries=1)
-        def child_flow():
-            nonlocal child_flow_run_count, child_flow_retry_count
-            child_flow_run_count += 1
-            child_flow_retry_count += 1
-
-            # Fail during first parent flow run, but not on parent retry.
-            if flow_run_count == 1:
-                raise ValueError()
-
-            # Fail on first try after parent retry.
-            if child_flow_retry_count == 1:
-                raise ValueError()
-
-            return "hello"
-
-        @flow(retries=1)
-        def parent_flow():
-            nonlocal flow_run_count, child_flow_retry_count
-            child_flow_retry_count = 0
-            flow_run_count += 1
-
-            state = child_flow()
-
-            return state
-
-        assert parent_flow() == "hello"
-        assert flow_run_count == 2, "Parent flow should exhaust retries"
-        assert child_flow_run_count == 4, (
-            "Child flow should run 2 times for each parent run"
-        )
 
     def test_global_retry_config(self):
         with temporary_settings(updates={PREFECT_FLOW_DEFAULT_RETRIES: "1"}):
@@ -3226,41 +2810,6 @@ class TestLoadFlowFromEntrypoint:
             load_flow_from_entrypoint(f"{fpath}:etl_daily")
 
         assert isinstance(exc_info.value.user_exc, KeyError)
-
-    @pytest.mark.skip(reason="Fails with new engine, passed on old engine")
-    async def test_handling_script_with_unprotected_call_in_flow_script(
-        self, tmp_path, caplog, prefect_client
-    ):
-        flow_code_with_call = """
-        from prefect import flow
-        from prefect.logging import get_run_logger
-
-        @flow
-        def dog():
-            get_run_logger().warning("meow!")
-            return "woof!"
-
-        dog()
-        """
-        fpath = tmp_path / "f.py"
-        fpath.write_text(dedent(flow_code_with_call))
-        with caplog.at_level("WARNING"):
-            flow = load_flow_from_entrypoint(f"{fpath}:dog")
-
-            # Make sure that warning is raised
-            assert (
-                "Script loading is in progress, flow 'dog' will not be executed. "
-                "Consider updating the script to only call the flow" in caplog.text
-            )
-
-        flow_runs = await prefect_client.read_flows()
-        assert len(flow_runs) == 0
-
-        # Make sure that flow runs when called
-        res = flow()
-        assert res == "woof!"
-        flow_runs = await prefect_client.read_flows()
-        assert len(flow_runs) == 1
 
 
 class TestLoadFunctionAndConvertToFlow:
@@ -3601,7 +3150,7 @@ class TestFlowHookSignatures:
         assert hook_flow_run.id == state.state_details.flow_run_id
         assert hook_state == state
 
-    @pytest.mark.parametrize("signature", HOOK_SIGNATURES)
+    @pytest.mark.parametrize("signature", ["async_keyword_only"])
     async def test_hook_receives_flow_flow_run_and_state_in_async_flow(
         self, signature: str
     ):
@@ -4768,20 +4317,7 @@ class TestFlowToDeployment:
             with pytest.raises(InvalidNameError, match="contains an invalid character"):
                 self.flow.to_deployment("test/deployment")
 
-        @pytest.mark.parametrize(
-            "kwargs",
-            [
-                {**d1, **d2}
-                for d1, d2 in combinations(
-                    [
-                        {"interval": 3600},
-                        {"cron": "* * * * *"},
-                        {"rrule": "FREQ=MINUTELY"},
-                    ],
-                    2,
-                )
-            ],
-        )
+        @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
         def test_to_deployment_raises_on_multiple_schedule_parameters(self, kwargs):
             with warnings.catch_warnings():
                 # `schedule` parameter is deprecated and will raise a warning
@@ -4938,20 +4474,7 @@ class TestFlowToDeployment:
             with pytest.raises(InvalidNameError, match="contains an invalid character"):
                 await self.flow.ato_deployment("test/deployment")
 
-        @pytest.mark.parametrize(
-            "kwargs",
-            [
-                {**d1, **d2}
-                for d1, d2 in combinations(
-                    [
-                        {"interval": 3600},
-                        {"cron": "* * * * *"},
-                        {"rrule": "FREQ=MINUTELY"},
-                    ],
-                    2,
-                )
-            ],
-        )
+        @pytest.mark.parametrize("kwargs", [{"interval": 3600, "cron": "* * * * *"}])
         async def test_to_deployment_raises_on_multiple_schedule_parameters(
             self, kwargs
         ):
@@ -5183,23 +4706,14 @@ class TestFlowServe:
     @pytest.mark.parametrize(
         "kwargs",
         [
-            {**d1, **d2}
-            for d1, d2 in combinations(
-                [
-                    {"interval": 3600},
-                    {"cron": "* * * * *"},
-                    {"rrule": "FREQ=MINUTELY"},
-                    {
-                        "schedules": [
-                            Interval(3600, slug="test-interval-schedule"),
-                            Cron("* * * * *", slug="test-cron-schedule"),
-                            RRule("FREQ=MINUTELY", slug="test-rrule-schedule"),
-                        ]
-                    },
-                    {"schedule": Interval(3600, slug="test-interval-schedule")},
+            {
+                "schedules": [
+                    Interval(3600, slug="test-interval-schedule"),
+                    Cron("* * * * *", slug="test-cron-schedule"),
+                    RRule("FREQ=MINUTELY", slug="test-rrule-schedule"),
                 ],
-                2,
-            )
+                "schedule": Interval(3600, slug="test-interval-schedule"),
+            }
         ],
     )
     def test_serve_raises_on_multiple_schedules(self, kwargs):

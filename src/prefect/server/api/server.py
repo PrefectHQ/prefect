@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 from functools import wraps
 from hashlib import sha256
@@ -43,7 +43,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from packaging.version import Version
 from typing_extensions import Self
@@ -56,8 +56,10 @@ from prefect._internal.observability import configure_logfire
 from prefect.client.constants import SERVER_API_VERSION
 from prefect.locking._filelock import FileLock
 from prefect.logging import get_logger
-from prefect.server.api._ui_static import UIBundle, UIVersion, log_ui_static_copy_error
-from prefect.server.api.background_workers import background_worker
+from prefect.server.api._ui_static import UIBundle, log_ui_static_copy_error
+from prefect.server.api.background_workers import (
+    background_worker_with_services,
+)
 from prefect.server.api.dependencies import EnforceMinimumAPIVersion
 from prefect.server.database import (
     aprovide_database_interface,
@@ -138,7 +140,6 @@ API_ROUTERS = (
 )
 
 SQLITE_LOCKED_MSG = "database is locked"
-UI_VERSION_COOKIE_NAME = "prefect_ui_version"
 UI_VERSION_PATH_SEGMENT = "v2"
 UI_STATIC_REFERENCE_FILE_NAME = "UI_SERVE_BASE"
 
@@ -211,8 +212,8 @@ def _resolve_ui_base_urls(configured_base_url: str) -> tuple[str, str]:
         return "/", normalized_base_url
 
     if normalized_base_url.endswith(v2_suffix):
-        v1_base_url = normalized_base_url[: -len(v2_suffix)] or "/"
-        return v1_base_url, normalized_base_url
+        base_url = normalized_base_url[: -len(v2_suffix)] or "/"
+        return base_url, normalized_base_url
 
     return normalized_base_url, _join_ui_path(
         normalized_base_url, UI_VERSION_PATH_SEGMENT
@@ -224,39 +225,6 @@ def _path_targets_ui(path: str, base_url: str) -> bool:
         return path.startswith("/")
 
     return path == base_url or path.startswith(f"{base_url}/")
-
-
-def _relative_ui_path(path: str, base_url: str) -> str:
-    if base_url == "/":
-        return path or "/"
-
-    relative_path = path.removeprefix(base_url)
-    return relative_path or "/"
-
-
-def _build_ui_path(base_url: str, relative_path: str) -> str:
-    normalized_base_url = _normalize_ui_base_url(base_url)
-    normalized_relative_path = (
-        relative_path if relative_path.startswith("/") else f"/{relative_path}"
-    )
-
-    if normalized_base_url == "/":
-        return normalized_relative_path
-
-    if normalized_relative_path == "/":
-        # Preserve the trailing slash so the redirect target falls inside
-        # the bundle's mount. Starlette's `Mount` only routes requests
-        # whose path starts with `{mount}/`; a bare `{mount}` falls through
-        # to whatever else matches, which in practice is the V1 SPA mount
-        # at "/" — that returns V1's index.html under the `/v2` URL and
-        # the V1 router can't resolve the route.
-        return f"{normalized_base_url}/"
-
-    return f"{normalized_base_url}{normalized_relative_path}"
-
-
-def _looks_like_ui_static_bundle(static_dir: str) -> bool:
-    return os.path.exists(os.path.join(static_dir, UI_STATIC_REFERENCE_FILE_NAME))
 
 
 def _is_html_navigation(request: Request) -> bool:
@@ -694,59 +662,24 @@ def create_api_app(
 
 def create_ui_app(ephemeral: bool) -> FastAPI:
     ui_app = FastAPI(title=UI_TITLE)
-    configured_default_ui: UIVersion = (
-        "v2" if prefect.settings.get_current_settings().server.ui.v2_enabled else "v1"
+    base_url, v2_base_url = _resolve_ui_base_urls(PREFECT_UI_SERVE_BASE.value())
+    ui_settings_path = _join_ui_path(base_url, "ui-settings")
+    static_root = prefect.settings.PREFECT_UI_STATIC_DIRECTORY.value()
+    bundle = UIBundle(
+        version="v2",
+        source_static_path=str(prefect.__ui_v2_static_path__),
+        static_dir=os.path.join(static_root, "v2")
+        if static_root
+        else str(prefect.__ui_v2_static_subpath__),
+        base_url=v2_base_url,
+        cache_key=f"v2:{prefect.__version__}:{v2_base_url}",
     )
-    if configured_default_ui == "v1":
-        logger.warning(
-            "Setting `PREFECT_SERVER_UI_V2_ENABLED=false` is deprecated. The V1 UI"
-            " will be removed in Prefect 3.10, and this setting will no longer have"
-            " any effect. Unset `PREFECT_SERVER_UI_V2_ENABLED` to use the V2 UI."
-        )
-    v1_base_url, v2_base_url = _resolve_ui_base_urls(PREFECT_UI_SERVE_BASE.value())
-    ui_settings_path = _join_ui_path(v1_base_url, "ui-settings")
-    static_directory_root = prefect.settings.PREFECT_UI_STATIC_DIRECTORY.value()
-    mounted_bundles: dict[UIVersion, UIBundle] = {}
+    mounted = False
 
     if os.name == "nt":
         # Windows defaults to text/plain for .js files
         mimetypes.init()
         mimetypes.add_type("application/javascript", ".js")
-
-    def available_ui_versions() -> list[UIVersion]:
-        return [version for version in ("v1", "v2") if version in mounted_bundles]
-
-    def default_ui() -> UIVersion:
-        available_uis = available_ui_versions()
-        if configured_default_ui in available_uis:
-            return configured_default_ui
-        if available_uis:
-            return available_uis[0]
-        return configured_default_ui
-
-    def build_static_dir(version: UIVersion, default_subpath: str) -> str:
-        if static_directory_root:
-            if version == "v1" and _looks_like_ui_static_bundle(static_directory_root):
-                return static_directory_root
-            return os.path.join(static_directory_root, version)
-        return default_subpath
-
-    bundles = [
-        UIBundle(
-            version="v1",
-            source_static_path=str(prefect.__ui_static_path__),
-            static_dir=build_static_dir("v1", str(prefect.__ui_static_subpath__)),
-            base_url=v1_base_url,
-            cache_key=f"v1:{prefect.__version__}:{v1_base_url}",
-        ),
-        UIBundle(
-            version="v2",
-            source_static_path=str(prefect.__ui_v2_static_path__),
-            static_dir=build_static_dir("v2", str(prefect.__ui_v2_static_subpath__)),
-            base_url=v2_base_url,
-            cache_key=f"v2:{prefect.__version__}:{v2_base_url}",
-        ),
-    ]
 
     @ui_app.get(ui_settings_path)
     def ui_settings() -> UISettings:  # type: ignore[reportUnusedFunction]
@@ -758,10 +691,9 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
             if prefect.settings.PREFECT_SERVER_API_AUTH_STRING.value()
             else None,
             flags=[],
-            default_ui=default_ui(),
-            available_uis=available_ui_versions(),
-            v1_base_url=v1_base_url if "v1" in mounted_bundles else None,
-            v2_base_url=v2_base_url if "v2" in mounted_bundles else None,
+            default_ui="v2",
+            available_uis=["v2"] if mounted else [],
+            v2_base_url=v2_base_url if mounted else None,
             scheduler_lookahead=UISchedulerLookaheadSettings(
                 min_runs=scheduler_settings.min_runs,
                 min_scheduled_time_seconds=(
@@ -775,55 +707,30 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
         )
 
     @ui_app.middleware("http")
-    async def redirect_to_preferred_ui(request: Request, call_next: Any):  # type: ignore[reportUnusedFunction]
-        scope_path = request.scope["path"]
-        path = scope_path.removeprefix(request.scope.get("root_path", "")) or "/"
-
+    async def redirect_legacy_ui(request: Request, call_next: Any):  # type: ignore[reportUnusedFunction]
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        path = request.scope["path"].removeprefix(root_path) or "/"
         if (
-            not _is_html_navigation(request)
-            or not available_ui_versions()
-            or path.endswith("/ui-settings")
+            not mounted
+            or not _is_html_navigation(request)
+            or path == ui_settings_path
+            or not _path_targets_ui(path, base_url)
+            or path.startswith(f"{v2_base_url}/")
         ):
             return await call_next(request)
 
-        requested_ui: UIVersion | None = None
-        relative_path: str | None = None
-        if _path_targets_ui(path, v2_base_url):
-            requested_ui = "v2"
-            relative_path = _relative_ui_path(path, v2_base_url)
-        elif _path_targets_ui(path, v1_base_url):
-            requested_ui = "v1"
-            relative_path = _relative_ui_path(path, v1_base_url)
-
-        if requested_ui is None or relative_path is None:
-            return await call_next(request)
-
-        if requested_ui == "v2":
-            if requested_ui in mounted_bundles:
-                return await call_next(request)
-        elif relative_path != "/":
-            return await call_next(request)
-
-        requested_cookie_ui = request.cookies.get(UI_VERSION_COOKIE_NAME)
-        preferred_ui = (
-            requested_cookie_ui
-            if requested_cookie_ui in available_ui_versions()
-            else default_ui()
-        )
-
-        if preferred_ui == requested_ui:
-            return await call_next(request)
-
-        redirect_path = _build_ui_path(
-            mounted_bundles[preferred_ui].base_url,
-            relative_path,
-        )
-        scope_prefix = (
-            scope_path[: -len(path)]
-            if scope_path.endswith(path) and path != "/"
-            else request.scope.get("root_path", "")
-        )
-        redirect_url = f"{scope_prefix}{redirect_path}"
+        # Use a path-only Location so a proxy's internal host is never exposed.
+        # Preserve escaped route parameters and the slash required by Mount.
+        relative_path = "/"
+        if path not in (base_url, v2_base_url):
+            prefix = base_url.rstrip("/")
+            relative_path = path.removeprefix(prefix)
+            if raw_path := request.scope.get("raw_path"):
+                raw = raw_path.decode("ascii")
+                visible_prefix = root_path + prefix
+                if raw.startswith(visible_prefix + "/"):
+                    relative_path = raw.removeprefix(visible_prefix)
+        redirect_url = f"{root_path}{v2_base_url}{relative_path}"
         if request.url.query:
             redirect_url = f"{redirect_url}?{request.url.query}"
         return RedirectResponse(
@@ -867,42 +774,46 @@ def create_ui_app(ephemeral: bool) -> FastAPI:
 
     ui_app.add_middleware(GZipMiddleware)
 
-    if prefect.settings.PREFECT_UI_ENABLED.value() and not ephemeral:
-        for bundle in bundles:
-            if not os.path.exists(bundle.source_static_path):
-                continue
-
-            if not reference_file_matches_cache_key(bundle):
-                lock_path = os.path.join(
-                    os.path.dirname(bundle.static_dir),
-                    f".{bundle.version}_ui_static.lock",
-                )
-                lock = FileLock(lock_path, timeout=90)
-                try:
-                    lock.acquire()
-                    try:
-                        # Re-check after acquiring the lock; another worker
-                        # may have completed the copy while we waited.
-                        if not reference_file_matches_cache_key(bundle):
-                            create_ui_static_subpath(bundle)
-                    finally:
-                        lock.release()
-                except OSError as exc:
-                    log_ui_static_copy_error(bundle, exc, logger)
-                    continue
-
-            mounted_bundles[bundle.version] = bundle
-
-        for version in ("v2", "v1"):
-            bundle = mounted_bundles.get(version)
-            if bundle is None:
-                continue
-
-            ui_app.frontend(
-                bundle.base_url,
-                directory=bundle.static_dir,
-                fallback="index.html",
+    if (
+        prefect.settings.PREFECT_UI_ENABLED.value()
+        and not ephemeral
+        and os.path.exists(bundle.source_static_path)
+    ):
+        if not reference_file_matches_cache_key(bundle):
+            lock_path = os.path.join(
+                os.path.dirname(bundle.static_dir),
+                f".{bundle.version}_ui_static.lock",
             )
+            lock = FileLock(lock_path, timeout=90)
+            try:
+                lock.acquire()
+                try:
+                    # Re-check after acquiring the lock; another worker
+                    # may have completed the copy while we waited.
+                    if not reference_file_matches_cache_key(bundle):
+                        create_ui_static_subpath(bundle)
+                finally:
+                    lock.release()
+            except OSError as exc:
+                log_ui_static_copy_error(bundle, exc, logger)
+                return ui_app
+
+        ui_app.frontend(
+            bundle.base_url,
+            directory=bundle.static_dir,
+            fallback="index.html",
+        )
+        mounted = True
+
+        # Browsers never reach this route because the middleware redirects them.
+        # Load balancers often probe the root path and expect a 200.
+        @ui_app.api_route(
+            _join_ui_path(base_url, "/"),
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def ui_root() -> FileResponse:  # type: ignore[reportUnusedFunction]
+            return FileResponse(os.path.join(bundle.static_dir, "index.html"))
 
     return ui_app
 
@@ -1065,7 +976,17 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if app in LIFESPAN_RAN_FOR_APP:
-            yield
+            try:
+                yield
+            finally:
+                # Cached app reuse skips the services/worker teardown
+                # below, so drain deferred publishers here too; otherwise
+                # a delayed publisher is cancelled when the loop closes.
+                from prefect.server.orchestration.instrumentation_policies import (
+                    drain_pending_flow_run_state_events,
+                )
+
+                await drain_pending_flow_run_state_events()
             return
 
         await run_migrations()
@@ -1081,24 +1002,23 @@ def create_app(
             else Service
         )
 
-        async with AsyncExitStack() as stack:
-            docket = await stack.enter_async_context(
-                Docket(
-                    name=settings.server.docket.name,
-                    url=settings.server.docket.url.get_secret_value(),
-                    execution_ttl=timedelta(0),
-                )
-            )
-            await stack.enter_async_context(
-                background_worker(
-                    docket, ephemeral=ephemeral, webserver_only=webserver_only
-                )
-            )
+        async with Docket(
+            name=settings.server.docket.name,
+            url=settings.server.docket.url.get_secret_value(),
+            execution_ttl=timedelta(0),
+        ) as docket:
             api_app.state.docket = docket
-            if Services:
-                await stack.enter_async_context(Services.running())
-            LIFESPAN_RAN_FOR_APP.add(app)
-            yield
+            # On shutdown the background worker finishes its in-flight jobs
+            # and publishes their deferred state events before the services
+            # consuming those events stop.
+            async with background_worker_with_services(
+                docket,
+                Services.running() if Services else nullcontext(),
+                ephemeral=ephemeral,
+                webserver_only=webserver_only,
+            ):
+                LIFESPAN_RAN_FOR_APP.add(app)
+                yield
 
     def on_service_exit(service: Service, task: asyncio.Task[None]) -> None:
         """

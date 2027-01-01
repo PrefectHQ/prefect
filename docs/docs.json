@@ -170,7 +170,8 @@
             "pages": [
               "v3/how-to-guides/configuration/store-secrets",
               "v3/how-to-guides/configuration/variables",
-              "v3/how-to-guides/configuration/manage-settings"
+              "v3/how-to-guides/configuration/manage-settings",
+              "v3/how-to-guides/configuration/cli-scripting"
             ]
           },
           {
@@ -1846,6 +1847,7 @@
           {
             "group": "OSS",
             "pages": [
+              "v3/release-notes/oss/version-3-10",
               "v3/release-notes/oss/version-3-9",
               "v3/release-notes/oss/version-3-8",
               "v3/release-notes/oss/version-3-7",

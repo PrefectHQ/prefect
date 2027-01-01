@@ -10789,7 +10789,7 @@ export interface components {
             /**
              * Memo Store Path
              * Format: path
-             * @description Path to the memo store file. Defaults to $PREFECT_HOME/memo_store.toml
+             * @description Deprecated and unused. Block auto-registration memoization is stored in the server database.
              */
             memo_store_path?: string;
             /**
@@ -10876,7 +10876,7 @@ export interface components {
             enabled: boolean;
             /**
              * V2 Enabled
-             * @description Whether neutral UI entry points should default to the V2 UI instead of V1 when the browser has no saved UI preference. Set to false to restore V1 as the default for browsers without a saved preference. Deprecated: the V1 UI will be removed in Prefect 3.10, after which this setting will have no effect.
+             * @description Deprecated. This setting has no effect since Prefect 3.10. The server only serves the V2 UI.
              * @default true
              */
             v2_enabled: boolean;

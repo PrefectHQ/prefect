@@ -5,7 +5,7 @@ import type {
 	OnChangeFn,
 	PaginationState,
 } from "@tanstack/react-table";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { DeploymentWithFlow } from "@/api/deployments";
 import type { components } from "@/api/prefect";
 import { DeploymentTagsSelect } from "@/components/deployments/deployment-tags-select";
@@ -232,16 +232,24 @@ export const DeploymentsDataTable = ({
 		[setColumnSizing],
 	);
 
+	const handleDelete = useCallback(
+		(deployment: DeploymentWithFlow) => {
+			const name = deployment.flow?.name
+				? `${deployment.flow.name}/${deployment.name}`
+				: deployment.name;
+			confirmDelete({ ...deployment, name });
+		},
+		[confirmDelete],
+	);
+
+	const columns = useMemo(
+		() => createColumns({ onDelete: handleDelete }),
+		[handleDelete],
+	);
+
 	const table = useTable({
 		data: deployments,
-		columns: createColumns({
-			onDelete: (deployment) => {
-				const name = deployment.flow?.name
-					? `${deployment.flow?.name}/${deployment.name}`
-					: deployment.name;
-				confirmDelete({ ...deployment, name });
-			},
-		}),
+		columns,
 		getRowId: (deployment) => deployment.id,
 		pageCount,
 		manualPagination: true,

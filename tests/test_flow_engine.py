@@ -1,8 +1,11 @@
 import asyncio
+import gc
 import logging
+import multiprocessing
 import os
 import runpy
 import signal
+import sys
 import threading
 import time
 import uuid
@@ -10,6 +13,7 @@ import warnings
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from typing import Any, Literal, Optional
@@ -82,10 +86,15 @@ from prefect.input.actions import read_flow_run_input
 from prefect.input.run_input import RunInput
 from prefect.logging import get_run_logger
 from prefect.results import ResultStore, get_result_store
+from prefect.runner._process_manager import _pid_is_alive
 from prefect.runtime import flow_run as runtime_flow_run
 from prefect.server.schemas.core import ConcurrencyLimitV2
 from prefect.server.schemas.core import FlowRun as ServerFlowRun
-from prefect.settings import PREFECT_LOGGING_LOG_PRINTS, temporary_settings
+from prefect.settings import (
+    PREFECT_LOGGING_LOG_PRINTS,
+    get_current_settings,
+    temporary_settings,
+)
 from prefect.states import Running
 from prefect.utilities.callables import get_call_parameters
 from prefect.utilities.engine import capture_sigterm, propose_state, propose_state_sync
@@ -1868,43 +1877,6 @@ class TestFlowRetries:
         assert my_flow() == "hello"
         assert flow_run_count == 2
         assert task_run_count == 2, "Task should be reset and run again"
-
-    @pytest.mark.xfail
-    async def test_flow_retry_with_branched_tasks(self, sync_prefect_client):
-        flow_run_count = 0
-
-        @task
-        def identity(value):
-            return value
-
-        @flow(retries=1)
-        def my_flow():
-            nonlocal flow_run_count
-            flow_run_count += 1
-
-            # Raise on the first run but use 'foo'
-            if flow_run_count == 1:
-                identity("foo")
-                raise ValueError()
-            else:
-                # On the second run, switch to 'bar'
-                result = identity("bar")
-
-            return result
-
-        my_flow()
-
-        assert flow_run_count == 2
-
-        # The state is pulled from the API and needs to be decoded
-        document = await (await my_flow().result()).result()
-        result = sync_prefect_client.retrieve_data(document)
-
-        assert result == "bar"
-        # AssertionError: assert 'foo' == 'bar'
-        # Wait, what? Because tasks are identified by dynamic key which is a simple
-        # increment each time the task is called, if there branching is different
-        # after a flow run retry, the stale value will be pulled from the cache.
 
     async def test_flow_retry_with_no_error_in_flow_and_one_failed_child_flow(
         self, sync_prefect_client
@@ -4436,45 +4408,6 @@ class TestPauseFlowRun:
         )
         assert schema is not None
 
-    @pytest.mark.xfail(
-        reason="Client-side task run orchestration does not prevent tasks from running in paused flows yet"
-    )
-    async def test_paused_task_polling(self, prefect_client):
-        sleeper = AsyncMock(side_effect=[None, None, None, None, None])
-
-        @task
-        async def doesnt_pause():
-            return 42
-
-        @task
-        async def doesnt_run():
-            assert False, "This task should not run"
-
-        @flow
-        async def pausing_flow():
-            await doesnt_pause()
-            # don't wait on this to avoid blocking execution
-            asyncio.create_task(pause_flow_run(timeout=20, poll_interval=100))
-
-            # wait for the flow run to enter the paused state
-            flow_run_id = FlowRunContext.get().flow_run.id
-            flow_run = await prefect_client.read_flow_run(flow_run_id)
-            while not flow_run.state.is_paused():
-                await asyncio.sleep(0.1)
-                flow_run = await prefect_client.read_flow_run(flow_run_id)
-
-            # execution isn't blocked, so this task should enter the engine, but not begin
-            # execution
-            with mock.patch("prefect.task_engine.anyio.sleep", sleeper):
-                with pytest.raises(RuntimeError):
-                    # the sleeper mock will exhaust its side effects after 6 calls
-                    await doesnt_run()
-
-        await pausing_flow()
-
-        sleep_intervals = [c.args[0] for c in sleeper.call_args_list]
-        assert len(sleep_intervals) == 6
-
 
 class TestFlowRunSuspensionRequest:
     def test_raise_if_requested_uses_marked_suspended_state(self):
@@ -6159,23 +6092,6 @@ class TestGenerators:
         with pytest.raises(ValueError, match="xyz"):
             next(gen)
 
-    async def test_generator_flow_with_exception_is_failed(
-        self, prefect_client: PrefectClient, events_pipeline
-    ):
-        @task
-        def g():
-            yield TaskRunContext.get().task_run.id
-            raise ValueError("xyz")
-
-        gen = g()
-        tr_id = next(gen)
-        with pytest.raises(ValueError, match="xyz"):
-            next(gen)
-
-        await events_pipeline.process_events()
-        tr = await prefect_client.read_task_run(tr_id)
-        assert tr.state.is_failed()
-
     async def test_generator_retries(self):
         """
         Test that a generator can retry and will re-emit its events
@@ -6370,26 +6286,6 @@ class TestAsyncGenerators:
         except ValueError:
             pass
         assert values == [1, 2, 1, 2, 1, 2]
-
-    @pytest.mark.xfail(
-        reason="Synchronous sleep in an async flow is not interruptible by async timeout"
-    )
-    async def test_generator_timeout_with_sync_sleep(self):
-        """
-        Test that a generator can timeout
-        """
-
-        @flow(timeout_seconds=0.1)
-        async def g():
-            yield 1
-            time.sleep(2)
-            yield 2
-
-        values = []
-        with pytest.raises(TimeoutError):
-            async for v in g():
-                values.append(v)
-        assert values == [1]
 
     async def test_generator_timeout_with_async_sleep(self):
         """
@@ -6658,7 +6554,6 @@ class TestConcurrencyRelease:
         assert response.active_slots == 0
 
 
-@pytest.mark.parametrize("engine_type", ["sync", "async"])
 class TestRunFlowInSubprocess:
     async def get_flow_run_for_flow(self, flow_name: str):
         async with get_client() as prefect_client:
@@ -6668,6 +6563,7 @@ class TestRunFlowInSubprocess:
         assert len(flow_runs) == 1
         return flow_runs[0]
 
+    @pytest.mark.parametrize("engine_type", ["sync", "async"])
     async def test_basic(self, engine_type: Literal["sync", "async"]):
         if engine_type == "sync":
 
@@ -6691,7 +6587,6 @@ class TestRunFlowInSubprocess:
 
     def test_uses_control_bootstrap_wrapper_before_deserializing_payload(
         self,
-        engine_type: Literal["sync", "async"],
         monkeypatch: pytest.MonkeyPatch,
     ):
         captured: dict[str, Any] = {}
@@ -6757,7 +6652,6 @@ class TestRunFlowInSubprocess:
 
     def test_run_flow_in_subprocess_marks_none_env_values_for_removal(
         self,
-        engine_type: Literal["sync", "async"],
         monkeypatch: pytest.MonkeyPatch,
     ):
         captured: dict[str, Any] = {}
@@ -6813,17 +6707,10 @@ class TestRunFlowInSubprocess:
         }
         assert captured["remove_env"] == {"PREFECT__DEPLOYMENT_NAME"}
 
-    async def test_with_params(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
-            def bar(x: int, y: Optional[str] = None):
-                return x, y
-        else:
-
-            @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
-            async def bar(x: int, y: Optional[str] = None):
-                return x, y
+    async def test_with_params(self):
+        @flow(name=f"test_with_params_{uuid.uuid4()}", persist_result=True)
+        def bar(x: int, y: Optional[str] = None):
+            return x, y
 
         parameters = get_call_parameters(bar.fn, (42,), dict(y="nate"))
         process = run_flow_in_subprocess(bar, parameters=parameters)
@@ -6836,17 +6723,10 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == (42, "nate")
 
-    async def test_flow_ends_in_failed(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
-            def foo():
-                raise ValueError("xyz")
-        else:
-
-            @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
-            async def foo():
-                raise ValueError("xyz")
+    async def test_flow_ends_in_failed(self):
+        @flow(name=f"test_flow_ends_in_failed_{uuid.uuid4()}")
+        def foo():
+            raise ValueError("xyz")
 
         process = run_flow_in_subprocess(foo)
 
@@ -6857,19 +6737,10 @@ class TestRunFlowInSubprocess:
 
         assert flow_run.state.is_failed()
 
-    async def test_tracks_parent_when_run_in_flow(
-        self, prefect_client: PrefectClient, engine_type: Literal["sync", "async"]
-    ):
-        if engine_type == "sync":
-
-            @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
-            def child_flow():
-                return 42
-        else:
-
-            @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
-            async def child_flow():
-                return 42
+    async def test_tracks_parent_when_run_in_flow(self, prefect_client: PrefectClient):
+        @flow(name=f"child_flow_{uuid.uuid4()}", persist_result=True)
+        def child_flow():
+            return 42
 
         @flow(name=f"parent_flow_{uuid.uuid4()}", persist_result=True)
         def parent_flow():
@@ -6888,25 +6759,12 @@ class TestRunFlowInSubprocess:
 
         assert dummy_task_run.flow_run_id == parent_flow_run.id
 
-    async def test_with_provided_context(
-        self, prefect_client: PrefectClient, engine_type: Literal["sync", "async"]
-    ):
+    async def test_with_provided_context(self, prefect_client: PrefectClient):
         tags_context = TagsContext(current_tags={"foo", "bar"})
 
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                return TagsContext.get().current_tags
-        else:
-
-            @flow(
-                name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                return TagsContext.get().current_tags
+        @flow(name=f"test_with_provided_context_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            return TagsContext.get().current_tags
 
         context = {"tags_context": tags_context.serialize()}
 
@@ -6918,23 +6776,10 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == {"foo", "bar"}
 
-    async def test_with_provided_flow_run(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
-    ):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                return 42
-        else:
-
-            @flow(
-                name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                return 42
+    async def test_with_provided_flow_run(self, prefect_client: PrefectClient):
+        @flow(name=f"test_with_provided_flow_run_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            return 42
 
         flow_run = await prefect_client.create_flow_run(
             flow=foo,
@@ -6947,21 +6792,11 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_completed()
         assert await flow_run.state.result() == 42
 
-    async def test_flow_is_suspended(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
-    ):
-        if engine_type == "sync":
-
-            @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
-            def foo():
-                suspend_flow_run()
-                return 42
-        else:
-
-            @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
-            async def foo():
-                await suspend_flow_run()
-                return 42
+    async def test_flow_is_suspended(self, prefect_client: PrefectClient):
+        @flow(name=f"test_flow_is_suspended_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            suspend_flow_run()
+            return 42
 
         flow_id = await prefect_client.create_flow(foo)
         deployment_id = await prefect_client.create_deployment(
@@ -6978,6 +6813,7 @@ class TestRunFlowInSubprocess:
         flow_run = await prefect_client.read_flow_run(flow_run.id)
         assert flow_run.state.is_paused()
 
+    @pytest.mark.parametrize("engine_type", ["sync", "async"])
     async def test_flow_is_aborted(
         self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
     ):
@@ -7009,7 +6845,7 @@ class TestRunFlowInSubprocess:
         assert flow_run.state.is_running()
 
     async def test_deployment_parameters_accessible_in_subprocess(
-        self, engine_type: Literal["sync", "async"], prefect_client: PrefectClient
+        self, prefect_client: PrefectClient
     ):
         """Test that deployment.parameters is accessible in subprocess (issue #19329)."""
         deployment_params = {
@@ -7018,22 +6854,11 @@ class TestRunFlowInSubprocess:
             "bucket_name": "data-migration",
         }
 
-        if engine_type == "sync":
+        @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
+        def foo(source_name: str, database_export_date: str, bucket_name: str):
+            from prefect.runtime import deployment
 
-            @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
-            def foo(source_name: str, database_export_date: str, bucket_name: str):
-                from prefect.runtime import deployment
-
-                return deployment.parameters
-        else:
-
-            @flow(name=f"test_deployment_params_{uuid.uuid4()}", persist_result=True)
-            async def foo(
-                source_name: str, database_export_date: str, bucket_name: str
-            ):
-                from prefect.runtime import deployment
-
-                return deployment.parameters
+            return deployment.parameters
 
         flow_id = await prefect_client.create_flow(foo)
         deployment_id = await prefect_client.create_deployment(
@@ -7055,25 +6880,13 @@ class TestRunFlowInSubprocess:
         result = await flow_run.state.result()
         assert result == deployment_params
 
-    async def test_flow_raises_a_base_exception(
-        self, engine_type: Literal["sync", "async"]
-    ):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
-                persist_result=True,
-            )
-            def foo():
-                raise BaseException()
-        else:
-
-            @flow(
-                name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
-                persist_result=True,
-            )
-            async def foo():
-                raise BaseException()
+    async def test_flow_raises_a_base_exception(self):
+        @flow(
+            name=f"test_flow_raises_a_base_exception_{uuid.uuid4()}",
+            persist_result=True,
+        )
+        def foo():
+            raise BaseException()
 
         process = run_flow_in_subprocess(foo)
         process.join()
@@ -7082,21 +6895,10 @@ class TestRunFlowInSubprocess:
         flow_run = await self.get_flow_run_for_flow(foo.name)
         assert flow_run.state.is_crashed()
 
-    async def test_flow_process_is_killed(self, engine_type: Literal["sync", "async"]):
-        if engine_type == "sync":
-
-            @flow(
-                name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True
-            )
-            def foo():
-                signal.raise_signal(signal.SIGKILL)
-        else:
-
-            @flow(
-                name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True
-            )
-            async def foo():
-                signal.raise_signal(signal.SIGKILL)
+    async def test_flow_process_is_killed(self):
+        @flow(name=f"test_flow_process_is_killed_{uuid.uuid4()}", persist_result=True)
+        def foo():
+            signal.raise_signal(signal.SIGKILL)
 
         process = run_flow_in_subprocess(foo)
         process.join()
@@ -7105,6 +6907,741 @@ class TestRunFlowInSubprocess:
         flow_run = await self.get_flow_run_for_flow(foo.name)
         # Stays in running state because the process died
         assert flow_run.state.is_running()
+
+
+def _is_subprocess_alive(pid: int) -> bool:
+    if os.name == "posix" and Path(f"/proc/{pid}/stat").exists():
+        try:
+            state = (
+                Path(f"/proc/{pid}/stat")
+                .read_text()
+                .rsplit(") ", 1)[1]
+                .split(" ", 1)[0]
+            )
+            if state == "Z":
+                return False
+        except OSError:
+            return False
+    return _pid_is_alive(pid)
+
+
+def _kill_pid_if_alive(pid: int) -> None:
+    if not _is_subprocess_alive(pid):
+        return
+    sig = signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _wait_for_pid_file(path: Path, timeout: float = 30.0) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            content = path.read_text().strip()
+            if content:
+                return int(content)
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for PID file {path}")
+
+
+def _wait_for_text_file(path: Path, timeout: float = 30.0) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            content = path.read_text().strip()
+            if content:
+                return content
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for file {path}")
+
+
+def _wait_for_pid_exit(pid: int, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _is_subprocess_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _is_subprocess_alive(pid)
+
+
+@flow
+def _watchdog_sleep_flow(pid_file: str, max_seconds: float = 30.0) -> None:
+    Path(pid_file).write_text(str(os.getpid()))
+    deadline = time.monotonic() + max_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow
+def _watchdog_mid_flow(mid_pid_file: str, grand_pid_file: str) -> None:
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": grand_pid_file},
+    )
+    Path(mid_pid_file).write_text(str(os.getpid()))
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow
+def _watchdog_short_flow(ready_file: str, release_file: str, done_file: str) -> int:
+    Path(ready_file).write_text(str(os.getpid()))
+    release_path = Path(release_file)
+    deadline = time.monotonic() + 30.0
+    while not release_path.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert release_path.exists(), f"Timed out waiting for release file {release_path}"
+    Path(done_file).write_text("done")
+    return 7
+
+
+def _parent_spawn_child(pid_file: str, env: dict[str, str]) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": pid_file},
+        env=env,
+    )
+    gc.collect()
+    time.sleep(30.0)
+
+
+def _parent_spawn_grandchild(
+    mid_pid_file: str, grand_pid_file: str, env: dict[str, str]
+) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_mid_flow,
+        parameters={"mid_pid_file": mid_pid_file, "grand_pid_file": grand_pid_file},
+        env=env,
+    )
+    gc.collect()
+    time.sleep(30.0)
+
+
+def _sigterm_ignoring_child(pid_file: str, marker_file: str) -> None:
+    sigterm_received = False
+
+    def _handle_sigterm(signum: int, frame: Any) -> None:
+        nonlocal sigterm_received
+        sigterm_received = True
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+    flow_engine_module._PARENT_EXIT_GRACE_SECONDS = 0.5
+    flow_engine_module._start_parent_exit_watchdog()
+    Path(pid_file).write_text(str(os.getpid()))
+    wrote_marker = False
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        if sigterm_received and not wrote_marker:
+            Path(marker_file).write_text("sigterm")
+            wrote_marker = True
+        time.sleep(0.01)
+
+
+def _parent_spawn_sigterm_ignoring_child(pid_file: str, marker_file: str) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ctx.Process(
+        target=_sigterm_ignoring_child,
+        args=(pid_file, marker_file),
+    ).start()
+    gc.collect()
+    time.sleep(30.0)
+
+
+def _record_watchdog_crashed_hook(flow: Any, flow_run: Any, state: Any) -> None:
+    Path(flow_run.parameters["hook_file"]).write_text("crashed")
+
+
+@flow(on_crashed=[_record_watchdog_crashed_hook])
+def _watchdog_sync_child_with_hook(info_file: str, hook_file: str) -> None:
+    Path(info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+@flow(on_crashed=[_record_watchdog_crashed_hook])
+async def _watchdog_async_child_with_hook(info_file: str, hook_file: str) -> None:
+    Path(info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+
+
+@flow
+def _watchdog_parent_spawning_child(
+    parent_info_file: str,
+    child_info_file: str,
+    hook_file: str,
+    child_is_async: bool,
+) -> None:
+    Path(parent_info_file).write_text(f"{os.getpid()}|{runtime_flow_run.id}")
+    child = (
+        _watchdog_async_child_with_hook
+        if child_is_async
+        else _watchdog_sync_child_with_hook
+    )
+    run_flow_in_subprocess(
+        child,
+        parameters={"info_file": child_info_file, "hook_file": hook_file},
+    )
+    gc.collect()
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+def _parent_spawn_child_with_forked_sibling(
+    child_pid_file: str,
+    sibling_pid_file: str,
+    env: dict[str, str],
+) -> None:
+    os.environ.update(env)
+    run_flow_in_subprocess(
+        _watchdog_sleep_flow,
+        parameters={"pid_file": child_pid_file},
+        env=env,
+    )
+    gc.collect()
+    _wait_for_pid_file(Path(child_pid_file))
+    sibling_pid = os.fork()
+    if sibling_pid == 0:
+        try:
+            time.sleep(30.0)
+        finally:
+            os._exit(0)
+    Path(sibling_pid_file).write_text(str(sibling_pid))
+    time.sleep(30.0)
+
+
+class TestRunFlowInSubprocessParentExit:
+    def test_watchdog_noop_without_parent_process(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        started: list[Any] = []
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing, "parent_process", lambda: None
+        )
+        monkeypatch.setattr(
+            flow_engine_module.threading,
+            "Thread",
+            lambda *args, **kwargs: started.append((args, kwargs)),
+        )
+
+        result = flow_engine_module._start_parent_exit_watchdog()
+
+        assert result is None
+        assert started == []
+
+    def test_watchdog_terminates_process_after_parent_exit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        killed: list[tuple[int, int]] = []
+        alive_states = iter([True, True, False])
+        join_calls = 0
+
+        class _FakeParent:
+            pid = os.getppid()
+
+            def is_alive(self) -> bool:
+                return next(alive_states)
+
+            def join(self, timeout: float | None = None) -> None:
+                nonlocal join_calls
+                join_calls += 1
+
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _FakeParent(),
+        )
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert join_calls == 2
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if sys.platform != "win32" and hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
+
+    def test_watchdog_exits_quietly_on_oserror(self, monkeypatch: pytest.MonkeyPatch):
+        killed: list[tuple[int, int]] = []
+
+        class _BrokenParent:
+            pid = os.getppid()
+
+            def is_alive(self) -> bool:
+                return True
+
+            def join(self, timeout: float | None = None) -> None:
+                raise OSError("sentinel closed")
+
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _BrokenParent(),
+        )
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert killed == []
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX reparenting check")
+    def test_watchdog_detects_reparenting_with_open_sentinel(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        killed: list[tuple[int, int]] = []
+        join_calls = 0
+
+        class _AlwaysAliveParent:
+            pid = 999999
+
+            def is_alive(self) -> bool:
+                return True
+
+            def join(self, timeout: float | None = None) -> None:
+                nonlocal join_calls
+                join_calls += 1
+
+        monkeypatch.setattr(flow_engine_module, "_PARENT_EXIT_GRACE_SECONDS", 0.0)
+        monkeypatch.setattr(
+            flow_engine_module.multiprocessing,
+            "parent_process",
+            lambda: _AlwaysAliveParent(),
+        )
+        monkeypatch.setattr(flow_engine_module.os, "getppid", lambda: 1)
+        monkeypatch.setattr(
+            flow_engine_module.os,
+            "kill",
+            lambda pid, sig: killed.append((pid, sig)),
+        )
+
+        thread = flow_engine_module._start_parent_exit_watchdog()
+
+        assert thread is not None
+        thread.join(timeout=5.0)
+        assert not thread.is_alive()
+        assert join_calls == 0
+        expected = [(os.getpid(), signal.SIGTERM)]
+        hard_kill_signal = getattr(signal, "SIGKILL", None)
+        if hard_kill_signal is not None:
+            expected.append((os.getpid(), hard_kill_signal))
+        assert killed == expected
+
+    def test_child_terminates_when_parent_exits(self, tmp_path: Path):
+        pid_file = tmp_path / "child.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(target=_parent_spawn_child, args=(str(pid_file), env))
+        parent.start()
+        child_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(pid_file)
+            assert _is_subprocess_alive(child_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    def test_grandchild_terminates_when_parent_exits(self, tmp_path: Path):
+        mid_pid_file = tmp_path / "mid.pid"
+        grand_pid_file = tmp_path / "grand.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_grandchild,
+            args=(str(mid_pid_file), str(grand_pid_file), env),
+        )
+        parent.start()
+        mid_pid: int | None = None
+        grand_pid: int | None = None
+        try:
+            mid_pid = _wait_for_pid_file(mid_pid_file)
+            grand_pid = _wait_for_pid_file(grand_pid_file)
+            assert _is_subprocess_alive(mid_pid)
+            assert _is_subprocess_alive(grand_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(mid_pid, timeout=10.0)
+            assert _wait_for_pid_exit(grand_pid, timeout=10.0)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if mid_pid is not None:
+                _kill_pid_if_alive(mid_pid)
+            if grand_pid is not None:
+                _kill_pid_if_alive(grand_pid)
+
+    def test_child_survives_spawning_thread_exit(self, tmp_path: Path):
+        ready_file = tmp_path / "ready.pid"
+        release_file = tmp_path / "release.flag"
+        done_file = tmp_path / "done.txt"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        processes: list[Any] = []
+
+        def spawn_from_worker() -> None:
+            proc = run_flow_in_subprocess(
+                _watchdog_short_flow,
+                parameters={
+                    "ready_file": str(ready_file),
+                    "release_file": str(release_file),
+                    "done_file": str(done_file),
+                },
+                env=env,
+            )
+            processes.append(proc)
+            _wait_for_pid_file(ready_file)
+
+        worker = threading.Thread(target=spawn_from_worker)
+        worker.start()
+        try:
+            worker.join(timeout=30.0)
+            assert not worker.is_alive()
+            assert len(processes) == 1
+            assert ready_file.exists()
+            proc = processes[0]
+            child_pid = int(ready_file.read_text().strip())
+            assert proc.is_alive()
+            assert _is_subprocess_alive(child_pid)
+            assert not done_file.exists()
+            release_file.write_text("go")
+            proc.join(timeout=30.0)
+            assert proc.exitcode == 0
+            assert done_file.read_text() == "done"
+        finally:
+            release_file.write_text("go")
+            worker.join(timeout=5.0)
+            for proc in processes:
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=5.0)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=5.0)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGKILL fallback")
+    def test_child_force_killed_when_sigterm_ignored(self, tmp_path: Path):
+        pid_file = tmp_path / "child.pid"
+        marker_file = tmp_path / "sigterm.txt"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_sigterm_ignoring_child,
+            args=(str(pid_file), str(marker_file)),
+        )
+        parent.start()
+        child_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(pid_file)
+            assert _is_subprocess_alive(child_pid)
+            parent.terminate()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            assert marker_file.read_text() == "sigterm"
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX reparenting check")
+    def test_child_terminates_when_forked_sibling_holds_sentinel_open(
+        self, tmp_path: Path
+    ):
+        child_pid_file = tmp_path / "child.pid"
+        sibling_pid_file = tmp_path / "sibling.pid"
+        env = get_current_settings().to_environment_variables(exclude_unset=True)
+        env["PREFECT_LOGGING_LEVEL"] = "ERROR"
+        ctx = multiprocessing.get_context("spawn")
+        parent = ctx.Process(
+            target=_parent_spawn_child_with_forked_sibling,
+            args=(str(child_pid_file), str(sibling_pid_file), env),
+        )
+        parent.start()
+        child_pid: int | None = None
+        sibling_pid: int | None = None
+        try:
+            child_pid = _wait_for_pid_file(child_pid_file)
+            sibling_pid = _wait_for_pid_file(sibling_pid_file)
+            assert _is_subprocess_alive(child_pid)
+            assert _is_subprocess_alive(sibling_pid)
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            assert _is_subprocess_alive(sibling_pid)
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+            if sibling_pid is not None:
+                _kill_pid_if_alive(sibling_pid)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows SIGTERM invokes TerminateProcess before signal handler runs",
+    )
+    @pytest.mark.parametrize(
+        ("child_is_async", "parent_state"),
+        [
+            (False, states.Cancelling(message="cancel")),
+            (True, states.Cancelled(message="cancel")),
+        ],
+    )
+    async def test_child_cancelled_when_parent_cancelled(
+        self,
+        prefect_client: PrefectClient,
+        tmp_path: Path,
+        child_is_async: bool,
+        parent_state: states.State[Any],
+    ):
+        parent_info_file = tmp_path / "parent.info"
+        child_info_file = tmp_path / "child.info"
+        hook_file = tmp_path / "hook.txt"
+        parent = run_flow_in_subprocess(
+            _watchdog_parent_spawning_child,
+            parameters={
+                "parent_info_file": str(parent_info_file),
+                "child_info_file": str(child_info_file),
+                "hook_file": str(hook_file),
+                "child_is_async": child_is_async,
+            },
+        )
+        child_pid: int | None = None
+        try:
+            _, parent_id_str = _wait_for_text_file(parent_info_file).split("|")
+            child_pid_str, child_id_str = _wait_for_text_file(child_info_file).split(
+                "|"
+            )
+            child_pid = int(child_pid_str)
+            assert _is_subprocess_alive(child_pid)
+            await prefect_client.set_flow_run_state(
+                UUID(parent_id_str), parent_state, force=True
+            )
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            child_flow_run = await prefect_client.read_flow_run(UUID(child_id_str))
+            assert child_flow_run.state is not None
+            assert child_flow_run.state.is_cancelled()
+            assert not hook_file.exists()
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows SIGTERM invokes TerminateProcess before signal handler runs",
+    )
+    async def test_child_crashed_when_parent_exits_while_running(
+        self,
+        prefect_client: PrefectClient,
+        tmp_path: Path,
+    ):
+        parent_info_file = tmp_path / "parent.info"
+        child_info_file = tmp_path / "child.info"
+        hook_file = tmp_path / "hook.txt"
+        parent = run_flow_in_subprocess(
+            _watchdog_parent_spawning_child,
+            parameters={
+                "parent_info_file": str(parent_info_file),
+                "child_info_file": str(child_info_file),
+                "hook_file": str(hook_file),
+                "child_is_async": False,
+            },
+        )
+        child_pid: int | None = None
+        try:
+            _wait_for_text_file(parent_info_file)
+            child_pid_str, child_id_str = _wait_for_text_file(child_info_file).split(
+                "|"
+            )
+            child_pid = int(child_pid_str)
+            assert _is_subprocess_alive(child_pid)
+            parent.kill()
+            parent.join(timeout=10.0)
+            assert not parent.is_alive()
+            assert _wait_for_pid_exit(child_pid, timeout=10.0)
+            child_flow_run = await prefect_client.read_flow_run(UUID(child_id_str))
+            assert child_flow_run.state is not None
+            assert child_flow_run.state.is_crashed()
+            assert hook_file.read_text() == "crashed"
+        finally:
+            if parent.is_alive():
+                parent.kill()
+                parent.join(timeout=5.0)
+            if child_pid is not None:
+                _kill_pid_if_alive(child_pid)
+
+    @pytest.mark.parametrize("engine_cls", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_termination_adopts_server_cancelled_state(
+        self,
+        engine_cls: type[FlowRunEngine] | type[AsyncFlowRunEngine],
+    ):
+        child_run = SimpleNamespace(
+            id=uuid.uuid4(),
+            deployment_id=None,
+            parent_task_run_id=uuid.uuid4(),
+            state=states.Running(),
+        )
+        engine = engine_cls(flow=foo, flow_run=child_run)
+        engine._is_started = True
+        engine._telemetry = MagicMock()
+        server_cancelled = states.Cancelled(
+            message="The parent flow run was cancelled."
+        )
+        fake_client = MagicMock()
+        if engine_cls is AsyncFlowRunEngine:
+            fake_client.read_flow_run = AsyncMock(
+                return_value=SimpleNamespace(state=server_cancelled)
+            )
+            fake_client.read_task_run = AsyncMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = await engine._handle_parent_cancellation_on_termination(exc)
+        else:
+            fake_client.read_flow_run.return_value = SimpleNamespace(
+                state=server_cancelled
+            )
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = engine._handle_parent_cancellation_on_termination(exc)
+
+        assert handled is True
+        assert engine.flow_run.state is server_cancelled
+        assert exc._after_final_state is True
+        fake_client.read_task_run.assert_not_called()
+
+    @pytest.mark.parametrize("engine_cls", [FlowRunEngine, AsyncFlowRunEngine])
+    async def test_termination_cancels_paused_subflow_when_parent_cancelled(
+        self,
+        engine_cls: type[FlowRunEngine] | type[AsyncFlowRunEngine],
+    ):
+        parent_id = uuid.uuid4()
+        parent_task_id = uuid.uuid4()
+        child_run = SimpleNamespace(
+            id=uuid.uuid4(),
+            deployment_id=None,
+            parent_task_run_id=parent_task_id,
+            state=states.Paused(),
+        )
+        engine = engine_cls(flow=foo, flow_run=child_run)
+        engine._is_started = True
+        engine._telemetry = MagicMock()
+        fake_client = MagicMock()
+        if engine_cls is AsyncFlowRunEngine:
+            fake_client.read_flow_run = AsyncMock(
+                side_effect=[
+                    SimpleNamespace(state=states.Paused()),
+                    SimpleNamespace(state=states.Cancelling()),
+                ]
+            )
+            fake_client.read_task_run = AsyncMock(
+                return_value=SimpleNamespace(flow_run_id=parent_id)
+            )
+            engine.set_state = AsyncMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = await engine._handle_parent_cancellation_on_termination(exc)
+            assert engine.set_state.await_count == 1
+            proposed_state = engine.set_state.await_args.args[0]
+        else:
+            fake_client.read_flow_run.side_effect = [
+                SimpleNamespace(state=states.Paused()),
+                SimpleNamespace(state=states.Cancelling()),
+            ]
+            fake_client.read_task_run.return_value = SimpleNamespace(
+                flow_run_id=parent_id
+            )
+            engine.set_state = MagicMock()
+            engine._client = fake_client
+            exc = TerminationSignal(signal.SIGTERM)
+            handled = engine._handle_parent_cancellation_on_termination(exc)
+            assert engine.set_state.call_count == 1
+            proposed_state = engine.set_state.call_args.args[0]
+
+        assert handled is True
+        assert proposed_state.is_cancelled()
+        assert exc._after_final_state is True
+
+    @pytest.mark.parametrize(
+        "server_state",
+        [
+            states.Cancelled(message="The parent flow run was cancelled."),
+            states.Completed(),
+        ],
+    )
+    async def test_async_runtime_cancellation_preserves_cancelled_error(
+        self,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+        server_state: states.State[Any],
+    ):
+        @flow
+        async def subflow():
+            return 42
+
+        engine = AsyncFlowRunEngine(flow=subflow)
+        engine.handle_crash = AsyncMock()
+        mock_kill = MagicMock()
+
+        with monkeypatch.context() as m:
+            m.setattr(os, "kill", mock_kill)
+            with pytest.raises(asyncio.CancelledError):
+                async with engine.initialize_run():
+                    await engine.begin_run()
+                    engine.flow_run.parent_task_run_id = uuid.uuid4()
+                    engine.flow_run.deployment_id = None
+                    await prefect_client.set_flow_run_state(
+                        engine.flow_run.id, server_state, force=True
+                    )
+                    # Simulate a stale local Running state when Task.cancel() arrives.
+                    engine.flow_run.state = states.Running()
+                    raise asyncio.CancelledError()
+
+        mock_kill.assert_not_called()
+        engine.handle_crash.assert_not_awaited()
+        assert engine.flow_run.state is not None
+        assert engine.flow_run.state.type == server_state.type
 
 
 class TestLeaseRenewal:

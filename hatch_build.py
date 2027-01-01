@@ -13,10 +13,7 @@ except ModuleNotFoundError:  # pragma: no cover - only used when testing helpers
         target_name: str
 
 
-PACKAGED_UI_INDEX_FILES = (
-    Path("src/prefect/server/ui/index.html"),
-    Path("src/prefect/server/ui-v2/index.html"),
-)
+PACKAGED_UI_INDEX_FILES = (Path("src/prefect/server/ui-v2/index.html"),)
 REQUIRE_PACKAGED_UI_ENV_VAR = "PREFECT_REQUIRE_PACKAGED_UI_BUNDLES"
 
 
@@ -45,7 +42,7 @@ def validate_packaged_ui_index_files(root: str | Path) -> None:
 
     if missing_index_files:
         raise RuntimeError(
-            "Prefect package builds require both UI bundles to be built. "
+            "Prefect package builds require the V2 UI bundle to be built. "
             "Missing index.html files: "
             f"{', '.join(missing_index_files)}"
         )

@@ -11,7 +11,7 @@ from prefect.server.services.telemetry import (
     send_telemetry_heartbeat,
 )
 
-pytestmark = pytest.mark.clear_db
+pytestmark = [pytest.mark.clear_db, pytest.mark.db]
 
 
 @pytest.fixture

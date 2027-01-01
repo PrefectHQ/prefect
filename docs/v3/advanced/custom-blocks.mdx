@@ -23,6 +23,9 @@ class Cube(Block):
 Cube.register_type_and_schema()
 ```
 
+When you create a block in Python, Prefect warns you about unexpected keyword arguments.
+Check the field names and aliases for typos. Prefect keeps extra data so you can still load saved blocks after you remove a field.
+
 ### Register custom blocks
 
 In addition to the `register_type_and_schema` method shown above, you can register blocks from a Python module with a CLI command:

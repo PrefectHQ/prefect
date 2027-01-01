@@ -58,13 +58,6 @@ __module_path__: pathlib.Path = pathlib.Path(__file__).parent
 # The absolute path to the root of the repository, only valid for use during development
 __development_base_path__: pathlib.Path = __module_path__.parents[1]
 
-# The absolute path to the built UI within the Python module, used by
-# `prefect server start` to serve a dynamic build of the UI
-__ui_static_subpath__: pathlib.Path = __module_path__ / "server" / "ui_build"
-
-# The absolute path to the built UI within the Python module
-__ui_static_path__: pathlib.Path = __module_path__ / "server" / "ui"
-
 # The absolute path to the built V2 UI within the Python module, used by
 # `prefect server start` to serve a dynamic build of the V2 UI
 __ui_v2_static_subpath__: pathlib.Path = __module_path__ / "server" / "ui_v2_build"

@@ -1,12 +1,14 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SchemaObject } from "openapi-typescript";
-import { useEffect, useState } from "react";
+import { startTransition, useEffect, useState } from "react";
 import { describe, expect, test, vi } from "vitest";
 import "@/mocks/mock-json-input";
+import { SchemaForm } from "./schema-form";
 import { SchemaFormInputAnyOf } from "./schema-form-input-any-of";
 import { SchemaFormProvider } from "./schema-form-provider";
 import type { PrefectSchemaObject } from "./types/schemas";
+import type { SchemaFormValues } from "./types/values";
 
 const SECRET_LIKE_SCHEMA = {
 	type: "object",
@@ -32,7 +34,132 @@ function renderWithSchemaContext(
 	);
 }
 
+function getCriteriaSchema(
+	discriminator: SchemaObject["discriminator"],
+): PrefectSchemaObject {
+	const optionalList: SchemaObject = {
+		type: "array",
+		anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }],
+		default: null,
+	};
+	const target: SchemaObject = {
+		type: "object",
+		title: "Field",
+		discriminator,
+		oneOf: [
+			{ $ref: "#/definitions/ByItems" },
+			{ $ref: "#/definitions/ByNames" },
+			{ $ref: "#/definitions/ByScope" },
+		],
+	};
+	return {
+		type: "object",
+		properties: {
+			criteria: {
+				type: "object",
+				anyOf: [{ $ref: "#/definitions/Criteria" }, { type: "null" }],
+				default: null,
+			},
+		},
+		definitions: {
+			Criteria: {
+				type: "object",
+				title: "Criteria",
+				properties: {
+					target: {
+						type: "object",
+						anyOf: [target, { type: "null" }],
+						default: null,
+					},
+				},
+			},
+			ByItems: {
+				type: "object",
+				title: "ByItems",
+				properties: {
+					kind: { type: "string", const: "items", default: "items" },
+					items: optionalList,
+					exclude: optionalList,
+				},
+			},
+			ByNames: {
+				type: "object",
+				title: "ByNames",
+				properties: {
+					kind: { type: "string", const: "names", default: "names" },
+					names: optionalList,
+					exclude: optionalList,
+				},
+			},
+			ByScope: {
+				type: "object",
+				title: "ByScope",
+				properties: {
+					kind: { type: "string", const: "scope", default: "scope" },
+					scope: { type: "string", enum: ["internal", "external"] },
+				},
+				required: ["scope"],
+			},
+		},
+	};
+}
+
 describe("SchemaFormInputAnyOf", () => {
+	test.each([
+		{
+			label: "discriminated",
+			discriminator: {
+				propertyName: "kind",
+				mapping: {
+					items: "#/definitions/ByItems",
+					names: "#/definitions/ByNames",
+					scope: "#/definitions/ByScope",
+				},
+			},
+		},
+		{ label: "untagged", discriminator: undefined },
+	])(
+		"switches nested $label oneOf tabs without carrying over fields",
+		async ({ discriminator }) => {
+			const user = userEvent.setup();
+			const onChange = vi.fn();
+			const schema = getCriteriaSchema(discriminator);
+
+			function Wrapper() {
+				const [values, setValues] = useState<SchemaFormValues>({});
+				return (
+					<SchemaForm
+						schema={schema}
+						values={values}
+						onValuesChange={(next) => {
+							// Let the tab switch render before the parent returns the new values.
+							startTransition(() => setValues(next));
+							onChange(next);
+						}}
+						errors={[]}
+						kinds={["json"]}
+					/>
+				);
+			}
+
+			render(<Wrapper />);
+			await user.click(screen.getByRole("tab", { name: "Criteria" }));
+			await user.click(screen.getByRole("tab", { name: "Field" }));
+			for (const [name, expected] of [
+				["ByItems", { kind: "items", items: null, exclude: null }],
+				["ByNames", { kind: "names", names: null, exclude: null }],
+				["ByScope", { kind: "scope" }],
+				["ByItems", { kind: "items", items: null, exclude: null }],
+			] as const) {
+				await user.click(screen.getByRole("tab", { name }));
+				expect(screen.getByRole("tab", { name, selected: true })).toBeVisible();
+				expect(onChange).toHaveBeenLastCalledWith({
+					criteria: { target: expected },
+				});
+			}
+		},
+	);
+
 	test("renders tabs for anyOf definitions", () => {
 		const onValueChange = vi.fn();
 

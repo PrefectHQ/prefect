@@ -29,6 +29,7 @@ from prefect.server.models import (
     deployments,
     flow_run_input,
     flow_runs,
+    workers,
 )
 from prefect.server.orchestration.core_policy import (
     BypassCancellingFlowRunsWithNoInfra,
@@ -677,6 +678,184 @@ class TestFlowRetryingRule:
 
 
 class TestManualFlowRetries:
+    @pytest.fixture
+    async def in_process_retry(
+        self, session: AsyncSession, deployment: orm.Deployment
+    ) -> orm.FlowRun:
+        run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=deployment.flow_id,
+                deployment_id=deployment.id,
+                work_queue_id=deployment.work_queue_id,
+                empirical_policy=schemas.core.FlowRunPolicy(retries=1),
+                state=states.Running(),
+            ),
+        )
+        result = await flow_runs.set_flow_run_state(
+            session, run.id, states.Failed(), flow_policy=CoreFlowPolicy
+        )
+        assert result.status == SetStateStatus.REJECT
+        assert result.state is not None
+        assert result.state.name == "AwaitingRetry"
+        return run
+
+    @pytest.mark.parametrize("terminal_state", TERMINAL_STATES)
+    @pytest.mark.parametrize("retry_name", ["AwaitingRetry", "Scheduled"])
+    async def test_workers_can_pick_up_forced_retry_after_in_process_retry(
+        self,
+        session: AsyncSession,
+        in_process_retry: orm.FlowRun,
+        work_pool: orm.WorkPool,
+        terminal_state: StateType,
+        retry_name: str,
+    ):
+        run = in_process_retry
+        result = await flow_runs.set_flow_run_state(
+            session, run.id, states.Running(), flow_policy=CoreFlowPolicy
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        # Without force, failing with no retries left already clears the retry type.
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.State(type=terminal_state),
+            force=terminal_state == StateType.FAILED,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.retry_type == "in_process"
+
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.Scheduled(name=retry_name),
+            force=True,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.retry_type == "reschedule"
+        polled = await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        assert [row.flow_run.id for row in polled] == [run.id]
+
+    async def test_workers_cannot_pick_up_a_local_retry_without_a_deployment(
+        self, session: AsyncSession, flow: orm.Flow, work_pool: orm.WorkPool
+    ):
+        run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=flow.id,
+                work_queue_id=work_pool.default_queue_id,
+                empirical_policy=schemas.core.FlowRunPolicy(
+                    retry_type="in_process", pause_keys={"approval"}
+                ),
+                state=states.Crashed(),
+            ),
+        )
+
+        result = await flow_runs.set_flow_run_state(
+            session, run.id, states.Scheduled(), force=True, flow_policy=CoreFlowPolicy
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        assert run.empirical_policy.retry_type == "in_process"
+        assert run.empirical_policy.pause_keys == set()
+
+    async def test_workers_cannot_pick_up_an_aborted_forced_retry(
+        self,
+        session: AsyncSession,
+        in_process_retry: orm.FlowRun,
+        work_pool: orm.WorkPool,
+    ):
+        run = in_process_retry
+        for state in (states.Running(), states.Crashed()):
+            result = await flow_runs.set_flow_run_state(
+                session, run.id, state, flow_policy=CoreFlowPolicy
+            )
+            assert result.status == SetStateStatus.ACCEPT
+
+        # A non-string artifact key fails validation when the state is written.
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.Scheduled(data={"artifact_key": ["invalid"]}),
+            force=True,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ABORT
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        assert run.empirical_policy.retry_type == "in_process"
+
+    @pytest.mark.parametrize("force", [True, False])
+    @pytest.mark.parametrize("retry_type", ["in_process", None])
+    async def test_keyed_pause_can_fire_again_after_manual_retry(
+        self,
+        session: AsyncSession,
+        deployment: orm.Deployment,
+        retry_type: str | None,
+        force: bool,
+    ):
+        run = await flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(
+                flow_id=deployment.flow_id,
+                deployment_id=deployment.id,
+                empirical_policy=schemas.core.FlowRunPolicy(
+                    pause_keys={"approval"}, resuming=True, retry_type=retry_type
+                ),
+                state=states.Crashed(),
+            ),
+        )
+        result = await flow_runs.set_flow_run_state(
+            session,
+            run.id,
+            states.AwaitingRetry(),
+            force=force,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert run.empirical_policy.pause_keys == set()
+        assert run.empirical_policy.resuming is False
+
+        for state in (
+            states.Running(),
+            states.Paused(pause_key="approval", timeout_seconds=60),
+        ):
+            result = await flow_runs.set_flow_run_state(
+                session, run.id, state, flow_policy=CoreFlowPolicy
+            )
+            assert result.status == SetStateStatus.ACCEPT
+
+    @pytest.mark.parametrize("force", [True, False])
+    async def test_workers_cannot_pick_up_a_waiting_in_process_retry(
+        self,
+        session: AsyncSession,
+        in_process_retry: orm.FlowRun,
+        work_pool: orm.WorkPool,
+        force: bool,
+    ):
+        # Poll without a time cutoff so the delay itself cannot hide the run.
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+        result = await flow_runs.set_flow_run_state(
+            session,
+            in_process_retry.id,
+            states.AwaitingRetry(),
+            force=force,
+            flow_policy=CoreFlowPolicy,
+        )
+        assert result.status == SetStateStatus.ACCEPT
+        assert not await workers.get_scheduled_flow_runs(
+            session, work_pool_ids=[work_pool.id]
+        )
+
     async def test_can_manual_retry_with_arbitrary_state_name(
         self,
         session,

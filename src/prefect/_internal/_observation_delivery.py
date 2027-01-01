@@ -172,6 +172,10 @@ class ObservationDelivery:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._supervisor: asyncio.Task[None] | None = None
 
+    @property
+    def is_failed(self) -> bool:
+        return self._state is _DeliveryState.FAILED
+
     async def start(self, *, reconcile: bool = False) -> None:
         """Connect and begin delivery, optionally checking state after setup."""
         assert self._state is _DeliveryState.STOPPED

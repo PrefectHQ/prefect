@@ -798,16 +798,18 @@ class Task(Generic[P, R]):
             ```
 
         """
+        if cache_policy is NotSet and cache_key_fn is None:
+            cache_policy = self._user_cache_policy
+            cache_key_fn = self.cache_key_fn
+
         return Task(
             fn=self.fn,
             name=name or self.name,
             description=description or self.description,
             tags=tags if tags is not None else copy(self.tags),
             version=self.version,
-            cache_policy=cache_policy
-            if cache_policy is not NotSet
-            else self._user_cache_policy,
-            cache_key_fn=cache_key_fn or self.cache_key_fn,
+            cache_policy=cache_policy,
+            cache_key_fn=cache_key_fn,
             cache_expiration=cache_expiration or self.cache_expiration,
             task_run_name=task_run_name
             if task_run_name is not NotSet
@@ -2288,6 +2290,11 @@ class MaterializingTask(Task[P, R]):
             if attr_name.endswith("_hooks"):
                 value = copy(value)
             init_kwargs[param_name] = task_kwargs.get(param_name, value)
+
+        if task_kwargs.get("cache_policy", NotSet) is not NotSet:
+            init_kwargs["cache_key_fn"] = task_kwargs.get("cache_key_fn")
+        elif task_kwargs.get("cache_key_fn"):
+            init_kwargs["cache_policy"] = NotSet
 
         return MaterializingTask(
             fn=self.fn,

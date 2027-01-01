@@ -236,6 +236,14 @@ class AzureBlobStorageContainer(
             return path
         return (Path(self.base_folder) / Path(path)).as_posix()
 
+    @staticmethod
+    def _normalize_folder_prefix(path: str) -> str:
+        if path in ("", "."):
+            return ""
+        if path.endswith("/"):
+            return path
+        return f"{path}/"
+
     @sync_compatible
     async def download_folder_to_path(
         self,
@@ -281,18 +289,40 @@ class AzureBlobStorageContainer(
             to_folder,
         )
         full_container_path = self._get_path_relative_to_base_folder(from_folder)
+        # Joining a relative path can collapse a literal "./" prefix to ".".
+        if full_container_path == "." and self.base_folder:
+            full_container_path = self.base_folder
+        folder_prefix = self._normalize_folder_prefix(full_container_path)
         async with self.credentials as credentials:
             async with credentials.get_container_client(
                 self.container_name
             ) as container_client:
                 try:
+                    downloads = []
+                    seen_local_paths: Dict[Path, str] = {}
                     async for blob in container_client.list_blobs(
-                        name_starts_with=full_container_path
+                        name_starts_with=folder_prefix
                     ):
                         blob_path = blob.name
-                        local_path = Path(to_folder) / Path(blob_path).relative_to(
-                            full_container_path
+                        if blob_path.endswith("/"):
+                            continue
+                        relative_path = (
+                            Path(blob_path).relative_to(folder_prefix)
+                            if folder_prefix
+                            else Path(blob_path.lstrip("/"))
                         )
+                        local_path = Path(to_folder) / relative_path
+                        resolved_local_path = local_path.resolve()
+                        if resolved_local_path in seen_local_paths:
+                            raise ValueError(
+                                f"Cannot download blob {blob_path!r}: local path "
+                                f"{str(local_path)!r} collides with blob "
+                                f"{seen_local_paths[resolved_local_path]!r}."
+                            )
+                        seen_local_paths[resolved_local_path] = blob_path
+                        downloads.append((blob_path, local_path))
+
+                    for blob_path, local_path in downloads:
                         local_path.parent.mkdir(parents=True, exist_ok=True)
                         async with container_client.get_blob_client(
                             blob_path

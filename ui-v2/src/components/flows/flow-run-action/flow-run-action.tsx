@@ -5,7 +5,10 @@ import {
 	type Deployment,
 } from "@/api/deployments";
 import { deploymentCreateFlowRunMutationKey } from "@/api/flow-runs";
-import { buildDeploymentsCountByFlowQuery } from "@/api/flows";
+import {
+	buildDeploymentsCountByFlowQuery,
+	queryKeyFactory as flowsQueryKeyFactory,
+} from "@/api/flows";
 import type { components } from "@/api/prefect";
 import { RunFlowButton } from "@/components/deployments/run-flow-button";
 import { Button } from "@/components/ui/button";
@@ -193,7 +196,7 @@ const FlowRunDialogBody = ({
 		if (baselineEmpty && !reconciledRef.current && flow.id) {
 			reconciledRef.current = true;
 			void queryClient.invalidateQueries({
-				queryKey: buildDeploymentsCountByFlowQuery([flow.id]).queryKey,
+				queryKey: flowsQueryKeyFactory.deploymentsCounts(),
 			});
 		}
 	}, [baselineEmpty, flow.id, queryClient]);

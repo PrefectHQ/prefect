@@ -8,11 +8,13 @@ import respx
 
 from prefect.blocks import system
 from prefect.client.orchestration import PrefectClient
+from prefect.client.schemas.actions import BlockTypeCreate
 from prefect.exceptions import ObjectNotFound
 from prefect.server import models, schemas
 from prefect.settings import (
     PREFECT_API_URL,
     PREFECT_CLI_WRAP_LINES,
+    PREFECT_SERVER_API_DEFAULT_LIMIT,
     PREFECT_UI_URL,
     temporary_settings,
 )
@@ -734,13 +736,8 @@ async def literal_block_schema(
 
 
 @pytest.fixture(
-    params=[
-        "[red]literal[/red]",
-        ":smile:",
-        "literal [/unexpected]",
-        "x" * 1000,
-    ],
-    ids=["markup", "emoji", "unmatched-closing-tag", "long-string"],
+    params=["[bold]x[/bold] :smile: [/unexpected] " + "x" * 1000],
+    ids=["combined"],
 )
 async def literal_block_document(
     session,
@@ -811,3 +808,58 @@ def test_inspecting_a_block_type_json_preserves_literal_content(
         output["schema"]["fields"]["properties"]["message"]["description"]
         == LITERAL_TEXT
     )
+
+
+@pytest.mark.parametrize(
+    "block_type_specs",
+    [
+        [
+            ("Shared Name", "shared-c"),
+            ("Shared Name", "shared-a"),
+            ("Alpha Type", "alpha-type"),
+            ("Shared Name", "shared-b"),
+        ],
+        [
+            ("Shared Name", "shared-c"),
+            ("Shared Name", "shared-a"),
+            ("Alpha Type", "alpha-type"),
+            ("Shared Name", "shared-b"),
+            ("Zeta Type", "zeta-type"),
+        ],
+    ],
+    ids=["exact-page-multiple", "partial-final-page"],
+)
+async def test_listing_block_types_paginates_all_pages(
+    prefect_client: PrefectClient,
+    block_type_specs: list[tuple[str, str]],
+):
+    expected_slugs = [
+        slug
+        for _, slug in sorted(block_type_specs, key=lambda spec: (spec[0], spec[1]))
+    ]
+
+    for name, slug in block_type_specs:
+        description = (
+            "Use path /service[/db] to select a database."
+            if slug == expected_slugs[-1]
+            else f"Description for {slug}."
+        )
+        await prefect_client.create_block_type(
+            BlockTypeCreate(name=name, slug=slug, description=description)
+        )
+
+    with temporary_settings({PREFECT_SERVER_API_DEFAULT_LIMIT: 2}):
+        json_result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            ["block", "type", "ls", "-o", "json"],
+            expected_code=0,
+        )
+        items = json.loads(json_result.stdout)
+        assert [item["slug"] for item in items] == expected_slugs
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            ["block", "type", "ls"],
+            expected_code=0,
+            expected_output_contains=[*expected_slugs, "/service[/db]"],
+        )

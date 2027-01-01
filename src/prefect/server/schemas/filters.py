@@ -2293,7 +2293,20 @@ class ArtifactFilterType(PrefectFilterBaseModel):
         if self.any_ is not None:
             filters.append(db.Artifact.type.in_(self.any_))
         if self.not_any_:
-            filters.append(db.Artifact.type.notin_(self.not_any_))
+            untyped: sa.ColumnElement[bool] = db.Artifact.type.is_(None)
+            if "result" in self.not_any_:
+                # Persisted results may have no type. Only the state links
+                # distinguish them from untyped, keyless user artifacts.
+                untyped = sa.and_(
+                    untyped,
+                    ~sa.exists().where(
+                        db.FlowRunState.result_artifact_id == db.Artifact.id
+                    ),
+                    ~sa.exists().where(
+                        db.TaskRunState.result_artifact_id == db.Artifact.id
+                    ),
+                )
+            filters.append(sa.or_(db.Artifact.type.not_in(self.not_any_), untyped))
         return filters
 
 
@@ -2442,7 +2455,12 @@ class ArtifactCollectionFilterType(PrefectFilterBaseModel):
         if self.any_ is not None:
             filters.append(db.ArtifactCollection.type.in_(self.any_))
         if self.not_any_:
-            filters.append(db.ArtifactCollection.type.notin_(self.not_any_))
+            filters.append(
+                sa.or_(
+                    db.ArtifactCollection.type.not_in(self.not_any_),
+                    db.ArtifactCollection.type.is_(None),
+                )
+            )
         return filters
 
 

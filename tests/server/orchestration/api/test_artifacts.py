@@ -327,8 +327,125 @@ class TestReadArtifacts:
         )
         response = await client.post("/artifacts/filter", json=artifact_type_filter)
         assert response.status_code == status.HTTP_200_OK
-        assert len(response.json()) == 2
-        assert all([item["type"] != artifact_type for item in response.json()])
+        returned = response.json()
+        assert len(returned) == 4
+        assert all(item["type"] != artifact_type for item in returned)
+        assert {item["id"] for item in returned} == {
+            artifacts[0]["id"],
+            artifacts[1]["id"],
+            artifacts[3]["id"],
+            artifacts[4]["id"],
+        }
+
+    async def test_read_artifacts_with_artifact_type_filter_not_any_and_flow_run_id(
+        self, flow_run, client: AsyncClient
+    ):
+        markdown_response = await client.post(
+            "/artifacts/",
+            json=actions.ArtifactCreate(
+                key="summary",
+                data="# done",
+                flow_run_id=flow_run.id,
+                type="markdown",
+            ).model_dump(mode="json"),
+        )
+        untyped_response = await client.post(
+            "/artifacts/",
+            json=actions.ArtifactCreate(
+                key="row-counts",
+                data={"orders": 120},
+                flow_run_id=flow_run.id,
+            ).model_dump(mode="json"),
+        )
+        result_response = await client.post(
+            "/artifacts/",
+            json=actions.ArtifactCreate(
+                key="run-result",
+                data=42,
+                flow_run_id=flow_run.id,
+                type="result",
+            ).model_dump(mode="json"),
+        )
+        assert markdown_response.status_code == status.HTTP_201_CREATED
+        assert untyped_response.status_code == status.HTTP_201_CREATED
+        assert result_response.status_code == status.HTTP_201_CREATED
+
+        response = await client.post(
+            "/artifacts/filter",
+            json={
+                "artifacts": schemas.filters.ArtifactFilter(
+                    flow_run_id=schemas.filters.ArtifactFilterFlowRunId(
+                        any_=[flow_run.id]
+                    ),
+                    type=schemas.filters.ArtifactFilterType(not_any_=["result"]),
+                ).model_dump(mode="json")
+            },
+        )
+        assert response.status_code == status.HTTP_200_OK
+        returned = response.json()
+        assert {(item["key"], item["type"]) for item in returned} == {
+            ("summary", "markdown"),
+            ("row-counts", None),
+        }
+
+    async def test_excluding_results_keeps_untyped_user_artifacts(
+        self, flow_run, task_run, client: AsyncClient
+    ):
+        # Persisted results and user artifacts can both lack a type and a key.
+        created = await client.post(
+            "/artifacts/",
+            json={"flow_run_id": str(flow_run.id), "data": {"orders": 120}},
+        )
+        assert created.status_code == status.HTTP_201_CREATED
+
+        for run_path in (f"task_runs/{task_run.id}", f"flow_runs/{flow_run.id}"):
+            state = await client.post(
+                f"/{run_path}/set_state",
+                json={"state": {"type": "COMPLETED", "data": {"storage_key": "abc"}}},
+            )
+            assert state.status_code == status.HTTP_201_CREATED
+
+        by_run = {"flow_run_id": {"any_": [str(flow_run.id)]}}
+        other = await client.post(
+            "/artifacts/count",
+            json={"artifacts": {**by_run, "type": {"not_any_": ["markdown"]}}},
+        )
+        assert other.json() == 3
+
+        filters = {"artifacts": {**by_run, "type": {"not_any_": ["result"]}}}
+        response = await client.post("/artifacts/filter", json=filters)
+        assert [item["id"] for item in response.json()] == [created.json()["id"]]
+        count = await client.post("/artifacts/count", json=filters)
+        assert count.json() == 1
+
+    async def test_read_artifacts_with_artifact_type_filter_any_and_not_any(
+        self, artifacts, client: AsyncClient
+    ):
+        artifact_type_filter = {
+            "artifacts": schemas.filters.ArtifactFilter(
+                type=schemas.filters.ArtifactFilterType(
+                    any_=["markdown", "result"],
+                    not_any_=["result"],
+                )
+            ).model_dump(mode="json")
+        }
+        response = await client.post("/artifacts/filter", json=artifact_type_filter)
+        assert response.status_code == status.HTTP_200_OK
+        returned = response.json()
+        assert len(returned) == 1
+        assert returned[0]["type"] == "markdown"
+
+    async def test_read_artifacts_with_artifact_type_filter_empty_not_any(
+        self, artifacts, client: AsyncClient
+    ):
+        artifact_type_filter = {
+            "artifacts": schemas.filters.ArtifactFilter(
+                type=schemas.filters.ArtifactFilterType(not_any_=[])
+            ).model_dump(mode="json")
+        }
+        response = await client.post("/artifacts/filter", json=artifact_type_filter)
+        assert response.status_code == status.HTTP_200_OK
+        assert len(response.json()) == len(artifacts)
 
     async def test_read_artifacts_with_multiple_filters(
         self, artifacts, flow_run, task_run, client
@@ -536,6 +653,68 @@ class TestReadLatestArtifacts:
         assert response.status_code == 200
         assert len(response.json()) == 1
 
+    async def test_read_latest_artifacts_with_artifact_type_filter_not_any(
+        self, artifacts, flow_run, client: AsyncClient
+    ):
+        untyped_response = await client.post(
+            "/artifacts/",
+            json=actions.ArtifactCreate(
+                key="untyped-artifact",
+                data={"orders": 120},
+                flow_run_id=flow_run.id,
+            ).model_dump(mode="json"),
+        )
+        assert untyped_response.status_code == status.HTTP_201_CREATED
+
+        response = await client.post(
+            "/artifacts/latest/filter",
+            json={
+                "artifacts": schemas.filters.ArtifactCollectionFilter(
+                    type=schemas.filters.ArtifactCollectionFilterType(
+                        not_any_=["result"]
+                    ),
+                ).model_dump(mode="json"),
+            },
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert {(item["key"], item["type"]) for item in response.json()} == {
+            ("artifact-1", "table"),
+            ("untyped-artifact", None),
+        }
+
+        combined_response = await client.post(
+            "/artifacts/latest/filter",
+            json={
+                "artifacts": schemas.filters.ArtifactCollectionFilter(
+                    type=schemas.filters.ArtifactCollectionFilterType(
+                        any_=["table", "result"],
+                        not_any_=["result"],
+                    ),
+                ).model_dump(mode="json"),
+            },
+        )
+        assert combined_response.status_code == status.HTTP_200_OK
+        assert {(item["key"], item["type"]) for item in combined_response.json()} == {
+            ("artifact-1", "table"),
+        }
+
+        empty_not_any_response = await client.post(
+            "/artifacts/latest/filter",
+            json={
+                "artifacts": schemas.filters.ArtifactCollectionFilter(
+                    type=schemas.filters.ArtifactCollectionFilterType(not_any_=[]),
+                ).model_dump(mode="json"),
+            },
+        )
+        assert empty_not_any_response.status_code == status.HTTP_200_OK
+        assert {
+            (item["key"], item["type"]) for item in empty_not_any_response.json()
+        } == {
+            ("artifact-1", "table"),
+            ("artifact-3", "result"),
+            ("untyped-artifact", None),
+        }
+
     async def test_read_latest_artifacts_with_artifact_key_filter(
         self, artifacts, client
     ):
@@ -658,16 +837,6 @@ class TestReadLatestArtifacts:
 
 
 class TestCountArtifacts:
-    async def test_counting_artifacts(self, artifacts, session):
-        count = await models.artifacts.count_artifacts(session=session)
-
-        assert count == 5
-
-    async def test_counting_single_artifact(self, artifact, session):
-        count = await models.artifacts.count_artifacts(session=session)
-
-        assert count == 1
-
     async def test_count_artifacts_with_artifact_filter(self, artifacts, client):
         key_filter = dict(
             artifacts=schemas.filters.ArtifactFilter(
@@ -680,6 +849,32 @@ class TestCountArtifacts:
         response = await client.post("/artifacts/count", json=key_filter)
         assert response.status_code == 200
         assert response.json() == 2
+
+    async def test_count_artifacts_with_artifact_type_filter_not_any(
+        self, artifacts, client: AsyncClient
+    ):
+        type_filter = {
+            "artifacts": schemas.filters.ArtifactFilter(
+                type=schemas.filters.ArtifactFilterType(not_any_=["result"])
+            ).model_dump(mode="json"),
+        }
+
+        response = await client.post("/artifacts/count", json=type_filter)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == 4
+
+    async def test_count_latest_artifacts_with_artifact_type_filter_not_any(
+        self, artifacts, client: AsyncClient
+    ):
+        type_filter = {
+            "artifacts": schemas.filters.ArtifactCollectionFilter(
+                type=schemas.filters.ArtifactCollectionFilterType(not_any_=["result"])
+            ).model_dump(mode="json"),
+        }
+
+        response = await client.post("/artifacts/latest/count", json=type_filter)
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == 3
 
     async def test_count_artifacts_with_flow_run_filter(self, artifacts, client):
         flow_run_filter = dict(

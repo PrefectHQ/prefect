@@ -7,7 +7,7 @@ import { format } from "date-fns";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlowRunsCountFilter } from "@/api/flow-runs";
-import { createFakeFlowRun } from "@/mocks";
+import { createFakeFlowRun, createFakeWorkPool } from "@/mocks";
 import { createAppRouter, router } from "@/router";
 
 const mockFlowRuns = (flowRuns: unknown[]) =>
@@ -96,6 +96,54 @@ describe("Dashboard page", () => {
 				}
 			},
 		);
+	});
+
+	it("matches runs with any of the selected tags on every card", async () => {
+		const tagFilters = new Map<string, unknown[]>();
+		const recordTags = async ({ request }: { request: Request }) => {
+			const body = (await request.clone().json()) as FlowRunsCountFilter;
+			const tags = body.flow_runs?.tags;
+			const { pathname } = new URL(request.url);
+			if (tags)
+				tagFilters.set(pathname, [...(tagFilters.get(pathname) ?? []), tags]);
+		};
+		mockFlowRuns([createFakeFlowRun()]);
+		server.use(
+			http.post(buildApiUrl("/flow_runs/*"), recordTags),
+			http.post(buildApiUrl("/task_runs/*"), recordTags),
+			http.post(buildApiUrl("/work_pools/filter"), () =>
+				HttpResponse.json([createFakeWorkPool({ is_paused: false })]),
+			),
+		);
+
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const dashboardRouter = createAppRouter({
+			queryClient,
+			history: createMemoryHistory({
+				initialEntries: ["/dashboard?tags=prod&tags=dev"],
+			}),
+		});
+		render(<RouterProvider router={dashboardRouter} />, {
+			wrapper: createWrapper({ queryClient }),
+		});
+
+		await waitFor(() => {
+			for (const path of [
+				"/flow_runs/filter",
+				"/flow_runs/count",
+				"/flow_runs/lateness",
+				"/task_runs/count",
+				"/task_runs/history",
+			])
+				expect([...tagFilters.keys()]).toContainEqual(
+					expect.stringContaining(path),
+				);
+		});
+		for (const tags of [...tagFilters.values()].flat()) {
+			expect(tags).toEqual({ operator: "and_", any_: ["prod", "dev"] });
+		}
 	});
 
 	describe("Empty state", () => {

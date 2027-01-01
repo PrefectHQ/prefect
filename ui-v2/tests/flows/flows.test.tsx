@@ -15,11 +15,12 @@ const flows = [
 
 type PaginateBody = {
 	flows?: { name?: { like_?: string } };
+	flow_runs?: { tags?: { all_?: string[] } };
 	page?: number;
 	limit?: number;
 };
 
-const renderFlowsPage = () => {
+const renderFlowsPage = (url = "/flows") => {
 	const queryClient = new QueryClient({
 		defaultOptions: {
 			queries: { retry: false },
@@ -28,7 +29,7 @@ const renderFlowsPage = () => {
 	});
 	const router = createAppRouter({
 		queryClient,
-		history: createMemoryHistory({ initialEntries: ["/flows"] }),
+		history: createMemoryHistory({ initialEntries: [url] }),
 	});
 	render(<RouterProvider router={router} />, {
 		wrapper: createWrapper({ queryClient }),
@@ -94,6 +95,38 @@ describe("Flows page", () => {
 		await waitFor(() => {
 			expect(screen.getByPlaceholderText("Flow names")).toHaveValue("");
 		});
+	});
+
+	it("filters flows by the tags on their runs", async () => {
+		const runTags: Record<string, string[]> = {
+			alpha: ["prod", "nightly"],
+			beta: ["prod"],
+		};
+		server.use(
+			http.post(buildApiUrl("/flows/paginate"), async ({ request }) => {
+				const body = (await request.json()) as PaginateBody;
+				const tags = body.flow_runs?.tags?.all_ ?? [];
+				const results = flows.filter((flow) =>
+					tags.every((tag) => runTags[flow.name].includes(tag)),
+				);
+				return HttpResponse.json({
+					results,
+					count: results.length,
+					limit: 10,
+					pages: 1,
+					page: 1,
+				});
+			}),
+		);
+		renderFlowsPage(
+			`/flows?tags=${encodeURIComponent(JSON.stringify(["prod", "nightly"]))}`,
+		);
+
+		expect(await screen.findByText("1 Flow")).toBeVisible();
+		expect(screen.getByRole("link", { name: "alpha" })).toBeVisible();
+		expect(
+			screen.queryByRole("link", { name: "beta" }),
+		).not.toBeInTheDocument();
 	});
 
 	it("shows the error state instead of onboarding when pagination fails on an empty account", async () => {

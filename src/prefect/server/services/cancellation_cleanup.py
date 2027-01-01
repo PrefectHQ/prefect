@@ -181,6 +181,14 @@ async def cancel_subflow_run(
     async with db.session_context(
         begin_transaction=True, with_for_update=True
     ) as session:
+        # The subflow may have changed state since the read above; leave it to the
+        # next monitor pass instead of overwriting the new state.
+        current_flow_run = await models.flow_runs.read_flow_run(
+            session, flow_run_id=subflow_run_id, for_update=True
+        )
+        if not current_flow_run or current_flow_run.state_id != flow_run.state_id:
+            return
+
         state_result = await models.flow_runs.set_flow_run_state(
             session=session,
             flow_run_id=subflow_run_id,

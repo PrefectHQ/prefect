@@ -58,9 +58,13 @@ class VariableClient(BaseClient):
             else:
                 raise
 
-    def read_variables(self, limit: int | None = None) -> list["Variable"]:
-        """Reads all variables."""
-        response = self.request("POST", "/variables/filter", json={"limit": limit})
+    def read_variables(
+        self, limit: int | None = None, offset: int = 0
+    ) -> list["Variable"]:
+        """Reads variables."""
+        response = self.request(
+            "POST", "/variables/filter", json={"limit": limit, "offset": offset}
+        )
         from prefect.client.schemas.objects import Variable
 
         return Variable.model_validate_list(response.json())
@@ -132,10 +136,12 @@ class VariableAsyncClient(BaseAsyncClient):
             else:
                 raise
 
-    async def read_variables(self, limit: int | None = None) -> list["Variable"]:
-        """Reads all variables."""
+    async def read_variables(
+        self, limit: int | None = None, offset: int = 0
+    ) -> list["Variable"]:
+        """Reads variables."""
         response = await self.request(
-            "POST", "/variables/filter", json={"limit": limit}
+            "POST", "/variables/filter", json={"limit": limit, "offset": offset}
         )
         from prefect.client.schemas.objects import Variable
 

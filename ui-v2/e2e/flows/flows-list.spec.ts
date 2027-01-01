@@ -5,6 +5,7 @@ import {
 	cleanupFlows,
 	createDeployment,
 	createFlow,
+	createFlowRun,
 	expect,
 	listFlowRuns,
 	test,
@@ -89,7 +90,18 @@ test.describe("Flows List Page", () => {
 
 	test("Tag filter", async ({ page, apiClient }) => {
 		const flowName = `${TEST_PREFIX}tag-${Date.now()}`;
-		await createFlow(apiClient, { name: flowName, tags: ["e2e-tag-test"] });
+		const untaggedFlowName = `${TEST_PREFIX}untagged-${Date.now()}`;
+		const flow = await createFlow(apiClient, flowName);
+		const untaggedFlow = await createFlow(apiClient, untaggedFlowName);
+		await createFlowRun(apiClient, {
+			flowId: flow.id,
+			name: `${TEST_PREFIX}tagged-run`,
+			tags: ["e2e-tag-test"],
+		});
+		await createFlowRun(apiClient, {
+			flowId: untaggedFlow.id,
+			name: `${TEST_PREFIX}untagged-run`,
+		});
 
 		await expect(async () => {
 			await page.goto("/flows");
@@ -103,9 +115,10 @@ test.describe("Flows List Page", () => {
 		await page.keyboard.press("Enter");
 
 		await expect(page).toHaveURL(/tags=/);
-		await expect(page.getByRole("link", { name: flowName })).toBeVisible({
-			timeout: 10000,
-		});
+		await expect(page.getByRole("link", { name: untaggedFlowName })).toBeHidden(
+			{ timeout: 10000 },
+		);
+		await expect(page.getByRole("link", { name: flowName })).toBeVisible();
 	});
 
 	test("Sort flows with URL persistence", async ({ page, apiClient }) => {

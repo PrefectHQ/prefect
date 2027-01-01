@@ -323,7 +323,7 @@ class Pydantic(TypeDecorator[T]):
         self, value: Optional[Any], dialect: sa.Dialect
     ) -> Optional[T]:
         if value is not None:
-            return self._adapter.validate_python(value)
+            return self._adapter.validate_python(value, context={"from_db": True})
 
 
 def bindparams_from_clause(

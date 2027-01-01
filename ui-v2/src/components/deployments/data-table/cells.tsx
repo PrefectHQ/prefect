@@ -5,7 +5,7 @@ import { secondsInWeek } from "date-fns/constants";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import type { DeploymentWithFlow } from "@/api/deployments";
-import { buildFilterFlowRunsQuery } from "@/api/flow-runs";
+import { buildFilterFlowRunsRelativeQuery } from "@/api/flow-runs";
 import { QuickRunParametersDialog } from "@/components/deployments/quick-run-parameters-dialog";
 import { useQuickRun } from "@/components/deployments/use-quick-run";
 import { Button } from "@/components/ui/button";
@@ -128,27 +128,37 @@ export const ActivityCell = ({
 
 	const now = useNow({ interval: 60_000 });
 	const startDate = subSeconds(now, secondsInWeek);
+	// If debouncedNumberOfBars is 0, use numberOfBars for an asymmetric debounce to avoid rendering an empty chart on initial paint.
+	const effectiveNumberOfBars = debouncedNumberOfBars || numberOfBars;
+	const baseFilter = {
+		deployments: {
+			operator: "and_" as const,
+			id: {
+				any_: [row.original.id],
+			},
+		},
+		sort: "START_TIME_DESC" as const,
+		limit: effectiveNumberOfBars,
+		offset: 0,
+	};
 
 	const { data: flowRuns } = useQuery({
-		...buildFilterFlowRunsQuery({
-			deployments: {
-				operator: "and_",
-				id: {
-					any_: [row.original.id],
+		...buildFilterFlowRunsRelativeQuery(baseFilter, "past-7-days", () => {
+			const queryNow = new Date();
+			const queryStart = subSeconds(queryNow, secondsInWeek);
+			return {
+				...baseFilter,
+				// Bound to the charted window so future scheduled runs don't crowd out recent runs
+				flow_runs: {
+					operator: "and_",
+					start_time: {
+						after_: queryStart.toISOString(),
+						before_: queryNow.toISOString(),
+					},
 				},
-			},
-			// Bound to the charted window so future scheduled runs don't crowd out recent runs
-			flow_runs: {
-				operator: "and_",
-				start_time: {
-					after_: startDate.toISOString(),
-					before_: now.toISOString(),
-				},
-			},
-			sort: "START_TIME_DESC",
-			limit: debouncedNumberOfBars || numberOfBars,
-			offset: 0,
+			};
 		}),
+		enabled: effectiveNumberOfBars > 0,
 		placeholderData: keepPreviousData,
 	});
 
@@ -165,8 +175,7 @@ export const ActivityCell = ({
 			<FlowRunActivityBarChart
 				startDate={startDate}
 				endDate={now}
-				// If debouncedNumberOfBars is 0, use numberOfBars for an asymmetric debounce to avoid rendering an empty chart on initial paint.
-				numberOfBars={debouncedNumberOfBars || numberOfBars}
+				numberOfBars={effectiveNumberOfBars}
 				barWidth={BAR_WIDTH}
 				enrichedFlowRuns={enrichedFlowRuns}
 				className="h-12 w-full"

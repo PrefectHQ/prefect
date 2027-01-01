@@ -16,7 +16,12 @@ import { usePageTitle } from "@/hooks/use-page-title";
  */
 const searchParams = z.object({
 	search: z.string().optional(),
-	tab: z.enum(["global", "task-run"]).default("global"),
+	tab: z
+		.string()
+		.toLowerCase()
+		.transform((value) => value.replaceAll(" ", "-"))
+		.pipe(z.enum(["global", "task-run"]))
+		.default("global"),
 });
 
 export type TabOptions = z.infer<typeof searchParams>["tab"];

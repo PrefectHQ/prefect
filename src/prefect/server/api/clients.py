@@ -273,7 +273,9 @@ class WorkPoolsOrchestrationClient(BaseClient):
             Information about the requested work pool.
         """
         try:
-            response = await self._http_client.get(f"/work_pools/{work_pool_name}")
+            response = await self._http_client.get(
+                f"/work_pools/{quote(work_pool_name)}"
+            )
             response.raise_for_status()
             return WorkPool.model_validate(response.json())
         except httpx.HTTPStatusError as e:
