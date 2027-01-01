@@ -974,7 +974,7 @@ class TestDeploymentSchedules:
     @pytest.mark.parametrize("cron", ["R/5 * * * *", "R(0-29) * * * *"])
     def test_create_schedule_replace_with_random_cron_keeps_original_schedule(
         self, cron: str
-    ) -> None:
+    ):
         deployment_name = "rence-griffith/test-deployment"
         invoke_and_assert(
             [

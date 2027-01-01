@@ -24,7 +24,6 @@ import jsonschema
 import referencing.exceptions
 
 from prefect._internal.schemas._registry import non_fetching_registry
-from prefect._vendor.croniter.croniter import hash_expression_re
 from prefect.types._datetime import DateTime, create_datetime_instance, get_timezones
 from prefect.utilities.collections import isiterable
 from prefect.utilities.filesystem import relative_path_to_current_platform
@@ -515,6 +514,10 @@ def validate_cron_schedule_not_random(schedule: _T) -> _T:
     cron = getattr(schedule, "cron", None)
     if not isinstance(cron, str):
         return schedule
+    # Imported here, like in `validate_cron_string`, so that importing this
+    # module (which every CLI command does) doesn't load croniter.
+    from prefect._vendor.croniter.croniter import hash_expression_re
+
     if any(hash_expression_re.match(field.lower()) for field in cron.split()):
         raise ValueError(
             f'Random and Hashed expressions are unsupported, received: "{cron}"'
