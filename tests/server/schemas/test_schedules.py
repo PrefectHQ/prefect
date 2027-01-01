@@ -512,39 +512,42 @@ class TestIntervalScheduleDaylightSavingsTime:
         s = IntervalSchedule(interval=timedelta(hours=1), timezone="America/New_York")
         dates = await s.get_dates(n=5, start=dt)
 
-        if sys.version_info >= (3, 13):
-            # Hour is repeated because the interval is 1 hour
-            assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
-                23,
-                0,
-                1,
-                1,
-                2,
-            ]
-            # Runs on every UTC hour
-            assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
-                3,
-                4,
-                5,
-                6,
-                7,
-            ]
-        else:
-            assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
-                23,
-                0,
-                1,
-                2,
-                3,
-            ]
-            # skips an hour UTC - note interval clocks skip the "6"
-            assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
-                3,
-                4,
-                5,
-                7,
-                8,
-            ]
+        # Hour is repeated because the interval is 1 hour
+        assert [d.astimezone(ZoneInfo("America/New_York")).hour for d in dates] == [
+            23,
+            0,
+            1,
+            1,
+            2,
+        ]
+        # Runs on every UTC hour
+        assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [
+            3,
+            4,
+            5,
+            6,
+            7,
+        ]
+
+    @pytest.mark.parametrize("minutes", [15, 30])
+    async def test_interval_schedule_repeated_hour_is_ordered_by_instant(
+        self, minutes: int
+    ):
+        """Both passes through the repeated hour come back in UTC order."""
+        zone = ZoneInfo("America/New_York")
+        step = timedelta(minutes=minutes)
+        anchor = datetime(2018, 11, 4, 4, 0, tzinfo=ZoneInfo("UTC"))
+        s = IntervalSchedule(
+            interval=step, timezone=zone.key, anchor_date=anchor.astimezone(zone)
+        )
+        end = anchor + timedelta(hours=3)
+
+        dates = await s.get_dates(n=50, start=anchor, end=end)
+
+        expected = [
+            anchor + i * step for i in range(int(timedelta(hours=3) / step) + 1)
+        ]
+        assert [d.astimezone(ZoneInfo("UTC")) for d in dates] == expected
 
     async def test_interval_schedule_daily_start_daylight_savings_time_forward(self):
         """
