@@ -458,6 +458,19 @@ async def delete_work_pool(
 
     await emit_work_pool_deleted_event(work_pool)
 
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(
+            db.Deployment.work_queue_id.in_(
+                sa.select(db.WorkQueue.id).where(
+                    db.WorkQueue.work_pool_id == work_pool_id
+                )
+            )
+        )
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     await session.execute(delete(db.WorkPool).where(db.WorkPool.id == work_pool_id))
     return True
 

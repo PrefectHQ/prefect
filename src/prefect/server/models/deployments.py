@@ -464,6 +464,14 @@ async def update_deployment(
         )
         update_data["work_queue_id"] = work_queue.id
 
+    if (
+        requested_concurrency_limit_update != "unset"
+        and deployment.concurrency_limit is None
+    ):
+        await _lock_deployments_for_delete(
+            db, session=session, deployment_ids=[deployment_id]
+        )
+
     update_stmt = (
         sa.update(db.Deployment)
         .where(db.Deployment.id == deployment_id)

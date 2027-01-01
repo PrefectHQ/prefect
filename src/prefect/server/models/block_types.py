@@ -269,6 +269,28 @@ async def delete_block_type(
 
     await emit_block_type_deleted_event(existing)
 
+    block_document_ids = sa.select(db.BlockDocument.id).where(
+        sa.or_(
+            db.BlockDocument.block_type_id == block_type_id,
+            db.BlockDocument.block_schema_id.in_(
+                sa.select(db.BlockSchema.id).where(
+                    db.BlockSchema.block_type_id == block_type_id
+                )
+            ),
+        )
+    )
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(
+            sa.or_(
+                db.Deployment.infrastructure_document_id.in_(block_document_ids),
+                db.Deployment.storage_document_id.in_(block_document_ids),
+            )
+        )
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     await session.execute(
         sa.delete(db.BlockType).where(db.BlockType.id == block_type_id)
     )

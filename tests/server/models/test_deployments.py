@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import datetime
 import sqlite3
+from collections.abc import Callable
 from typing import Any, List
 from uuid import UUID, uuid4
 
@@ -2865,42 +2866,45 @@ def _require_postgresql(db) -> None:
         )
 
 
-async def _wait_for_ungranted_deployment_lock(db) -> None:
+async def _get_pg_backend_pid(session: AsyncSession) -> int:
+    return (await session.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one()
+
+
+async def _wait_for_ungranted_deployment_lock(
+    db,
+    holder_pid: int,
+    get_waiter_pid: Callable[[], int | None],
+) -> None:
     # PostgreSQL records a row-lock wait as an ungranted ShareLock on the
-    # holder's transaction id. The deployment tuple lock often does not appear
-    # in pg_locks, so relation = 'deployment' AND NOT granted never matches.
+    # holder's transaction id. Filter by captured backend PIDs so parallel
+    # test workers on the same PostgreSQL instance cannot satisfy this probe.
     deadline = asyncio.get_running_loop().time() + 8
     while asyncio.get_running_loop().time() < deadline:
-        async with db.session_context() as session:
-            waiting = (
-                await session.execute(
-                    sa.text(
-                        """
-                        SELECT count(*)
-                        FROM pg_stat_activity AS waiter
-                        JOIN pg_locks AS waiting
-                          ON waiting.pid = waiter.pid
-                         AND NOT waiting.granted
-                         AND waiting.locktype = 'transactionid'
-                        JOIN pg_locks AS held
-                          ON held.granted
-                         AND held.locktype = 'transactionid'
-                         AND held.transactionid = waiting.transactionid
-                         AND held.pid <> waiting.pid
-                        JOIN pg_stat_activity AS holder
-                          ON holder.pid = held.pid
-                        WHERE waiter.wait_event_type = 'Lock'
-                          AND waiter.query ILIKE '%deployment%'
-                          AND waiter.query ILIKE '%FOR UPDATE%'
-                          AND holder.query ILIKE '%deployment%'
-                          AND holder.query ILIKE '%FOR UPDATE%'
-                        """
+        waiter_pid = get_waiter_pid()
+        if waiter_pid is not None:
+            async with db.session_context() as session:
+                waiting = (
+                    await session.execute(
+                        sa.text(
+                            """
+                            SELECT count(*)
+                            FROM pg_locks AS waiting
+                            JOIN pg_locks AS held
+                              ON held.granted
+                             AND held.locktype = 'transactionid'
+                             AND held.transactionid = waiting.transactionid
+                             AND held.pid = :holder_pid
+                            WHERE waiting.pid = :waiter_pid
+                              AND NOT waiting.granted
+                              AND waiting.locktype = 'transactionid'
+                            """
+                        ),
+                        {"holder_pid": holder_pid, "waiter_pid": waiter_pid},
                     )
-                )
-            ).scalar_one()
-            await session.rollback()
-        if waiting:
-            return
+                ).scalar_one()
+                await session.rollback()
+            if waiting:
+                return
         await asyncio.sleep(0.05)
     raise TimeoutError("timed out waiting for a deployment row lock")
 
@@ -3093,9 +3097,11 @@ class TestPostgreSQLSchedulingLocks:
         _require_postgresql(db)
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as session:
+                pids["holder"] = await _get_pg_backend_pid(session)
                 await session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == deployment.id)
@@ -3114,13 +3120,17 @@ class TestPostgreSQLSchedulingLocks:
         async def delete_flow() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as session:
+                pids["waiter"] = await _get_pg_backend_pid(session)
                 await models.flows.delete_flow(session=session, flow_id=flow.id)
 
         holder = asyncio.create_task(scheduler())
         deleter = asyncio.create_task(delete_flow())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, deleter, return_exceptions=True))
@@ -3171,9 +3181,11 @@ class TestPostgreSQLSchedulingLocks:
     ) -> None:
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as session:
+                pids["holder"] = await _get_pg_backend_pid(session)
                 await session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == deployment_id)
@@ -3190,13 +3202,17 @@ class TestPostgreSQLSchedulingLocks:
         async def deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as session:
+                pids["waiter"] = await _get_pg_backend_pid(session)
                 await delete(session=session, deployment_id=deployment_id)
 
         holder = asyncio.create_task(scheduler())
         waiter = asyncio.create_task(deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3366,9 +3382,11 @@ class TestPostgreSQLSchedulingLocks:
 
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
                 await db_session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == low_dep.id)
@@ -3385,6 +3403,7 @@ class TestPostgreSQLSchedulingLocks:
         async def deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
                 await models.flows.delete_flows(
                     session=db_session,
                     flow_ids=[high_dep.flow_id, low_dep.flow_id],
@@ -3394,7 +3413,10 @@ class TestPostgreSQLSchedulingLocks:
         waiter = asyncio.create_task(deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3429,9 +3451,11 @@ class TestPostgreSQLSchedulingLocks:
 
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
                 await db_session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == created.id)
@@ -3452,6 +3476,7 @@ class TestPostgreSQLSchedulingLocks:
         async def deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
                 await models.work_queues.delete_work_queue(
                     session=db_session, work_queue_id=work_queue.id
                 )
@@ -3460,7 +3485,10 @@ class TestPostgreSQLSchedulingLocks:
         waiter = asyncio.create_task(deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3503,9 +3531,11 @@ class TestPostgreSQLSchedulingLocks:
 
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
                 await db_session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == created.id)
@@ -3526,6 +3556,7 @@ class TestPostgreSQLSchedulingLocks:
         async def deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
                 await models.workers.delete_work_queue(
                     session=db_session, work_queue_id=pool_queue.id
                 )
@@ -3534,7 +3565,10 @@ class TestPostgreSQLSchedulingLocks:
         waiter = asyncio.create_task(deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3577,9 +3611,11 @@ class TestPostgreSQLSchedulingLocks:
 
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def deployment_deleter() -> None:
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
                 await db_session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == created.id)
@@ -3596,6 +3632,7 @@ class TestPostgreSQLSchedulingLocks:
         async def limit_deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
                 await models.concurrency_limits_v2.delete_concurrency_limit(
                     session=db_session, concurrency_limit_id=limit.id
                 )
@@ -3604,7 +3641,10 @@ class TestPostgreSQLSchedulingLocks:
         waiter = asyncio.create_task(limit_deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3640,9 +3680,11 @@ class TestPostgreSQLSchedulingLocks:
 
         held = asyncio.Event()
         release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
 
         async def scheduler() -> None:
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
                 await db_session.execute(
                     sa.select(db.Deployment.id)
                     .where(db.Deployment.id == created.id)
@@ -3663,6 +3705,7 @@ class TestPostgreSQLSchedulingLocks:
         async def deleter() -> None:
             await held.wait()
             async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
                 await models.block_documents.delete_block_document(
                     session=db_session, block_document_id=block_document.id
                 )
@@ -3671,7 +3714,10 @@ class TestPostgreSQLSchedulingLocks:
         waiter = asyncio.create_task(deleter())
         try:
             await asyncio.wait_for(held.wait(), 8)
-            await _wait_for_ungranted_deployment_lock(db)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
             release.set()
             _assert_no_deadlock(
                 list(await asyncio.gather(holder, waiter, return_exceptions=True))
@@ -3687,6 +3733,398 @@ class TestPostgreSQLSchedulingLocks:
             assert (
                 await models.block_documents.read_block_document_by_id(
                     session=db_session, block_document_id=block_document.id
+                )
+                is None
+            )
+
+    async def test_delete_storage_block_document_does_not_deadlock_with_scheduler_locks(
+        self, session, flow, block_document, db
+    ):
+        _require_postgresql(db)
+        deployments = [
+            await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=f"storage-block-dep-{uuid4().hex[:8]}",
+                    flow_id=flow.id,
+                    storage_document_id=block_document.id,
+                ),
+            )
+            for _ in range(2)
+        ]
+        await session.commit()
+        ordered_deps = sorted(deployments, key=lambda d: d.id)
+        low_dep, high_dep = ordered_deps[0], ordered_deps[1]
+
+        held = asyncio.Event()
+        release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == low_dep.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == high_dep.id)
+                    .with_for_update()
+                )
+
+        async def deleter() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
+                await models.block_documents.delete_block_document(
+                    session=db_session, block_document_id=block_document.id
+                )
+
+        holder = asyncio.create_task(scheduler())
+        waiter = asyncio.create_task(deleter())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+        async with db.session_context() as db_session:
+            assert (
+                await models.block_documents.read_block_document_by_id(
+                    session=db_session, block_document_id=block_document.id
+                )
+                is None
+            )
+
+    async def test_delete_work_pool_does_not_deadlock_with_scheduler_insert(
+        self, session, flow, work_pool, db
+    ):
+        _require_postgresql(db)
+        pool_queue = await models.workers.create_work_queue(
+            session=session,
+            work_pool_id=work_pool.id,
+            work_queue=schemas.actions.WorkQueueCreate(
+                name=f"pool-del-q-{uuid4().hex[:8]}"
+            ),
+        )
+        created = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=f"wp-del-dep-{uuid4().hex[:8]}",
+                flow_id=flow.id,
+                work_queue_id=pool_queue.id,
+            ),
+        )
+        await session.commit()
+
+        held = asyncio.Event()
+        release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == created.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await models.flow_runs.create_flow_run(
+                    session=db_session,
+                    flow_run=schemas.core.FlowRun(
+                        flow_id=flow.id,
+                        deployment_id=created.id,
+                        work_queue_id=pool_queue.id,
+                        name="scheduled-during-wp-delete",
+                    ),
+                )
+
+        async def deleter() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
+                await models.workers.delete_work_pool(
+                    session=db_session, work_pool_id=work_pool.id
+                )
+
+        holder = asyncio.create_task(scheduler())
+        waiter = asyncio.create_task(deleter())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+        async with db.session_context() as db_session:
+            assert (
+                await models.workers.read_work_pool(
+                    session=db_session, work_pool_id=work_pool.id
+                )
+                is None
+            )
+
+    async def test_delete_block_schema_does_not_deadlock_with_scheduler_insert(
+        self, session, flow, block_document, db
+    ):
+        _require_postgresql(db)
+        created = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=f"bs-del-dep-{uuid4().hex[:8]}",
+                flow_id=flow.id,
+                infrastructure_document_id=block_document.id,
+            ),
+        )
+        await session.commit()
+
+        held = asyncio.Event()
+        release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == created.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await models.flow_runs.create_flow_run(
+                    session=db_session,
+                    flow_run=schemas.core.FlowRun(
+                        flow_id=flow.id,
+                        deployment_id=created.id,
+                        infrastructure_document_id=block_document.id,
+                        name="scheduled-during-bs-delete",
+                    ),
+                )
+
+        async def deleter() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
+                await models.block_schemas.delete_block_schema(
+                    session=db_session,
+                    block_schema_id=block_document.block_schema_id,
+                )
+
+        holder = asyncio.create_task(scheduler())
+        waiter = asyncio.create_task(deleter())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+        async with db.session_context() as db_session:
+            assert (
+                await models.block_schemas.read_block_schema(
+                    session=db_session,
+                    block_schema_id=block_document.block_schema_id,
+                )
+                is None
+            )
+
+    async def test_delete_block_type_does_not_deadlock_with_scheduler_insert(
+        self, session, flow, block_document, db
+    ):
+        _require_postgresql(db)
+        created = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name=f"bt-del-dep-{uuid4().hex[:8]}",
+                flow_id=flow.id,
+                infrastructure_document_id=block_document.id,
+            ),
+        )
+        await session.commit()
+
+        held = asyncio.Event()
+        release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
+
+        async def scheduler() -> None:
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == created.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await models.flow_runs.create_flow_run(
+                    session=db_session,
+                    flow_run=schemas.core.FlowRun(
+                        flow_id=flow.id,
+                        deployment_id=created.id,
+                        infrastructure_document_id=block_document.id,
+                        name="scheduled-during-bt-delete",
+                    ),
+                )
+
+        async def deleter() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
+                await models.block_types.delete_block_type(
+                    session=db_session,
+                    block_type_id=block_document.block_type_id,
+                )
+
+        holder = asyncio.create_task(scheduler())
+        waiter = asyncio.create_task(deleter())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+        async with db.session_context() as db_session:
+            assert (
+                await models.block_types.read_block_type(
+                    session=db_session,
+                    block_type_id=block_document.block_type_id,
+                )
+                is None
+            )
+
+    async def test_update_deployment_clear_limit_waits_for_ordered_sibling_locks(
+        self, session, flow, db
+    ):
+        _require_postgresql(db)
+        limit = await models.concurrency_limits_v2.create_concurrency_limit(
+            session=session,
+            concurrency_limit=schemas.actions.ConcurrencyLimitV2Create(
+                name=f"clear-limit-{uuid4().hex[:12]}",
+                limit=1,
+            ),
+        )
+        deployments = [
+            await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=f"clear-limit-dep-{uuid4().hex[:8]}",
+                    flow_id=flow.id,
+                    concurrency_limit_id=limit.id,
+                ),
+            )
+            for _ in range(2)
+        ]
+        await session.commit()
+        ordered_deps = sorted(deployments, key=lambda d: d.id)
+        low_dep, high_dep = ordered_deps[0], ordered_deps[1]
+
+        held = asyncio.Event()
+        release = asyncio.Event()
+        pids: dict[str, int | None] = {"holder": None, "waiter": None}
+
+        async def sibling_deleter() -> None:
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["holder"] = await _get_pg_backend_pid(db_session)
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == low_dep.id)
+                    .with_for_update()
+                )
+                held.set()
+                await release.wait()
+                await db_session.execute(
+                    sa.select(db.Deployment.id)
+                    .where(db.Deployment.id == high_dep.id)
+                    .with_for_update()
+                )
+                await db_session.execute(
+                    sa.delete(db.ConcurrencyLimitV2).where(
+                        db.ConcurrencyLimitV2.id == limit.id
+                    )
+                )
+
+        async def patch_clear_limit() -> None:
+            await held.wait()
+            async with db.session_context(begin_transaction=True) as db_session:
+                pids["waiter"] = await _get_pg_backend_pid(db_session)
+                await models.deployments.update_deployment(
+                    session=db_session,
+                    deployment_id=high_dep.id,
+                    deployment=schemas.actions.DeploymentUpdate(concurrency_limit=None),
+                )
+
+        holder = asyncio.create_task(sibling_deleter())
+        waiter = asyncio.create_task(patch_clear_limit())
+        try:
+            await asyncio.wait_for(held.wait(), 8)
+            assert pids["holder"] is not None
+            await _wait_for_ungranted_deployment_lock(
+                db, pids["holder"], lambda: pids["waiter"]
+            )
+            release.set()
+            _assert_no_deadlock(
+                list(await asyncio.gather(holder, waiter, return_exceptions=True))
+            )
+        finally:
+            release.set()
+            for task in (holder, waiter):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(holder, waiter, return_exceptions=True)
+
+        async with db.session_context() as db_session:
+            assert (
+                await models.concurrency_limits_v2.read_concurrency_limit(
+                    session=db_session, concurrency_limit_id=limit.id
                 )
                 is None
             )

@@ -527,7 +527,12 @@ async def delete_block_document(
 
     await session.execute(
         sa.select(db.Deployment.id)
-        .where(db.Deployment.infrastructure_document_id == block_document_id)
+        .where(
+            sa.or_(
+                db.Deployment.infrastructure_document_id == block_document_id,
+                db.Deployment.storage_document_id == block_document_id,
+            )
+        )
         .order_by(db.Deployment.id)
         .with_for_update()
     )
