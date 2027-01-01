@@ -55,6 +55,8 @@ prefect config set PREFECT_SERVER_DATABASE_CONNECTION_URL="postgresql+asyncpg://
 prefect server start
 ```
 
+If your database requires TLS, see [TLS connections](/v3/advanced/self-hosted#tls-connections) for the URL form that `asyncpg` accepts.
+
 For more database configuration options, see the [database settings reference](/v3/api-ref/settings-ref#database).
 
 ## Database management commands
