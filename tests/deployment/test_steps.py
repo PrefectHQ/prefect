@@ -2646,6 +2646,92 @@ class TestPipInstallRequirements:
             sys.path_importer_cache.pop(str(site_dir), None)
             sys.path_importer_cache.pop(str(pkg_root), None)
 
+    async def test_pip_install_reqs_retracts_replaced_editable_pth_and_finder(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        site_dir.mkdir()
+        suffix = uuid.uuid4().hex[:8]
+        module_name = f"prefect_upgrade_{suffix}"
+        old_finder = f"__editable___{module_name}_v1_finder"
+        new_finder = f"__editable___{module_name}_v2_finder"
+        old_pkg = tmp_path / "v1" / f"{module_name}.py"
+        new_pkg = tmp_path / "v2" / f"{module_name}.py"
+        old_pkg.parent.mkdir(parents=True)
+        new_pkg.parent.mkdir(parents=True)
+        old_pkg.write_text("VALUE = 'v1'\n")
+        new_pkg.write_text("VALUE = 'v2'\n")
+
+        def write_finder(finder_name: str, target_file: Path) -> None:
+            (site_dir / f"{finder_name}.py").write_text(
+                dedent(
+                    f"""\
+                    import importlib.util, sys
+
+                    class _Finder:
+                        @classmethod
+                        def find_spec(cls, fullname, path=None, target=None):
+                            if fullname == {module_name!r}:
+                                return importlib.util.spec_from_file_location(
+                                    fullname, {str(target_file)!r}
+                                )
+                            return None
+
+                    def install():
+                        sys.meta_path.append(_Finder)
+                    """
+                )
+            )
+
+        write_finder(old_finder, old_pkg)
+        old_pth = site_dir / f"__editable__.{module_name}-0.0.1.pth"
+        old_pth.write_text(f"import {old_finder}; {old_finder}.install()\n")
+
+        old_plain = tmp_path / "plain_v1"
+        new_plain = tmp_path / "plain_v2"
+        old_plain.mkdir()
+        new_plain.mkdir()
+        plain_pth = site_dir / f"__editable__.plain_{suffix}.pth"
+        plain_pth.write_text(f"{old_plain}\n")
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            old_pth.unlink()
+            (site_dir / f"{old_finder}.py").unlink()
+            write_finder(new_finder, new_pkg)
+            (site_dir / f"__editable__.{module_name}-0.0.2.pth").write_text(
+                f"import {new_finder}; {new_finder}.install()\n"
+            )
+            plain_pth.write_text(f"{new_plain}\n")
+            return MockProcess(0)
+
+        monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+        self._patch_pip_env(
+            monkeypatch, site_dir, fake_open_process, prepend_site_dir=True
+        )
+        site.addpackage(str(site_dir), old_pth.name, None)
+        site.addpackage(str(site_dir), plain_pth.name, None)
+        assert str(old_plain) in sys.path
+
+        try:
+            await run_step(
+                {"prefect.deployments.steps.pip_install_requirements": {"id": "pip"}}
+            )
+
+            assert importlib.import_module(module_name).VALUE == "v2"
+            assert not any(
+                getattr(f, "__module__", None) == old_finder for f in sys.meta_path
+            )
+            assert old_finder not in sys.modules
+            assert str(old_plain) not in sys.path
+            assert str(new_plain) in sys.path
+        finally:
+            sys.modules.pop(module_name, None)
+            sys.modules.pop(old_finder, None)
+            sys.modules.pop(new_finder, None)
+            sys.path_importer_cache.pop(str(site_dir), None)
+            sys.path_importer_cache.pop(str(old_plain), None)
+            sys.path_importer_cache.pop(str(new_plain), None)
+
 
 class TestPullWithBlock:
     @pytest.fixture
