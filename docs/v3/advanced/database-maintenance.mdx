@@ -469,6 +469,47 @@ SELECT
 FROM pg_stat_activity;
 ```
 
+## PostgreSQL on slow storage
+
+Self-hosted Prefect servers backed by PostgreSQL on slow storage (HDDs, network-attached volumes, or low-IOPS disks) can see HTTP 500 responses, database `TimeoutError`s, and stalled runs during checkpoint or WAL flush pauses.
+
+Before changing any settings, measure `fsync` latency on the PostgreSQL data volume with `pg_test_fsync`. Keep the defaults on fast local SSD/NVMe storage.
+
+If `fdatasync` takes several milliseconds or more, you can reduce flush stalls in `postgresql.conf`:
+
+```ini
+synchronous_commit = off
+checkpoint_timeout = 15min
+max_wal_size = 4GB
+wal_compression = on
+```
+
+<Warning>
+With `synchronous_commit = off`, a PostgreSQL or host crash (including an immediate-mode shutdown) can lose the most recent commits—up to about three times `wal_writer_delay` (600 ms by default). Data is not corrupted because `fsync` remains enabled. A longer `checkpoint_timeout` also increases crash recovery time and WAL disk usage.
+</Warning>
+
+You can also raise Prefect's database timeouts (defaults are `10`s and `5`s) so queries wait through brief I/O spikes instead of failing:
+
+```bash
+export PREFECT_SERVER_DATABASE_TIMEOUT=60
+export PREFECT_SERVER_DATABASE_CONNECTION_TIMEOUT=30
+```
+
+Because slow requests will wait longer instead of failing fast, increase reverse proxy and client timeouts to match.
+
+To verify your configuration, check `pg_settings` and confirm checkpoints are timed rather than forced by WAL size:
+
+```sql
+SELECT name, setting FROM pg_settings
+WHERE name IN ('synchronous_commit', 'checkpoint_timeout', 'max_wal_size', 'wal_compression');
+
+-- PostgreSQL 16 and earlier:
+SELECT checkpoints_timed, checkpoints_req FROM pg_stat_bgwriter;
+
+-- PostgreSQL 17 and later:
+SELECT num_timed, num_requested FROM pg_stat_checkpointer;
+```
+
 ## Automating database maintenance
 
 ### Schedule maintenance tasks
