@@ -17,6 +17,7 @@ from prefect.cli._prompts import (
     prompt_push_custom_docker_image,
     prompt_select_work_pool,
 )
+from prefect.cli._utilities import print_verbatim
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.filters import WorkerFilter
 from prefect.client.schemas.objects import ConcurrencyLimitStrategy
@@ -26,11 +27,11 @@ from prefect.deployments.base import (
 )
 from prefect.deployments.runner import RunnerDeployment
 from prefect.deployments.steps.core import (
-    _StepUnavailableError,
+    _UncheckedStepError,
     _validate_step,
     run_steps,
 )
-from prefect.exceptions import ObjectNotFound
+from prefect.exceptions import ObjectNotFound, ScriptError, exception_traceback
 from prefect.flows import load_flow_from_entrypoint
 from prefect.settings import get_current_settings
 from prefect.utilities.callables import parameter_schema
@@ -87,13 +88,14 @@ def _validate_steps(
                 _validate_step(step)
             except ValueError as exc:
                 errors.append(f"- {action}: {exc}")
-            except _StepUnavailableError as exc:
+            except _UncheckedStepError as exc:
                 # Build and push steps run on this machine right after this check, and
                 # may be installed by `requires` or an earlier step.
                 if action == "pull":
+                    if isinstance(exc.__cause__, ScriptError):
+                        print_verbatim(exception_traceback(exc.__cause__.user_exc))
                     console.print(
-                        f"Unable to check {action} step: {escape(str(exc))}. Make sure"
-                        " it is available in the environment where the flow will run.",
+                        f"Unable to check {action} step: {escape(str(exc))}",
                         style="yellow",
                         soft_wrap=True,
                     )

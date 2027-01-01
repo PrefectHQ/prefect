@@ -77,9 +77,9 @@ class StepExecutionError(Exception):
     """
 
 
-class _StepUnavailableError(Exception):
+class _UncheckedStepError(Exception):
     """
-    Raised when a step function cannot be loaded in the current environment.
+    Raised when a step cannot be checked in the current environment.
     """
 
 
@@ -224,8 +224,8 @@ def _validate_step(step: dict[str, Any]) -> None:
 
     Raises:
         ValueError: If the step is malformed or has inputs its function does not accept
-        _StepUnavailableError: If the step function cannot be loaded in the current
-            environment, so its inputs cannot be checked
+        _UncheckedStepError: If the step may be valid, but that cannot be determined in
+            the current environment
     """
     (fqn, inputs), *additional_keys = step.items()
 
@@ -244,6 +244,19 @@ def _validate_step(step: dict[str, Any]) -> None:
             " 'prefect.deployments.steps.set_working_directory'."
         )
 
+    # A template can be replaced with a mapping before the step runs
+    inputs_are_templated = isinstance(inputs, str) and bool(find_placeholders(inputs))
+    if not isinstance(inputs, dict) and not inputs_are_templated:
+        raise ValueError(
+            f"The inputs of {fqn!r} must be a mapping. Use {{}} if it has no inputs."
+        )
+
+    if ".py:" in fqn and not Path(path_parts[0]).exists():
+        raise _UncheckedStepError(
+            f"{fqn!r} could not be loaded: the script does not exist here. Make sure it"
+            " is available in the environment where the flow will run."
+        )
+
     try:
         step_func = import_object(fqn)
         if not callable(step_func):
@@ -260,14 +273,13 @@ def _validate_step(step: dict[str, Any]) -> None:
             raise ValueError(
                 f"{fqn!r} does not exist in the installed version of Prefect."
             ) from exc
-        raise _StepUnavailableError(f"{fqn!r} could not be loaded: {exc}") from exc
+        raise _UncheckedStepError(
+            f"{fqn!r} could not be loaded: {type(exc).__name__}: {exc}. Make sure it is"
+            " available in the environment where the flow will run."
+        ) from exc
 
-    if isinstance(inputs, str) and find_placeholders(inputs):
+    if inputs_are_templated:
         return
-    if not isinstance(inputs, dict):
-        raise ValueError(
-            f"The inputs of {fqn!r} must be a mapping. Use {{}} if it has no inputs."
-        )
 
     try:
         parameters = inspect.signature(step_func).parameters.values()
@@ -282,13 +294,28 @@ def _validate_step(step: dict[str, Any]) -> None:
         for p in parameters
         if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
     ]
-    if unsupported := [
-        key for key in inputs if key not in RESERVED_KEYWORDS and key not in accepted
-    ]:
-        raise ValueError(
-            f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
-            f" Accepted inputs: {', '.join(accepted) or 'none'}."
+    ignored = set(RESERVED_KEYWORDS)
+    if hasattr(step_func, "aio"):
+        # Consumed by the `async_dispatch` decorator, so it is not in the signature
+        ignored.add("_sync")
+
+    unsupported = [key for key in inputs if key not in ignored and key not in accepted]
+    if not unsupported:
+        return
+
+    message = (
+        f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
+        f" Accepted inputs: {', '.join(accepted) or 'none'}."
+    )
+    if hasattr(step_func, "__wrapped__") and not fqn.startswith(
+        ("prefect.", "prefect_")
+    ):
+        # The signature is the one of the wrapped function. A custom decorator can
+        # accept inputs that are not part of it.
+        raise _UncheckedStepError(
+            f"{message} Ignore this if they are handled by a decorator."
         )
+    raise ValueError(message)
 
 
 async def run_step(

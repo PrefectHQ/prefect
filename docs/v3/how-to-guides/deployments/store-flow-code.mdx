@@ -59,7 +59,7 @@ As detailed in the [Deployment overview](/v3/concepts/deployments), you can crea
         ```yaml
         pull:
             - prefect_azure.deployments.steps.pull_from_azure_blob_storage:
-                requires: prefect-azure
+                requires: prefect-azure[blob_storage]
                 container: my-container
                 folder: my-folder
                 credentials: "{{ prefect.blocks.azure-blob-storage-credentials.my-credentials }}"

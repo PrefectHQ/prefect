@@ -30,7 +30,7 @@ from prefect.deployments.steps.core import (
     _STEP_LOGGER,
     StepExecutionError,
     _observe_step_completion,
-    _StepUnavailableError,
+    _UncheckedStepError,
     _use_step_logger,
     _validate_step,
     run_steps,
@@ -366,6 +366,8 @@ class TestValidateStep:
             {"CUSTOM.py:step": {"a": 1}},
             {"CUSTOM.async_step": {"a": 1}},
             {"CUSTOM.wrapped_step": {"a": 1}},
+            # Accepted by the `async_dispatch` decorator
+            {"prefect.deployments.steps.git_clone": {"repository": ".", "_sync": True}},
             {"CUSTOM.step_with_kwargs": {"anything": 1}},
             # Does not have a signature
             {"builtins.dict": {"a": 1}},
@@ -425,7 +427,17 @@ class TestValidateStep:
             ({"CUSTOM.step": {"a": 1, "c": 2}}, "does not accept 'c'"),
             ({"CUSTOM.py:step": {"c": 2}}, "does not accept 'c'"),
             ({"CUSTOM.async_step": {"c": 2}}, "does not accept 'c'"),
-            ({"CUSTOM.wrapped_step": {"c": 2}}, "does not accept 'c'"),
+            (
+                {
+                    "prefect.deployments.steps.set_working_directory": {
+                        "directory": ".",
+                        "_sync": True,
+                    }
+                },
+                "does not accept '_sync'",
+            ),
+            # Invalid wherever the package is installed
+            ({"not_installed.steps.step": None}, "must be a mapping"),
         ],
     )
     def test_invalid_step(self, step: dict[str, Any], error: str, custom_steps: str):
@@ -439,7 +451,7 @@ class TestValidateStep:
         [
             ("not_installed.steps.step", "No module named 'not_installed'"),
             ("CUSTOM.not_a_step", "has no attribute 'not_a_step'"),
-            ("/not/here/steps.py:step", "No such file or directory"),
+            ("/not/here/steps.py:step", "the script does not exist here"),
         ],
     )
     def test_step_that_cannot_be_loaded(
@@ -447,8 +459,13 @@ class TestValidateStep:
     ):
         name = name.replace("CUSTOM", custom_steps)
 
-        with pytest.raises(_StepUnavailableError, match=re.escape(reason)):
+        with pytest.raises(_UncheckedStepError, match=re.escape(reason)):
             _validate_step({name: {"requires": "not-installed", "a": 1}})
+
+    def test_inputs_of_a_custom_decorator(self, custom_steps: str):
+        # The decorator may accept it, even though the wrapped function does not
+        with pytest.raises(_UncheckedStepError, match="does not accept 'retries'"):
+            _validate_step({f"{custom_steps}.wrapped_step": {"a": 1, "retries": 3}})
 
 
 class TestRunSteps:

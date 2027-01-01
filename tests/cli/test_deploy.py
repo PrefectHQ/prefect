@@ -2657,7 +2657,7 @@ class TestProjectDeploy:
             expected_code=0,
             expected_output_contains=(
                 "Unable to check pull step: 'only_on_worker.steps.pull' could not be"
-                " loaded: No module named 'only_on_worker'"
+                " loaded: ModuleNotFoundError: No module named 'only_on_worker'"
             ),
         )
 
@@ -2666,6 +2666,28 @@ class TestProjectDeploy:
             "An important name/test-name"
         )
         assert deployment.pull_steps == pull_steps
+
+    async def test_deploy_shows_traceback_of_pull_step_script_that_fails_to_load(
+        self, project_dir: Path, work_pool: WorkPool
+    ):
+        (project_dir / "steps.py").write_text("settings = {}\nsettings['missing']\n")
+        prefect_file = Path("prefect.yaml")
+        config = yaml.safe_load(prefect_file.read_text())
+        config["pull"] = [{"steps.py:pull": {}}]
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"deploy ./flows/hello.py:my_flow -n test-name --pool {work_pool.name}"
+            ),
+            expected_code=0,
+            expected_output_contains=[
+                "settings['missing']",
+                "KeyError: 'missing'",
+                "Unable to check pull step: 'steps.py:pull' could not be loaded",
+            ],
+        )
 
     @pytest.mark.usefixtures("project_dir")
     async def test_deploy_templates_env_vars(
