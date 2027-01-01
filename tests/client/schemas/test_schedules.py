@@ -2930,6 +2930,39 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 12, 2, 16, 0, tzinfo=datetime.timezone.utc)
         ]
 
+    def test_rdate_only_adopting_exrule_zone_rejects_gap_exclusion_mismatch(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=2,
+                dtstart=datetime.datetime(2026, 3, 28, 0, 30, tzinfo=az),
+            )
+        )
+        assert list(rset) == []
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_adopting_exrule_zone_allows_non_gap_rdate_near_transition(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        target = datetime.datetime(2026, 3, 30, 0, 30, tzinfo=datetime.timezone.utc)
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(target)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=2,
+                dtstart=datetime.datetime(2026, 3, 28, 0, 30, tzinfo=az),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Atlantic/Azores"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            target
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(

@@ -478,6 +478,52 @@ def _find_nearby_spring_transition(
     return float(lo)
 
 
+def _exrule_matches_rdate_via_dst_gap(
+    exrule: dateutil.rrule.rrule,
+    rd_src: datetime.datetime,
+    rd_plain: datetime.datetime,
+) -> bool:
+    """Return True if *exrule* excludes *rd_src* via a nonexistent gap occurrence whose wall time differs from *rd_plain*."""
+    ex_dt = _rrule_dt(exrule)
+    if ex_dt is None or ex_dt.tzinfo is None or rd_src.tzinfo is ex_dt.tzinfo:
+        return False
+    ex_tz = ex_dt.tzinfo
+    rd_utc = rd_src.astimezone(datetime.timezone.utc)
+    if rd_utc < ex_dt.astimezone(datetime.timezone.utc):
+        return False
+    ts = _find_nearby_spring_transition(rd_utc.timestamp(), ex_tz)
+    if ts is None:
+        return False
+    try:
+        before_off = (
+            datetime.datetime.fromtimestamp(ts - 1, tz=datetime.timezone.utc)
+            .astimezone(ex_tz)
+            .utcoffset()
+        )
+        after_off = (
+            datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            .astimezone(ex_tz)
+            .utcoffset()
+        )
+    except (ValueError, OverflowError, OSError):
+        return False
+    if before_off is None or after_off is None or after_off <= before_off:
+        return False
+    rd_plain_wall = rd_plain.replace(tzinfo=None)
+    for off in (after_off, before_off):
+        cand_naive = (rd_utc + off).replace(tzinfo=None)
+        if cand_naive == rd_plain_wall:
+            continue
+        cand = cand_naive.replace(tzinfo=ex_tz)
+        if dateutil.tz.datetime_exists(cand):
+            continue
+        if cand.astimezone(datetime.timezone.utc) != rd_utc:
+            continue
+        if exrule.between(cand, cand, inc=True):  # pyright: ignore[reportUnknownMemberType] missing type hints
+            return True
+    return False
+
+
 def _validate_dst_gap_until_shift(
     r: dateutil.rrule.rrule,
     plain_dtstart: datetime.datetime,
@@ -1630,6 +1676,15 @@ class RRuleSchedule(PrefectBaseModel):
                                     "Cannot adopt timezone from an EXRULE when an "
                                     "RDATE falls on an ambiguous repeated-hour "
                                     f"or DST gap in {ex_source_tz!r}"
+                                )
+                            if any(
+                                _exrule_matches_rdate_via_dst_gap(_er, rd_src, rd_plain)
+                                for _er in _rrule(rrule, "_exrule")
+                            ):
+                                raise ValueError(
+                                    "Cannot adopt timezone from an EXRULE when a "
+                                    "generated DST gap exclusion changes matching "
+                                    f"for an RDATE in {ex_source_tz!r}"
                                 )
                     timezone = ex_source_tz
                     shared_wall_key = ex_wall_key
