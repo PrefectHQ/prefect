@@ -478,6 +478,112 @@ def _find_nearby_spring_transition(
     return float(lo)
 
 
+def _spring_gap_delta(
+    ts: float, tz: Optional[datetime.tzinfo]
+) -> Optional[datetime.timedelta]:
+    """Return positive offset jump at spring transition *ts*, or None."""
+    if tz is None:
+        return None
+    try:
+        before_off = (
+            datetime.datetime.fromtimestamp(ts - 1, tz=datetime.timezone.utc)
+            .astimezone(tz)
+            .utcoffset()
+        )
+        after_off = (
+            datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            .astimezone(tz)
+            .utcoffset()
+        )
+    except (ValueError, OverflowError, OSError):
+        return None
+    if before_off is None or after_off is None or after_off <= before_off:
+        return None
+    return after_off - before_off
+
+
+def _matches_rrule_selectors_and_phase(
+    exrule: dateutil.rrule.rrule,
+    ex_naive: datetime.datetime,
+    cand_naive: datetime.datetime,
+) -> Optional[bool]:
+    """Return exact O(1) membership for common unbounded rules, or None if fallback needed."""
+    if getattr(exrule, "_bysetpos", None) or getattr(exrule, "_bynweekday", None):
+        return None
+    orig: dict[str, Any] = getattr(exrule, "_original_rule", {})
+    if orig.get("byweekno") is not None or orig.get("byeaster") is not None:
+        return None
+    if orig.get("bymonth") is not None and cand_naive.month not in (
+        getattr(exrule, "_bymonth", None) or ()
+    ):
+        return False
+    if orig.get("bymonthday") is not None:
+        bmd: set[int] = set(getattr(exrule, "_bymonthday", None) or ())
+        bnmd: set[int] = set(getattr(exrule, "_bynmonthday", None) or ())
+        days_in_month = calendar.monthrange(cand_naive.year, cand_naive.month)[1]
+        if (
+            cand_naive.day not in bmd
+            and (cand_naive.day - days_in_month - 1) not in bnmd
+        ):
+            return False
+    if orig.get("byweekday") is not None and cand_naive.weekday() not in (
+        getattr(exrule, "_byweekday", None) or ()
+    ):
+        return False
+    if orig.get("byyearday") is not None:
+        byd: set[int] = set(getattr(exrule, "_byyearday", None) or ())
+        doy = cand_naive.timetuple().tm_yday
+        days_in_year = 366 if calendar.isleap(cand_naive.year) else 365
+        if doy not in byd and (doy - days_in_year - 1) not in byd:
+            return False
+    if orig.get("byhour") is not None and cand_naive.hour not in (
+        getattr(exrule, "_byhour", None) or ()
+    ):
+        return False
+    if orig.get("byminute") is not None and cand_naive.minute not in (
+        getattr(exrule, "_byminute", None) or ()
+    ):
+        return False
+    if orig.get("bysecond") is not None and cand_naive.second not in (
+        getattr(exrule, "_bysecond", None) or ()
+    ):
+        return False
+    freq = getattr(exrule, "_freq", None)
+    interval = int(getattr(exrule, "_interval", 1) or 1)
+    if interval <= 0:
+        return None
+    if cand_naive.microsecond != ex_naive.microsecond:
+        return False
+    if freq == dateutil.rrule.SECONDLY:
+        return int((cand_naive - ex_naive).total_seconds()) % interval == 0
+    if freq == dateutil.rrule.MINUTELY:
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        min_delta = (
+            cand_naive.replace(second=0) - ex_naive.replace(second=0)
+        ).total_seconds() // 60
+        return min_delta % interval == 0
+    if freq == dateutil.rrule.HOURLY:
+        if orig.get("byminute") is None and cand_naive.minute != ex_naive.minute:
+            return False
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        hour_delta = (
+            cand_naive.replace(minute=0, second=0)
+            - ex_naive.replace(minute=0, second=0)
+        ).total_seconds() // 3600
+        return hour_delta % interval == 0
+    if freq == dateutil.rrule.DAILY:
+        if orig.get("byhour") is None and cand_naive.hour != ex_naive.hour:
+            return False
+        if orig.get("byminute") is None and cand_naive.minute != ex_naive.minute:
+            return False
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        return (cand_naive.date() - ex_naive.date()).days % interval == 0
+    return None
+
+
 def _exrule_matches_rdate_via_dst_gap(
     exrule: dateutil.rrule.rrule,
     rd_src: datetime.datetime,
@@ -488,9 +594,8 @@ def _exrule_matches_rdate_via_dst_gap(
     if ex_dt is None or ex_dt.tzinfo is None or rd_src.tzinfo is ex_dt.tzinfo:
         return False
     ex_tz = ex_dt.tzinfo
+    ex_naive = ex_dt.replace(tzinfo=None)
     rd_utc = rd_src.astimezone(datetime.timezone.utc)
-    if rd_utc < ex_dt.astimezone(datetime.timezone.utc):
-        return False
     ts = _find_nearby_spring_transition(rd_utc.timestamp(), ex_tz)
     if ts is None:
         return False
@@ -509,18 +614,46 @@ def _exrule_matches_rdate_via_dst_gap(
         return False
     if before_off is None or after_off is None or after_off <= before_off:
         return False
+    ex_until = _rrule_dt(exrule, "_until")
+    ex_until_naive: Optional[datetime.datetime] = None
+    if ex_until is not None:
+        ex_until_naive = (
+            ex_until.astimezone(ex_tz).replace(tzinfo=None)
+            if ex_until.tzinfo is not None
+            else ex_until.replace(tzinfo=None)
+        )
+    ex_count: Optional[int] = getattr(exrule, "_count", None)
     rd_plain_wall = rd_plain.replace(tzinfo=None)
     for off in (after_off, before_off):
         cand_naive = (rd_utc + off).replace(tzinfo=None)
-        if cand_naive == rd_plain_wall:
+        if cand_naive == rd_plain_wall or cand_naive < ex_naive:
+            continue
+        if ex_until_naive is not None and cand_naive > ex_until_naive:
             continue
         cand = cand_naive.replace(tzinfo=ex_tz)
         if dateutil.tz.datetime_exists(cand):
             continue
         if cand.astimezone(datetime.timezone.utc) != rd_utc:
             continue
-        if exrule.between(cand, cand, inc=True):  # pyright: ignore[reportUnknownMemberType] missing type hints
+        if ex_count is not None and ex_count <= 4096:
+            if exrule.between(cand, cand, inc=True):  # pyright: ignore[reportUnknownMemberType] missing type hints
+                return True
+            continue
+        match = _matches_rrule_selectors_and_phase(exrule, ex_naive, cand_naive)
+        if match is True:
             return True
+        if match is False:
+            continue
+        freq = getattr(exrule, "_freq", None)
+        if freq in (
+            dateutil.rrule.YEARLY,
+            dateutil.rrule.MONTHLY,
+            dateutil.rrule.WEEKLY,
+        ) and (cand_naive.year - ex_naive.year <= 10):
+            if exrule.between(cand, cand, inc=True):  # pyright: ignore[reportUnknownMemberType] missing type hints
+                return True
+            continue
+        return True
     return False
 
 
@@ -1614,6 +1747,18 @@ class RRuleSchedule(PrefectBaseModel):
                             tzinfo=_er_dt.tzinfo,
                             fold=_er_dt.fold,
                         ).astimezone(datetime.timezone.utc)
+                        _er_ts = _find_nearby_spring_transition(
+                            _er_start.timestamp(), _er_dt.tzinfo
+                        )
+                        if (
+                            _er_ts is not None
+                            and _er_start.timestamp()
+                            < _er_ts
+                            <= _er_start.timestamp() + 86400
+                        ):
+                            _gap = _spring_gap_delta(_er_ts, _er_dt.tzinfo)
+                            if _gap is not None:
+                                _er_start = _er_start - _gap
                         _er_until = _rrule_dt(_er, "_until")
                         _er_end: Optional[datetime.datetime] = None
                         if _er_until is not None:

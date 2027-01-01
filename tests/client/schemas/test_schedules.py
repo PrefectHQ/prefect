@@ -2963,6 +2963,52 @@ class TestRRuleScheduleFromRRule:
             target
         ]
 
+    def test_rdate_only_gap_exclusion_before_dtstart_utc_instant_rejected(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=0,
+                byminute=30,
+                count=1,
+                dtstart=datetime.datetime(2026, 3, 28, 23, 45, tzinfo=az),
+            )
+        )
+        assert list(rset) == []
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_unbounded_secondly_exrule_gap_check_is_bounded(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.SECONDLY,
+                dtstart=datetime.datetime(2000, 1, 1, 0, 0, tzinfo=az),
+            )
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_unbounded_secondly_interval_phase_miss_allowed(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        target = datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc)
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(target)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.SECONDLY,
+                interval=2,
+                dtstart=datetime.datetime(2000, 1, 1, 0, 0, 1, tzinfo=az),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Atlantic/Azores"
+        assert "RDATE:20260328T233000Z" in schedule.rrule
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
