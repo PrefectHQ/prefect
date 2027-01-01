@@ -18,6 +18,17 @@ In addition to manually triggering and managing flow runs, deploying a flow expo
 
 In Prefect Cloud, deployment configuration is versioned, and a new [deployment version](/v3/how-to-guides/deployments/versioning) is created each time a deployment is updated.
 
+## Choose how your flow runs
+
+For example, a flow author can deploy the same report flow with a weekday schedule for production and trigger a separate staging deployment on demand. Each deployment can set its own default parameters. The person operating the deployment keeps its execution environment available and can trigger or monitor runs from the Prefect UI.
+
+The right starting point depends on where the code should run and who manages that environment.
+
+| If you want to… | Start with | What needs to be running |
+| --- | --- | --- |
+| Run on a machine you already manage | [`flow.serve()`](/v3/how-to-guides/deployment_infra/run-flows-in-local-processes#serve-a-flow) | Keep the process calling `serve()` running. Its runner starts each flow run in a subprocess on that machine. |
+| Use a shared infrastructure template for Docker or Kubernetes | A [hybrid work pool](/v3/concepts/work-pools) | Keep a worker polling the pool. The worker submits each run to the configured infrastructure. |
+| Hand off run submission to Prefect Cloud | A [push work pool](/v3/how-to-guides/deployment_infra/serverless#automatically-create-a-new-push-work-pool-and-provision-infrastructure) or a [Prefect Managed work pool](/v3/how-to-guides/deployment_infra/managed) | Prefect Cloud submits runs without a worker you operate. |
 
 ### Work pools
 
@@ -35,8 +46,7 @@ A `work_pool_name` is also required.
 Your flow code location can be specified in a few ways:
 
 1. Bake it into your Docker image (for work-pools that use Docker images).
-    As shown in the example above,Prefect facilitates this as the default method for deployments created with the Python SDK.
-    This method requires that you specify the `image` argument in the `deploy` method.
+    With the Python SDK, specify the `image` argument in the `deploy` method.
 2. Call `from_source` on a flow and specify one of the following:
     1. the git-based cloud provider location (for example, GitHub)
     2. the cloud provider storage location (for example, AWS S3)
@@ -48,7 +58,7 @@ See the [Retrieve code from storage docs](/v3/how-to-guides/deployments/store-fl
 
 You can set a deployment to run manually, on a [schedule](/v3/how-to-guides/deployments/create-schedules), or [in response to an event](/v3/how-to-guides/automations/creating-deployment-triggers).
 
-The deployment inherits the infrastructure configuration from the work pool, and can be overridden at deployment creation time or at runtime.
+If the deployment uses a work pool, it inherits the pool's infrastructure configuration. You can override settings exposed by the pool's job template when you create the deployment or trigger a run.
 
 ### Work pools that require a worker
 
