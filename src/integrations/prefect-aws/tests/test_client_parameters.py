@@ -128,6 +128,17 @@ class TestAwsClientParameters:
         override_params = params.get_params_override()
         assert override_params["verify"] == cert_path
 
+    def test_model_dump_excludes_none_values(self):
+        # Saved AwsCredentials blocks must not serialize `verify=None`:
+        # ECS push work pool validation requires a bool or file path.
+        # UI-created blocks only contain the non-None values.
+        assert AwsClientParameters().model_dump() == {"use_ssl": True}
+        assert AwsClientParameters().model_dump(mode="json") == {"use_ssl": True}
+        assert AwsClientParameters(verify=False).model_dump() == {
+            "use_ssl": True,
+            "verify": False,
+        }
+
     def test_get_params_override_with_default_verify(self):
         params = AwsClientParameters()
         override_params = params.get_params_override()

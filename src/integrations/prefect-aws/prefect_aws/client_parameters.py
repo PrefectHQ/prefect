@@ -5,7 +5,15 @@ from typing import Any, Dict, Optional, Union
 
 from botocore import UNSIGNED
 from botocore.client import Config
-from pydantic import BaseModel, Field, FilePath, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    FilePath,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from prefect_aws.utilities import hash_collection
 
@@ -66,6 +74,13 @@ class AwsClientParameters(BaseModel):
         description="Advanced configuration for Botocore clients.",
         title="Botocore Config",
     )
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
+        # Exclude None values so saved blocks match UI-created ones.
+        # In particular, `verify=None` fails validation in ECS push
+        # work pools, where `verify` must be a bool or a file path.
+        return {key: value for key, value in handler(self).items() if value is not None}
 
     def __hash__(self):
         return hash(
@@ -140,7 +155,7 @@ class AwsClientParameters(BaseModel):
         params = self.model_dump()
         if params.get("verify_cert_path"):
             # to ensure that verify doesn't re-overwrite verify_cert_path
-            params.pop("verify")
+            params.pop("verify", None)
 
         params_override = {}
         for key, value in params.items():
