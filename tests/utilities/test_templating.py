@@ -302,6 +302,12 @@ class TestApplyValues:
             "right now we need": {"first_name": "Superman", "age": 30}
         }
 
+    def test_apply_values_treats_index_into_string_value_as_notset(self):
+        template = {"x": "{{ a.1 }}"}
+        values = {"a": "hello"}
+        assert apply_values(template, values) == {}
+        assert apply_values(template, values, remove_notset=False) == template
+
     def test_apply_values_warns_on_notset_value(self, caplog: pytest.LogCaptureFixture):
         template = "{{name}}"
         apply_values(template, values={}, warn_on_notset=True)

@@ -709,6 +709,8 @@ def get_from_dict(
     value = dct
     try:
         for key in keys:
+            if isinstance(value, (str, bytes, bytearray, memoryview)):
+                return default
             if isinstance(value, Mapping):
                 # Prefer an exact match so numeric string keys like "2026" resolve
                 if key not in value:
