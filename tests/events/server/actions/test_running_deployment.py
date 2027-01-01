@@ -681,6 +681,19 @@ async def test_validates_templates_in_parameters(
         )
 
 
+async def test_validates_templates_in_list_parameters(
+    take_a_picture: Deployment,
+):
+    expected_error = r"bad_templates\[1\]: Invalid jinja: unexpected '}'"
+    with pytest.raises(ValueError, match=expected_error):
+        actions.RunDeployment(
+            deployment_id=take_a_picture.id,
+            parameters={
+                "bad_templates": ["fine", "This is an {{ invalid } template."],
+            },
+        )
+
+
 async def test_success_event(
     snap_that_naughty_woodchuck: TriggeredAction,
     take_a_picture: Deployment,
