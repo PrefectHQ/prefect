@@ -337,9 +337,9 @@ async def test_update_concurrency_limit_explicit_active_slots_overrides_decay(
 
     response = await client.patch(
         f"/v2/concurrency_limits/{concurrency_limit.id}",
-        json=client_schemas.actions.ConcurrencyLimitV2Update(
-            active_slots=4
-        ).model_dump(mode="json", exclude_unset=True),
+        json=client_schemas.actions.ConcurrencyLimitV2Update(active_slots=4).model_dump(
+            mode="json", exclude_unset=True
+        ),
     )
     assert response.status_code == 204, response.text
 
