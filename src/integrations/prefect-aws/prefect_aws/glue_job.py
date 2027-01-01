@@ -37,7 +37,7 @@ class GlueJobRun(BaseModel, JobRun):
         ),
     )
 
-    _error_states = ["FAILED", "STOPPED", "ERROR", "TIMEOUT"]
+    _error_states = ["FAILED", "STOPPED", "ERROR", "TIMEOUT", "EXPIRED"]
 
     aws_credentials: AwsCredentials = Field(
         title="AWS Credentials",
@@ -61,9 +61,9 @@ class GlueJobRun(BaseModel, JobRun):
             job = self._get_job_run()
             job_state = job["JobRun"]["JobRunState"]
             if job_state in self._error_states:
-                # Generate a dynamic exception type from the AWS name
-                self.logger.error(f"job failed: {job['JobRun']['ErrorMessage']}")
-                raise RuntimeError(job["JobRun"]["ErrorMessage"])
+                error_message = job["JobRun"].get("ErrorMessage") or job_state
+                self.logger.error(f"job failed: {error_message}")
+                raise RuntimeError(error_message)
             elif job_state == "SUCCEEDED":
                 self.logger.info(f"job succeeded: {self.job_id}")
                 break
