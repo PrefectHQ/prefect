@@ -125,7 +125,7 @@ async def read_flow(
 @router.post("/filter")
 async def read_flows(
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     flows: schemas.filters.FlowFilter | None = None,
     flow_runs: schemas.filters.FlowRunFilter | None = None,
     task_runs: schemas.filters.TaskRunFilter | None = None,
@@ -227,7 +227,7 @@ async def paginate_flows(
     """
     Pagination query for flows.
     """
-    offset = (page - 1) * limit
+    offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         results = await models.flows.read_flows(

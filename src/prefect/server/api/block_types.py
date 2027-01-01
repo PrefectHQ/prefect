@@ -82,7 +82,7 @@ async def read_block_types(
     block_types: Optional[schemas.filters.BlockTypeFilter] = None,
     block_schemas: Optional[schemas.filters.BlockSchemaFilter] = None,
     limit: int = dependencies.LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.core.BlockType]:
     """

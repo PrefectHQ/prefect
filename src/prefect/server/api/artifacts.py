@@ -89,7 +89,7 @@ async def read_latest_artifact(
 async def read_artifacts(
     sort: sorting.ArtifactSort | None = Body(sorting.ArtifactSort.ID_DESC),
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     artifacts: filters.ArtifactFilter | None = None,
     flow_runs: filters.FlowRunFilter | None = None,
     task_runs: filters.TaskRunFilter | None = None,
@@ -120,7 +120,7 @@ async def read_latest_artifacts(
         sorting.ArtifactCollectionSort.ID_DESC
     ),
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     artifacts: filters.ArtifactCollectionFilter | None = None,
     flow_runs: filters.FlowRunFilter | None = None,
     task_runs: filters.TaskRunFilter | None = None,

@@ -113,6 +113,42 @@ class EnforceMinimumAPIVersion:
         )
 
 
+# Largest offset the database can accept (signed 64-bit integer)
+MAX_OFFSET: int = 2**63 - 1
+
+
+def get_page_offset(page: int, limit: int) -> int:
+    """
+    Convert a 1-indexed `page` into the row offset that reaches the database,
+    rejecting a page whose offset is out of the database's integer range.
+    """
+    offset = (page - 1) * limit
+    if offset > MAX_OFFSET:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Invalid page: page {page} with limit {limit} exceeds the"
+                f" maximum offset of {MAX_OFFSET}."
+            ),
+        )
+    return offset
+
+
+def validate_offset_window(offset: int, limit: int) -> None:
+    """
+    Reject a request whose `offset + limit` is out of the database's integer range,
+    for endpoints that query `offset + limit` rows.
+    """
+    if offset + limit > MAX_OFFSET:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Invalid offset: offset {offset} plus limit {limit} exceeds the"
+                f" maximum of {MAX_OFFSET}."
+            ),
+        )
+
+
 def LimitBody() -> Any:
     """
     A `fastapi.Depends` factory for pulling a `limit: int` parameter from the

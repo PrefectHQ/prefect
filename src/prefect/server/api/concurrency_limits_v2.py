@@ -6,6 +6,7 @@ import sqlalchemy as sa
 from fastapi import Body, Depends, HTTPException, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import prefect.server.api.dependencies as dependencies
 import prefect.server.models as models
 import prefect.server.schemas as schemas
 from prefect._internal.compatibility.starlette import status
@@ -91,7 +92,7 @@ async def read_concurrency_limit_v2(
 @router.post("/filter")
 async def read_all_concurrency_limits_v2(
     limit: int = LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.responses.GlobalConcurrencyLimitResponse]:
     async with db.session_context() as session:

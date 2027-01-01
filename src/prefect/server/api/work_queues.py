@@ -233,7 +233,7 @@ async def read_work_queue_runs(
 @router.post("/filter")
 async def read_work_queues(
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     work_queues: schemas.filters.WorkQueueFilter | None = None,
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> List[schemas.responses.WorkQueueResponse]:
@@ -304,7 +304,7 @@ async def read_work_queue_concurrency_status(
 
     from prefect.types._datetime import now as prefect_now
 
-    run_offset = (page - 1) * limit
+    run_offset = dependencies.get_page_offset(page, limit)
 
     async with db.session_context() as session:
         work_queue = await models.work_queues.read_work_queue(

@@ -47,7 +47,7 @@ logs_adapter: TypeAdapter[Sequence[Log]] = TypeAdapter(Sequence[Log])
 @router.post("/filter")
 async def read_logs(
     limit: int = dependencies.LimitBody(),
-    offset: int | None = Body(0, ge=0),
+    offset: int | None = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     logs: LogFilter | None = None,
     sort: LogSort = Body(LogSort.TIMESTAMP_ASC),
     db: PrefectDBInterface = Depends(aprovide_database_interface),

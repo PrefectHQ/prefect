@@ -5,6 +5,7 @@ from fastapi import Body, Depends, HTTPException, Path
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
+import prefect.server.api.dependencies as dependencies
 from prefect._internal.compatibility.starlette import status
 from prefect.server.api.dependencies import LimitBody
 from prefect.server.api.validation import (
@@ -180,7 +181,7 @@ async def delete_automation(
 async def read_automations(
     sort: AutomationSort | None = Body(AutomationSort.NAME_ASC),
     limit: int = LimitBody(),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     automations: AutomationFilter | None = None,
     db: PrefectDBInterface = Depends(aprovide_database_interface),
 ) -> Sequence[Automation]:

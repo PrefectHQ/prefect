@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from fastapi import Body, Depends
 from pydantic import Field
 
+import prefect.server.api.dependencies as dependencies
 import prefect.server.schemas as schemas
 from prefect.logging import get_logger
 from prefect.server import models
@@ -50,7 +51,7 @@ async def read_flow_run_history(
         schemas.sorting.FlowRunSort.EXPECTED_START_TIME_DESC
     ),
     limit: int = Body(1000, le=1000),
-    offset: int = Body(0, ge=0),
+    offset: int = Body(0, ge=0, le=dependencies.MAX_OFFSET),
     flows: schemas.filters.FlowFilter = None,
     flow_runs: schemas.filters.FlowRunFilter = None,
     task_runs: schemas.filters.TaskRunFilter = None,
