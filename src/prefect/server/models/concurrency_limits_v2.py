@@ -197,10 +197,14 @@ async def update_concurrency_limit(
         else db.ConcurrencyLimitV2.name == name
     )
 
+    update_values = concurrency_limit.model_dump(exclude_unset=True)
+    if "active_slots" not in update_values:
+        update_values["active_slots"] = active_slots_after_decay(db)
+    if "denied_slots" not in update_values:
+        update_values["denied_slots"] = denied_slots_after_decay(db)
+
     await session.execute(
-        sa.update(db.ConcurrencyLimitV2)
-        .where(where)
-        .values(**concurrency_limit.model_dump(exclude_unset=True))
+        sa.update(db.ConcurrencyLimitV2).where(where).values(**update_values)
     )
 
     await session.refresh(current_concurrency_limit)

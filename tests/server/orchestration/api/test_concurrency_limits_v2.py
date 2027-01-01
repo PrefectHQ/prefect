@@ -274,7 +274,7 @@ async def test_update_concurrency_limit_by_id(
     assert str(limit.name) == "new-name"
 
 
-async def test_update_concurrency_limit_does_not_persist_decayed_active_slots(
+async def test_update_concurrency_limit_persists_decayed_active_slots(
     session: AsyncSession,
     db: PrefectDBInterface,
     client: AsyncClient,
@@ -310,7 +310,84 @@ async def test_update_concurrency_limit_does_not_persist_decayed_active_slots(
         )
         assert limit
         assert limit.name == "renamed-limit"
-        assert limit.active_slots == 10
+        assert limit.active_slots == 7
+
+
+async def test_update_concurrency_limit_explicit_active_slots_overrides_decay(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    client: AsyncClient,
+):
+    concurrency_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="explicit-slots-limit",
+            limit=10,
+            active_slots=10,
+            slot_decay_per_second=0.1,
+        ),
+    )
+    await session.commit()
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == concurrency_limit.id)
+        .values(updated=datetime.now(timezone.utc) - timedelta(seconds=30.5))
+    )
+    await session.commit()
+
+    response = await client.patch(
+        f"/v2/concurrency_limits/{concurrency_limit.id}",
+        json=client_schemas.actions.ConcurrencyLimitV2Update(
+            active_slots=4
+        ).model_dump(mode="json", exclude_unset=True),
+    )
+    assert response.status_code == 204, response.text
+
+    async with db.session_context() as new_session:
+        limit = await read_concurrency_limit(
+            session=new_session, concurrency_limit_id=concurrency_limit.id
+        )
+        assert limit
+        assert limit.active_slots == 4
+
+
+async def test_update_concurrency_limit_does_not_revive_fully_decayed_slots(
+    session: AsyncSession,
+    db: PrefectDBInterface,
+    client: AsyncClient,
+):
+    concurrency_limit = await create_concurrency_limit(
+        session=session,
+        concurrency_limit=ConcurrencyLimitV2(
+            name="fully-decayed-limit",
+            limit=10,
+            active_slots=10,
+            slot_decay_per_second=1.0,
+        ),
+    )
+    await session.commit()
+    await session.execute(
+        sa.update(db.ConcurrencyLimitV2)
+        .where(db.ConcurrencyLimitV2.id == concurrency_limit.id)
+        .values(updated=datetime.now(timezone.utc) - timedelta(seconds=15))
+    )
+    await session.commit()
+
+    response = await client.patch(
+        f"/v2/concurrency_limits/{concurrency_limit.id}",
+        json=client_schemas.actions.ConcurrencyLimitV2Update(limit=11).model_dump(
+            mode="json", exclude_unset=True
+        ),
+    )
+    assert response.status_code == 204, response.text
+
+    async with db.session_context() as new_session:
+        limit = await read_concurrency_limit(
+            session=new_session, concurrency_limit_id=concurrency_limit.id
+        )
+        assert limit
+        assert limit.limit == 11
+        assert limit.active_slots == 0
 
 
 async def test_update_concurrency_limit_by_name(
