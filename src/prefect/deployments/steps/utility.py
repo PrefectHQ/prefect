@@ -35,7 +35,7 @@ import sys
 import sysconfig
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Any, Dict, Optional
+from typing import IO, Any, Dict, NamedTuple, Optional
 
 import anyio
 from anyio import create_task_group
@@ -354,6 +354,16 @@ async def run_shell_script(
     }
 
 
+class _PthEntry(NamedTuple):
+    content: bytes
+    paths: frozenset[str]
+    modules: dict[str, bytes]
+
+
+def _normpath(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 def _get_site_directories() -> list[str]:
     candidates = list(site.getsitepackages())
     if site.ENABLE_USER_SITE and (user_site := site.getusersitepackages()):
@@ -364,63 +374,57 @@ def _get_site_directories() -> list[str]:
 
     directories: dict[str, str] = {}
     for directory in candidates:
-        directories.setdefault(os.path.normcase(os.path.abspath(directory)), directory)
+        directories.setdefault(_normpath(directory), directory)
     return list(directories.values())
 
 
-def _parse_pth_entries(
-    site_dir: str, content: bytes
-) -> tuple[set[str], dict[str, bytes]]:
+def _parse_pth_entries(site_dir: str, content: bytes) -> _PthEntry:
     paths: set[str] = set()
-    local_modules: dict[str, bytes] = {}
+    modules: dict[str, bytes] = {}
     for raw_line in content.decode("utf-8", errors="ignore").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith(("import ", "import\t")):
-            try:
-                tree = ast.parse(line)
-            except SyntaxError:
+        if not line.startswith(("import ", "import\t")):
+            paths.add(_normpath(os.path.join(site_dir, line)))
+            continue
+        try:
+            tree = ast.parse(line)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import):
                 continue
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        helper_path = Path(
-                            site_dir, *alias.name.split(".")
-                        ).with_suffix(".py")
-                        try:
-                            if helper_path.is_file():
-                                local_modules[alias.name] = helper_path.read_bytes()
-                        except OSError:
-                            continue
-        else:
-            paths.add(os.path.normcase(os.path.abspath(os.path.join(site_dir, line))))
-    return paths, local_modules
+            for alias in node.names:
+                helper = Path(site_dir, *alias.name.split(".")).with_suffix(".py")
+                try:
+                    if helper.is_file():
+                        modules[alias.name] = helper.read_bytes()
+                except OSError:
+                    continue
+    return _PthEntry(content, frozenset(paths), modules)
 
 
 def _snapshot_site_pth_files(
     site_dirs: list[str],
-) -> dict[str, dict[str, tuple[bytes, set[str], dict[str, bytes]]]]:
-    snapshot: dict[str, dict[str, tuple[bytes, set[str], dict[str, bytes]]]] = {}
+) -> dict[str, dict[str, _PthEntry]]:
+    snapshot: dict[str, dict[str, _PthEntry]] = {}
     for site_dir in site_dirs:
         if not os.path.isdir(site_dir):
             continue
-        pth_files: dict[str, tuple[bytes, set[str], dict[str, bytes]]] = {}
+        pth_files: dict[str, _PthEntry] = {}
         try:
             with os.scandir(site_dir) as entries:
                 for entry in entries:
-                    if (
-                        not entry.name.endswith(".pth")
-                        or entry.name.startswith(".")
-                        or not entry.is_file()
-                    ):
+                    if not entry.name.endswith(".pth") or entry.name.startswith("."):
                         continue
                     try:
+                        if not entry.is_file():
+                            continue
                         content = Path(entry.path).read_bytes()
                     except OSError:
                         continue
-                    paths, local_modules = _parse_pth_entries(site_dir, content)
-                    pth_files[entry.name] = (content, paths, local_modules)
+                    pth_files[entry.name] = _parse_pth_entries(site_dir, content)
         except OSError:
             pass
         snapshot[site_dir] = pth_files
@@ -432,10 +436,10 @@ def _retract_pth_entries(stale_paths: set[str], stale_modules: set[str]) -> None
         sys.path[:] = [
             entry
             for entry in sys.path
-            if not entry or os.path.normcase(os.path.abspath(entry)) not in stale_paths
+            if not entry or _normpath(entry) not in stale_paths
         ]
         for cached in list(sys.path_importer_cache):
-            if cached and os.path.normcase(os.path.abspath(cached)) in stale_paths:
+            if cached and _normpath(cached) in stale_paths:
                 sys.path_importer_cache.pop(cached, None)
 
     if stale_modules:
@@ -451,10 +455,37 @@ def _retract_pth_entries(stale_paths: set[str], stale_modules: set[str]) -> None
 
 def _refresh_import_state(
     site_dirs: list[str],
-    before: dict[str, dict[str, tuple[bytes, set[str], dict[str, bytes]]]],
+    before: dict[str, dict[str, _PthEntry]],
 ) -> None:
     importlib.invalidate_caches()
     after = _snapshot_site_pth_files(site_dirs)
+
+    stale_paths: set[str] = set()
+    stale_modules: set[str] = set()
+    for site_dir, before_files in before.items():
+        after_files = after.get(site_dir, {})
+        for name, entry in before_files.items():
+            if after_files.get(name) != entry:
+                stale_paths.update(entry.paths)
+                stale_modules.update(entry.modules)
+
+    if stale_paths or stale_modules:
+        active_paths = {
+            path
+            for files in after.values()
+            for entry in files.values()
+            for path in entry.paths
+        }
+        unchanged_modules = {
+            mod
+            for site_dir, files in after.items()
+            for name, entry in files.items()
+            if before.get(site_dir, {}).get(name) == entry
+            for mod in entry.modules
+        }
+        _retract_pth_entries(
+            stale_paths - active_paths, stale_modules - unchanged_modules
+        )
 
     for site_dir in site_dirs:
         if site_dir not in after:
@@ -462,33 +493,8 @@ def _refresh_import_state(
         if site_dir not in before:
             site.addsitedir(site_dir)
             continue
-
-        before_files = before[site_dir]
-        after_files = after[site_dir]
-
-        stale_paths: set[str] = set()
-        stale_modules: set[str] = set()
-        for name, before_entry in before_files.items():
-            if after_files.get(name) != before_entry:
-                stale_paths.update(before_entry[1])
-                stale_modules.update(before_entry[2])
-
-        if stale_paths or stale_modules:
-            active_paths = {
-                path for _, paths, _ in after_files.values() for path in paths
-            }
-            unchanged_modules = {
-                mod
-                for name, entry in after_files.items()
-                if before_files.get(name) == entry
-                for mod in entry[2]
-            }
-            _retract_pth_entries(
-                stale_paths - active_paths, stale_modules - unchanged_modules
-            )
-
-        for name in sorted(after_files):
-            if before_files.get(name) != after_files[name]:
+        for name, entry in sorted(after[site_dir].items()):
+            if before[site_dir].get(name) != entry:
                 site.addpackage(site_dir, name, None)
 
     importlib.invalidate_caches()

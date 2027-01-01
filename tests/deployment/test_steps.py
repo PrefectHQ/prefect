@@ -2493,6 +2493,7 @@ class TestPipInstallRequirements:
             "path",
             [str(site_dir), *sys.path] if prepend_site_dir else list(sys.path),
         )
+        monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
         monkeypatch.setattr(site, "getsitepackages", lambda: [str(site_dir)])
         monkeypatch.setattr(site, "ENABLE_USER_SITE", user_site is not None)
         if user_site is not None:
@@ -2505,6 +2506,44 @@ class TestPipInstallRequirements:
             "prefect.deployments.steps.utility._stream_capture_process_output",
             AsyncMock(),
         )
+
+    @staticmethod
+    def _write_editable_finder(
+        site_dir: Path,
+        finder_name: str,
+        module_name: str,
+        target_file: Path,
+        pth_name: str,
+    ) -> Path:
+        (site_dir / f"{finder_name}.py").write_text(
+            dedent(
+                f"""\
+                import importlib.util, sys
+
+                class _Finder:
+                    @classmethod
+                    def find_spec(cls, fullname, path=None, target=None):
+                        if fullname == {module_name!r}:
+                            return importlib.util.spec_from_file_location(
+                                fullname, {str(target_file)!r}
+                            )
+                        return None
+
+                def install():
+                    sys.meta_path.append(_Finder)
+                """
+            )
+        )
+        pth_file = site_dir / pth_name
+        pth_file.write_text(f"import {finder_name}; {finder_name}.install()\n")
+        return pth_file
+
+    @staticmethod
+    def _cleanup_imports(modules: tuple[str, ...], paths: tuple[Path, ...]) -> None:
+        for module in modules:
+            sys.modules.pop(module, None)
+        for path in paths:
+            sys.path_importer_cache.pop(str(path), None)
 
     async def test_pip_install_reqs_processes_new_pth_file_without_rerunning_existing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2538,9 +2577,7 @@ class TestPipInstallRequirements:
             assert importlib.import_module(module_name).VALUE == "from-pth"
             assert not marker_file.exists()
         finally:
-            sys.modules.pop(module_name, None)
-            sys.path_importer_cache.pop(str(site_dir), None)
-            sys.path_importer_cache.pop(str(pkg_root), None)
+            self._cleanup_imports((module_name,), (site_dir, pkg_root))
 
     async def test_pip_install_reqs_processes_pep660_finder_pth_file(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2579,10 +2616,7 @@ class TestPipInstallRequirements:
 
             assert importlib.import_module(module_name).VALUE == "from-pep660"
         finally:
-            sys.modules.pop(module_name, None)
-            sys.modules.pop(finder_name, None)
-            sys.path_importer_cache.pop(str(site_dir), None)
-            sys.path_importer_cache.pop(str(pkg_root), None)
+            self._cleanup_imports((module_name, finder_name), (site_dir, pkg_root))
 
     async def test_pip_install_reqs_activates_newly_created_user_site_dir(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2610,8 +2644,7 @@ class TestPipInstallRequirements:
 
             assert importlib.import_module(module_name).VALUE == "from-user-site"
         finally:
-            sys.modules.pop(module_name, None)
-            sys.path_importer_cache.pop(str(user_site), None)
+            self._cleanup_imports((module_name,), (user_site,))
 
     async def test_pip_install_reqs_does_not_process_pth_files_on_failure(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2642,9 +2675,7 @@ class TestPipInstallRequirements:
             with pytest.raises(ModuleNotFoundError):
                 importlib.import_module(module_name)
         finally:
-            sys.modules.pop(module_name, None)
-            sys.path_importer_cache.pop(str(site_dir), None)
-            sys.path_importer_cache.pop(str(pkg_root), None)
+            self._cleanup_imports((module_name,), (site_dir, pkg_root))
 
     async def test_pip_install_reqs_retracts_replaced_editable_pth_and_finder(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2655,38 +2686,20 @@ class TestPipInstallRequirements:
         module_name = f"prefect_upgrade_{suffix}"
         old_finder = f"__editable___{module_name}_v1_finder"
         new_finder = f"__editable___{module_name}_v2_finder"
+
         old_pkg = tmp_path / "v1" / f"{module_name}.py"
         new_pkg = tmp_path / "v2" / f"{module_name}.py"
-        old_pkg.parent.mkdir(parents=True)
-        new_pkg.parent.mkdir(parents=True)
-        old_pkg.write_text("VALUE = 'v1'\n")
-        new_pkg.write_text("VALUE = 'v2'\n")
+        for pkg, val in ((old_pkg, "v1"), (new_pkg, "v2")):
+            pkg.parent.mkdir(parents=True)
+            pkg.write_text(f"VALUE = {val!r}\n")
 
-        def write_finder(finder_name: str, target_file: Path) -> None:
-            (site_dir / f"{finder_name}.py").write_text(
-                dedent(
-                    f"""\
-                    import importlib.util, sys
-
-                    class _Finder:
-                        @classmethod
-                        def find_spec(cls, fullname, path=None, target=None):
-                            if fullname == {module_name!r}:
-                                return importlib.util.spec_from_file_location(
-                                    fullname, {str(target_file)!r}
-                                )
-                            return None
-
-                    def install():
-                        sys.meta_path.append(_Finder)
-                    """
-                )
-            )
-
-        write_finder(old_finder, old_pkg)
-        old_pth = site_dir / f"__editable__.{module_name}-0.0.1.pth"
-        old_pth.write_text(f"import {old_finder}; {old_finder}.install()\n")
-
+        old_pth = self._write_editable_finder(
+            site_dir,
+            old_finder,
+            module_name,
+            old_pkg,
+            f"__editable__.{module_name}-0.0.1.pth",
+        )
         old_plain = tmp_path / "plain_v1"
         new_plain = tmp_path / "plain_v2"
         old_plain.mkdir()
@@ -2697,20 +2710,21 @@ class TestPipInstallRequirements:
         def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
             old_pth.unlink()
             (site_dir / f"{old_finder}.py").unlink()
-            write_finder(new_finder, new_pkg)
-            (site_dir / f"__editable__.{module_name}-0.0.2.pth").write_text(
-                f"import {new_finder}; {new_finder}.install()\n"
+            self._write_editable_finder(
+                site_dir,
+                new_finder,
+                module_name,
+                new_pkg,
+                f"__editable__.{module_name}-0.0.2.pth",
             )
             plain_pth.write_text(f"{new_plain}\n")
             return MockProcess(0)
 
-        monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
         self._patch_pip_env(
             monkeypatch, site_dir, fake_open_process, prepend_site_dir=True
         )
         site.addpackage(str(site_dir), old_pth.name, None)
         site.addpackage(str(site_dir), plain_pth.name, None)
-        assert str(old_plain) in sys.path
 
         try:
             await run_step(
@@ -2725,12 +2739,67 @@ class TestPipInstallRequirements:
             assert str(old_plain) not in sys.path
             assert str(new_plain) in sys.path
         finally:
-            sys.modules.pop(module_name, None)
-            sys.modules.pop(old_finder, None)
-            sys.modules.pop(new_finder, None)
-            sys.path_importer_cache.pop(str(site_dir), None)
-            sys.path_importer_cache.pop(str(old_plain), None)
-            sys.path_importer_cache.pop(str(new_plain), None)
+            self._cleanup_imports(
+                (module_name, old_finder, new_finder), (site_dir, old_plain, new_plain)
+            )
+
+    async def test_pip_install_reqs_retains_finder_and_path_from_other_site_dir(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ):
+        site_dir = tmp_path / "site-packages"
+        user_site = tmp_path / "user-site-packages"
+        site_dir.mkdir()
+        user_site.mkdir()
+
+        suffix = uuid.uuid4().hex[:8]
+        module_name = f"prefect_shared_{suffix}"
+        finder_name = f"__editable___{module_name}_finder"
+        pth_name = f"__editable__.{module_name}-0.0.1.pth"
+        plain_name = f"__editable__.plain_{suffix}.pth"
+
+        pkg_file = tmp_path / "pkg" / f"{module_name}.py"
+        pkg_file.parent.mkdir(parents=True)
+        pkg_file.write_text("VALUE = 'shared'\n")
+        shared_plain = tmp_path / "shared_plain"
+        shared_plain.mkdir()
+
+        for target_dir in (site_dir, user_site):
+            self._write_editable_finder(
+                target_dir, finder_name, module_name, pkg_file, pth_name
+            )
+            (target_dir / plain_name).write_text(f"{shared_plain}\n")
+
+        def fake_open_process(*args: Any, **kwargs: Any) -> MockProcess:
+            (site_dir / pth_name).unlink()
+            (site_dir / f"{finder_name}.py").unlink()
+            (site_dir / plain_name).unlink()
+            return MockProcess(0)
+
+        self._patch_pip_env(
+            monkeypatch,
+            site_dir,
+            fake_open_process,
+            user_site=user_site,
+            prepend_site_dir=True,
+        )
+        site.addpackage(str(site_dir), pth_name, None)
+        site.addpackage(str(site_dir), plain_name, None)
+
+        try:
+            await run_step(
+                {"prefect.deployments.steps.pip_install_requirements": {"id": "pip"}}
+            )
+
+            assert importlib.import_module(module_name).VALUE == "shared"
+            assert any(
+                getattr(f, "__module__", None) == finder_name for f in sys.meta_path
+            )
+            assert finder_name in sys.modules
+            assert str(shared_plain) in sys.path
+        finally:
+            self._cleanup_imports(
+                (module_name, finder_name), (site_dir, user_site, shared_plain)
+            )
 
 
 class TestPullWithBlock:
