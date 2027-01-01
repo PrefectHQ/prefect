@@ -135,3 +135,26 @@ def test_flags_link_destination_on_the_next_line(
 
     assert check(repo) == 1
     assert "page.mdx:3:" in capsys.readouterr().out
+
+
+def test_flags_reference_style_link_definition_on_the_next_line(
+    check: Callable[[Path], int], repo: Path, capsys: pytest.CaptureFixture[str]
+):
+    (repo / "docs" / "page.mdx").write_text(
+        "[Tasks][guide]\n\n[guide]:\n  /v3/develop/write-tasks\n"
+    )
+
+    assert check(repo) == 1
+    out = capsys.readouterr().out
+    assert "page.mdx:4:" in out
+    assert "/v3/how-to-guides/workflows/write-and-run" in out
+
+
+def test_ignores_url_after_blank_line_following_reference_label(
+    check: Callable[[Path], int], repo: Path
+):
+    (repo / "docs" / "page.mdx").write_text(
+        "[guide]:\n\n/v3/develop/write-tasks\n\n[other]:\n  \n  /v3/develop/write-tasks\n"
+    )
+
+    assert check(repo) == 0
