@@ -106,6 +106,7 @@ from prefect.exceptions import (
 from prefect.flows import (
     Flow,
     _check_var_positional_parameters,
+    _peek_var_positional_parameters,
     load_flow_from_entrypoint,
     load_flow_from_flow_run,
     load_function_and_convert_to_flow,
@@ -2548,7 +2549,11 @@ def _flow_parameters(
     # the parameters from the flow run. We also need to resolve any default
     # parameters that are defined on the flow function itself.
 
-    parameters = flow_run.parameters if flow_run else {}
+    # Read the first value of an iterator given for *args here, so that the
+    # parameters kept below when they do not bind still hold every value.
+    parameters = _peek_var_positional_parameters(
+        flow.fn, flow_run.parameters if flow_run else {}
+    )
     try:
         call_args, call_kwargs = _check_var_positional_parameters(flow.fn, parameters)
     except ParameterTypeError:

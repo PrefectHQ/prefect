@@ -65,6 +65,7 @@ from prefect.flow_engine import (
     BaseFlowRunEngine,
     FlowRunEngine,
     NotSet,
+    _flow_parameters,
     _load_flow_from_runtime_entrypoint,
     _main,
     _run_flow_from_runtime_entrypoint,
@@ -1439,6 +1440,39 @@ class TestFlowRunsAsync:
             ParameterTypeError, match="Flow run received invalid parameters"
         ):
             await run_flow(flow=bar, flow_run=flow_run)
+
+    def test_stored_var_positional_iterator_keeps_its_values_when_it_cannot_bind(
+        self,
+    ):
+        @flow
+        def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        # A run created in memory can hold an iterator for *args. Its first value
+        # is read to see that it cannot bind, and must still be there when the
+        # parameters are validated, so the call is rejected instead of running
+        # as bar(3).
+        flow_run = SimpleNamespace(parameters={"args": iter([1]), "kwargs": {"a": 3}})
+        parameters = _flow_parameters(bar, flow_run, None)
+
+        assert list(parameters["args"]) == [1]
+        flow_run = SimpleNamespace(parameters={"args": iter([1]), "kwargs": {"a": 3}})
+        with pytest.raises(
+            ParameterTypeError, match="Flow run received invalid parameters"
+        ):
+            bar.validate_parameters(_flow_parameters(bar, flow_run, None))
+
+    def test_stored_empty_var_positional_iterator_binds(self):
+        @flow
+        def bar(a, *args, **kwargs):
+            return a, args, kwargs
+
+        flow_run = SimpleNamespace(parameters={"args": iter(()), "kwargs": {"a": 3}})
+        assert _flow_parameters(bar, flow_run, None) == {
+            "a": 3,
+            "args": (),
+            "kwargs": {},
+        }
 
     async def test_with_param_validation(self):
         @flow
