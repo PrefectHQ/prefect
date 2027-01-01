@@ -169,8 +169,6 @@ def _are_equivalent_iana_zones(
         fold=dtstart.fold,
     )
     start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
-    if start_utc.astimezone(a).utcoffset() != start_utc.astimezone(b).utcoffset():
-        return False
     freq = getattr(r, "_freq", None)
     if (
         count is not None
@@ -202,6 +200,8 @@ def _are_equivalent_iana_zones(
                 return False
             if matched == count:
                 return True
+    if start_utc.astimezone(a).utcoffset() != start_utc.astimezone(b).utcoffset():
+        return False
     if trans_a is None or trans_b is None:
         return False
     end_utc: Optional[datetime.datetime] = None
@@ -1643,12 +1643,31 @@ class RRuleSchedule(PrefectBaseModel):
                 if needs_normalization:
                     if not _rrule(rrule):
                         _ex_start_utc = ex_dt.astimezone(datetime.timezone.utc)
+                        _ex_orig: dict[str, Any] = getattr(rr, "_original_rule", {})
+                        _ex_is_bare = (
+                            not any(
+                                _ex_orig.get(k) is not None
+                                for k in (
+                                    "bymonthday",
+                                    "byweekday",
+                                    "byyearday",
+                                    "byweekno",
+                                    "bymonth",
+                                    "byeaster",
+                                    "byhour",
+                                    "byminute",
+                                    "bysecond",
+                                )
+                            )
+                            and not getattr(rr, "_bynweekday", None)
+                            and not getattr(rr, "_bysetpos", None)
+                        )
                         _ex_end_utc = (
                             ex_until.astimezone(datetime.timezone.utc)
                             if ex_until is not None and ex_until.tzinfo is not None
                             else (
                                 _ex_start_utc
-                                if getattr(rr, "_count", None) == 1
+                                if getattr(rr, "_count", None) == 1 and _ex_is_bare
                                 else None
                             )
                         )

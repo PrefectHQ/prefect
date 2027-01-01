@@ -2886,6 +2886,50 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 10, 31, 13, 0, tzinfo=datetime.timezone.utc)
         ]
 
+    def test_filtered_count_one_exrule_does_not_end_at_dtstart(self):
+        ny = ZoneInfo("America/New_York")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=11,
+                dtstart=datetime.datetime(2026, 10, 31, 12, 0, tzinfo=plus_530),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_named_zone_exrule_checks_generated_dates_not_anchor(self):
+        denver = ZoneInfo("America/Denver")
+        phoenix = ZoneInfo("America/Phoenix")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                bymonth=12,
+                bymonthday=(1, 2),
+                dtstart=datetime.datetime(2026, 7, 1, 9, 0, tzinfo=denver),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                bymonth=12,
+                bymonthday=1,
+                dtstart=datetime.datetime(2026, 7, 1, 9, 0, tzinfo=phoenix),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/Denver"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 12, 2, 16, 0, tzinfo=datetime.timezone.utc)
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
