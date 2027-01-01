@@ -1,13 +1,15 @@
 from typing import List
+from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 
 from prefect.server import schemas
 from prefect.server.api.concurrency_limits_v2 import MinimalConcurrencyLimitResponse
+from prefect.server.api.server import create_api_app
 from prefect.server.database import PrefectDBInterface
 from prefect.server.schemas.actions import ConcurrencyLimitCreate
 from prefect.settings import PREFECT_TASK_RUN_TAG_CONCURRENCY_SLOT_WAIT_SECONDS
@@ -54,6 +56,54 @@ class TestConcurrencyLimits:
         read_response = await client.get(f"/concurrency_limits/{migrated_limit.id}")
         assert read_response.json()["tag"] == "team/etl"
         assert read_response.json()["concurrency_limit"] == 4242
+
+    async def test_addressing_migrated_concurrency_limit_with_slash_by_tag(
+        self, db: PrefectDBInterface, session: AsyncSession, client: AsyncClient
+    ):
+        # The V1 to V2 migration copied tags without validating them
+        session.add(db.ConcurrencyLimitV2(name="tag:team/etl", limit=1))
+        await session.commit()
+        task_run_id = str(uuid4())
+        await client.post(
+            "/concurrency_limits/increment",
+            json={"names": ["team/etl"], "task_run_id": task_run_id},
+        )
+
+        url = "/concurrency_limits/tag/team%2Fetl"
+        response = await client.get(url)
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert response.json()["tag"] == "team/etl"
+        assert response.json()["active_slots"] == [task_run_id]
+
+        response = await client.post(f"{url}/reset")
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert (await client.get(url)).json()["active_slots"] == []
+
+        response = await client.delete(url)
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert (await client.get(url)).status_code == status.HTTP_404_NOT_FOUND
+
+    @pytest.mark.parametrize("tag", ["etl", "team/etl"])
+    async def test_deleting_tag_with_trailing_newline_keeps_other_limit(
+        self, db: PrefectDBInterface, session: AsyncSession, tag: str
+    ):
+        for name in (f"tag:{tag}", f"tag:{tag}\n"):
+            session.add(db.ConcurrencyLimitV2(name=name, limit=1))
+        await session.commit()
+
+        # The `client` fixture mounts the API app, which rejects paths with newlines
+        async with AsyncClient(
+            transport=ASGITransport(app=create_api_app()), base_url="https://test"
+        ) as api_client:
+            url = f"/concurrency_limits/tag/{quote(tag, safe='')}"
+            response = await api_client.delete(f"{url}%0A")
+            assert response.status_code == status.HTTP_200_OK, response.text
+
+            response = await api_client.get(f"{url}%0A")
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+            response = await api_client.get(url)
+            assert response.status_code == status.HTTP_200_OK, response.text
+            assert response.json()["tag"] == tag
 
     async def test_upserting_concurrency_limits(self, session, client):
         insert_data = ConcurrencyLimitCreate(
