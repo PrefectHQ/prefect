@@ -965,7 +965,7 @@ class RunDeployment(JinjaTemplateAction, DeploymentCommandAction):
             if isinstance(value, dict):
                 problems.update(cls._collect_errors(value, f"{prefix}{key}."))
             elif isinstance(value, list):
-                for item, index in enumerate(value):
+                for index, item in enumerate(value):
                     if isinstance(item, dict):
                         problems.update(
                             cls._collect_errors(item, f"{prefix}{key}[{index}].")
