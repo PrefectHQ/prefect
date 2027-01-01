@@ -1,8 +1,11 @@
 """Tests for schedule configuration in deployment YAML."""
 
-import pytest
+from datetime import UTC, date, datetime, timedelta
 
-from prefect.cli.deploy._models import RawScheduleConfig
+import pytest
+import yaml
+
+from prefect.cli.deploy._models import PrefectYamlModel, RawScheduleConfig
 from prefect.cli.deploy._schedules import _schedule_config_to_deployment_schedule
 from prefect.client.schemas.schedules import CronSchedule, IntervalSchedule
 
@@ -86,3 +89,75 @@ class TestIntervalScheduleFormats:
         schedule = result["schedule"]
         assert isinstance(schedule, IntervalSchedule)
         assert schedule.interval.total_seconds() == expected_seconds
+
+    @pytest.mark.parametrize(
+        "anchor_yaml,timezone,expected_anchor",
+        [
+            (
+                "2025-01-01T00:00:00Z",
+                None,
+                datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC),
+            ),
+            (
+                "2025-01-01",
+                None,
+                date(2025, 1, 1),
+            ),
+            (
+                "2025-01-01",
+                "America/New_York",
+                date(2025, 1, 1),
+            ),
+            (
+                "2025-01-01T00:00:00",
+                "America/New_York",
+                datetime(2025, 1, 1, 0, 0, 0),
+            ),
+            (
+                '"2025-01-01T00:00:00Z"',
+                None,
+                "2025-01-01T00:00:00Z",
+            ),
+            (
+                '"{{ prefect.variables.anchor }}"',
+                None,
+                "{{ prefect.variables.anchor }}",
+            ),
+        ],
+    )
+    def test_interval_schedule_accepts_yaml_anchor_date(
+        self,
+        anchor_yaml: str,
+        timezone: str | None,
+        expected_anchor: str | date | datetime,
+    ):
+        tz_line = f"\n                    timezone: {timezone}" if timezone else ""
+        raw = yaml.safe_load(
+            f"""
+            deployments:
+              - name: hourly-etl
+                entrypoint: flows/etl.py:etl
+                schedules:
+                  - interval: 3600
+                    anchor_date: {anchor_yaml}{tz_line}
+                    active: false
+            """
+        )
+
+        validated = PrefectYamlModel.model_validate(raw)
+        schedule_item = validated.deployments[0].schedules[0]
+        assert isinstance(schedule_item, RawScheduleConfig)
+        assert schedule_item.anchor_date == expected_anchor
+        assert schedule_item.active is False
+
+        if not isinstance(expected_anchor, str) or not expected_anchor.startswith("{{"):
+            dumped = validated.model_dump(exclude_unset=True, mode="json")
+            schedule_config = dumped["deployments"][0]["schedules"][0]
+            result = _schedule_config_to_deployment_schedule(schedule_config)
+            assert result["active"] is False
+            schedule = result["schedule"]
+            assert isinstance(schedule, IntervalSchedule)
+            # Naive YAML dates and datetimes use UTC even when timezone is set.
+            assert schedule.anchor_date == datetime(2025, 1, 1, 0, 0, 0, tzinfo=UTC)
+            assert schedule.anchor_date.utcoffset() == timedelta(0)
+            assert schedule.timezone == (timezone or "UTC")
