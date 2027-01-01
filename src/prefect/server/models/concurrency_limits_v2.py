@@ -44,14 +44,19 @@ async def emit_concurrency_limit_v2_deleted_event(
         )
 
 
+def _seconds_since_update(db: PrefectDBInterface) -> ColumnElement[float]:
+    # On PostgreSQL `now()` is the start of the transaction, so it can be earlier than
+    # an `updated` written by a transaction that started later and committed first.
+    return greatest(0.0, sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated))
+
+
 def active_slots_after_decay(db: PrefectDBInterface) -> ColumnElement[float]:
     # Active slots will decay at a rate of `slot_decay_per_second` per second.
     return greatest(
         0,
         db.ConcurrencyLimitV2.active_slots
         - sa.func.floor(
-            db.ConcurrencyLimitV2.slot_decay_per_second
-            * sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated)
+            db.ConcurrencyLimitV2.slot_decay_per_second * _seconds_since_update(db)
         ),
     )
 
@@ -102,10 +107,7 @@ def denied_slots_after_decay(db: PrefectDBInterface) -> ColumnElement[float]:
     return greatest(
         0,
         db.ConcurrencyLimitV2.denied_slots
-        - sa.func.floor(
-            decay_rate_per_second
-            * sa.func.date_diff_seconds(db.ConcurrencyLimitV2.updated)
-        ),
+        - sa.func.floor(decay_rate_per_second * _seconds_since_update(db)),
     )
 
 
@@ -202,6 +204,8 @@ async def update_concurrency_limit(
     values = {
         "active_slots": active_slots_after_decay(db),
         "denied_slots": denied_slots_after_decay(db),
+        # Never move `updated` backward, or the same seconds would decay twice.
+        "updated": greatest(db.ConcurrencyLimitV2.updated, sa.func.now()),
         **concurrency_limit.model_dump(exclude_unset=True),
     }
     await session.execute(
