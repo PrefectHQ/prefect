@@ -180,3 +180,26 @@ def _get_legacy_setting(name: str) -> "Setting":
         type_=canonical._type,
         accessor=canonical.accessor,
     )
+
+
+def _is_logging_override_setting(name: str) -> bool:
+    """Return True if `name` matches a dynamic `PREFECT_LOGGING_*` override key."""
+    if not name.startswith("PREFECT_LOGGING_") or name in _get_settings_fields(
+        Settings
+    ):
+        return False
+    # Deferred import to avoid circular dependency with prefect.logging.configuration
+    from prefect.logging.configuration import get_logging_config_env_vars
+
+    return name in get_logging_config_env_vars()
+
+
+@cache
+def _get_logging_override_setting(name: str) -> Setting:
+    """Return a cached `Setting` wrapper for a dynamic `PREFECT_LOGGING_*` override."""
+    return Setting(
+        name=name,
+        default=None,
+        type_=str,
+        accessor=f"logging.__overrides__.{name}",
+    )
