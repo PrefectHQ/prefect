@@ -2575,6 +2575,98 @@ class TestProjectDeploy:
                 ),
             )
 
+    async def test_deploy_rejects_invalid_steps_before_running_any(
+        self, project_dir: Path, work_pool: WorkPool, prefect_client: PrefectClient
+    ):
+        prefect_file = Path("prefect.yaml")
+        config = yaml.safe_load(prefect_file.read_text())
+        config["build"] = [
+            {
+                "prefect.deployments.steps.run_shell_script": {
+                    "script": f"{sys.executable} -c \"open('build-ran', 'w')\"",
+                }
+            }
+        ]
+        config["push"] = [{"run_shell_script": {"script": "echo"}}]
+        config["pull"] = [
+            {
+                "prefect.deployments.steps.git_clone": {
+                    "id": "clone",
+                    "repository": "https://github.com/org/repo.git",
+                    "set_working_directory": "{{ clone.directory }}/app",
+                }
+            }
+        ]
+        # A `null` section falls back to the top-level steps
+        config["deployments"][0].update({"push": None, "pull": None})
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"deploy ./flows/hello.py:my_flow -n test-name --pool {work_pool.name}"
+            ),
+            expected_code=1,
+            expected_output_contains=[
+                "- push: 'run_shell_script' is not a full import path",
+                "- pull: 'prefect.deployments.steps.git_clone' does not accept"
+                " 'set_working_directory'",
+            ],
+            expected_output_does_not_contain="Running deployment build steps",
+        )
+
+        assert not (project_dir / "build-ran").exists()
+        with pytest.raises(ObjectNotFound):
+            await prefect_client.read_deployment_by_name("An important name/test-name")
+
+    @pytest.mark.usefixtures("project_dir")
+    async def test_deploy_warns_about_pull_steps_that_cannot_be_imported(
+        self,
+        work_pool: WorkPool,
+        prefect_client: PrefectClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        install_packages = mock.Mock()
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core.install_packages", install_packages
+        )
+        pull_steps = [
+            {
+                "only_on_worker.steps.pull": {
+                    "id": "pull-code",
+                    "requires": "only-on-worker",
+                    "token": "{{ prefect.blocks.secret.missing }}",
+                }
+            },
+            {
+                "prefect.deployments.steps.set_working_directory": {
+                    "directory": "{{ pull-code.directory }}/app"
+                }
+            },
+        ]
+        prefect_file = Path("prefect.yaml")
+        config = yaml.safe_load(prefect_file.read_text())
+        config["pull"] = pull_steps
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"deploy ./flows/hello.py:my_flow -n test-name --pool {work_pool.name}"
+            ),
+            expected_code=0,
+            expected_output_contains=(
+                "Unable to check pull step: 'only_on_worker.steps.pull' could not be"
+                " loaded: No module named 'only_on_worker'"
+            ),
+        )
+
+        install_packages.assert_not_called()
+        deployment = await prefect_client.read_deployment_by_name(
+            "An important name/test-name"
+        )
+        assert deployment.pull_steps == pull_steps
+
     @pytest.mark.usefixtures("project_dir")
     async def test_deploy_templates_env_vars(
         self,

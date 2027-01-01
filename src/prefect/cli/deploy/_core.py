@@ -25,7 +25,11 @@ from prefect.deployments.base import (
     _save_deployment_to_prefect_file,
 )
 from prefect.deployments.runner import RunnerDeployment
-from prefect.deployments.steps.core import run_steps
+from prefect.deployments.steps.core import (
+    _StepUnavailableError,
+    _validate_step,
+    run_steps,
+)
 from prefect.exceptions import ObjectNotFound
 from prefect.flows import load_flow_from_entrypoint
 from prefect.settings import get_current_settings
@@ -63,6 +67,38 @@ if TYPE_CHECKING:
     from rich.console import Console
 
     from prefect.client.orchestration import PrefectClient
+
+
+def _validate_steps(
+    steps_by_action: dict[str, list[dict[str, Any]]], console: "Console"
+) -> None:
+    """
+    Check the build, push and pull steps of a deployment before any of them run.
+
+    Raises:
+        ValueError: If any of the steps are invalid
+    """
+    errors: list[str] = []
+    for action, steps in steps_by_action.items():
+        for step in steps:
+            if not step:
+                continue
+            try:
+                _validate_step(step)
+            except ValueError as exc:
+                errors.append(f"- {action}: {exc}")
+            except _StepUnavailableError as exc:
+                # Build and push steps run on this machine right after this check, and
+                # may be installed by `requires` or an earlier step.
+                if action == "pull":
+                    console.print(
+                        f"Unable to check {action} step: {escape(str(exc))}. Make sure"
+                        " it is available in the environment where the flow will run.",
+                        style="yellow",
+                        soft_wrap=True,
+                    )
+    if errors:
+        raise ValueError("\n".join(["Invalid deployment steps:", *errors]))
 
 
 async def _run_single_deploy(
@@ -117,6 +153,16 @@ async def _run_single_deploy(
     flow = load_flow_from_entrypoint(deploy_config["entrypoint"])
 
     deploy_config["flow_name"] = flow.name
+
+    # These fall back to the top-level steps in the same way as when they are used below
+    _validate_steps(
+        {
+            "build": build_steps,
+            "push": push_steps or actions.get("push") or [],
+            "pull": [] if explicit_no_pull else pull_steps or actions.get("pull") or [],
+        },
+        console=console,
+    )
 
     deployment_name = deploy_config.get("name")
     if not deployment_name:

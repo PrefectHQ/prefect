@@ -96,16 +96,21 @@ Each action is defined as a list of steps executed in sequence. Each step has th
 ```yaml
 section:
 - prefect_package.path.to.importable.step:
-  id: "step-id" # optional
-  requires: "pip-installable-package-spec" # optional
-  kwarg1: value
-  kwarg2: more-values
+    id: "step-id" # optional
+    requires: "pip-installable-package-spec" # optional
+    kwarg1: value
+    kwarg2: more-values
 ```
 
 Every step optionally provides a `requires` field. Prefect uses this to auto-install if the step is not
 found in the current environment. Each step can specify an `id` to reference outputs in
 future steps. The additional fields map directly to Python keyword arguments to the step function. Within a given section,
 steps always run in their order within the `prefect.yaml` file.
+
+Before running any steps, `prefect deploy` imports each step function and checks the step against its signature. The
+command fails if a step is not a full import path or has an argument that the function does not accept. If a `pull` step
+cannot be imported on the machine you deploy from, `prefect deploy` prints a warning instead, because the step may only be
+available where the flow runs. This check does not run steps, install packages, or resolve templates.
 
 <Tip>
 **Deployment instruction overrides**
@@ -150,10 +155,10 @@ prefect init --recipe docker
 ```yaml
 build:
 - prefect_docker.deployments.steps.build_docker_image:
-  requires: prefect-docker>=0.3.0
-  image_name: my-repo/my-image
-  tag: my-tag
-  dockerfile: auto
+    requires: prefect-docker>=0.3.0
+    image_name: my-repo/my-image
+    tag: my-tag
+    dockerfile: auto
 ```
 </Tip>
 

@@ -14,6 +14,7 @@ Whenever a step is run, the following actions are taken:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import subprocess
@@ -40,6 +41,7 @@ from prefect.settings import PREFECT_DEBUG_MODE
 from prefect.utilities.importtools import import_object
 from prefect.utilities.templating import (
     apply_values,
+    find_placeholders,
     resolve_block_document_references,
     resolve_variables,
 )
@@ -72,6 +74,12 @@ _STEP_LOGGER: ContextVar[Any | None] = ContextVar(
 class StepExecutionError(Exception):
     """
     Raised when a step fails to execute.
+    """
+
+
+class _StepUnavailableError(Exception):
+    """
+    Raised when a step function cannot be loaded in the current environment.
     """
 
 
@@ -202,6 +210,85 @@ def _get_function_for_step(
         )
     step_func = import_object(fully_qualified_name)
     return step_func
+
+
+def _validate_step(step: dict[str, Any]) -> None:
+    """
+    Checks that a step can be called with its inputs, without running it.
+
+    The step function is imported to read its signature. Packages in `requires` are
+    not installed, and templates in the inputs are not resolved.
+
+    Args:
+        step: A step in the format accepted by `run_step`
+
+    Raises:
+        ValueError: If the step is malformed or has inputs its function does not accept
+        _StepUnavailableError: If the step function cannot be loaded in the current
+            environment, so its inputs cannot be checked
+    """
+    (fqn, inputs), *additional_keys = step.items()
+
+    if additional_keys:
+        raise ValueError(
+            f"{fqn!r} has unexpected additional keys:"
+            f" {', '.join(key for key, _ in additional_keys)}. Indent the inputs of a"
+            " step below its name."
+        )
+
+    # Besides `module.function`, a step can be `module:function` or `script.py:function`
+    path_parts = fqn.rsplit(":", 1) if ".py:" in fqn else re.split(r"[.:]", fqn)
+    if len(path_parts) < 2 or not all(path_parts):
+        raise ValueError(
+            f"{fqn!r} is not a full import path, such as"
+            " 'prefect.deployments.steps.set_working_directory'."
+        )
+
+    try:
+        step_func = import_object(fqn)
+        if not callable(step_func):
+            raise TypeError(f"{fqn!r} is not callable")
+    except Exception as exc:
+        # Other packages can differ between environments, but Prefect is always installed
+        if fqn.startswith("prefect.") and (
+            isinstance(exc, (AttributeError, TypeError))
+            or (
+                isinstance(exc, ModuleNotFoundError)
+                and (exc.name or "").startswith("prefect.")
+            )
+        ):
+            raise ValueError(
+                f"{fqn!r} does not exist in the installed version of Prefect."
+            ) from exc
+        raise _StepUnavailableError(f"{fqn!r} could not be loaded: {exc}") from exc
+
+    if isinstance(inputs, str) and find_placeholders(inputs):
+        return
+    if not isinstance(inputs, dict):
+        raise ValueError(
+            f"The inputs of {fqn!r} must be a mapping. Use {{}} if it has no inputs."
+        )
+
+    try:
+        parameters = inspect.signature(step_func).parameters.values()
+    except (TypeError, ValueError):
+        # Some callables, such as builtins, do not have a signature
+        return
+
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        return
+    accepted = [
+        p.name
+        for p in parameters
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    ]
+    if unsupported := [
+        key for key in inputs if key not in RESERVED_KEYWORDS and key not in accepted
+    ]:
+        raise ValueError(
+            f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
+            f" Accepted inputs: {', '.join(accepted) or 'none'}."
+        )
 
 
 async def run_step(
