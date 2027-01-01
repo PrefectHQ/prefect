@@ -2235,6 +2235,28 @@ class TestSaveBlock:
 
         assert loaded_inner_block == updated_inner_block
 
+    async def test_overwrite_from_loaded_block_with_different_name(self, InnerBlock):
+        await InnerBlock(size=1).save("source")
+        await InnerBlock(size=2).save("target")
+
+        loaded_block = await InnerBlock.load("source")
+        loaded_block.size = 3
+        await loaded_block.save("target", overwrite=True)
+
+        assert (await InnerBlock.load("source")).size == 1
+        assert (await InnerBlock.load("target")).size == 3
+
+    def test_overwrite_from_loaded_block_with_different_name_sync(self, InnerBlock):
+        InnerBlock(size=1).save("source")
+        InnerBlock(size=2).save("target")
+
+        loaded_block = InnerBlock.load("source")
+        loaded_block.size = 3
+        loaded_block.save("target", overwrite=True)
+
+        assert InnerBlock.load("source").size == 1
+        assert InnerBlock.load("target").size == 3
+
     async def test_update_block_with_secrets(self, unique_block_slug):
         slug = unique_block_slug("hassomethingtohide")
 
