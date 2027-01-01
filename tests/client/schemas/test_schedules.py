@@ -2780,6 +2780,58 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="UTC offset changes"):
             RRuleSchedule.from_rrule(rset)
 
+    def test_filtered_count_named_zone_exrule_berlin_paris_allowed(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        paris = ZoneInfo("Europe/Paris")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=berlin),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.WEEKLY,
+                byweekday=dateutil.rrule.MO,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=paris),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Europe/Berlin"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 8, 0, tzinfo=datetime.timezone.utc)
+        ]
+
+    def test_zoneinfo_fallback_timezone_aliases_london_belfast_allowed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        london = ZoneInfo("Europe/London")
+        belfast = ZoneInfo("Europe/Belfast")
+        monkeypatch.setattr(dateutil.tz, "gettz", lambda name: None)
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=london),
+                count=2,
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 1, 5, 9, 0, tzinfo=belfast),
+                count=1,
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Europe/London"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc)
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(

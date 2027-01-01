@@ -128,14 +128,16 @@ def _are_equivalent_iana_zones(
     """Return True when two IANA zones match globally or across *r*'s active span."""
     if tz_a == tz_b:
         return True
-    a = dateutil.tz.gettz(tz_a)
-    b = dateutil.tz.gettz(tz_b)
-    if not (isinstance(a, dateutil.tz.tzfile) and isinstance(b, dateutil.tz.tzfile)):
+    a = _get_tzinfo(tz_a)
+    b = _get_tzinfo(tz_b)
+    if a is None or b is None:
         return False
     trans_a = getattr(a, "_trans_list_utc", None)
     trans_b = getattr(b, "_trans_list_utc", None)
     if (
-        trans_a == trans_b
+        isinstance(a, dateutil.tz.tzfile)
+        and isinstance(b, dateutil.tz.tzfile)
+        and trans_a == trans_b
         and getattr(a, "_trans_idx", None) == getattr(b, "_trans_idx", None)
         and [
             (t.offset, t.isdst, t.dstoffset)
@@ -147,7 +149,7 @@ def _are_equivalent_iana_zones(
         ]
     ):
         return True
-    if r is None or trans_a is None or trans_b is None:
+    if r is None:
         return False
     count = getattr(r, "_count", None)
     if count == 0:
@@ -168,6 +170,39 @@ def _are_equivalent_iana_zones(
     )
     start_utc = plain_dtstart.astimezone(datetime.timezone.utc)
     if start_utc.astimezone(a).utcoffset() != start_utc.astimezone(b).utcoffset():
+        return False
+    freq = getattr(r, "_freq", None)
+    if (
+        count is not None
+        and 1 <= count <= MAX_ITERATIONS
+        and isinstance(freq, int)
+        and freq <= dateutil.rrule.DAILY
+        and not getattr(r, "_bysetpos", None)
+    ):
+        months: tuple[int, ...] = tuple(getattr(r, "_bymonth", ()) or ())
+        monthdays: tuple[int, ...] = tuple(getattr(r, "_bymonthday", ()) or ())
+        nmonthdays: tuple[int, ...] = tuple(getattr(r, "_bynmonthday", ()) or ())
+        max_days = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+        if (
+            months
+            and monthdays
+            and not nmonthdays
+            and all(d > max_days[m] for m in months for d in monthdays)
+        ):
+            return True
+        try:
+            scan_until = plain_dtstart + datetime.timedelta(days=366 * 4)
+        except OverflowError:
+            scan_until = datetime.datetime.max.replace(tzinfo=plain_dtstart.tzinfo)
+        matched = 0
+        for occ in r.replace(dtstart=plain_dtstart, count=None, until=scan_until):
+            matched += 1
+            occ_utc = occ.astimezone(datetime.timezone.utc)
+            if occ_utc.astimezone(a).utcoffset() != occ_utc.astimezone(b).utcoffset():
+                return False
+            if matched == count:
+                return True
+    if trans_a is None or trans_b is None:
         return False
     end_utc: Optional[datetime.datetime] = None
     until_dt = _rrule_dt(r, "_until")
