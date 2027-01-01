@@ -709,11 +709,6 @@ def _normalize_rrule_dtstart(
             )
             shifted_until = _convert_until_to_target_tz(plain_until, target_tz)
             if shifted_until.replace(tzinfo=None) != plain_until.replace(tzinfo=None):
-                if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
-                    raise ValueError(
-                        "Cannot serialize rrule with an ambiguous repeated-hour "
-                        f"UNTIL bound in timezone {effective_tz!r}"
-                    )
                 plain_dtstart = datetime.datetime(
                     dtstart.year,
                     dtstart.month,
@@ -725,6 +720,30 @@ def _normalize_rrule_dtstart(
                     tzinfo=dtstart.tzinfo,
                     fold=dtstart.fold,
                 )
+                if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
+                    _raw_bh = getattr(r, "_original_rule", {}).get("byhour")
+                    _freq_u = getattr(r, "_freq", None)
+                    _hits_fold_hour = (
+                        shifted_until.hour
+                        in ({_raw_bh} if isinstance(_raw_bh, int) else set(_raw_bh))
+                        if _raw_bh is not None
+                        else (
+                            shifted_until.hour == plain_dtstart.hour
+                            if _freq_u
+                            in (
+                                dateutil.rrule.YEARLY,
+                                dateutil.rrule.MONTHLY,
+                                dateutil.rrule.WEEKLY,
+                                dateutil.rrule.DAILY,
+                            )
+                            else True
+                        )
+                    )
+                    if _hits_fold_hour:
+                        raise ValueError(
+                            "Cannot serialize rrule with an ambiguous repeated-hour "
+                            f"UNTIL bound in timezone {effective_tz!r}"
+                        )
                 if not dateutil.tz.datetime_exists(plain_dtstart):
                     raise ValueError(
                         "Cannot serialize rrule with a nonexistent gap-time "
@@ -1065,6 +1084,7 @@ def _normalize_rrule_dtstart(
         )
 
     kwargs: dict[str, Any] = {"dtstart": shifted}
+    plain_until_for_gap: Optional[datetime.datetime] = None
     if (until := _rrule_dt(r, "_until")) is not None and until.tzinfo is not None:
         plain_until = datetime.datetime(
             until.year,
@@ -1084,6 +1104,7 @@ def _normalize_rrule_dtstart(
                 f"UNTIL bound in timezone {target_timezone!r}"
             )
         kwargs["until"] = shifted_until
+        plain_until_for_gap = plain_until
 
     shifted_filters, clock_crosses_boundary = _shift_rrule_clock_filters(
         r, plain_dtstart, offset_seconds
@@ -1170,7 +1191,12 @@ def _normalize_rrule_dtstart(
             "where leap years change recurrence cadence"
         )
 
-    return r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+    shifted_rule = r.replace(**kwargs)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType] missing type hints
+    if plain_until_for_gap is not None:
+        _validate_dst_gap_until_shift(
+            shifted_rule, shifted, plain_until_for_gap, target_tz, target_timezone
+        )
+    return shifted_rule
 
 
 def _get_tzinfo(timezone: Optional[str]) -> Optional[datetime.tzinfo]:
@@ -1615,6 +1641,46 @@ class RRuleSchedule(PrefectBaseModel):
                     )
                 )
                 if needs_normalization:
+                    if not _rrule(rrule):
+                        _ex_start_utc = ex_dt.astimezone(datetime.timezone.utc)
+                        _ex_end_utc = (
+                            ex_until.astimezone(datetime.timezone.utc)
+                            if ex_until is not None and ex_until.tzinfo is not None
+                            else (
+                                _ex_start_utc
+                                if getattr(rr, "_count", None) == 1
+                                else None
+                            )
+                        )
+                        for rd in _rrule(rrule, "_rdate"):
+                            if (
+                                isinstance(rd, datetime.datetime)
+                                and rd.tzinfo is not None
+                            ):
+                                rd_utc = rd.astimezone(datetime.timezone.utc)
+                                if rd_utc < _ex_start_utc or (
+                                    _ex_end_utc is not None and rd_utc > _ex_end_utc
+                                ):
+                                    continue
+                                rd_src = datetime.datetime(
+                                    rd.year,
+                                    rd.month,
+                                    rd.day,
+                                    rd.hour,
+                                    rd.minute,
+                                    rd.second,
+                                    rd.microsecond,
+                                    tzinfo=rd.tzinfo,
+                                    fold=rd.fold,
+                                )
+                                if not dateutil.tz.datetime_exists(
+                                    rd_src
+                                ) or dateutil.tz.datetime_ambiguous(rd_src):
+                                    raise ValueError(
+                                        "Cannot normalize EXRULE when an overlapping "
+                                        "RDATE falls on an ambiguous repeated-hour "
+                                        "or DST gap"
+                                    )
                     norm_rr = _normalize_rrule_dtstart(rr, target_timezone=timezone)
                     norm_dt = _rrule_dt(norm_rr)
                     if norm_dt is not None:

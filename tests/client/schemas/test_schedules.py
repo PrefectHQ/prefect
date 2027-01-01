@@ -2832,6 +2832,60 @@ class TestRRuleScheduleFromRRule:
             datetime.datetime(2026, 1, 6, 9, 0, tzinfo=datetime.timezone.utc)
         ]
 
+    def test_nonzero_exrule_clock_shift_dst_gap_rejected(self):
+        ny = dateutil.tz.gettz("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=2,
+                byminute=30,
+                dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+                until=datetime.datetime(2026, 3, 8, 3, 0, tzinfo=ny),
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(
+                    2026, 3, 7, 7, 30, tzinfo=datetime.timezone.utc
+                ),
+                until=datetime.datetime(
+                    2026, 3, 8, 7, 15, tzinfo=datetime.timezone.utc
+                ),
+            )
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_source_ambiguity_blocks_unnamed_offset_exrule(self):
+        ny = ZoneInfo("America/New_York")
+        plus_530 = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 11, 1, 1, 30, tzinfo=ny, fold=0))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 11, 1, 11, 0, tzinfo=plus_530),
+                count=1,
+            )
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_daily_0900_with_ambiguous_utc_until_allowed(self):
+        ny = ZoneInfo("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 10, 31, 9, 0, tzinfo=ny),
+            until=datetime.datetime(2026, 11, 1, 6, 30, tzinfo=datetime.timezone.utc),
+        )
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            datetime.datetime(2026, 10, 31, 13, 0, tzinfo=datetime.timezone.utc)
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
