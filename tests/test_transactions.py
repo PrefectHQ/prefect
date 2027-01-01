@@ -12,10 +12,13 @@ from unittest.mock import AsyncMock, MagicMock
 import anyio.from_thread
 import pytest
 
-from prefect._internal.compatibility.async_dispatch import async_dispatch
+from prefect._internal.compatibility.async_dispatch import (
+    async_dispatch,
+    is_in_async_context,
+)
 from prefect.exceptions import ConfigurationError
 from prefect.filesystems import LocalFileSystem, NullFileSystem
-from prefect.flows import flow
+from prefect.flows import flow, serve
 from prefect.locking.memory import MemoryLockManager
 from prefect.results import (
     ResultRecord,
@@ -1652,3 +1655,51 @@ class TestHooks:
                 expected["from_thread"] = "async"
 
             assert results == expected
+
+        @pytest.mark.parametrize("use_async_txn", [False, True])
+        async def test_sync_hook_preserves_async_context_check_for_serve(
+            self, use_async_txn: bool, monkeypatch: pytest.MonkeyPatch
+        ):
+            runner_mock = MagicMock(
+                side_effect=AssertionError("Runner should not be constructed")
+            )
+            monkeypatch.setattr("prefect.runner.Runner", runner_mock)
+
+            async def _ad_async() -> str:
+                return "async"
+
+            @async_dispatch(_ad_async)
+            def dispatched() -> str:
+                return "sync"
+
+            observed: list[tuple[bool, str, str]] = []
+
+            def sync_hook(txn: BaseTransaction):
+                in_async = is_in_async_context()
+                dispatched_val = dispatched()
+                with pytest.raises(
+                    RuntimeError,
+                    match="Cannot call `serve` in an asynchronous context. Use `aserve` instead.",
+                ) as exc_info:
+                    serve()
+                observed.append((in_async, dispatched_val, str(exc_info.value)))
+
+            @flow
+            async def pipeline():
+                if use_async_txn:
+                    async with atransaction() as txn:
+                        txn.stage("staged", on_commit_hooks=[sync_hook])
+                else:
+                    with transaction() as txn:
+                        txn.stage("staged", on_commit_hooks=[sync_hook])
+
+            await pipeline()
+
+            assert observed == [
+                (
+                    True,
+                    "sync",
+                    "Cannot call `serve` in an asynchronous context. Use `aserve` instead.",
+                )
+            ]
+            runner_mock.assert_not_called()

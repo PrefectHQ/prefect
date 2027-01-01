@@ -9,7 +9,10 @@ from functools import partial, wraps
 import anyio
 import pytest
 
-from prefect._internal.compatibility.async_dispatch import sync_call_scope
+from prefect._internal.compatibility.async_dispatch import (
+    is_in_async_context,
+    sync_call_scope,
+)
 from prefect._internal.concurrency.threads import get_run_sync_loop
 from prefect.context import ContextModel
 from prefect.utilities.asyncutils import (
@@ -629,6 +632,7 @@ async def test_sync_compatible_in_sync_call_scope():
 
     async def runner() -> tuple[int, int, int, int]:
         with sync_call_scope():
+            assert is_in_async_context() is True
             direct = outer_fn()
             forced_sync = outer_fn(_sync=True)
             forced_async_via_run_sync = run_coro_as_sync(outer_fn(_sync=False))

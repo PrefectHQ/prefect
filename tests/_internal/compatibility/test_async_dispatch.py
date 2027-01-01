@@ -6,6 +6,7 @@ import pytest
 from prefect._internal.compatibility.async_dispatch import (
     async_dispatch,
     is_in_async_context,
+    is_in_sync_call_scope,
     sync_call_scope,
 )
 from prefect.flows import flow
@@ -376,7 +377,8 @@ class TestSyncCallScope:
             out: dict[str, str] = {}
             out["before"] = await my_function()
             with sync_call_scope():
-                assert is_in_async_context() is False
+                assert is_in_sync_call_scope() is True
+                assert is_in_async_context() is True
                 out["inside"] = my_function()
                 out["explicit_sync"] = my_function(_sync=True)
                 explicit_async_coro = my_function(_sync=False)
@@ -385,6 +387,7 @@ class TestSyncCallScope:
                     out["nested"] = my_function()
                 out["after_nested"] = my_function()
             out["explicit_async"] = await explicit_async_coro
+            assert is_in_sync_call_scope() is False
             assert is_in_async_context() is True
             out["after"] = await my_function()
             return out
@@ -399,24 +402,60 @@ class TestSyncCallScope:
             "after": "async",
         }
 
+    async def test_preserves_is_in_async_context_with_running_loop(self):
+        async def my_afunction() -> str:
+            return "async"
+
+        @async_dispatch(my_afunction)
+        def my_function() -> str:
+            return "sync"
+
+        assert is_in_async_context() is True
+        assert is_in_sync_call_scope() is False
+        with sync_call_scope():
+            assert is_in_sync_call_scope() is True
+            assert is_in_async_context() is True
+            assert my_function() == "sync"
+        assert is_in_sync_call_scope() is False
+        assert is_in_async_context() is True
+        assert await my_function() == "async"
+
     async def test_does_not_leak_to_spawned_tasks_or_callbacks_or_on_error(self):
-        created_task: Optional[asyncio.Task[bool]] = None
-        callback_result: list[bool] = []
+        async def my_afunction() -> str:
+            return "async"
+
+        @async_dispatch(my_afunction)
+        def my_function() -> str:
+            return "sync"
+
+        created_task: Optional[asyncio.Task[tuple[bool, str]]] = None
+        callback_results: list[tuple[bool, bool]] = []
         loop = asyncio.get_running_loop()
 
-        async def check_async() -> bool:
-            return is_in_async_context()
+        async def check_async() -> tuple[bool, str]:
+            return is_in_sync_call_scope(), await my_function()
+
+        def callback() -> None:
+            coro = my_function()
+            is_coro = asyncio.iscoroutine(coro)
+            if is_coro:
+                coro.close()
+            callback_results.append((is_in_sync_call_scope(), is_coro))
 
         with pytest.raises(RuntimeError, match="boom"):
             with sync_call_scope():
-                assert is_in_async_context() is False
+                assert is_in_sync_call_scope() is True
+                assert is_in_async_context() is True
+                assert my_function() == "sync"
                 created_task = asyncio.create_task(check_async())
-                loop.call_soon(lambda: callback_result.append(is_in_async_context()))
-                assert run_coro_as_sync(check_async()) is True
+                loop.call_soon(callback)
+                assert run_coro_as_sync(check_async()) == (False, "async")
                 raise RuntimeError("boom")
 
+        assert is_in_sync_call_scope() is False
         assert is_in_async_context() is True
+        assert await my_function() == "async"
         assert created_task is not None
-        assert await created_task is True
+        assert await created_task == (False, "async")
         await asyncio.sleep(0)
-        assert callback_result == [True]
+        assert callback_results == [(False, True)]

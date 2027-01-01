@@ -86,9 +86,6 @@ def is_in_async_context() -> bool:
         - a running event loop
         - a task or flow that is async
     """
-    if is_in_sync_call_scope():
-        return False
-
     from prefect.context import get_run_context
     from prefect.exceptions import MissingContextError
 
@@ -154,7 +151,9 @@ def async_dispatch(
         ) -> Union[R, Coroutine[Any, Any, R]]:
             _sync = kwargs.pop("_sync", None)
             should_run_sync = (
-                bool(_sync) if _sync is not None else not is_in_async_context()
+                bool(_sync)
+                if _sync is not None
+                else is_in_sync_call_scope() or not is_in_async_context()
             )
             fn = sync_fn if should_run_sync else async_impl
             return fn(*args, **kwargs)
