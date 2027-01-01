@@ -1,0 +1,57 @@
+---
+title: prefect-nodecode
+description: Call Nodecode Cyber v1, an OpenAI-compatible chat completions API, from Prefect flows with a credentials block and a task.
+keywords: ["nodecode", "ai", "llm", "chat", "openai-compatible"]
+---
+
+Call the [Nodecode Cyber v1](https://nodecode.ai/cyber) API from Prefect flows.
+
+## Getting started
+
+### Install `prefect-nodecode`
+
+```bash
+pip install prefect-nodecode
+```
+
+### Save the credentials block
+
+Get an API key at https://nodecode.ai/account/keys and save it as a block:
+
+```python
+from prefect_nodecode import NodecodeCredentials
+
+NodecodeCredentials(api_key="sk-nc-...").save("nodecode", overwrite=True)
+```
+
+## Examples
+
+### Call the model from a flow
+
+```python
+from prefect import flow
+from prefect_nodecode import NodecodeCredentials, nodecode_chat
+
+
+@flow
+def summarize():
+    credentials = NodecodeCredentials.load("nodecode")
+    return nodecode_chat(
+        [{"role": "user", "content": "Summarize this week's build failures."}],
+        nodecode_credentials=credentials,
+    )
+```
+
+### Call the block directly
+
+```python
+credentials = NodecodeCredentials.load("nodecode")
+print(credentials.chat([{"role": "user", "content": "hello"}]))
+```
+
+## Resources
+
+- [Nodecode documentation](https://nodecode.ai/docs/)
+- [Nodecode Cyber v1 API](https://nodecode.ai/cyber)
+- [prefect-nodecode on GitHub](https://github.com/nodecode-ai/prefect-nodecode)
+- [prefect-nodecode on PyPI](https://pypi.org/project/prefect-nodecode/)
