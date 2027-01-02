@@ -1529,9 +1529,10 @@ async def test_process_workers_share_sigterm_handler(
     assert len(handlers) == 1
 
 
+@pytest.mark.parametrize("second_drains", [True, False])
 async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
-    process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
+    second_drains: bool,
 ):
     loop = asyncio.get_running_loop()
     handlers: list[Any] = []
@@ -1548,8 +1549,9 @@ async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
     )
     monkeypatch.setattr("prefect.workers.base.signal.signal", lambda sig, h: None)
 
-    first = ProcessWorker(work_pool_name=process_work_pool.name)
-    second = ProcessWorker(work_pool_name=process_work_pool.name)
+    first = ProcessWorker(work_pool_name="test-pool")
+    second = ProcessWorker(work_pool_name="test-pool")
+    monkeypatch.setattr(second, "_drain_on_sigterm", second_drains)
     first_started = anyio.Event()
     first_stopped = anyio.Event()
     second_starting = anyio.Event()
@@ -1557,6 +1559,9 @@ async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
 
     for worker in (first, second):
         monkeypatch.setattr(worker, "_sync_and_initialize", AsyncMock())
+        monkeypatch.setattr(
+            worker, "_emit_worker_started_event", AsyncMock(return_value=None)
+        )
     monkeypatch.setattr(first, "get_and_submit_flow_runs", AsyncMock())
     second_poll = AsyncMock()
     monkeypatch.setattr(second, "get_and_submit_flow_runs", second_poll)
@@ -1584,6 +1589,9 @@ async def test_process_worker_does_not_poll_when_setup_finishes_after_sigterm(
             assert len(handlers) == 1
             handlers[0]()
             await first_stopped.wait()
+            if not second_drains:
+                # The last opted-in worker already removed the shared handler.
+                assert loop not in base_worker_module._worker_sigterm_handlers
             release_setup.set()
 
     second_poll.assert_not_awaited()
@@ -1728,7 +1736,7 @@ async def test_process_worker_drains_active_runs_on_sigterm(
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGTERM handling")
 @pytest.mark.parametrize("ordering", ["signal-first", "child-first", "api-finishes"])
 async def test_pid_retry_waits_for_active_run_without_blocking_drain(
-    monkeypatch, ordering
+    monkeypatch: pytest.MonkeyPatch, ordering: str
 ):
     worker = ProcessWorker(work_pool_name="test-pool")
     flow_run = FlowRun(flow_id=uuid.uuid4())
@@ -1882,7 +1890,7 @@ async def test_process_worker_restores_sigterm_handler_for_subsequent_signal(
     signal_count: int,
     prefect_forwarder: bool,
     raises: bool,
-) -> None:
+):
     """Replay raw host notifications but not Prefect's own CLI forwarding."""
     loop = asyncio.get_running_loop()
     registered_handlers: dict[int, Any] = {}
@@ -2069,7 +2077,7 @@ async def test_mixed_workers_sharing_loop_stop_on_sigterm(
     process_work_pool: WorkPool,
     monkeypatch: pytest.MonkeyPatch,
     start_order: str,
-) -> None:
+):
     loop = asyncio.get_running_loop()
     handlers: dict[int, Any] = {}
     monkeypatch.setattr("prefect.workers.base.sys.platform", "linux")

@@ -340,8 +340,11 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
             try:
                 response = await send(request, *send_args, **send_kwargs)
             except retry_exceptions as exc:  # type: ignore
-                # Pool timeouts happen before the request acquires a connection.
-                if not isinstance(exc, httpx.PoolTimeout):
+                # Pool and connection-establishment failures occur before
+                # sending the request, unlike ambiguous read/write failures.
+                if not isinstance(
+                    exc, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError)
+                ):
                     only_definitive_rejections = False
                 try_count += 1
                 if try_count > PREFECT_CLIENT_MAX_RETRIES.value():
@@ -420,7 +423,6 @@ class PrefectHttpxAsyncClient(httpx.AsyncClient):
                 with anyio.move_on_after(retry_seconds):
                     await stop.wait()
                 if stop.is_set():
-                    assert response is not None
                     return response
             else:
                 await anyio.sleep(retry_seconds)

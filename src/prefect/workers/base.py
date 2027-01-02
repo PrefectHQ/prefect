@@ -1052,7 +1052,12 @@ class BaseWorker(abc.ABC, Generic[C, V, R]):
                     active_sigterm_entry = (
                         _worker_sigterm_handlers.get(loop) if loop is not None else None
                     )
+                    # The last draining worker may have restored the handler
+                    # while a non-draining worker was still starting. Honor
+                    # that worker's cancelled startup scope independently.
                     start_worker_loops = (
+                        startup_scope is None or not startup_scope.cancel_called
+                    ) and (
                         active_sigterm_entry is None
                         or not active_sigterm_entry["signal_count"]
                     )
