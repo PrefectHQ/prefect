@@ -32,6 +32,17 @@ CONTAINER_LABELS = {
     "io.prefect.version": prefect.__version__,
 }
 
+# Python versions for which Prefect publishes container images. Keep in
+# sync with the `python-version` matrix in
+# `.github/workflows/docker-images.yaml`.
+SUPPORTED_IMAGE_PYTHON_VERSIONS: tuple[str, ...] = (
+    "3.11",
+    "3.12",
+    "3.13",
+    "3.14",
+    "3.15",
+)
+
 
 def python_version_minor() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}"
@@ -39,6 +50,44 @@ def python_version_minor() -> str:
 
 def python_version_micro() -> str:
     return f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+
+
+def _clamp_to_supported_image_python_version(python_version: str) -> str:
+    """Clamp a Python version to one with a published Prefect image.
+
+    Prefect publishes images only for `SUPPORTED_IMAGE_PYTHON_VERSIONS`.
+    A version newer than the newest published image (for example, running
+    Prefect under a Python minor release whose images have not been
+    published yet) would otherwise produce a tag that does not exist on
+    Docker Hub and fail the build with a confusing "not found" error, so
+    fall back to the nearest supported version and say so.
+    """
+    requested = Version(python_version)
+    supported = [Version(v) for v in SUPPORTED_IMAGE_PYTHON_VERSIONS]
+    if requested in supported:
+        return python_version
+
+    if requested > supported[-1]:
+        clamped = supported[-1]
+    elif requested < supported[0]:
+        clamped = supported[0]
+    else:
+        clamped = min(
+            supported,
+            key=lambda v: (
+                abs(v.major - requested.major),
+                abs(v.minor - requested.minor),
+            ),
+        )
+
+    clamped_str = f"{clamped.major}.{clamped.minor}"
+    warnings.warn(
+        f"No Prefect image is published for Python {python_version}; "
+        f"using Python {clamped_str} instead. Pass an explicit "
+        f"`python_version` or base image to override.",
+        stacklevel=3,
+    )
+    return clamped_str
 
 
 def get_prefect_image_name(
@@ -75,7 +124,12 @@ def get_prefect_image_name(
             short_sha = prefect.__version_info__["full-revisionid"][:7]
         prefect_version = f"sha-{short_sha}"
 
-    python_version = python_version or python_version_minor()
+    if not python_version:
+        # Only the auto-detected version is clamped: an explicit request is
+        # honored as-is so historical Prefect/Python pairings keep working.
+        python_version = _clamp_to_supported_image_python_version(
+            python_version_minor()
+        )
 
     tag = slugify(
         f"{prefect_version}-python{python_version}" + (f"-{flavor}" if flavor else ""),
