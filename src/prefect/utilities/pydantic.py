@@ -515,12 +515,20 @@ def _dump_json_candidate(
     }
     if isinstance(item, BaseModel):
         return item.model_dump(**kwargs)
-    adapter = (
-        TypeAdapter(object, config=cast(Any, ser_config))
-        if ser_config
-        else TypeAdapter(object)
-    )
-    return adapter.dump_python(item, **kwargs)
+    try:
+        adapter = (
+            TypeAdapter(type(item), config=cast(Any, ser_config))
+            if ser_config
+            else TypeAdapter(type(item))
+        )
+        return adapter.dump_python(item, **kwargs)
+    except Exception:
+        fallback = (
+            TypeAdapter(object, config=cast(Any, ser_config))
+            if ser_config
+            else TypeAdapter(object)
+        )
+        return fallback.dump_python(item, **kwargs)
 
 
 def _overlay_secrets_onto_json(
@@ -771,6 +779,12 @@ def _overlay_secrets_onto_json(
                 val_inc = _sub_spec(include, k)
                 val_exc = _sub_spec(exclude, k)
                 if hasattr(k, "get_secret_value"):
+                    try:
+                        masked_key = _json_dict_key(k, ser_config)
+                    except Exception:
+                        masked_key = None
+                    if masked_key is None or masked_key not in json_value:
+                        continue
                     unwrapped_k = cast(Secret[object], k).get_secret_value()
                     target_key = _json_dict_key(unwrapped_k, ser_config)
                     json_v = _dump_json_candidate(
@@ -780,6 +794,8 @@ def _overlay_secrets_onto_json(
                         exclude=val_exc,
                         ser_config=ser_config,
                     )
+                    if not allow_positional_match and json_v != json_value[masked_key]:
+                        continue
                 else:
                     if k in json_value:
                         target_key = k

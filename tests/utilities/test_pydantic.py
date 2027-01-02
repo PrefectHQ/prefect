@@ -591,3 +591,26 @@ class TestHandleSecretRender:
             "bytes_tokens": {"_w==": "b64-key-secret"},
             "wrapped": {"nested": {"token": "inner-tok"}},
         }
+
+        class SecretKeyedSemverAndFilteredModel(BaseModel):
+            versions: dict[SecretStr, SemanticVersion]
+            filtered_routes: dict[SecretStr, str]
+
+            @field_serializer("filtered_routes", when_used="json")
+            def drop_all_routes(self, v: dict[SecretStr, str]) -> dict[SecretStr, str]:
+                return {}
+
+        semver_dict_result = handle_secret_render(
+            SecretKeyedSemverAndFilteredModel(
+                versions={
+                    SecretStr("k1"): SemanticVersion.parse("1.2.3"),
+                    SecretStr("k2"): SemanticVersion.parse("2.0.0"),
+                },
+                filtered_routes={SecretStr("disabled-key"): "disabled"},
+            ),
+            context={"include_secrets": True, "serialization_mode": "json"},
+        )
+        assert semver_dict_result == {
+            "versions": {"k1": "1.2.3", "k2": "2.0.0"},
+            "filtered_routes": {},
+        }
