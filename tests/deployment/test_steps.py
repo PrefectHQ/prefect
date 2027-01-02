@@ -619,6 +619,32 @@ class TestValidateSteps:
         assert isinstance(result, _UncheckedStepError)
         assert "took too long" in str(result)
 
+    def test_module_that_stops_the_process_does_not_affect_other_steps(
+        self, project: Path
+    ):
+        (project / "my_steps.py").write_text("import os\nos._exit(1)")
+
+        results = _validate_steps(
+            [
+                ({"set_working_directory": {"directory": "."}}, False),
+                ({"my_steps.step": {}}, True),
+            ]
+        )
+
+        assert [type(result) for result in results] == [ValueError, _UncheckedStepError]
+
+    def test_modules_of_steps_do_not_affect_each_other(self, project: Path):
+        steps = []
+        for directory in ("build", "pull"):
+            (project / directory).mkdir()
+            (project / directory / "helper.py").write_text(
+                f"def transfer({directory}): ..."
+            )
+            (project / directory / "steps.py").write_text("from helper import transfer")
+            steps.append(({f"{directory}/steps.py:transfer": {directory: 1}}, False))
+
+        assert _validate_steps(steps) == [None, None]
+
     def test_does_not_wait_for_threads_of_a_module(
         self, project: Path, monkeypatch: pytest.MonkeyPatch
     ):
