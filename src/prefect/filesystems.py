@@ -553,6 +553,37 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
         else:
             self.filesystem.put_file(local_path, remote_path)
 
+    @staticmethod
+    def _collect_directory_files(
+        local_path: str | os.PathLike[str],
+        ignore_file: str | None = None,
+    ) -> list[tuple[Path, str]]:
+        """Collect files to upload, following directory symlinks unless cyclic."""
+        ignore_patterns = None
+        if ignore_file:
+            with open(os.fspath(ignore_file)) as f:
+                ignore_patterns = f.readlines()
+
+        # Reuse `filter_files` so traversal and ignore matching share one view
+        # of the tree, follow directory symlinks, and fall back without infinite
+        # recursion if a symlink cycle is present.
+        included_files = filter_files(
+            str(local_path),
+            ignore_patterns,
+            include_dirs=False,
+            as_posix=True,
+        )
+
+        local_root = Path(local_path)
+        files: list[tuple[Path, str]] = []
+        for relative_path in sorted(included_files):
+            file_path = local_root / relative_path
+            # Under the `follow_links=False` cycle fallback, `iter_tree_files`
+            # yields symlink entries (including directory and broken symlinks).
+            if file_path.is_file():
+                files.append((file_path, relative_path))
+        return files
+
     async def aput_directory(
         self,
         local_path: Optional[str] = None,
@@ -577,37 +608,21 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
         if local_path is None:
             local_path = "."
 
-        included_files = None
-        if ignore_file:
-            with open(os.fspath(ignore_file)) as f:
-                ignore_patterns = f.readlines()
+        counter = 0
+        files = await run_sync_in_worker_thread(
+            self._collect_directory_files, local_path, ignore_file
+        )
+        for f, relative_path in files:
+            if to_path.endswith("/"):
+                fpath = to_path + relative_path
+            else:
+                fpath = to_path + "/" + relative_path
 
-            included_files = filter_files(
-                local_path, ignore_patterns, include_dirs=True, as_posix=True
+            await run_sync_in_worker_thread(
+                self._put_file, f.as_posix(), fpath, overwrite
             )
 
-        counter = 0
-        for f in Path(local_path).rglob("*"):
-            relative_path = f.relative_to(local_path)
-            if (
-                included_files is not None
-                and relative_path.as_posix() not in included_files
-            ):
-                continue
-
-            if to_path.endswith("/"):
-                fpath = to_path + relative_path.as_posix()
-            else:
-                fpath = to_path + "/" + relative_path.as_posix()
-
-            if f.is_dir():
-                pass
-            else:
-                await run_sync_in_worker_thread(
-                    self._put_file, f.as_posix(), fpath, overwrite
-                )
-
-                counter += 1
+            counter += 1
 
         return counter
 
@@ -636,35 +651,16 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
         if local_path is None:
             local_path = "."
 
-        included_files = None
-        if ignore_file:
-            with open(os.fspath(ignore_file)) as f:
-                ignore_patterns = f.readlines()
-
-            included_files = filter_files(
-                local_path, ignore_patterns, include_dirs=True, as_posix=True
-            )
-
         counter = 0
-        for f in Path(local_path).rglob("*"):
-            relative_path = f.relative_to(local_path)
-            if (
-                included_files is not None
-                and relative_path.as_posix() not in included_files
-            ):
-                continue
-
+        for f, relative_path in self._collect_directory_files(local_path, ignore_file):
             if to_path.endswith("/"):
-                fpath = to_path + relative_path.as_posix()
+                fpath = to_path + relative_path
             else:
-                fpath = to_path + "/" + relative_path.as_posix()
+                fpath = to_path + "/" + relative_path
 
-            if f.is_dir():
-                pass
-            else:
-                self._put_file(f.as_posix(), fpath, overwrite)
+            self._put_file(f.as_posix(), fpath, overwrite)
 
-                counter += 1
+            counter += 1
 
         return counter
 

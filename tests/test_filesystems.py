@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -813,6 +814,90 @@ class TestRemoteFileSystem:
         num_files_expected = len(included_files)
 
         assert num_files_put == num_files_expected
+
+    @pytest.mark.parametrize("sync", [False, True])
+    @pytest.mark.parametrize("with_ignore_file", [False, True])
+    async def test_put_directory_follows_directory_symlinks(
+        self, tmp_path: Path, sync: bool, with_ignore_file: bool
+    ):
+        """Follow directory and file symlinks (including hidden files) and apply ignore rules inside them."""
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "flow.py").write_bytes(b"flow")
+
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "helper.py").write_bytes(b"helper")
+        (shared / ".hidden").write_bytes(b"hidden")
+        (shared / "ignored.log").write_bytes(b"log")
+        (project / "lib").symlink_to(shared, target_is_directory=True)
+
+        external_file = tmp_path / "external.py"
+        external_file.write_bytes(b"external")
+        (project / "linked.py").symlink_to(external_file)
+
+        ignore_file = None
+        if with_ignore_file:
+            ignore_path = tmp_path / ".prefectignore"
+            ignore_path.write_text("*.log\n")
+            ignore_file = str(ignore_path)
+
+        base = f"memory://{tmp_path.name}/symlink-{sync}-{with_ignore_file}"
+        fs = RemoteFileSystem(basepath=base)
+
+        if sync:
+            count = fs.put_directory(str(project), ignore_file=ignore_file, _sync=True)
+        else:
+            count = await fs.aput_directory(str(project), ignore_file=ignore_file)
+
+        expected = {
+            "flow.py": b"flow",
+            "linked.py": b"external",
+            "lib/helper.py": b"helper",
+            "lib/.hidden": b"hidden",
+        }
+        if not with_ignore_file:
+            expected["lib/ignored.log"] = b"log"
+
+        assert count == len(expected)
+        for rel_path, content in expected.items():
+            assert await fs.aread_path(rel_path) == content
+        if with_ignore_file:
+            with pytest.raises(FileNotFoundError):
+                await fs.aread_path("lib/ignored.log")
+
+    @pytest.mark.unix
+    @pytest.mark.parametrize("sync", [False, True])
+    async def test_put_directory_skips_cyclic_and_broken_symlinks(
+        self,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        sync: bool,
+    ):
+        """Fall back safely on a directory symlink cycle without uploading non-file entries."""
+        project = tmp_path / "project"
+        src = project / "src"
+        src.mkdir(parents=True)
+        (src / "flow.py").write_bytes(b"flow")
+        (src / "root_link").symlink_to(project, target_is_directory=True)
+        (project / "dangling_file").symlink_to(tmp_path / "missing.txt")
+        (project / "dangling_dir").symlink_to(
+            tmp_path / "missing_dir", target_is_directory=True
+        )
+
+        fs = RemoteFileSystem(basepath=f"memory://{tmp_path.name}/cycle-{sync}")
+        with caplog.at_level(logging.WARNING):
+            if sync:
+                count = fs.put_directory(str(project), _sync=True)
+            else:
+                count = await fs.aput_directory(str(project))
+
+        assert count == 1
+        assert await fs.aread_path("src/flow.py") == b"flow"
+        assert "Not following symlinks" in caplog.text
+        for skipped in ("src/root_link", "dangling_file", "dangling_dir"):
+            with pytest.raises(FileNotFoundError):
+                await fs.aread_path(skipped)
 
     @pytest.mark.parametrize("null_value", {None, ""})
     async def test_get_directory_empty_local_path_uses_cwd(
