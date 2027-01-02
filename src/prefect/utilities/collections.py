@@ -746,10 +746,13 @@ def set_in_dict(
         The modified dictionary with the value set at the specified key path.
 
     Raises:
-        KeyError: If the key path exists and is not a dictionary.
+        TypeError: If the key path exists and is not a dictionary.
+        ValueError: If `keys` is empty.
     """
     if isinstance(keys, str):
         keys = keys.replace("[", ".").replace("]", "").split(".")
+    if not keys:
+        raise ValueError("Key path must not be empty")
     for k in keys[:-1]:
         if not isinstance(dct.get(k, {}), dict):
             raise TypeError(f"Key path exists and contains a non-dict value: {keys}")
