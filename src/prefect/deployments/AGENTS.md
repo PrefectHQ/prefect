@@ -17,6 +17,8 @@ Handles deployment lifecycle: initializing projects, building/pushing deployment
 
 Steps are YAML entries in `build`, `push`, or `pull` blocks of `prefect.yaml`. Each step maps to a Python function imported at runtime. The `requires` keyword auto-installs missing packages before import.
 
+`prefect deploy` checks all steps before it runs any of them. Steps that are not part of Prefect are checked in a separate process, because an earlier step can change which module a later step imports. Do not import them in the process that runs the steps.
+
 Step outputs are templated into subsequent steps via `{{ step-id.key }}`.
 
 Built-in steps:

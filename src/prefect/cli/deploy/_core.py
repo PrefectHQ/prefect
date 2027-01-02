@@ -26,12 +26,8 @@ from prefect.deployments.base import (
     _save_deployment_to_prefect_file,
 )
 from prefect.deployments.runner import RunnerDeployment
-from prefect.deployments.steps.core import (
-    _UncheckedStepError,
-    _validate_step,
-    run_steps,
-)
-from prefect.exceptions import ObjectNotFound, ScriptError, exception_traceback
+from prefect.deployments.steps.core import _validate_steps, run_steps
+from prefect.exceptions import ObjectNotFound
 from prefect.flows import load_flow_from_entrypoint
 from prefect.settings import get_current_settings
 from prefect.utilities.callables import parameter_schema
@@ -70,7 +66,7 @@ if TYPE_CHECKING:
     from prefect.client.orchestration import PrefectClient
 
 
-def _validate_steps(
+def _check_steps(
     steps_by_action: dict[str, list[dict[str, Any]]], console: "Console"
 ) -> None:
     """
@@ -79,26 +75,28 @@ def _validate_steps(
     Raises:
         ValueError: If any of the steps are invalid
     """
+    actions_and_steps = [
+        (action, step)
+        for action, steps in steps_by_action.items()
+        for step in steps
+        if step
+    ]
+    results = _validate_steps([step for _, step in actions_and_steps])
+
     errors: list[str] = []
-    for action, steps in steps_by_action.items():
-        for step in steps:
-            if not step:
-                continue
-            try:
-                _validate_step(step)
-            except ValueError as exc:
-                errors.append(f"- {action}: {exc}")
-            except _UncheckedStepError as exc:
-                # Build and push steps run on this machine right after this check, and
-                # may be installed by `requires` or an earlier step.
-                if action == "pull":
-                    if isinstance(exc.__cause__, ScriptError):
-                        print_verbatim(exception_traceback(exc.__cause__.user_exc))
-                    console.print(
-                        f"Unable to check {action} step: {escape(str(exc))}",
-                        style="yellow",
-                        soft_wrap=True,
-                    )
+    for (action, _), exc in zip(actions_and_steps, results):
+        if isinstance(exc, ValueError):
+            errors.append(f"- {action}: {exc}")
+        # Build and push steps run on this machine right after this check, and may be
+        # installed by `requires` or an earlier step.
+        elif exc and action == "pull":
+            if exc.script_traceback:
+                print_verbatim(exc.script_traceback)
+            console.print(
+                f"Unable to check {action} step: {escape(str(exc))}",
+                style="yellow",
+                soft_wrap=True,
+            )
     if errors:
         raise ValueError("\n".join(["Invalid deployment steps:", *errors]))
 
@@ -157,7 +155,7 @@ async def _run_single_deploy(
     deploy_config["flow_name"] = flow.name
 
     # These fall back to the top-level steps in the same way as when they are used below
-    _validate_steps(
+    _check_steps(
         {
             "build": build_steps,
             "push": push_steps or actions.get("push") or [],

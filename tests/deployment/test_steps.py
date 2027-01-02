@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import inspect
 import io
 import logging
@@ -33,12 +34,14 @@ from prefect.deployments.steps.core import (
     _UncheckedStepError,
     _use_step_logger,
     _validate_step,
+    _validate_steps,
     run_steps,
 )
 from prefect.deployments.steps.pull import agit_clone, set_working_directory
 from prefect.deployments.steps.utility import _read_stream, run_shell_script
 from prefect.logging.handlers import APILogHandler
 from prefect.logging.loggers import flow_run_logger
+from prefect.settings import PREFECT_API_URL, temporary_settings
 from prefect.utilities.filesystem import tmpchdir
 
 
@@ -466,6 +469,111 @@ class TestValidateStep:
         # The decorator may accept it, even though the wrapped function does not
         with pytest.raises(_UncheckedStepError, match="does not accept 'retries'"):
             _validate_step({f"{custom_steps}.wrapped_step": {"a": 1, "retries": 3}})
+
+
+class TestValidateSteps:
+    @pytest.fixture(autouse=True)
+    def project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.chdir(tmp_path)
+        return tmp_path
+
+    def test_returns_result_for_each_step(self, project: Path):
+        (project / "my_steps.py").write_text("def step(a): ...")
+        (project / "broken.py").write_text("settings = {}\nsettings['missing']")
+
+        results = _validate_steps(
+            [
+                {"my_steps.step": {"b": 1}},
+                {"prefect.deployments.steps.set_working_directory": {"path": "."}},
+                {"my_steps.step": {"a": datetime.date(2025, 1, 1)}},
+                {"broken.py:step": {}},
+                {"prefect.deployments.steps.set_working_directory": {"directory": "."}},
+            ]
+        )
+
+        assert [type(result) for result in results] == [
+            ValueError,
+            ValueError,
+            type(None),
+            _UncheckedStepError,
+            type(None),
+        ]
+        assert "'my_steps.step' does not accept 'b'" in str(results[0])
+        assert "does not accept 'path'" in str(results[1])
+        assert "settings['missing']" in results[3].script_traceback
+
+    @pytest.mark.parametrize("separator", [".", ":", ".py:"])
+    async def test_does_not_change_which_module_is_run(
+        self, project: Path, separator: str
+    ):
+        module = f"steps_{uuid.uuid4().hex}"
+        helper = f"helper_{uuid.uuid4().hex}"
+        app = project / "app"
+        app.mkdir()
+        for directory in (project, app):
+            (directory / f"{helper}.py").write_text(f"DIRECTORY = {directory.name!r}")
+            (directory / f"{module}.py").write_text(
+                f"from {helper} import DIRECTORY\n"
+                "def step(): return {'directory': DIRECTORY}"
+            )
+        steps = [
+            {
+                "prefect.deployments.steps.set_working_directory": {
+                    "directory": str(app)
+                }
+            },
+            {f"{module}{separator}step": {"id": "custom"}},
+        ]
+
+        assert _validate_steps(steps) == [None, None]
+        assert module not in sys.modules
+        assert helper not in sys.modules
+
+        outputs = await run_steps(steps)
+        assert outputs["custom"] == {"directory": "app"}
+
+    def test_files_in_working_directory_do_not_replace_dependencies(
+        self, project: Path
+    ):
+        (project / "my_steps.py").write_text("def step(a): ...")
+        for name in ("json", "pydantic", "prefect"):
+            (project / f"{name}.py").write_text("raise RuntimeError('wrong module')")
+
+        (result,) = _validate_steps([{"my_steps.step": {"b": 1}}])
+
+        assert "does not accept 'b'" in str(result)
+
+    @pytest.mark.parametrize("code", ["sys.exit(1)", "os._exit(1)", "input()"])
+    def test_module_that_stops_the_process(self, project: Path, code: str):
+        (project / "my_steps.py").write_text(f"import os, sys\n{code}")
+
+        (result,) = _validate_steps([{"my_steps.step": {}}])
+
+        assert isinstance(result, _UncheckedStepError)
+        assert "'my_steps.step' could not be" in str(result)
+
+    def test_uses_current_settings(self, project: Path):
+        (project / "my_steps.py").write_text(
+            "from prefect.settings import PREFECT_API_URL\n"
+            "if PREFECT_API_URL.value() == 'http://test/api':\n"
+            "    def step(a): ...\n"
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://test/api"}):
+            assert _validate_steps([{"my_steps.step": {"a": 1}}]) == [None]
+
+    def test_does_not_start_a_process_for_prefect_steps(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core.subprocess.run",
+            Mock(side_effect=AssertionError("a process must not be started")),
+        )
+
+        assert _validate_steps([]) == []
+        assert _validate_steps(
+            [{"prefect.deployments.steps.set_working_directory": {"directory": "."}}]
+        ) == [None]
 
 
 class TestRunSteps:

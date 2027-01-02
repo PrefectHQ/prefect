@@ -2667,6 +2667,40 @@ class TestProjectDeploy:
         )
         assert deployment.pull_steps == pull_steps
 
+    async def test_deploy_runs_step_from_directory_set_by_earlier_step(
+        self, project_dir: Path, work_pool: WorkPool
+    ):
+        module = f"steps_{uuid4().hex}"
+        app = project_dir / "app"
+        app.mkdir()
+        for directory in (project_dir, app):
+            (directory / f"{module}.py").write_text(
+                "from pathlib import Path\n"
+                f"def build(): Path({str(directory / 'build-ran')!r}).touch()\n"
+            )
+        prefect_file = Path("prefect.yaml")
+        config = yaml.safe_load(prefect_file.read_text())
+        config["build"] = [
+            {
+                "prefect.deployments.steps.set_working_directory": {
+                    "directory": str(app)
+                }
+            },
+            {f"{module}.build": {}},
+        ]
+        prefect_file.write_text(yaml.safe_dump(config))
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command=(
+                f"deploy ./flows/hello.py:my_flow -n test-name --pool {work_pool.name}"
+            ),
+            expected_code=0,
+        )
+
+        assert (app / "build-ran").exists()
+        assert not (project_dir / "build-ran").exists()
+
     async def test_deploy_shows_traceback_of_pull_step_script_that_fails_to_load(
         self, project_dir: Path, work_pool: WorkPool
     ):

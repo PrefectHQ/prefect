@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Coroutine, Iterator
@@ -35,10 +38,12 @@ from prefect._internal.installation import install_packages
 from prefect._internal.integrations import KNOWN_EXTRAS_FOR_PACKAGES
 from prefect.events.clients import get_events_client
 from prefect.events.schemas.events import Event, RelatedResource, Resource
+from prefect.exceptions import ScriptError, exception_traceback
 from prefect.filesystems import _get_directory_for_deployment
 from prefect.logging.loggers import get_logger
-from prefect.settings import PREFECT_DEBUG_MODE
+from prefect.settings import PREFECT_DEBUG_MODE, get_current_settings
 from prefect.utilities.importtools import import_object
+from prefect.utilities.processutils import get_sys_executable
 from prefect.utilities.templating import (
     apply_values,
     find_placeholders,
@@ -80,7 +85,15 @@ class StepExecutionError(Exception):
 class _UncheckedStepError(Exception):
     """
     Raised when a step cannot be checked in the current environment.
+
+    Args:
+        message: The reason that the step cannot be checked
+        script_traceback: The traceback of the step's script, if it failed to load
     """
+
+    def __init__(self, message: str, script_traceback: str | None = None):
+        super().__init__(message)
+        self.script_traceback = script_traceback
 
 
 def _safe_current_working_directory() -> Path | None:
@@ -216,8 +229,9 @@ def _validate_step(step: dict[str, Any]) -> None:
     """
     Checks that a step can be called with its inputs, without running it.
 
-    The step function is imported to read its signature. Packages in `requires` are
-    not installed, and templates in the inputs are not resolved.
+    The step function is imported into this process to read its signature. Use
+    `_validate_steps` if steps are run afterwards. Packages in `requires` are not
+    installed, and templates in the inputs are not resolved.
 
     Args:
         step: A step in the format accepted by `run_step`
@@ -261,7 +275,7 @@ def _validate_step(step: dict[str, Any]) -> None:
         step_func = import_object(fqn)
         if not callable(step_func):
             raise TypeError(f"{fqn!r} is not callable")
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         # Other packages can differ between environments, but Prefect is always installed
         if fqn.startswith("prefect.") and (
             isinstance(exc, (AttributeError, TypeError))
@@ -275,7 +289,10 @@ def _validate_step(step: dict[str, Any]) -> None:
             ) from exc
         raise _UncheckedStepError(
             f"{fqn!r} could not be loaded: {type(exc).__name__}: {exc}. Make sure it is"
-            " available in the environment where the flow will run."
+            " available in the environment where the flow will run.",
+            script_traceback=exception_traceback(exc.user_exc)
+            if isinstance(exc, ScriptError)
+            else None,
         ) from exc
 
     if inputs_are_templated:
@@ -316,6 +333,104 @@ def _validate_step(step: dict[str, Any]) -> None:
             f"{message} Ignore this if they are handled by a decorator."
         )
     raise ValueError(message)
+
+
+def _validate_steps(
+    steps: list[dict[str, Any]],
+) -> list[ValueError | _UncheckedStepError | None]:
+    """
+    Checks steps with `_validate_step`, without affecting steps that run afterwards.
+
+    An earlier step can change which module a later step imports, for example by
+    changing the working directory or by installing a package. Steps that are not part
+    of Prefect are checked in a separate process, so their modules are not cached here.
+
+    Args:
+        steps: Steps in the format accepted by `run_step`
+
+    Returns:
+        The error for each step, or `None` if the step is valid
+    """
+    results: list[ValueError | _UncheckedStepError | None] = [None] * len(steps)
+    custom_steps: dict[int, dict[str, Any]] = {}
+    for index, step in enumerate(steps):
+        if str(next(iter(step))).startswith("prefect."):
+            try:
+                _validate_step(step)
+            except (ValueError, _UncheckedStepError) as exc:
+                results[index] = exc
+        else:
+            custom_steps[index] = step
+
+    if custom_steps:
+        custom_results = _validate_steps_in_subprocess(list(custom_steps.values()))
+        results_by_index = dict(zip(custom_steps, custom_results))
+        results = [results_by_index.get(i, result) for i, result in enumerate(results)]
+    return results
+
+
+def _validate_steps_in_subprocess(
+    steps: list[dict[str, Any]],
+) -> list[ValueError | _UncheckedStepError | None]:
+    # Set `sys.path` first, so that files in the working directory are not imported
+    # instead of the dependencies of Prefect
+    command = (
+        f"import sys; sys.path[:] = {[str(path) for path in sys.path]!r};"
+        " from prefect.deployments.steps.core import _validate_steps_from_stdin;"
+        " _validate_steps_from_stdin(sys.argv[1])"
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        # Modules can print when they are imported, so the results are not sent to stdout
+        results_file = Path(directory) / "results.json"
+        try:
+            subprocess.run(
+                [get_sys_executable(), "-c", command, str(results_file)],
+                check=True,
+                env=os.environ
+                | get_current_settings().to_environment_variables(exclude_unset=True),
+                input=json.dumps(steps, default=str, skipkeys=True).encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            results = json.loads(results_file.read_bytes())
+        except (OSError, subprocess.CalledProcessError):
+            return [
+                _UncheckedStepError(
+                    f"{next(iter(step))!r} could not be checked: the process that loads it"
+                    " stopped unexpectedly."
+                )
+                for step in steps
+            ]
+
+    return [
+        None
+        if result is None
+        else _UncheckedStepError(result["message"], result["script_traceback"])
+        if result["unchecked"]
+        else ValueError(result["message"])
+        for result in results
+    ]
+
+
+def _validate_steps_from_stdin(results_path: str) -> None:
+    """
+    Checks the JSON steps in stdin with `_validate_step` and writes the results to a file.
+    """
+    results: list[dict[str, Any] | None] = []
+    for step in json.loads(sys.stdin.buffer.read()):
+        try:
+            _validate_step(step)
+        except (ValueError, _UncheckedStepError) as exc:
+            results.append(
+                {
+                    "unchecked": isinstance(exc, _UncheckedStepError),
+                    "message": str(exc),
+                    "script_traceback": getattr(exc, "script_traceback", None),
+                }
+            )
+        else:
+            results.append(None)
+    Path(results_path).write_text(json.dumps(results))
 
 
 async def run_step(
