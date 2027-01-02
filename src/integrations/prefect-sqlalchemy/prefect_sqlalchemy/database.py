@@ -32,6 +32,23 @@ def check_make_url(url: str) -> str:
 DBUrl = Annotated[str, AfterValidator(check_make_url)]
 
 
+def _upgrade_pickled_state(cls: type, data: dict[str, Any]) -> dict[str, Any]:
+    """Converts state pickled by older versions, a flat copy of `__dict__`,
+    to the layout pydantic's `__setstate__` expects."""
+    if "__dict__" in data:
+        return data
+    private = cls.__private_attributes__
+    return {
+        "__dict__": {k: v for k, v in data.items() if k not in private},
+        "__pydantic_fields_set__": {k for k in data if k in cls.model_fields},
+        "__pydantic_extra__": {},
+        "__pydantic_private__": {
+            k: data[k] if k in data else attr.get_default()
+            for k, attr in private.items()
+        },
+    }
+
+
 class SqlAlchemyConnector(CredentialsBlock, DatabaseBlock):
     """
     Block used to manage authentication with a database using synchronous drivers.
@@ -648,13 +665,17 @@ class SqlAlchemyConnector(CredentialsBlock, DatabaseBlock):
 
     def __getstate__(self):
         """Allows the block to be pickleable."""
-        data = self.__dict__.copy()
-        data.update({k: None for k in {"_engine", "_exit_stack", "_unique_results"}})
-        return data
+        # private attrs live in __pydantic_private__, not __dict__
+        state = super().__getstate__()
+        state["__pydantic_private__"] = {
+            **(state["__pydantic_private__"] or {}),
+            **{k: None for k in ("_engine", "_exit_stack", "_unique_results")},
+        }
+        return state
 
     def __setstate__(self, data: dict):
         """Upon loading back, restart the engine and results."""
-        self.__dict__.update(data)
+        super().__setstate__(_upgrade_pickled_state(type(self), data))
 
         if self._unique_results is None:
             self._unique_results = {}
@@ -1316,13 +1337,17 @@ class AsyncSqlAlchemyConnector(CredentialsBlock, DatabaseBlock):
 
     def __getstate__(self):
         """Allows the block to be pickleable."""
-        data = self.__dict__.copy()
-        data.update({k: None for k in {"_engine", "_exit_stack", "_unique_results"}})
-        return data
+        # private attrs live in __pydantic_private__, not __dict__
+        state = super().__getstate__()
+        state["__pydantic_private__"] = {
+            **(state["__pydantic_private__"] or {}),
+            **{k: None for k in ("_engine", "_exit_stack", "_unique_results")},
+        }
+        return state
 
     def __setstate__(self, data: dict):
         """Upon loading back, restart the engine and results."""
-        self.__dict__.update(data)
+        super().__setstate__(_upgrade_pickled_state(type(self), data))
 
         if self._unique_results is None:
             self._unique_results = {}
