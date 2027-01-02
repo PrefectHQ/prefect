@@ -34,7 +34,10 @@ from prefect.exceptions import (
 from prefect.logging.loggers import disable_logger, get_logger
 from prefect.utilities.annotations import allow_failure, quote, unmapped
 from prefect.utilities.collections import isiterable
-from prefect.utilities.importtools import safe_load_namespace
+from prefect.utilities.importtools import (
+    _safe_load_namespace,  # pyright: ignore[reportPrivateUsage]
+)
+from prefect.utilities.importtools import safe_load_namespace as safe_load_namespace
 
 logger: Logger = get_logger(__name__)
 
@@ -720,8 +723,9 @@ def _generate_signature_from_source(
         The signature of the function.
     """
     # Load the namespace from the source code. Missing imports and exceptions while
-    # loading local class definitions are ignored.
-    namespace = safe_load_namespace(source_code, filepath=filepath)
+    # loading local class definitions are ignored. Keep the pre-existing namespace
+    # filter so signature extraction behavior stays unchanged.
+    namespace = _safe_load_namespace(source_code, filepath=filepath)
     # Parse the source code into an AST
     parsed_code = ast.parse(source_code)
 

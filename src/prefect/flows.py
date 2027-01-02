@@ -100,7 +100,11 @@ from prefect.utilities.callables import (
 from prefect.utilities.collections import listrepr, visit_collection
 from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.hashing import file_hash
-from prefect.utilities.importtools import import_object, safe_load_namespace
+from prefect.utilities.importtools import (
+    _safe_load_namespace,  # pyright: ignore[reportPrivateUsage]
+    import_object,
+)
+from prefect.utilities.importtools import safe_load_namespace as safe_load_namespace
 from prefect.utilities.processutils import command_to_string
 
 from ._internal.compatibility.async_dispatch import async_dispatch, is_in_async_context
@@ -3448,7 +3452,7 @@ def safe_load_flow_from_entrypoint(entrypoint: str) -> Optional[Flow[P, Any]]:
     func_or_cls_def, source_code, parts = _entrypoint_definition_and_source(entrypoint)
 
     path = entrypoint.rsplit(":", maxsplit=1)[0] if ":" in entrypoint else None
-    namespace = safe_load_namespace(source_code, filepath=path)
+    namespace = _safe_load_namespace(source_code, filepath=path)
 
     if parts[0] not in namespace:
         # If the object is not in the namespace, it may be due to missing dependencies
@@ -3645,7 +3649,7 @@ def load_flow_arguments_from_entrypoint(
                 # if the arg value is not a raw str (i.e. a variable or expression),
                 # then attempt to evaluate it
                 if namespace is None:
-                    namespace = safe_load_namespace(source_code, filepath=path)
+                    namespace = _safe_load_namespace(source_code, filepath=path)
                 literal_arg_value = ast.get_source_segment(source_code, keyword.value)
                 cleaned_value = (
                     literal_arg_value.replace("\n", "") if literal_arg_value else ""

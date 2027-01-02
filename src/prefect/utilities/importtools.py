@@ -349,6 +349,15 @@ def safe_load_namespace(
     Returns:
         The namespace loaded from the source code.
     """
+    return _safe_load_namespace(source_code, filepath, include_async_forms=True)
+
+
+def _safe_load_namespace(
+    source_code: str,
+    filepath: Optional[str] = None,
+    *,
+    include_async_forms: bool = False,
+) -> dict[str, Any]:
     parsed_code = ast.parse(source_code)
 
     namespace: dict[str, Any] = {"__name__": "prefect_safe_namespace_loader"}
@@ -472,8 +481,17 @@ def safe_load_namespace(
                     except ImportError as e:
                         logger.debug("Failed to import from %s: %s", module_name, e)
         # Handle local definitions
+        definition_nodes: tuple[type[ast.stmt], ...] = (
+            ast.ClassDef,
+            ast.FunctionDef,
+            ast.Assign,
+        )
+        if include_async_forms:
+            # `async def` and annotated assignments are distinct AST classes from
+            # the sync and plain-assignment forms handled above.
+            definition_nodes += (ast.AsyncFunctionDef, ast.AnnAssign)
         for node in parsed_code.body:
-            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.Assign)):
+            if isinstance(node, definition_nodes):
                 try:
                     code = compile(
                         ast.Module(body=[node], type_ignores=[]),

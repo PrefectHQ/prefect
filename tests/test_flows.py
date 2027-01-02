@@ -5912,6 +5912,27 @@ class TestTransactions:
 
 
 class TestLoadFlowArgumentFromEntrypoint:
+    def test_async_flow_decorator_argument_before_later_annotation(
+        self, tmp_path: Path
+    ):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from prefect import flow
+
+                flow_name = "first"
+
+                @flow(name=flow_name)
+                async def sample():
+                    pass
+
+                flow_name: str = "second"
+                """
+            )
+        )
+        assert load_flow_arguments_from_entrypoint(f"{path}:sample")["name"] == "first"
+
     def test_dynamic_arguments_share_one_namespace(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(
@@ -6147,6 +6168,29 @@ class TestLoadFlowArgumentFromEntrypoint:
 
 
 class TestSafeLoadFlowFromEntrypoint:
+    def test_async_entrypoint_preserves_postponed_annotation(self, tmp_path: Path):
+        path = tmp_path / "flow.py"
+        path.write_text(
+            dedent(
+                """
+                from __future__ import annotations
+
+                from prefect import flow
+                from pydantic import BaseModel
+
+                @flow
+                async def sample(x: Later):
+                    return x
+
+                class Later(BaseModel):
+                    value: int
+                """
+            )
+        )
+        result = safe_load_flow_from_entrypoint(f"{path}:sample")
+        assert result is not None
+        assert result.parameters.properties["x"]["$ref"] == "#/definitions/Later"
+
     def test_decorator_arguments_are_evaluated_before_defaults(self, tmp_path: Path):
         path = tmp_path / "flow.py"
         path.write_text(
