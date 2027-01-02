@@ -14,6 +14,18 @@
                     "default": null,
                     "title": "Limit"
                 },
+                "name": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "default": null,
+                    "title": "Name"
+                },
                 "collision_strategy": {
                     "anyOf": [
                         {

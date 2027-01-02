@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import quote
 
 from httpx import HTTPStatusError, RequestError
 
@@ -415,7 +416,7 @@ class ConcurrencyLimitClient(BaseClient):
             response = self.request(
                 "GET",
                 "/v2/concurrency_limits/{id_or_name}",
-                path_params={"id_or_name": name},
+                path_params={"id_or_name": quote(name)},
             )
             from prefect.client.schemas.responses import GlobalConcurrencyLimitResponse
 
@@ -877,7 +878,7 @@ class ConcurrencyLimitAsyncClient(BaseAsyncClient):
             response = await self.request(
                 "GET",
                 "/v2/concurrency_limits/{id_or_name}",
-                path_params={"id_or_name": name},
+                path_params={"id_or_name": quote(name)},
             )
             from prefect.client.schemas.responses import GlobalConcurrencyLimitResponse
 

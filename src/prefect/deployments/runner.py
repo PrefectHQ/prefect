@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shlex
 import sys
 import tempfile
 import warnings
@@ -151,18 +152,19 @@ _DEPLOYMENT_PARAMETER_SERIALIZER = TypeAdapter(
 
 def _extract_concurrency_options(
     concurrency_limit: Union[int, ConcurrencyLimitConfig, None],
-) -> tuple[Optional[int], Optional[dict[str, Any]]]:
+) -> tuple[Optional[int], Optional[str], Optional[dict[str, Any]]]:
     """
-    Extract concurrency limit and options from a ConcurrencyLimitConfig or int.
+    Extract concurrency limit, name and options from a ConcurrencyLimitConfig or int.
 
     Args:
         concurrency_limit: Either an int (just the limit), a ConcurrencyLimitConfig
-            (with limit, collision_strategy, and optional grace_period_seconds),
+            (with limit or name, collision_strategy, and optional grace_period_seconds),
             or None.
 
     Returns:
-        A tuple of (limit, concurrency_options_dict) where concurrency_options_dict
-        is None if concurrency_limit is not a ConcurrencyLimitConfig.
+        A tuple of (limit, name, concurrency_options_dict) where name and
+        concurrency_options_dict are None if concurrency_limit is not a
+        ConcurrencyLimitConfig.
     """
     if isinstance(concurrency_limit, ConcurrencyLimitConfig):
         concurrency_options: dict[str, Any] = {
@@ -172,14 +174,22 @@ def _extract_concurrency_options(
             concurrency_options["grace_period_seconds"] = (
                 concurrency_limit.grace_period_seconds
             )
-        return concurrency_limit.limit, concurrency_options
-    return concurrency_limit, None
+        return concurrency_limit.limit, concurrency_limit.name, concurrency_options
+    return concurrency_limit, None, None
 
 
 class DeploymentApplyError(RuntimeError):
     """
     Raised when an error occurs while applying a deployment.
     """
+
+
+def _global_concurrency_limit_not_found(name: str) -> DeploymentApplyError:
+    """The error for a deployment that uses a limit that doesn't exist."""
+    return DeploymentApplyError(
+        f"Global concurrency limit {name!r} not found. Create it with"
+        f" `prefect gcl create {shlex.quote(name)} --limit <limit>` before deploying."
+    )
 
 
 class RunnerDeployment(BaseModel):
@@ -247,6 +257,14 @@ class RunnerDeployment(BaseModel):
     concurrency_limit: Optional[int] = Field(
         default=None,
         description="The maximum number of concurrent runs of this deployment.",
+    )
+    global_concurrency_limit: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The name of an existing global concurrency limit to use instead of"
+            " `concurrency_limit`. Deployments can share it."
+        ),
     )
     concurrency_options: Optional[ConcurrencyOptions] = Field(
         default=None,
@@ -415,6 +433,16 @@ class RunnerDeployment(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def validate_concurrency_limits(self) -> Self:
+        """Ensure that only one kind of concurrency limit is set."""
+        if self.concurrency_limit is not None and self.global_concurrency_limit:
+            raise ValueError(
+                "A deployment cannot have both a concurrency limit and a global"
+                " concurrency limit. Set either `limit` or `name`."
+            )
+        return self
+
+    @model_validator(mode="after")
     def reconcile_paused(self) -> Self:
         # Treat `paused=None` as unset so that updates keep the server-side
         # value instead of resetting it.
@@ -483,6 +511,13 @@ class RunnerDeployment(BaseModel):
                 ),
                 enforce_parameter_schema=self.enforce_parameter_schema,
             )
+
+            if self.global_concurrency_limit:
+                create_payload[
+                    "global_concurrency_limit_id"
+                ] = await self._read_global_concurrency_limit_id(
+                    self.global_concurrency_limit, client
+                )
 
             if work_pool_name:
                 create_payload["job_variables"] = self.job_variables
@@ -590,6 +625,13 @@ class RunnerDeployment(BaseModel):
                 enforce_parameter_schema=self.enforce_parameter_schema,
             )
 
+            if self.global_concurrency_limit:
+                create_payload["global_concurrency_limit_id"] = (
+                    self._read_global_concurrency_limit_id_sync(
+                        self.global_concurrency_limit, client
+                    )
+                )
+
             if work_pool_name:
                 create_payload["job_variables"] = self.job_variables
                 if image:
@@ -646,7 +688,14 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True
         )
 
-        exclude = {"storage", "name", "flow_name", "triggers", "version_type"}
+        exclude = {
+            "storage",
+            "name",
+            "flow_name",
+            "triggers",
+            "version_type",
+            "global_concurrency_limit",
+        }
         if preserve_schedules:
             # Explicitly set schedules survive exclude_unset, even when empty.
             exclude.add("schedules")
@@ -655,6 +704,15 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+
+        if self.global_concurrency_limit:
+            # Some servers delete the global limit if they also get a null limit
+            update_payload.pop("concurrency_limit", None)
+            update_payload[
+                "global_concurrency_limit_id"
+            ] = await self._read_global_concurrency_limit_id(
+                self.global_concurrency_limit, client
+            )
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()
@@ -704,7 +762,14 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True
         )
 
-        exclude = {"storage", "name", "flow_name", "triggers", "version_type"}
+        exclude = {
+            "storage",
+            "name",
+            "flow_name",
+            "triggers",
+            "version_type",
+            "global_concurrency_limit",
+        }
         if preserve_schedules:
             # Keep schedule exclusion in sync with _update above.
             exclude.add("schedules")
@@ -713,6 +778,15 @@ class RunnerDeployment(BaseModel):
             exclude_unset=True,
             exclude=exclude,
         )
+
+        if self.global_concurrency_limit:
+            # Some servers delete the global limit if they also get a null limit
+            update_payload.pop("concurrency_limit", None)
+            update_payload["global_concurrency_limit_id"] = (
+                self._read_global_concurrency_limit_id_sync(
+                    self.global_concurrency_limit, client
+                )
+            )
 
         if self.storage:
             pull_steps = self.storage.to_pull_step()
@@ -743,6 +817,24 @@ class RunnerDeployment(BaseModel):
             self._create_slas_sync(deployment_id, client)
 
         return deployment_id
+
+    async def _read_global_concurrency_limit_id(
+        self, name: str, client: PrefectClient
+    ) -> UUID:
+        """Look up the ID of the global concurrency limit with the given name."""
+        try:
+            return (await client.read_global_concurrency_limit_by_name(name)).id
+        except ObjectNotFound as exc:
+            raise _global_concurrency_limit_not_found(name) from exc
+
+    def _read_global_concurrency_limit_id_sync(
+        self, name: str, client: SyncPrefectClient
+    ) -> UUID:
+        """Look up the ID of the global concurrency limit with the given name."""
+        try:
+            return client.read_global_concurrency_limit_by_name(name).id
+        except ObjectNotFound as exc:
+            raise _global_concurrency_limit_not_found(name) from exc
 
     async def _create_triggers(self, deployment_id: UUID, client: PrefectClient):
         try:
@@ -1094,8 +1186,8 @@ class RunnerDeployment(BaseModel):
 
         job_variables = job_variables or {}
 
-        concurrency_limit, concurrency_options = _extract_concurrency_options(
-            concurrency_limit
+        concurrency_limit, global_concurrency_limit, concurrency_options = (
+            _extract_concurrency_options(concurrency_limit)
         )
 
         kwargs: dict[str, Any] = dict(
@@ -1103,6 +1195,7 @@ class RunnerDeployment(BaseModel):
             flow_name=flow.name,
             schedules=constructed_schedules,
             concurrency_limit=concurrency_limit,
+            global_concurrency_limit=global_concurrency_limit,
             concurrency_options=concurrency_options,
             paused=paused,
             tags=tags or [],
@@ -1245,8 +1338,8 @@ class RunnerDeployment(BaseModel):
             schedule=schedule,
         )
 
-        concurrency_limit, concurrency_options = _extract_concurrency_options(
-            concurrency_limit
+        concurrency_limit, global_concurrency_limit, concurrency_options = (
+            _extract_concurrency_options(concurrency_limit)
         )
 
         kwargs: dict[str, Any] = dict(
@@ -1254,6 +1347,7 @@ class RunnerDeployment(BaseModel):
             flow_name=flow_name or flow.name,
             schedules=constructed_schedules,
             concurrency_limit=concurrency_limit,
+            global_concurrency_limit=global_concurrency_limit,
             concurrency_options=concurrency_options,
             paused=paused,
             tags=tags or [],
@@ -1356,8 +1450,8 @@ class RunnerDeployment(BaseModel):
             schedule=schedule,
         )
 
-        concurrency_limit, concurrency_options = _extract_concurrency_options(
-            concurrency_limit
+        concurrency_limit, global_concurrency_limit, concurrency_options = (
+            _extract_concurrency_options(concurrency_limit)
         )
 
         job_variables = job_variables or {}
@@ -1385,6 +1479,7 @@ class RunnerDeployment(BaseModel):
             flow_name=flow_name or flow.name,
             schedules=constructed_schedules,
             concurrency_limit=concurrency_limit,
+            global_concurrency_limit=global_concurrency_limit,
             concurrency_options=concurrency_options,
             paused=paused,
             tags=tags or [],
@@ -1497,8 +1592,8 @@ class RunnerDeployment(BaseModel):
             schedule=schedule,
         )
 
-        concurrency_limit, concurrency_options = _extract_concurrency_options(
-            concurrency_limit
+        concurrency_limit, global_concurrency_limit, concurrency_options = (
+            _extract_concurrency_options(concurrency_limit)
         )
 
         job_variables = job_variables or {}
@@ -1524,6 +1619,7 @@ class RunnerDeployment(BaseModel):
             flow_name=flow_name or flow.name,
             schedules=constructed_schedules,
             concurrency_limit=concurrency_limit,
+            global_concurrency_limit=global_concurrency_limit,
             concurrency_options=concurrency_options,
             paused=paused,
             tags=tags or [],

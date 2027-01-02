@@ -396,6 +396,7 @@ async def deploy(
         _pick_deploy_configs,
     )
     from prefect.cli.deploy._core import _run_multi_deploy, _run_single_deploy
+    from prefect.deployments.runner import DeploymentApplyError
     from prefect.settings import get_current_settings
 
     # Resolve default work pool from settings (typer uses a lambda callback).
@@ -508,5 +509,5 @@ async def deploy(
     except ScriptError as exc:
         print_verbatim(exception_traceback(exc.user_exc))
         exit_with_error(str(exc))
-    except ValueError as exc:
+    except (ValueError, DeploymentApplyError) as exc:
         exit_with_error(str(exc))

@@ -268,6 +268,10 @@ class DeploymentCreate(ActionBaseModel):
         default=None,
         description="The concurrency options for the deployment.",
     )
+    global_concurrency_limit_id: Optional[UUID] = Field(
+        default=None,
+        description="The ID of the global concurrency limit to apply to the deployment.",
+    )
     enforce_parameter_schema: Optional[bool] = Field(
         default=None,
         description=(
@@ -376,6 +380,10 @@ class DeploymentUpdate(ActionBaseModel):
     concurrency_options: Optional[objects.ConcurrencyOptions] = Field(
         default=None,
         description="The concurrency options for the deployment.",
+    )
+    global_concurrency_limit_id: Optional[UUID] = Field(
+        default=None,
+        description="The ID of the global concurrency limit to apply to the deployment.",
     )
     tags: list[str] = Field(default_factory=list)
     work_queue_name: Optional[str] = Field(default=None)

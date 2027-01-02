@@ -72,6 +72,7 @@ class DeploymentClient(BaseClient):
         branch: str | None = None,
         base: UUID | None = None,
         root: UUID | None = None,
+        global_concurrency_limit_id: UUID | None = None,
     ) -> UUID:
         """
         Create a deployment.
@@ -89,6 +90,8 @@ class DeploymentClient(BaseClient):
                 will be applied at runtime; for example `env.CONFIG_KEY=config_value` or
                 `namespace='prefect'`. This argument was previously named `infra_overrides`.
                 Both arguments are supported for backwards compatibility.
+            global_concurrency_limit_id: the ID of a global concurrency limit to use
+                instead of `concurrency_limit`; deployments can share it
 
         Raises:
             RequestError: if the deployment was not created for any reason
@@ -123,6 +126,7 @@ class DeploymentClient(BaseClient):
             branch=branch,
             base=base,
             root=root,
+            global_concurrency_limit_id=global_concurrency_limit_id,
         )
 
         if work_pool_name is not None:
@@ -146,11 +150,16 @@ class DeploymentClient(BaseClient):
             "branch",
             "base",
             "root",
+            "global_concurrency_limit_id",
         ]
 
         for field in exclude_if_none:
             if getattr(deployment_create, field) is None:
                 exclude.add(field)
+
+        if global_concurrency_limit_id and concurrency_limit is None:
+            # Some servers delete the global limit if they also get a null limit
+            exclude.add("concurrency_limit")
 
         payload = deployment_create.model_dump(mode="json", exclude=exclude)
         if deployment_create.version_info:
@@ -786,6 +795,7 @@ class DeploymentAsyncClient(BaseAsyncClient):
         branch: str | None = None,
         base: UUID | None = None,
         root: UUID | None = None,
+        global_concurrency_limit_id: UUID | None = None,
     ) -> UUID:
         """
         Create a deployment.
@@ -803,6 +813,8 @@ class DeploymentAsyncClient(BaseAsyncClient):
                 will be applied at runtime; for example `env.CONFIG_KEY=config_value` or
                 `namespace='prefect'`. This argument was previously named `infra_overrides`.
                 Both arguments are supported for backwards compatibility.
+            global_concurrency_limit_id: the ID of a global concurrency limit to use
+                instead of `concurrency_limit`; deployments can share it
 
         Raises:
             RequestError: if the deployment was not created for any reason
@@ -837,6 +849,7 @@ class DeploymentAsyncClient(BaseAsyncClient):
             branch=branch,
             base=base,
             root=root,
+            global_concurrency_limit_id=global_concurrency_limit_id,
         )
 
         if work_pool_name is not None:
@@ -860,11 +873,16 @@ class DeploymentAsyncClient(BaseAsyncClient):
             "branch",
             "base",
             "root",
+            "global_concurrency_limit_id",
         ]
 
         for field in exclude_if_none:
             if getattr(deployment_create, field) is None:
                 exclude.add(field)
+
+        if global_concurrency_limit_id and concurrency_limit is None:
+            # Some servers delete the global limit if they also get a null limit
+            exclude.add("concurrency_limit")
 
         payload = deployment_create.model_dump(mode="json", exclude=exclude)
         if deployment_create.version_info:
