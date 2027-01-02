@@ -1897,6 +1897,49 @@ class RRuleSchedule(PrefectBaseModel):
                                     "generated DST gap exclusion changes matching "
                                     f"for an RDATE in {ex_source_tz!r}"
                                 )
+                    rdate_utcs = {
+                        datetime.datetime(
+                            rd.year,
+                            rd.month,
+                            rd.day,
+                            rd.hour,
+                            rd.minute,
+                            rd.second,
+                            rd.microsecond,
+                            tzinfo=rd.tzinfo,
+                            fold=rd.fold,
+                        ).astimezone(datetime.timezone.utc)
+                        for rd in _rrule(rrule, "_rdate")
+                        if isinstance(rd, datetime.datetime) and rd.tzinfo is not None
+                    }
+                    for exd in _rrule(rrule, "_exdate"):
+                        if not isinstance(exd, datetime.datetime) or exd.tzinfo is None:
+                            continue
+                        exd_src = datetime.datetime(
+                            exd.year,
+                            exd.month,
+                            exd.day,
+                            exd.hour,
+                            exd.minute,
+                            exd.second,
+                            exd.microsecond,
+                            tzinfo=exd.tzinfo,
+                            fold=exd.fold,
+                        )
+                        if exd_src.astimezone(datetime.timezone.utc) not in rdate_utcs:
+                            continue
+                        exd_plain = exd_src.astimezone(adopted_tz)
+                        if (
+                            not dateutil.tz.datetime_exists(exd_src)
+                            or dateutil.tz.datetime_ambiguous(exd_src)
+                            or not dateutil.tz.datetime_exists(exd_plain)
+                            or dateutil.tz.datetime_ambiguous(exd_plain)
+                        ):
+                            raise ValueError(
+                                "Cannot adopt timezone from an EXRULE when an "
+                                "EXDATE falls on an ambiguous repeated-hour "
+                                f"or DST gap in {ex_source_tz!r}"
+                            )
                     timezone = ex_source_tz
                     shared_wall_key = ex_wall_key
                 needs_normalization = ex_source_tz is None or (

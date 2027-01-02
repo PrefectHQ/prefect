@@ -3041,9 +3041,6 @@ class TestRRuleScheduleFromRRule:
         assert schedule.timezone == "Atlantic/Azores"
 
     def test_rdate_only_prefect_datetime_exrule_anchor_emits_no_warning(self):
-        import warnings
-        from prefect.types import DateTime as PrefectDateTime
-
         ny = ZoneInfo("America/New_York")
         rset = dateutil.rrule.rruleset()
         rset.rdate(datetime.datetime(2026, 1, 5, 14, 0, tzinfo=datetime.timezone.utc))
@@ -3051,7 +3048,7 @@ class TestRRuleScheduleFromRRule:
             dateutil.rrule.rrule(
                 dateutil.rrule.DAILY,
                 count=2,
-                dtstart=PrefectDateTime(2026, 1, 5, 9, 0, tzinfo=ny),
+                dtstart=DateTime(2026, 1, 5, 9, 0, tzinfo=ny),
             )
         )
         with warnings.catch_warnings(record=True) as caught:
@@ -3059,6 +3056,22 @@ class TestRRuleScheduleFromRRule:
             schedule = RRuleSchedule.from_rrule(rset)
         assert schedule.timezone == "America/New_York"
         assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+
+    def test_rdate_only_adopting_exrule_zone_rejects_gap_exdate_mismatch(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc))
+        rset.exdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=az))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=1,
+                dtstart=datetime.datetime(2026, 1, 5, 0, 30, tzinfo=az),
+            )
+        )
+        assert list(rset) == []
+        with pytest.raises(ValueError, match="EXDATE.*DST gap"):
+            RRuleSchedule.from_rrule(rset)
 
 
 class TestIsValidTimezone:
