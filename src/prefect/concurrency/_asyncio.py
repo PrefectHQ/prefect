@@ -27,6 +27,7 @@ from prefect.logging.loggers import get_run_logger
 from .services import (
     ConcurrencySlotAcquisitionService,
     ConcurrencySlotAcquisitionWithLeaseService,
+    notify_concurrency_slot_released,
 )
 
 if TYPE_CHECKING:
@@ -196,6 +197,7 @@ async def aacquire_concurrency_slots_with_lease(
         # removes it again; anything left over is released idempotently when the
         # ConcurrencyContext exits.
         ctx.cleanup_lease_ids.append(retval.lease_id)
+        ctx.cleanup_lease_names[retval.lease_id] = list(names)
 
     return retval
 
@@ -207,6 +209,7 @@ async def arelease_concurrency_slots(
         response = await client.release_concurrency_slots(
             names=names, slots=slots, occupancy_seconds=occupancy_seconds
         )
+        notify_concurrency_slot_released(names)
         return _response_to_minimal_concurrency_limit_response(response)
 
 
@@ -225,8 +228,10 @@ def _discard_cleanup_lease(lease_id: UUID) -> None:
     re-release it on exit.
     """
     ctx = ConcurrencyContext.get()
-    if ctx is not None and lease_id in ctx.cleanup_lease_ids:
-        ctx.cleanup_lease_ids.remove(lease_id)
+    if ctx is not None:
+        if lease_id in ctx.cleanup_lease_ids:
+            ctx.cleanup_lease_ids.remove(lease_id)
+        ctx.cleanup_lease_names.pop(lease_id, None)
 
 
 async def _release_inactive_concurrency_lease(lease_id: UUID) -> None:
@@ -373,5 +378,6 @@ async def concurrency(
             pass
         else:
             _discard_cleanup_lease(response.lease_id)
+            notify_concurrency_slot_released(names)
 
         emit_concurrency_release_events(response.limits, occupy, emitted_events)
