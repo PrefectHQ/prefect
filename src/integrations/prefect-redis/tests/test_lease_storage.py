@@ -37,6 +37,7 @@ class TestConcurrencyLeaseStorage:
             storage.expirations_key,
             storage._expiration_key(lease_id),
             storage._limit_holders_key(limit_id),
+            storage._limit_leases_key(limit_id),
         ]
 
         assert keys == [
@@ -44,6 +45,7 @@ class TestConcurrencyLeaseStorage:
             "{prefect:concurrency}:expirations",
             f"{{prefect:concurrency}}:expiration:{lease_id}",
             f"{{prefect:concurrency}}:limit:{limit_id}:holders",
+            f"{{prefect:concurrency}}:limit:{limit_id}:leases",
         ]
         assert len({key_slot(key.encode()) for key in keys}) == 1
 
@@ -63,6 +65,9 @@ class TestConcurrencyLeaseStorage:
         )
         assert storage._limit_holders_key(limit_id) == (
             f"prefect:concurrency:limit:{limit_id}:holders"
+        )
+        assert storage._limit_leases_key(limit_id) == (
+            f"prefect:concurrency:limit:{limit_id}:leases"
         )
 
     @pytest.mark.skipif(
@@ -613,3 +618,30 @@ class TestConcurrencyLeaseStorage:
         # Clean up
         for lease_id in lease_ids:
             await storage.revoke_lease(lease_id)
+
+    async def test_read_leases_and_read_leases_for_limit(
+        self, storage: ConcurrencyLeaseStorage
+    ):
+        target_limit = uuid4()
+        other_limit = uuid4()
+        active_lease = await storage.create_lease([target_limit], timedelta(minutes=5))
+        expired_lease = await storage.create_lease(
+            [target_limit], timedelta(seconds=-1)
+        )
+        other_lease = await storage.create_lease([other_limit], timedelta(minutes=5))
+
+        target_leases = await storage.read_leases_for_limit(target_limit)
+        assert {lease.id for lease in target_leases} == {
+            active_lease.id,
+            expired_lease.id,
+        }
+
+        batched = await storage.read_leases([active_lease.id, uuid4(), other_lease.id])
+        assert {lease.id for lease in batched} == {active_lease.id, other_lease.id}
+
+        await storage.revoke_lease(active_lease.id)
+        remaining = await storage.read_leases_for_limit(target_limit)
+        assert [lease.id for lease in remaining] == [expired_lease.id]
+
+        await storage.revoke_lease(expired_lease.id)
+        await storage.revoke_lease(other_lease.id)

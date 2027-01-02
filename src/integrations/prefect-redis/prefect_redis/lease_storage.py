@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
@@ -48,20 +49,30 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
     def _limit_holders_key(self, limit_id: UUID) -> str:
         return f"{self.base_prefix}limit:{limit_id}:holders"
 
+    def _limit_leases_key(self, limit_id: UUID) -> str:
+        return f"{self.base_prefix}limit:{limit_id}:leases"
+
     async def _ensure_scripts(self) -> None:
         if self._create_script is None:
             create_script = """
             -- KEYS[1] = lease_key
             -- KEYS[2] = expirations_key
-            -- KEYS[3..n] = limit_holders_key for each resource id
+            -- KEYS[3..2+num_rids] = limit_leases_key for each resource id
+            -- KEYS[3+num_rids..2+2*num_rids] = limit_holders_key for each resource id (when ARGV[4] ~= '')
             -- ARGV[1] = lease_json
             -- ARGV[2] = expiration_ts (number)
             -- ARGV[3] = lease_id
             -- ARGV[4] = holder_entry_json (or empty string)
+            -- ARGV[5] = num_rids
             redis.call('SET', KEYS[1], ARGV[1])
             redis.call('ZADD', KEYS[2], ARGV[2], ARGV[3])
+            local num_rids = tonumber(ARGV[5]) or 0
+            local i = 3
+            while i <= 2 + num_rids do
+              redis.call('SADD', KEYS[i], ARGV[3])
+              i = i + 1
+            end
             if ARGV[4] ~= '' then
-              local i = 3
               while i <= #KEYS do
                 redis.call('HSET', KEYS[i], ARGV[3], ARGV[4])
                 i = i + 1
@@ -86,6 +97,8 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
                   for _, rid in ipairs(lease['resource_ids']) do
                     local holder_index_key = ARGV[2] .. 'limit:' .. tostring(rid) .. ':holders'
                     redis.call('HDEL', holder_index_key, ARGV[1])
+                    local lease_index_key = ARGV[2] .. 'limit:' .. tostring(rid) .. ':leases'
+                    redis.call('SREM', lease_index_key, ARGV[1])
                   end
                 end
               end
@@ -182,6 +195,8 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
                 lease_key,
                 self.expirations_key,
             ]
+            for rid in resource_ids:
+                keys.append(self._limit_leases_key(rid))
             if holder_entry_json:
                 for rid in resource_ids:
                     keys.append(self._limit_holders_key(rid))
@@ -191,6 +206,7 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
                 str(expiration.timestamp()),
                 str(lease.id),
                 holder_entry_json,
+                str(len(resource_ids)),
             ]
 
             await self._create_script(keys=keys, args=args)  # type: ignore[misc]
@@ -354,4 +370,43 @@ class ConcurrencyLeaseStorage(_ConcurrencyLeaseStorage):
             return holders_with_leases
         except RedisError as e:
             logger.error(f"Failed to list holders for limit {limit_id}: {e}")
+            raise
+
+    async def read_leases(
+        self, lease_ids: Sequence[UUID]
+    ) -> list[ResourceLease[ConcurrencyLimitLeaseMetadata]]:
+        if not lease_ids:
+            return []
+        try:
+            keys = [self._lease_key(lease_id) for lease_id in lease_ids]
+            raw_leases = await self.redis_client.mget(keys)
+            leases: list[ResourceLease[ConcurrencyLimitLeaseMetadata]] = []
+            for data in raw_leases:
+                if data is None:
+                    continue
+                if isinstance(data, (bytes, bytearray)):
+                    data = data.decode()
+                leases.append(self._deserialize_lease(data))
+            return leases
+        except RedisError as e:
+            logger.error(f"Failed to read leases: {e}")
+            raise
+
+    async def read_leases_for_limit(
+        self, limit_id: UUID
+    ) -> list[ResourceLease[ConcurrencyLimitLeaseMetadata]]:
+        try:
+            raw_ids = await self.redis_client.smembers(self._limit_leases_key(limit_id))
+            lease_ids: list[UUID] = []
+            for raw_id in raw_ids:
+                if isinstance(raw_id, (bytes, bytearray)):
+                    raw_id = raw_id.decode()
+                try:
+                    lease_ids.append(UUID(raw_id))
+                except ValueError:
+                    continue
+            leases = await self.read_leases(lease_ids)
+            return [lease for lease in leases if limit_id in lease.resource_ids]
+        except RedisError as e:
+            logger.error(f"Failed to read leases for limit {limit_id}: {e}")
             raise
