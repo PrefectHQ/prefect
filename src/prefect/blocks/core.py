@@ -527,6 +527,11 @@ class Block(BaseModel, ABC):
                 **ctx,
                 "serialization_mode": info.mode,
                 "by_alias": info.by_alias,
+                "exclude_unset": info.exclude_unset,
+                "exclude_defaults": info.exclude_defaults,
+                "exclude_none": info.exclude_none,
+                "round_trip": info.round_trip,
+                "serialize_as_any": info.serialize_as_any,
             }
 
             for field_name, field_info in type(self).model_fields.items():

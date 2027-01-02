@@ -2433,6 +2433,7 @@ class TestSaveBlock:
         class Account(BaseModel):
             username: str
             token: SecretStr
+            note: str | None = None
 
         class AccountBlock(Block):
             _block_type_slug = slug
@@ -2450,6 +2451,15 @@ class TestSaveBlock:
                 Account(username="alice", token=SecretStr("alice-secret")),
             ],
         )
+        dumped_no_none = block.model_dump(
+            mode="json",
+            exclude_none=True,
+            context={"include_secrets": True},
+        )
+        assert dumped_no_none["accounts"] == [
+            {"username": "alice", "token": "alice-secret"},
+            {"username": "bob", "token": "bob-secret"},
+        ]
         block_name = f"account-block-{uuid4()}"
         await block.save(block_name)
 

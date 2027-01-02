@@ -629,6 +629,11 @@ def _overlay_secrets_onto_json(
                 by_alias=by_alias,
                 include=item_inc,
                 exclude=item_exc,
+                exclude_unset=bool(context.get("exclude_unset", False)),
+                exclude_defaults=bool(context.get("exclude_defaults", False)),
+                exclude_none=bool(context.get("exclude_none", False)),
+                round_trip=bool(context.get("round_trip", False)),
+                serialize_as_any=bool(context.get("serialize_as_any", False)),
                 context=context,
             )
             if isinstance(item, BaseModel)
