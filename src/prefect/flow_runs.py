@@ -744,6 +744,18 @@ def suspend_flow_run(
         raise Pause(state=state)
 
 
+def _raise_if_resume_failed(response: Any) -> None:
+    if response.status == SetStateStatus.REJECT:
+        if response.state and response.state.type == StateType.FAILED:
+            raise FlowPauseTimeout("Flow run can no longer be resumed.")
+        raise RuntimeError(
+            f"Cannot resume this run: {getattr(response.details, 'reason', None)}"
+        )
+    if response.status == SetStateStatus.ABORT:
+        reason = getattr(response.details, "reason", None)
+        raise NotPausedError(reason or "Cannot resume a run that isn't paused!")
+
+
 async def aresume_flow_run(
     flow_run_id: UUID, run_input: dict[str, Any] | None = None
 ) -> None:
@@ -762,11 +774,7 @@ async def aresume_flow_run(
 
         response = await client.resume_flow_run(flow_run_id, run_input=run_input)
 
-    if response.status == SetStateStatus.REJECT:
-        if response.state and response.state.type == StateType.FAILED:
-            raise FlowPauseTimeout("Flow run can no longer be resumed.")
-        else:
-            raise RuntimeError(f"Cannot resume this run: {response.details.reason}")
+    _raise_if_resume_failed(response)
 
 
 @async_dispatch(aresume_flow_run)
@@ -786,11 +794,7 @@ def resume_flow_run(flow_run_id: UUID, run_input: dict[str, Any] | None = None) 
 
         response = client.resume_flow_run(flow_run_id, run_input=run_input)
 
-    if response.status == SetStateStatus.REJECT:
-        if response.state and response.state.type == StateType.FAILED:
-            raise FlowPauseTimeout("Flow run can no longer be resumed.")
-        else:
-            raise RuntimeError(f"Cannot resume this run: {response.details.reason}")
+    _raise_if_resume_failed(response)
 
 
 def _observed_flow_pauses(context: FlowRunContext) -> int:

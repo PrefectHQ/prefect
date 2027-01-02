@@ -2090,6 +2090,78 @@ class TestResumeFlowrun:
             "Error hydrating run input: Invalid JSON"
         )
 
+    async def _create_flow_run_id(
+        self, session: AsyncSession, flow: Flow, **kwargs: Any
+    ) -> UUID:
+        flow_run = await models.flow_runs.create_flow_run(
+            session=session,
+            flow_run=schemas.core.FlowRun(flow_id=flow.id, **kwargs),
+        )
+        await session.commit()
+        return flow_run.id
+
+    async def _set_state(
+        self, client: AsyncClient, flow_run_id: UUID, type: StateType, **kwargs: Any
+    ) -> OrchestrationResult:
+        response = await client.post(
+            f"/flow_runs/{flow_run_id}/set_state",
+            json=dict(state=dict(type=type.value, **kwargs)),
+        )
+        assert response.status_code == 201, response.text
+        return OrchestrationResult.model_validate(response.json())
+
+    async def _pause(
+        self,
+        client: AsyncClient,
+        flow_run_id: UUID,
+        pause_key: str,
+    ) -> Any:
+        state_details: dict[str, Any] = dict(
+            pause_key=pause_key,
+            pause_reschedule=False,
+            pause_timeout=(now("UTC") + datetime.timedelta(hours=1)).isoformat(),
+        )
+        result = await self._set_state(
+            client,
+            flow_run_id,
+            StateType.PAUSED,
+            name="Paused",
+            state_details=state_details,
+        )
+        assert result.status == responses.SetStateStatus.ACCEPT
+        assert result.state is not None
+        return result.state
+
+    async def _read_state_type(
+        self, session: AsyncSession, flow_run_id: UUID
+    ) -> StateType:
+        session.expire_all()
+        run = await models.flow_runs.read_flow_run(
+            session=session, flow_run_id=flow_run_id
+        )
+        assert run is not None
+        assert run.state is not None
+        return run.state.type
+
+    async def test_concurrent_resumes_accept_only_once(
+        self,
+        flow: Flow,
+        hosted_api_client: AsyncClient,
+        session: AsyncSession,
+    ):
+        flow_run_id = await self._create_flow_run_id(session, flow)
+        await self._set_state(hosted_api_client, flow_run_id, StateType.PENDING)
+        await self._set_state(hosted_api_client, flow_run_id, StateType.RUNNING)
+        await self._pause(hosted_api_client, flow_run_id, "1")
+
+        responses_ = await asyncio.gather(
+            hosted_api_client.post(f"/flow_runs/{flow_run_id}/resume"),
+            hosted_api_client.post(f"/flow_runs/{flow_run_id}/resume"),
+        )
+        statuses = sorted(response.json()["status"] for response in responses_)
+        assert statuses == ["ABORT", "ACCEPT"]
+        assert await self._read_state_type(session, flow_run_id) == StateType.RUNNING
+
 
 class TestSetFlowRunState:
     async def test_set_flow_run_state(self, flow_run, client, session):

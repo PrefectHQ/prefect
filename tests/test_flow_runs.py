@@ -9,7 +9,7 @@ import pytest
 
 import prefect.client.schemas as client_schemas
 from prefect import flow
-from prefect.client.orchestration import PrefectClient
+from prefect.client.orchestration import PrefectClient, SyncPrefectClient
 from prefect.events import Event, Resource
 from prefect.events.utilities import emit_event
 from prefect.exceptions import FlowRunWaitTimeout, NotPausedError
@@ -24,7 +24,7 @@ from prefect.flow_runs import (
     wait_for_flow_run,
 )
 from prefect.server.events.pipeline import EventsPipeline
-from prefect.states import Completed, Pending, Running
+from prefect.states import Completed, Paused, Pending, Running
 
 
 async def test_create_then_wait_for_flow_run(prefect_client: PrefectClient):
@@ -275,6 +275,100 @@ class TestResumeFlowRunAsyncDispatch:
 
         result = await async_test_flow()
         assert result == "completed"
+
+    async def test_aresume_flow_run_raises_when_resume_is_aborted(
+        self, prefect_client: PrefectClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        @flow(name=f"foo_{uuid.uuid4()}")
+        def foo():
+            pass
+
+        flow_run = await prefect_client.create_flow_run(foo, state=Pending())
+        await prefect_client.set_flow_run_state(flow_run.id, Running(), force=True)
+        await prefect_client.set_flow_run_state(
+            flow_run.id, Paused(pause_key="1"), force=True
+        )
+
+        original_resume = PrefectClient.resume_flow_run
+
+        async def aborting_resume(self: PrefectClient, *args: Any, **kwargs: Any):
+            result = await original_resume(self, *args, **kwargs)
+            return result.model_copy(
+                update={
+                    "status": client_schemas.SetStateStatus.ABORT,
+                    "details": client_schemas.StateAbortDetails(
+                        reason="Cannot resume a flow run that is not paused."
+                    ),
+                }
+            )
+
+        monkeypatch.setattr(PrefectClient, "resume_flow_run", aborting_resume)
+
+        with pytest.raises(
+            NotPausedError, match="Cannot resume a flow run that is not paused"
+        ):
+            await aresume_flow_run(flow_run.id)
+
+    def test_resume_flow_run_raises_when_resume_is_aborted(
+        self, sync_prefect_client, monkeypatch: pytest.MonkeyPatch
+    ):
+        @flow(name=f"foo_{uuid.uuid4()}")
+        def foo():
+            pass
+
+        flow_run = sync_prefect_client.create_flow_run(foo, state=Pending())
+        sync_prefect_client.set_flow_run_state(flow_run.id, Running(), force=True)
+        sync_prefect_client.set_flow_run_state(
+            flow_run.id, Paused(pause_key="1"), force=True
+        )
+
+        original_resume = SyncPrefectClient.resume_flow_run
+
+        def aborting_resume(self: SyncPrefectClient, *args: Any, **kwargs: Any):
+            result = original_resume(self, *args, **kwargs)
+            return result.model_copy(
+                update={
+                    "status": client_schemas.SetStateStatus.ABORT,
+                    "details": client_schemas.StateAbortDetails(
+                        reason="Cannot resume a flow run that is not paused."
+                    ),
+                }
+            )
+
+        monkeypatch.setattr(SyncPrefectClient, "resume_flow_run", aborting_resume)
+
+        with pytest.raises(
+            NotPausedError, match="Cannot resume a flow run that is not paused"
+        ):
+            resume_flow_run(flow_run.id)
+
+    async def test_concurrent_aresume_flow_run_raises_for_the_loser(
+        self, prefect_client: PrefectClient
+    ):
+        @flow(name=f"foo_{uuid.uuid4()}")
+        def foo():
+            pass
+
+        flow_run = await prefect_client.create_flow_run(foo, state=Pending())
+        await prefect_client.set_flow_run_state(flow_run.id, Running(), force=True)
+        await prefect_client.set_flow_run_state(
+            flow_run.id, Paused(pause_key="1"), force=True
+        )
+
+        results = await asyncio.gather(
+            aresume_flow_run(flow_run.id),
+            aresume_flow_run(flow_run.id),
+            return_exceptions=True,
+        )
+        successes = [result for result in results if result is None]
+        failures = [result for result in results if isinstance(result, Exception)]
+        assert len(successes) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], NotPausedError)
+
+        resumed = await prefect_client.read_flow_run(flow_run.id)
+        assert resumed.state is not None
+        assert resumed.state.is_running()
 
 
 class TestPauseFlowRunAsyncDispatch:
