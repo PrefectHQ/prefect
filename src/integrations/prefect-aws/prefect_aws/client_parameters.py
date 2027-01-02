@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     Field,
     FilePath,
+    SerializationInfo,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -76,11 +77,36 @@ class AwsClientParameters(BaseModel):
     )
 
     @model_serializer(mode="wrap")
-    def _serialize(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
-        # Exclude None values so saved blocks match UI-created ones.
-        # In particular, `verify=None` fails validation in ECS push
-        # work pools, where `verify` must be a bool or a file path.
-        return {key: value for key, value in handler(self).items() if value is not None}
+    def _serialize(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> Dict[str, Any]:
+        # Saved blocks must match UI-created ones: `verify=None` fails
+        # validation in ECS push work pools, where `verify` must be a
+        # bool or a file path. Block documents are serialized with an
+        # `include_secrets` context and no `exclude_none`, so strip
+        # Nones there too, but respect an explicit exclude_none=False
+        # from direct callers (see model_dump below).
+        data = handler(self)
+        context = info.context or {}
+        if info.exclude_none or "include_secrets" in context:
+            return {key: value for key, value in data.items() if value is not None}
+        return data
+
+    def model_dump(
+        self, *, exclude_none: Optional[bool] = None, **kwargs: Any
+    ) -> Dict[str, Any]:
+        # Default to excluding Nones (see _serialize); an explicit
+        # exclude_none=False keeps them.
+        if exclude_none is None:
+            exclude_none = True
+        return super().model_dump(exclude_none=exclude_none, **kwargs)
+
+    def model_dump_json(
+        self, *, exclude_none: Optional[bool] = None, **kwargs: Any
+    ) -> str:
+        if exclude_none is None:
+            exclude_none = True
+        return super().model_dump_json(exclude_none=exclude_none, **kwargs)
 
     def __hash__(self):
         return hash(

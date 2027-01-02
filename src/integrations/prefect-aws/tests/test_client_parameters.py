@@ -138,6 +138,17 @@ class TestAwsClientParameters:
             "use_ssl": True,
             "verify": False,
         }
+        assert AwsClientParameters().model_dump(exclude_none=True) == {
+            "use_ssl": True
+        }
+
+    def test_model_dump_exclude_none_false_keeps_none_values(self):
+        dumped = AwsClientParameters().model_dump(exclude_none=False)
+        assert dumped["verify"] is None
+        assert dumped["api_version"] is None
+        assert '"verify":null' in AwsClientParameters().model_dump_json(
+            exclude_none=False
+        )
 
     def test_get_params_override_with_default_verify(self):
         params = AwsClientParameters()
