@@ -1803,3 +1803,46 @@ async def test_any_resource_filter_empty_label_values(
     # Empty label values should match nothing
     assert count == 0
     assert events == []
+
+
+async def test_related_label_matching_is_case_sensitive_in_query_and_stream(
+    session: AsyncSession,
+):
+    """The same related-label filter must agree on both paths: an event
+    whose related resource has `hello="WORLD"` is not matched by
+    `hello="world"` in the database query (SQLite LIKE is ASCII
+    case-insensitive) or by the in-memory stream filter.
+    """
+    occurred = now("UTC")
+    event = ReceivedEvent(
+        occurred=occurred,
+        event="things.happened",
+        resource={"prefect.resource.id": "foo.1"},
+        related=[
+            {
+                "prefect.resource.id": "foo.2",
+                "prefect.resource.role": "thing",
+                "hello": "WORLD",
+            }
+        ],
+        payload={},
+        id=uuid4(),
+        received=occurred,
+    )
+    await write_events(session, [event])
+
+    occurred_range = EventOccurredFilter(
+        since=occurred - timedelta(minutes=1),
+        until=occurred + timedelta(minutes=1),
+    )
+
+    for label_value, expected in [("world", False), ("WORLD", True)]:
+        related_filter = EventRelatedFilter(labels={"hello": label_value})
+
+        events, count, _ = await query_events(
+            session=session,
+            filter=EventFilter(occurred=occurred_range, related=related_filter),
+        )
+
+        assert (count == 1) is expected
+        assert related_filter.includes(event) is expected

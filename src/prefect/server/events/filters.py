@@ -25,7 +25,12 @@ from prefect.server.utilities.text_search_parser import (
 from prefect.types import DateTime
 from prefect.utilities.collections import AutoEnum
 
-from .schemas.events import Event, Resource, ResourceSpecification
+from .schemas.events import (
+    Event,
+    RelatedResource,
+    Resource,
+    ResourceSpecification,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.sql.expression import ColumnElement, ColumnExpressionArgument
@@ -278,19 +283,390 @@ class EventNameFilter(EventDataFilter):
         return filters
 
 
+def _matches_like_expression(expected: str, value: str | None) -> bool:
+    """Match a label value the way the query path does: `*` and `?` are
+    wildcards anywhere in the expression (translated to SQL LIKE `%`/`_`),
+    and a leading `!` negates the match.
+
+    Matching splits the expression into the literal segments between
+    `*`s instead of translating it to a regex or simulating it position
+    by position: a subscriber-supplied pattern must not stall the stream
+    dispatch path with backtracking (many `*` segments), quadratic
+    rescans (one `*` before a long literal that never matches), or
+    preparation that grows with the pattern length (a long literal
+    against an equally long value). Anchored segments are checked with
+    `startswith` and unanchored segments are located with `str.find`,
+    so the scanning happens in C string operations rather than a
+    Python loop over pattern positions. Candidate verification for a
+    segment containing `?` is budgeted: if its literal runs almost
+    match at many anchor positions, the search switches to
+    intersecting the runs' occurrence sets instead of rechecking a
+    long run at every candidate. Those intersections are ordered
+    across the whole segment (ends and middle first, distinct runs
+    round-robin rarest-first), so a segment made of many short runs
+    is settled by a few intersections rather than shaving candidates
+    one offset at a time from one end.
+    """
+    if value is None:
+        return False
+
+    negated = expected.startswith("!")
+    expression = expected.removeprefix("!")
+    # Every non-`*` character must consume one character of the value,
+    # so a pattern whose minimum match length exceeds the value cannot
+    # match, and a pattern without `*` must match the value's length
+    # exactly. `count` keeps this check a single linear scan.
+    star_count = expression.count("*")
+    minimum_length = len(expression) - star_count
+    if minimum_length > len(value) or (not star_count and minimum_length != len(value)):
+        return negated
+
+    def segment_matches_at(
+        segment: str,
+        start: int,
+        ordered_runs: list[tuple[int, str]] | None = None,
+    ) -> bool:
+        # The caller guarantees the segment fits at `start`; only the
+        # literal runs between `?` wildcards need checking.
+        if ordered_runs is not None:
+            return all(
+                value.startswith(run, start + offset) for offset, run in ordered_runs
+            )
+        if "?" not in segment:
+            return value.startswith(segment, start)
+        if not segment.strip("?"):
+            return True
+        offset = start
+        for run in segment.split("?"):
+            if run and not value.startswith(run, offset):
+                return False
+            offset += len(run) + 1
+        return True
+
+    def spread(items: list[int]) -> list[int]:
+        # Ends and middle first, then quarters, and so on, so the
+        # first few items already span the whole list.
+        order: list[int] = []
+        seen: set[int] = set()
+        queue = [(0, len(items) - 1)]
+        head = 0
+        while head < len(queue):
+            low, high = queue[head]
+            head += 1
+            for index in (low, high, (low + high) // 2):
+                if index not in seen:
+                    seen.add(index)
+                    order.append(items[index])
+            if high - low > 1:
+                middle = (low + high) // 2
+                queue.append((low, middle))
+                queue.append((middle, high))
+        return order
+
+    def find_segment_by_occurrence(
+        runs: list[tuple[int, str]], segment: str, start: int, limit: int
+    ) -> int | None:
+        # Candidate start positions as bits in an int, narrowed by
+        # intersecting each literal run's occurrence set (shifted by
+        # the run's offset within the segment) instead of verifying
+        # every run at every candidate position.
+        width = limit - len(segment) - start + 1
+        if width <= 0:
+            return None
+        candidates = (1 << width) - 1
+        substring = value[start:limit]
+        # Rarest distinct runs first, so an absent or rare run settles
+        # the search early. `count` is a single C scan per distinct
+        # run; only the longest and shortest distinct runs are counted
+        # when there are very many of them.
+        distinct = sorted({run for _, run in runs}, key=len, reverse=True)
+        counts: dict[str, int] = {}
+        for run in dict.fromkeys(distinct[:64] + distinct[-64:]):
+            count = substring.count(run)
+            if count == 0:
+                return None
+            counts[run] = count
+        offsets_by_run: dict[str, list[int]] = {}
+        for offset, run in runs:
+            offsets_by_run.setdefault(run, []).append(offset)
+
+        # Runs in spread order fail fastest when verifying a candidate
+        # directly, because a mismatch near either end is found
+        # before scanning every run in segment order. Built lazily:
+        # most searches settle by intersection alone.
+        verification_runs: list[tuple[int, str]] | None = None
+
+        def get_verification_runs() -> list[tuple[int, str]]:
+            nonlocal verification_runs
+            if verification_runs is None:
+                verification_runs = [
+                    runs[index] for index in spread(list(range(len(runs))))
+                ]
+            return verification_runs
+
+        substring_is_ascii = substring.isascii()
+        distinct_characters: set[str] | None = None
+        character_masks: dict[str, int] = {}
+
+        def character_mask(character: str) -> int:
+            # Occurrence bits for one character, built with C string
+            # operations: translate the substring to `1`/`0` markers
+            # and parse it as a binary integer (reversed, so bit `i`
+            # is position `i`). Scanning occurrences in Python would
+            # cost one iteration per occurrence of a frequent run.
+            nonlocal distinct_characters
+            if character not in character_masks:
+                if substring_is_ascii and character.isascii():
+                    table = bytes(
+                        49 if byte == ord(character) else 48 for byte in range(256)
+                    )
+                    markers = substring.encode().translate(table)
+                else:
+                    if distinct_characters is None:
+                        distinct_characters = set(substring)
+                    translation = {
+                        ord(other): "1" if other == character else "0"
+                        for other in distinct_characters
+                    }
+                    markers = substring.translate(translation).encode()
+                character_masks[character] = int(markers[::-1], 2)
+            return character_masks[character]
+
+        run_masks: dict[str, int] = {}
+
+        def run_mask(run: str) -> int:
+            if run not in run_masks:
+                if run not in counts:
+                    counts[run] = substring.count(run)
+                if len(run) <= 128 and counts[run] > 1024:
+                    # A frequent short run: intersect its characters'
+                    # masks instead of scanning every occurrence.
+                    mask = character_mask(run[0])
+                    for index, character in enumerate(run[1:], start=1):
+                        mask &= character_mask(character) >> index
+                else:
+                    bits = bytearray((len(substring) + 8) // 8)
+                    position = substring.find(run)
+                    while position != -1:
+                        bits[position >> 3] |= 1 << (position & 7)
+                        position = substring.find(run, position + 1)
+                    mask = int.from_bytes(bits, "little")
+                run_masks[run] = mask
+            return run_masks[run]
+
+        remaining_runs = len(runs)
+        # A run repeated at evenly spaced offsets (for example the
+        # `a`s in `a?a?a...?b`) is intersected for all its offsets at
+        # once by repeated doubling: the AND over `2k` consecutive
+        # offsets is the AND over `k` offsets intersected with itself
+        # shifted by `k` steps, so the whole group costs a
+        # logarithmic number of mask operations instead of one
+        # intersection per run shaving candidates a position at a
+        # time.
+        regular_runs: set[str] = set()
+        for run, offsets in offsets_by_run.items():
+            if len(offsets) <= 64:
+                continue
+            step = offsets[1] - offsets[0]
+            if offsets != list(range(offsets[0], offsets[-1] + 1, step)):
+                continue
+            regular_runs.add(run)
+            mask = run_mask(run)
+            block = mask >> offsets[0]
+            block_count = 1
+            taken = 0
+            group = candidates
+            while block_count <= len(offsets):
+                if len(offsets) & block_count:
+                    group &= block >> (taken * step)
+                    taken += block_count
+                    if not group:
+                        break
+                block &= block >> (block_count * step)
+                block_count *= 2
+            candidates = group
+            remaining_runs -= len(offsets)
+            if not candidates:
+                return None
+        if remaining_runs == 0:
+            earliest = (candidates & -candidates).bit_length() - 1
+            return start + earliest + len(segment)
+
+        groups = [
+            (run, offsets)
+            for run, offsets in offsets_by_run.items()
+            if run not in regular_runs
+        ]
+        if len(groups) <= 128:
+            groups.sort(key=lambda item: counts.get(item[0], len(value) + 1))
+        spread_offsets = [spread(offsets) for _, offsets in groups]
+        # Round-robin over distinct runs, offsets spread within each
+        # run: intersecting runs in segment order would let many
+        # short runs shave the candidate set one position at a time,
+        # while a few spread runs from each distinct literal
+        # constrain the whole segment at once.
+        ordered: list[tuple[int, str]] = []
+        # Only groups with offsets left stay in the rotation, so
+        # building the order costs one step per run. Scanning every
+        # group once per offset of the largest group would be
+        # quadratic when one irregular repeated run (which regular-run
+        # compression above cannot fold) sits beside many distinct
+        # single-occurrence runs.
+        active = [(run, offsets) for (run, _), offsets in zip(groups, spread_offsets)]
+        round_index = 0
+        while active:
+            ordered.extend((offsets[round_index], run) for run, offsets in active)
+            active = [
+                (run, offsets)
+                for run, offsets in active
+                if round_index + 1 < len(offsets)
+            ]
+            round_index += 1
+
+        intersected: set[tuple[int, str]] = set()
+        intersections = 0
+        index = 0
+        while candidates:
+            if remaining_runs == 0:
+                earliest = (candidates & -candidates).bit_length() - 1
+                return start + earliest + len(segment)
+            if candidates.bit_count() <= 32:
+                break
+            if intersections >= 64:
+                # Candidates are still dense after many spread
+                # intersections, so verify the earliest one directly
+                # instead of intersecting every remaining run. If it
+                # fails, intersecting the run it failed on removes
+                # every candidate that fails the same way.
+                earliest = (candidates & -candidates).bit_length() - 1
+                candidate = start + earliest
+                if segment_matches_at(segment, candidate, get_verification_runs()):
+                    return candidate + len(segment)
+                for offset, run in get_verification_runs():
+                    if not value.startswith(run, candidate + offset):
+                        if run in regular_runs or (offset, run) in intersected:
+                            candidates ^= 1 << earliest
+                        else:
+                            candidates &= run_mask(run) >> offset
+                            intersected.add((offset, run))
+                            remaining_runs -= 1
+                        break
+                intersections = 0
+                continue
+            if index >= len(ordered):
+                break
+            offset, run = ordered[index]
+            index += 1
+            if (offset, run) in intersected:
+                continue
+            intersected.add((offset, run))
+            remaining_runs -= 1
+            candidates &= run_mask(run) >> offset
+            intersections += 1
+        # Few enough candidates remain to verify directly.
+        while candidates:
+            lowest = candidates & -candidates
+            candidate = start + lowest.bit_length() - 1
+            if segment_matches_at(segment, candidate, get_verification_runs()):
+                return candidate + len(segment)
+            candidates ^= lowest
+        return None
+
+    def find_segment(segment: str, start: int, limit: int) -> int | None:
+        # Earliest match of `segment` at or after `start` that ends by
+        # `limit`, returned as its end offset. The segment's longest
+        # literal run anchors the search via `str.find`; the remaining
+        # runs are then verified at their fixed offsets. Verification
+        # work is budgeted: a segment whose runs almost match at many
+        # anchor positions (for example `a...a?a...ab` against a long
+        # run of `a`s) would otherwise recheck a long run at every
+        # candidate, so past the budget the search switches to
+        # intersecting occurrence sets.
+        runs: list[tuple[int, str]] = []
+        offset = 0
+        for run in segment.split("?"):
+            if run:
+                runs.append((offset, run))
+            offset += len(run) + 1
+        if not runs:
+            end = start + len(segment)
+            return end if end <= limit else None
+        anchor_offset, anchor = max(runs, key=lambda item: len(item[1]))
+        other_runs = [item for item in runs if item[0] != anchor_offset]
+        budget = 65_536
+        work = 0
+        search_from = start + anchor_offset
+        search_until = limit - (len(segment) - anchor_offset - len(anchor))
+        while True:
+            found = value.find(anchor, search_from, search_until)
+            if found == -1:
+                return None
+            candidate = found - anchor_offset
+            matched = True
+            for run_offset, run in other_runs:
+                work += len(run) + 1
+                if work > budget:
+                    return find_segment_by_occurrence(runs, segment, start, limit)
+                if not value.startswith(run, candidate + run_offset):
+                    matched = False
+                    break
+            if matched:
+                return candidate + len(segment)
+            search_from = found + 1
+
+    segments = expression.split("*")
+    if len(segments) == 1:
+        match = segment_matches_at(segments[0], 0)
+        return not match if negated else match
+
+    # The last segment is anchored to the end of the value unless the
+    # expression ends with `*`; everything before it must end by then.
+    last = segments[-1]
+    limit = len(value) - len(last)
+    match = limit >= 0
+    position = 0
+    first = segments[0]
+    if match and first:
+        match = len(first) <= limit and segment_matches_at(first, 0)
+        position = len(first)
+    if match:
+        for segment in segments[1:-1]:
+            if not segment:
+                continue
+            end = find_segment(segment, position, limit)
+            if end is None:
+                match = False
+                break
+            position = end
+    if match and last:
+        match = position <= limit and segment_matches_at(last, limit)
+    return not match if negated else match
+
+
 def _is_like_match_expression(
     column: orm.InstrumentedAttribute,
     match_expression: str,
+    *,
+    case_sensitive: bool = False,
 ) -> sa.BinaryExpression:
-    """Translate a match expression to a SQL LIKE expression."""
-    is_negated = match_expression.startswith("!")
+    """Translate a match expression to a SQL LIKE expression.
 
-    translation = str.maketrans(
-        {"*": "%", "?": "_", "\\": "\\\\", "%": "\\%", "_": "\\_"}
-    )
-    expression = column.like(
-        match_expression.removeprefix("!").translate(translation), escape="\\"
-    )
+    With `case_sensitive`, use SQLite's GLOB operator instead: SQLite LIKE
+    is ASCII case-insensitive, while GLOB is case-sensitive and uses the
+    same `*` and `?` wildcards as match expressions. (Postgres LIKE is
+    already case-sensitive, so callers only request this on SQLite.)
+    """
+    is_negated = match_expression.startswith("!")
+    pattern = match_expression.removeprefix("!")
+
+    if case_sensitive:
+        # GLOB treats `[...]` as a character class, so escape literal `[`.
+        expression = column.op("GLOB")(pattern.replace("[", "[[]"))
+    else:
+        translation = str.maketrans(
+            {"*": "%", "?": "_", "\\": "\\\\", "%": "\\%", "_": "\\_"}
+        )
+        expression = column.like(pattern.translate(translation), escape="\\")
 
     return ~expression if is_negated else expression
 
@@ -412,6 +788,57 @@ class EventRelatedFilter(EventDataFilter):
         None, description="Only include events for related resources with these labels"
     )
 
+    def includes(self, event: Event) -> bool:
+        # An empty labels specification is absent in the query path
+        # (`if self.labels:`), so it must not activate the filter here.
+        if not (self.id or self.role or self.resources_in_roles or self.labels):
+            return True
+
+        return any(self._includes(related) for related in event.related)
+
+    def _includes(self, related: RelatedResource) -> bool:
+        if self.id and related.id not in self.id:
+            return False
+
+        if self.role and related.role not in self.role:
+            return False
+
+        if (
+            self.resources_in_roles
+            and (related.id, related.role) not in self.resources_in_roles
+        ):
+            return False
+
+        if self.labels:
+            labels = self.labels.deepcopy()
+            # The query path matches the role label exactly
+            # (resource_role.in_(roles)), not as a glob/negation like other
+            # labels, so the stream path must do the same. Other labels go
+            # through SQL LIKE in the query path, where * and ? are
+            # wildcards anywhere in the expression.
+            # Empty id/role lists are dropped by the query path
+            # (`if resource_ids := labels.pop(...)`), so they must not
+            # reject every related resource here either.
+            resource_ids = labels.pop("prefect.resource.id", None)
+            if resource_ids and not any(
+                _matches_like_expression(candidate, related.id)
+                for candidate in resource_ids
+            ):
+                return False
+            roles = labels.pop("prefect.resource.role", None)
+            if roles and related.role not in roles:
+                return False
+            if labels and not all(
+                any(
+                    _matches_like_expression(candidate, related.get(label))
+                    for candidate in values
+                )
+                for label, values in labels.items()
+            ):
+                return False
+
+        return True
+
     @db_injector
     def build_where_clauses(
         self, db: PrefectDBInterface
@@ -440,6 +867,10 @@ class EventRelatedFilter(EventDataFilter):
         if self.labels:
             label_filters: list[ColumnElement[bool]] = []
             labels = self.labels.deepcopy()
+            # The in-memory stream filter matches labels case-sensitively,
+            # so the query path must too; on SQLite that means GLOB, as
+            # its LIKE is ASCII case-insensitive.
+            case_sensitive = db.dialect().name == "sqlite"
 
             # On the event_resources table, resource_id and resource_role are unpacked
             # into columns, so we should search there for them
@@ -447,7 +878,11 @@ class EventRelatedFilter(EventDataFilter):
                 resource_id_column = db.EventResource.resource_id
                 label_filter = sa.or_(
                     *(
-                        _is_like_match_expression(resource_id_column, match_expression)
+                        _is_like_match_expression(
+                            resource_id_column,
+                            match_expression,
+                            case_sensitive=case_sensitive,
+                        )
                         for match_expression in resource_ids
                     )
                 )
@@ -466,7 +901,11 @@ class EventRelatedFilter(EventDataFilter):
                     label_column = db.EventResource.resource[label].astext
                     label_filter = sa.or_(
                         *(
-                            _is_like_match_expression(label_column, match_expression)
+                            _is_like_match_expression(
+                                label_column,
+                                match_expression,
+                                case_sensitive=case_sensitive,
+                            )
                             for match_expression in values
                         )
                     )
