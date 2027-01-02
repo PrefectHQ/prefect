@@ -28,6 +28,7 @@ from prefect.client.base import (
     PrefectHttpxSyncClient,
     PrefectResponse,
     ServerType,
+    _stop_maintenance_retries,
     determine_server_type,
 )
 from prefect.client.schemas.objects import CsrfToken
@@ -849,6 +850,61 @@ class TestMaintenanceBackoff:
             await client.get("/flows")
 
         assert maintenance_backoff_ends_at() is None
+
+    @pytest.mark.parametrize(
+        "first_attempt, expected_status, expected_attempts",
+        [
+            (429, 503, 2),
+            (httpx.PoolTimeout, 503, 2),
+            (httpx.ConnectTimeout, 503, 2),
+            (httpx.ConnectError, 503, 2),
+            (httpx.ReadTimeout, 200, 3),
+            (httpx.WriteError, 200, 3),
+        ],
+    )
+    async def test_shutdown_stops_only_definitively_rejected_claims(
+        self,
+        mock_anyio_sleep: AsyncMock,
+        first_attempt: int | type[httpx.TransportError],
+        expected_status: int,
+        expected_attempts: int,
+    ):
+        stop = anyio.Event()
+        attempts = 0
+
+        async def reply(request: Request) -> Response:
+            nonlocal attempts
+            if request.method == "GET":
+                return Response(200)
+            attempts += 1
+            if attempts == 1:
+                if isinstance(first_attempt, int):
+                    return Response(first_attempt, headers={"Retry-After": "0"})
+                raise first_attempt("test timeout", request=request)
+            if attempts == 2:
+                stop.set()
+                return maintenance_response("120")
+            return Response(200)
+
+        token = _stop_maintenance_retries.set(stop)
+        try:
+            async with PrefectHttpxAsyncClient(
+                base_url="http://prefect.test/api",
+                transport=httpx.MockTransport(reply),
+            ) as client:
+                # ConnectError is only retried after a successful connection.
+                await client.get("/health")
+                if expected_status == 503:
+                    with pytest.raises(PrefectHTTPStatusError) as raised:
+                        await client.post("/flow_runs/worker-test/set_state")
+                    assert raised.value.response.status_code == expected_status
+                else:
+                    response = await client.post("/flow_runs/worker-test/set_state")
+                    assert response.status_code == expected_status
+        finally:
+            _stop_maintenance_retries.reset(token)
+
+        assert attempts == expected_attempts
 
     def test_sync_client_records_when_its_maintenance_backoff_ends(
         self, respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
