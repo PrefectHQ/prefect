@@ -2497,6 +2497,13 @@ class TestSaveBlock:
             "dc": {"secret": "dc-secret"},
         }
 
+        dumped_neg = block.model_dump(
+            mode="json",
+            include={"tokens": {-1}},
+            context={"include_secrets": True},
+        )
+        assert dumped_neg["tokens"] == ["tok-1"]
+
         block_name = f"token-block-{uuid4()}"
         await block.save(block_name)
         loaded = await TokenBlock.load(block_name)

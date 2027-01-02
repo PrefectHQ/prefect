@@ -373,9 +373,32 @@ def _sub_spec(spec: Any, key: Any) -> Any:
     return None
 
 
+def _normalize_sequence_spec(spec: Any, length: int) -> Any:
+    if isinstance(spec, set):
+        return {
+            k + length
+            if isinstance(k, int) and not isinstance(k, bool) and k < 0
+            else k
+            for k in spec
+        }
+    if isinstance(spec, dict):
+        return {
+            (
+                k + length
+                if isinstance(k, int) and not isinstance(k, bool) and k < 0
+                else k
+            ): v
+            for k, v in spec.items()
+        }
+    return spec
+
+
 def _filter_sequence_items(
     raw_items: list[Any], include: Any, exclude: Any
 ) -> list[tuple[Any, Any, Any]]:
+    length = len(raw_items)
+    include = _normalize_sequence_spec(include, length)
+    exclude = _normalize_sequence_spec(exclude, length)
     filtered: list[tuple[Any, Any, Any]] = []
     for idx, item in enumerate(raw_items):
         if isinstance(include, set):
