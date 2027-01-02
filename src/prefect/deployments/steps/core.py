@@ -232,7 +232,17 @@ def _get_function_for_step(
     return step_func
 
 
-def _validate_step(step: dict[str, Any], follows_other_steps: bool = False) -> None:
+def _is_prefect_step(fqn: str) -> bool:
+    # A script can be named `prefect.py`
+    return fqn.startswith("prefect.") and ".py:" not in fqn
+
+
+def _is_integration_step(fqn: str) -> bool:
+    package = fqn.split(".")[0].replace("_", "-")
+    return package in KNOWN_EXTRAS_FOR_PACKAGES and ".py:" not in fqn
+
+
+def _validate_step(step: dict[str, Any], version_may_change: bool = False) -> None:
     """
     Checks that a step can be called with its inputs, without running it.
 
@@ -242,8 +252,8 @@ def _validate_step(step: dict[str, Any], follows_other_steps: bool = False) -> N
 
     Args:
         step: A step in the format accepted by `run_step`
-        follows_other_steps: Whether other steps run before this step. They can change
-            which version of a custom step is run.
+        version_may_change: Whether a different version of a custom step may be used
+            when it runs, for example because an earlier step installs a package
 
     Raises:
         ValueError: If the step is malformed or has inputs its function does not accept
@@ -286,7 +296,7 @@ def _validate_step(step: dict[str, Any], follows_other_steps: bool = False) -> N
             raise TypeError(f"{fqn!r} is not callable")
     except (Exception, SystemExit) as exc:
         # Other packages can differ between environments, but Prefect is always installed
-        if fqn.startswith("prefect.") and (
+        if _is_prefect_step(fqn) and (
             isinstance(exc, (AttributeError, TypeError))
             or (
                 isinstance(exc, ModuleNotFoundError)
@@ -333,15 +343,14 @@ def _validate_step(step: dict[str, Any], follows_other_steps: bool = False) -> N
         f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
         f" Accepted inputs: {', '.join(accepted) or 'none'}."
     )
-    if follows_other_steps and not fqn.startswith("prefect."):
-        # For example, a step can change the working directory or install a package
+    if version_may_change and not _is_prefect_step(fqn):
         raise _UncheckedStepError(
-            f"{message} Ignore this if an earlier step changes which version of"
-            f" {fqn!r} is used.",
+            f"{message} Ignore this if a different version of {fqn!r} is used when the"
+            " step runs.",
             loaded=True,
         )
-    if hasattr(step_func, "__wrapped__") and not fqn.startswith(
-        ("prefect.", "prefect_")
+    if hasattr(step_func, "__wrapped__") and not (
+        _is_prefect_step(fqn) or _is_integration_step(fqn)
     ):
         # The signature is the one of the wrapped function. A custom decorator can
         # accept inputs that are not part of it.
@@ -369,14 +378,21 @@ def _validate_steps(
     """
     results: list[ValueError | _UncheckedStepError | None] = [None] * len(steps)
     custom_steps: dict[int, tuple[dict[str, Any], bool]] = {}
-    for index, (step, follows_other_steps) in enumerate(steps):
-        if str(next(iter(step))).startswith("prefect."):
+    for index, (step, version_may_change) in enumerate(steps):
+        fqn = str(next(iter(step)))
+        if _is_prefect_step(fqn):
             try:
-                _validate_step(step, follows_other_steps)
+                _validate_step(step, version_may_change)
             except (ValueError, _UncheckedStepError) as exc:
                 results[index] = exc
         else:
-            custom_steps[index] = (step, follows_other_steps)
+            # The flow may have imported another module with the same name. It is used
+            # when the step runs, but not in the separate process.
+            if re.split(r"[.:]", fqn)[0] in sys.modules and not (
+                ".py:" in fqn or _is_integration_step(fqn)
+            ):
+                version_may_change = True
+            custom_steps[index] = (step, version_may_change)
 
     if custom_steps:
         custom_results = _validate_steps_in_subprocess(list(custom_steps.values()))
@@ -388,13 +404,14 @@ def _validate_steps(
 def _validate_steps_in_subprocess(
     steps: list[tuple[dict[str, Any], bool]],
 ) -> list[ValueError | _UncheckedStepError | None]:
-    # Set `sys.path` first, so that files in the working directory are not imported
-    # instead of the dependencies of Prefect
+    # Import Prefect before the current `sys.path` is used, so that files next to the flow
+    # or in the working directory are not imported instead of Prefect or its dependencies
     command = (
-        f"import sys; sys.path[:] = {[str(path) for path in sys.path]!r};"
+        "import sys; sys.path[:] = filter(None, sys.path);"
         " from prefect.deployments.steps.core import _validate_steps_from_stdin;"
         " _validate_steps_from_stdin(sys.argv[1])"
     )
+    validation_input = {"sys_path": [str(path) for path in sys.path], "steps": steps}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         # Modules can print when they are imported, so the results are not sent to stdout
         results_file = Path(directory) / "results.json"
@@ -404,7 +421,7 @@ def _validate_steps_in_subprocess(
                 check=True,
                 env=os.environ
                 | get_current_settings().to_environment_variables(exclude_unset=True),
-                input=json.dumps(steps, default=str, skipkeys=True).encode(),
+                input=json.dumps(validation_input, default=str, skipkeys=True).encode(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -434,10 +451,12 @@ def _validate_steps_from_stdin(results_path: str) -> None:
     """
     Checks the JSON steps in stdin with `_validate_step` and writes the results to a file.
     """
+    validation_input = json.loads(sys.stdin.buffer.read())
+    sys.path[:] = validation_input["sys_path"]
     results: list[dict[str, Any] | None] = []
-    for step, follows_other_steps in json.loads(sys.stdin.buffer.read()):
+    for step, version_may_change in validation_input["steps"]:
         try:
-            _validate_step(step, follows_other_steps)
+            _validate_step(step, version_may_change)
         except (ValueError, _UncheckedStepError) as exc:
             results.append(
                 {

@@ -110,7 +110,9 @@ steps always run in their order within the `prefect.yaml` file.
 Before running any steps, `prefect deploy` imports each step function and checks the step against its signature. The
 command fails if a step is not a full import path or has an argument that the function does not accept. If a `pull` step
 cannot be imported on the machine you deploy from, `prefect deploy` prints a warning instead, because the step may only be
-available where the flow runs. This check does not run steps, install packages, or resolve templates.
+available where the flow runs. It also prints a warning if a custom step that follows other steps has an argument that the
+function does not accept, because an earlier step can change which version of the function is used. This check does not run
+steps, install packages, or resolve templates.
 
 <Tip>
 **Deployment instruction overrides**

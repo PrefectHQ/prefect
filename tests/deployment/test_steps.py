@@ -470,19 +470,18 @@ class TestValidateStep:
         with pytest.raises(_UncheckedStepError, match="does not accept 'retries'"):
             _validate_step({f"{custom_steps}.wrapped_step": {"a": 1, "retries": 3}})
 
-    def test_inputs_of_a_step_that_follows_other_steps(self, custom_steps: str):
-        # An earlier step may change which version of a custom step is used
+    def test_inputs_of_a_step_with_a_version_that_may_change(self, custom_steps: str):
         with pytest.raises(_UncheckedStepError, match="does not accept 'c'") as exc:
-            _validate_step({f"{custom_steps}.step": {"c": 1}}, follows_other_steps=True)
+            _validate_step({f"{custom_steps}.step": {"c": 1}}, version_may_change=True)
         assert exc.value.loaded
 
         with pytest.raises(ValueError, match="does not accept 'c'"):
             _validate_step(
                 {"prefect.deployments.steps.git_clone": {"c": 1}},
-                follows_other_steps=True,
+                version_may_change=True,
             )
         with pytest.raises(ValueError, match="must be a mapping"):
-            _validate_step({f"{custom_steps}.step": None}, follows_other_steps=True)
+            _validate_step({f"{custom_steps}.step": None}, version_may_change=True)
 
 
 class TestValidateSteps:
@@ -522,11 +521,45 @@ class TestValidateSteps:
         assert "'my_steps.step' does not accept 'b'" in str(results[5])
         assert results[5].loaded
 
-    @pytest.mark.parametrize("separator", [".", ":", ".py:"])
-    async def test_does_not_change_which_module_is_run(
-        self, project: Path, separator: str
+    @pytest.mark.parametrize("name", ["prefect_utils.step", "prefect.py:step"])
+    def test_custom_step_with_a_name_like_prefect(self, project: Path, name: str):
+        (project / f"{name.split('.')[0]}.py").write_text(
+            dedent(
+                """
+                import functools
+
+                def original(a): ...
+
+                @functools.wraps(original)
+                def step(*args, **kwargs): ...
+                """
+            )
+        )
+
+        (result,) = _validate_steps([({name: {"a": 1, "retries": 3}}, False)])
+
+        assert isinstance(result, _UncheckedStepError)
+        assert "Ignore this if they are handled by a decorator" in str(result)
+
+    def test_module_with_the_same_name_is_already_imported(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        module = f"steps_{uuid.uuid4().hex}"
+        (project / "my_steps.py").write_text("def step(a): ...")
+        monkeypatch.setitem(sys.modules, "my_steps", Mock())
+
+        (result,) = _validate_steps([({"my_steps.step": {"b": 1}}, False)])
+
+        assert isinstance(result, _UncheckedStepError)
+        assert "Ignore this if a different version" in str(result)
+
+    @pytest.mark.parametrize(
+        "name",
+        ["{module}.step", "{module}:step", "{module}.py:step", "prefect.py:step"],
+    )
+    async def test_does_not_change_which_module_is_run(self, project: Path, name: str):
+        module = (
+            "prefect" if name.startswith("prefect") else f"steps_{uuid.uuid4().hex}"
+        )
         helper = f"helper_{uuid.uuid4().hex}"
         app = project / "app"
         app.mkdir()
@@ -542,19 +575,20 @@ class TestValidateSteps:
                     "directory": str(app)
                 }
             },
-            {f"{module}{separator}step": {"id": "custom"}},
+            {name.format(module=module): {"id": "custom"}},
         ]
 
         assert _validate_steps([(step, True) for step in steps]) == [None, None]
-        assert module not in sys.modules
         assert helper not in sys.modules
 
         outputs = await run_steps(steps)
         assert outputs["custom"] == {"directory": "app"}
 
-    def test_files_in_working_directory_do_not_replace_dependencies(
-        self, project: Path
+    def test_files_in_project_do_not_replace_dependencies(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
     ):
+        # Loading a flow from a script adds its directory to `sys.path`
+        monkeypatch.syspath_prepend(project)
         (project / "my_steps.py").write_text("def step(a): ...")
         for name in ("json", "pydantic", "prefect"):
             (project / f"{name}.py").write_text("raise RuntimeError('wrong module')")

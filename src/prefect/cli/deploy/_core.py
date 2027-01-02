@@ -77,15 +77,16 @@ def _check_steps(
     """
     actions: list[str] = []
     steps_to_validate: list[tuple[dict[str, Any], bool]] = []
-    follows_other_steps = False
+    version_may_change = False
     for action, steps in steps_by_action.items():
         if action == "pull":
             # Pull steps do not run in the same environment as build and push steps
-            follows_other_steps = False
+            version_may_change = False
         for step in filter(None, steps):
             actions.append(action)
-            steps_to_validate.append((step, follows_other_steps))
-            follows_other_steps = True
+            steps_to_validate.append((step, version_may_change))
+            # For example, a step can change the working directory or install a package
+            version_may_change = True
 
     errors: list[str] = []
     for action, exc in zip(actions, _validate_steps(steps_to_validate)):
