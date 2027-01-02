@@ -101,6 +101,26 @@ def test_validate_values_conform_to_schema_ignore_required():
     }
 
 
+def test_validate_values_ignore_required_preserves_one_of_requirements():
+    schema = {
+        "type": "object",
+        "properties": {
+            "choice": {
+                "type": "object",
+                "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+            },
+        },
+        "required": ["choice", "optional"],
+    }
+    validate_values_conform_to_schema(
+        {"choice": {"a": 1}}, schema, ignore_required=True
+    )
+    with pytest.raises(ValueError):
+        validate_values_conform_to_schema(
+            {"choice": {"a": 1, "b": 2}}, schema, ignore_required=True
+        )
+
+
 def test_validate_values_conform_to_schema_none_values_or_schema():
     # Should not raise any exception for either of these
     validate_values_conform_to_schema(None, {"type": "string"})

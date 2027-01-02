@@ -907,6 +907,36 @@ class TestRemoveKeys:
             "block_schema_references": {},
         }
 
+    def test_remove_keys_leaves_lists_unchanged_by_default(self):
+        items = [{"secret": 1, "keep": 2}]
+        obj = {"secret": 0, "items": items}
+        result = remove_nested_keys(["secret"], obj)
+        assert result == {"items": items}
+        assert result["items"] is items
+        assert remove_nested_keys(["secret"], items) is items
+
+    def test_remove_keys_recursively_in_lists(self):
+        obj = {
+            "items": [
+                {"secret": 1, "keep": 2},
+                {"nested": [{"secret": 3, "keep": 4}]},
+                "unchanged",
+            ]
+        }
+        assert remove_nested_keys(["secret"], obj, traverse_lists=True) == {
+            "items": [
+                {"keep": 2},
+                {"nested": [{"keep": 4}]},
+                "unchanged",
+            ]
+        }
+
+    def test_remove_keys_in_list_does_not_mutate_original(self):
+        obj = [{"secret": 1, "keep": 2}]
+        result = remove_nested_keys(["secret"], obj, traverse_lists=True)
+        assert result == [{"keep": 2}]
+        assert obj == [{"secret": 1, "keep": 2}]
+
     def test_passes_through_non_dict(self):
         assert remove_nested_keys(["foo"], 1) == 1
         assert remove_nested_keys(["foo"], "foo") == "foo"
