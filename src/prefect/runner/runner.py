@@ -90,7 +90,7 @@ from prefect.runner._control_channel import ControlChannel
 from prefect.runner._deployment_registry import DeploymentRegistry
 from prefect.runner._event_emitter import EventEmitter
 from prefect.runner._flow_run_executor import ProcessStarter
-from prefect.runner._hook_runner import HookRunner
+from prefect.runner._hook_runner import HookRunner, ServedHookRunner
 from prefect.runner._limit_manager import LimitManager
 from prefect.runner._process_manager import ProcessManager
 from prefect.runner._scheduled_run_poller import ScheduledRunPoller
@@ -773,18 +773,13 @@ class Runner:
 
         # Step 4: Construct client-dependent services after client is started
 
-        # Build a storage-aware flow resolver: deployment flow map →
-        # load_flow_from_flow_run(storage_base_path=...).
-        async def _resolve_flow_for_hooks(flow_run: "FlowRun") -> Flow:
-            if flow_run.deployment_id and self._deployment_registry.get_flow(
-                flow_run.deployment_id
-            ):
-                return self._deployment_registry.get_flow(flow_run.deployment_id)
-            return await load_flow_from_flow_run(
-                flow_run, storage_base_path=str(self._tmp_dir)
-            )
-
-        self._hook_runner = HookRunner(resolve_flow=_resolve_flow_for_hooks)
+        self._hook_runner = ServedHookRunner(
+            registry=self._deployment_registry,
+            client=self._client,
+            resolve_flow=partial(
+                load_flow_from_flow_run, storage_base_path=str(self._tmp_dir)
+            ),
+        )
         self._state_proposer = StateProposer(client=self._client)
         self._event_emitter = EventEmitter(
             runner_name=self.name,

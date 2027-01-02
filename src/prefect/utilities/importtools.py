@@ -6,7 +6,9 @@ import os
 import sys
 import threading
 import warnings
-from collections.abc import Iterable, Sequence
+from collections.abc import Generator, Iterable, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.abc import Loader, MetaPathFinder
 from importlib.machinery import ModuleSpec
 from logging import Logger
@@ -19,7 +21,21 @@ from prefect.logging.loggers import get_logger
 
 logger: Logger = get_logger(__name__)
 
+# A caller that already supplied the entrypoint's search paths must not
+# have the process working directory inserted ahead of them.
+_import_root: ContextVar[str | None] = ContextVar("_import_root", default=None)
+
 _sys_path_lock: Optional[threading.Lock] = None
+
+
+@contextmanager
+def use_import_root(root: str) -> Generator[None, None, None]:
+    """Load scripts and modules with caller-supplied search paths instead of cwd."""
+    token = _import_root.set(root)
+    try:
+        yield
+    finally:
+        _import_root.reset(token)
 
 
 def _get_sys_path_lock() -> threading.Lock:
@@ -90,7 +106,8 @@ def load_script_as_module(path: str) -> ModuleType:
         raise ValueError(f"The provided path does not point to a python file: {path!r}")
 
     parent_path = str(Path(path).resolve().parent)
-    working_directory = os.getcwd()
+    root = _import_root.get()
+    working_directory = root or os.getcwd()
 
     module_name = os.path.splitext(Path(path).name)[0]
 
@@ -120,8 +137,9 @@ def load_script_as_module(path: str) -> ModuleType:
 
     try:
         with _get_sys_path_lock():
-            sys.path.insert(0, working_directory)
-            sys.path.insert(0, parent_path)
+            if root is None:
+                sys.path.insert(0, working_directory)
+                sys.path.insert(0, parent_path)
             sys.modules[module_name] = module
             try:
                 spec.loader.exec_module(module)
@@ -142,6 +160,9 @@ def load_module(module_name: str) -> ModuleType:
     """
     Import a module with support for relative imports within the module.
     """
+    if _import_root.get() is not None:
+        return importlib.import_module(module_name)
+
     # Ensure relative imports within the imported module work if the user is in the
     # correct working directory
     working_directory = os.getcwd()

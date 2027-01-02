@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -8,7 +10,9 @@ import pytest
 
 from prefect import flows as flows_mod
 from prefect.flows import load_flow_from_flow_run
-from prefect.runner._hook_runner import HookRunner, _run_hooks
+from prefect.runner._deployment_registry import DeploymentRegistry
+from prefect.runner._hook_runner import HookRunner, ServedHookRunner, _run_hooks
+from prefect.runner.storage import LocalStorage
 
 pytestmark = pytest.mark.clear_db
 
@@ -422,3 +426,102 @@ class TestCancellationHooksWithClientInjector:
                 await runner.run_cancellation_hooks(flow_run, state)
 
         assert "on_cancellation hooks" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "entrypoint", ["stored.example", "src/stored.py:example", "linked.py:example"]
+)
+async def test_served_hook_uses_checkout_import_roots(
+    tmp_path, monkeypatch, entrypoint
+):
+    """The engine starts in the checkout, so PYTHONPATH=src refers to its src."""
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+    (launch / "checkout_helper.py").write_text("MARKER = 'wrong'")
+    source = tmp_path / "src"
+    source.mkdir()
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "checkout_helper", None)
+    del sys.modules["checkout_helper"]
+    (tmp_path / "checkout_helper.py").write_text("MARKER = 'notified'")
+    dependency = "from checkout_helper import MARKER\n"
+    notify = "def notify(flow, flow_run, state):\n"
+    hook = notify + "    " + dependency if ":" in entrypoint else dependency + notify
+    (source / "stored.py").write_text(
+        "from pathlib import Path\n"
+        "from prefect import flow\n"
+        + hook
+        + "    Path(__file__).resolve().with_name(MARKER).touch()\n"
+        "@flow(on_crashed=[notify])\n"
+        "def example(): pass\n"
+    )
+    if entrypoint == "linked.py:example":
+        (tmp_path / "linked.py").symlink_to(source / "stored.py")
+        (tmp_path / "checkout_helper.py").rename(source / "checkout_helper.py")
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONPATH", "src")
+    run = _make_flow_run()
+    run.deployment_id = uuid4()
+    registry = DeploymentRegistry()
+    registry.register_storage(run.deployment_id, LocalStorage(str(tmp_path)))
+    client = AsyncMock()
+    client.read_deployment.return_value.entrypoint = entrypoint
+    runner = ServedHookRunner(
+        registry=registry, client=client, resolve_flow=AsyncMock()
+    )
+
+    await runner.run_crashed_hooks(run, _make_state(name="Crashed", is_crashed=True))
+
+    assert (source / "notified").exists()
+
+
+async def test_waiting_hook_does_not_shadow_another_modules_absolute_import(
+    tmp_path, monkeypatch
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "served_dependency.py").write_text("VALUE = 'ambient'")
+    (second / "served_dependency.py").write_text("VALUE = 'shadowed'")
+    monkeypatch.setitem(sys.modules, "served_dependency", None)
+    del sys.modules["served_dependency"]
+    registry = DeploymentRegistry()
+    runs = [_make_flow_run(), _make_flow_run()]
+    for run, directory in zip(runs, (first, second)):
+        run.deployment_id = uuid4()
+        registry.register_storage(run.deployment_id, LocalStorage(str(directory)))
+        (directory / "served.py").write_text(
+            "from prefect import flow\n"
+            "async def notify(flow, flow_run, state):\n"
+            "    await flow_run.wait_for_other_hook()\n"
+            "    from served_dependency import VALUE\n"
+            "    flow_run.result = VALUE\n"
+            "@flow(on_crashed=[notify])\n"
+            "def example(): pass\n"
+        )
+    client = AsyncMock()
+    client.read_deployment.return_value.entrypoint = "served.example"
+    runner = ServedHookRunner(
+        registry=registry, client=client, resolve_flow=AsyncMock()
+    )
+    state = _make_state(name="Crashed", is_crashed=True)
+    ready = asyncio.Event()
+    release = asyncio.Event()
+
+    async def wait():
+        ready.set()
+        await release.wait()
+
+    runs[0].wait_for_other_hook = AsyncMock()
+    runs[1].wait_for_other_hook = wait
+    other = asyncio.create_task(runner.run_crashed_hooks(runs[1], state))
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=10)
+        await runner.run_crashed_hooks(runs[0], state)
+    finally:
+        release.set()
+        await other
+    assert runs[0].result == "ambient"
