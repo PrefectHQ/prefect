@@ -68,6 +68,7 @@ async def revoke_expired_lease(
             concurrency_limit_ids=expired_lease.resource_ids,
             slots=expired_lease.metadata.slots,
             occupancy_seconds=occupancy_seconds,
+            acquired_at=expired_lease.created_at,
         )
         await lease_storage.revoke_lease(lease_id)
 

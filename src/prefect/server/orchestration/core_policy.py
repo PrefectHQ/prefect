@@ -56,6 +56,7 @@ from prefect.server.schemas import core, filters, states
 from prefect.server.schemas.responses import SetStateStatus
 from prefect.server.schemas.states import StateType
 from prefect.server.task_queue import TaskQueue
+from prefect.server.utilities.leasing import ResourceLease
 from prefect.settings import (
     get_current_settings,
 )
@@ -122,6 +123,7 @@ async def _release_concurrency_lease(
         session=session,
         concurrency_limit_ids=lease.resource_ids,
         slots=lease.metadata.slots if lease.metadata else 1,
+        acquired_at=lease.created_at,
     )
     if not slots_released:
         raise RuntimeError(f"Failed to release concurrency slots for lease {lease_id}")
@@ -157,6 +159,7 @@ async def _release_concurrency_lease_on_commit(
         session=session,
         concurrency_limit_ids=lease.resource_ids,
         slots=lease.metadata.slots if lease.metadata else 1,
+        acquired_at=lease.created_at,
     )
     if not slots_released:
         raise RuntimeError(f"Failed to release concurrency slots for lease {lease_id}")
@@ -170,6 +173,10 @@ async def _release_concurrency_lease_on_commit(
 
 def _revoke_pending_leases(sync_session: Session) -> None:
     pending: list[UUID] = sync_session.info.get(_PENDING_LEASE_REVOCATIONS, [])
+    _schedule_lease_revocations(pending)
+
+
+def _schedule_lease_revocations(pending: list[UUID]) -> None:
     if not pending:
         return
     lease_ids = list(pending)
@@ -181,12 +188,10 @@ def _revoke_pending_leases(sync_session: Session) -> None:
             try:
                 await lease_storage.revoke_lease(lease_id=lease_id)
             except Exception:
-                logger.warning(
-                    f"Failed to revoke lease {lease_id} after commit", exc_info=True
-                )
+                logger.warning(f"Failed to revoke lease {lease_id}", exc_info=True)
 
-    # This listener runs inside `session.commit()`, so the revocation is
-    # scheduled on the running loop rather than awaited here.
+    # Session event listeners are synchronous, so the revocation is scheduled
+    # on the running loop rather than awaited here.
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -200,6 +205,46 @@ def _discard_pending_leases(
 ) -> None:
     pending: list[UUID] = sync_session.info.get(_PENDING_LEASE_REVOCATIONS, [])
     pending.clear()
+
+
+_UNCOMMITTED_LEASES = "prefect_uncommitted_concurrency_leases"
+
+
+async def create_lease_in_transaction(
+    session: AsyncSession,
+    resource_ids: list[UUID],
+    ttl: datetime.timedelta,
+    metadata: ConcurrencyLimitLeaseMetadata,
+) -> ResourceLease[ConcurrencyLimitLeaseMetadata]:
+    """
+    Create a lease for slots acquired in the session's transaction, and revoke
+    it if that transaction rolls back.
+
+    Without this, a lease left by a failed commit would release slots it never
+    held once it expired.
+    """
+    lease = await get_concurrency_lease_storage().create_lease(
+        resource_ids=resource_ids, ttl=ttl, metadata=metadata
+    )
+
+    sync_session = session.sync_session
+    uncommitted: list[UUID] | None = sync_session.info.get(_UNCOMMITTED_LEASES)
+    if uncommitted is None:
+        uncommitted = sync_session.info[_UNCOMMITTED_LEASES] = []
+        event.listen(sync_session, "after_commit", _keep_uncommitted_leases)
+        event.listen(sync_session, "after_soft_rollback", _revoke_uncommitted_leases)
+    uncommitted.append(lease.id)
+    return lease
+
+
+def _keep_uncommitted_leases(sync_session: Session) -> None:
+    sync_session.info[_UNCOMMITTED_LEASES].clear()
+
+
+def _revoke_uncommitted_leases(
+    sync_session: Session, previous_transaction: SessionTransaction
+) -> None:
+    _schedule_lease_revocations(sync_session.info[_UNCOMMITTED_LEASES])
 
 
 class CoreFlowPolicy(FlowRunOrchestrationPolicy):
@@ -440,7 +485,6 @@ class SecureTaskConcurrencySlots(TaskRunOrchestrationRule):
         # Handle V2 limits first (if they exist)
         v2_tags: set[str] = set()  # Track which tags have V2 limits
         if v2_limits:
-            lease_storage = get_concurrency_lease_storage()
             # Track which tags have V2 limits to exclude from V1 processing
             v2_tags = {
                 limit.name.removeprefix("tag:") for limit in v2_limits if limit.active
@@ -506,18 +550,20 @@ class SecureTaskConcurrencySlots(TaskRunOrchestrationRule):
                         )
                         return
 
-                # Create lease for acquired slots with minimal metadata first
-                lease = await lease_storage.create_lease(
-                    resource_ids=[limit.id for limit in active_v2_limits],
-                    ttl=concurrency_limits.V1_LEASE_TTL,
-                    metadata=ConcurrencyLimitLeaseMetadata(
-                        slots=1,
-                        holder=ConcurrencyLeaseHolder(
-                            type="task_run",
-                            id=context.run.id,
+                    # Create lease for acquired slots with minimal metadata before
+                    # committing, so a reset sees both or neither
+                    lease = await create_lease_in_transaction(
+                        session,
+                        resource_ids=[limit.id for limit in active_v2_limits],
+                        ttl=concurrency_limits.V1_LEASE_TTL,
+                        metadata=ConcurrencyLimitLeaseMetadata(
+                            slots=1,
+                            holder=ConcurrencyLeaseHolder(
+                                type="task_run",
+                                id=context.run.id,
+                            ),
                         ),
-                    ),
-                )
+                    )
 
                 self._acquired_v2_lease_ids.append(lease.id)
 
@@ -720,7 +766,6 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
             slots=1,
         )
         if acquired:
-            lease_storage = get_concurrency_lease_storage()
             settings = get_current_settings()
 
             concurrency_options = deployment.concurrency_options
@@ -737,7 +782,8 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
                     settings.server.concurrency.initial_deployment_lease_duration
                 )
 
-            lease = await lease_storage.create_lease(
+            lease = await create_lease_in_transaction(
+                context.session,
                 resource_ids=[deployment.concurrency_limit_id],
                 metadata=ConcurrencyLimitLeaseMetadata(
                     slots=1,
@@ -908,7 +954,8 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                 context.session.flush()
             )  # Ensure DB update is visible before creating lease
             try:
-                new_lease = await lease_storage.create_lease(
+                new_lease = await create_lease_in_transaction(
+                    context.session,
                     resource_ids=[deployment.concurrency_limit_id],
                     ttl=datetime.timedelta(seconds=grace_period),
                     metadata=ConcurrencyLimitLeaseMetadata(

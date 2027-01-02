@@ -52,10 +52,11 @@ scope.
 `Limit` maps to `ConcurrencyLimitV2.limit`, is selected before `Init`, and stays
 fixed for one modeled behavior. The target assumes a dedicated, unshared limit
 whose occupied slots all have modeled claims. It excludes limit-definition
-changes, `global_concurrency_limit_id` reassignment, and public v2 API writes to
-that limit's `active_slots` through direct updates or leased and unleased
-increments and decrements. Production does not enforce this isolation:
-deployments can share a global limit, and public v2 callers can mutate it.
+changes, `global_concurrency_limit_id` reassignment, v1 API resets of `tag:`
+limits (`reset_active_slots`), and public v2 API writes to that limit's
+`active_slots` through direct updates or leased and unleased increments and
+decrements. Production does not enforce this isolation: deployments can share a
+global limit, and public API callers can mutate it.
 
 Implementing the target therefore requires routing every slot writer for a
 claim-managed limit through the same claim authority, or isolating deployment
@@ -144,6 +145,12 @@ and keeps its existing release mapping. The mapping is covered by
 `test_blocking_pause_without_live_lease_releases_slot_once`,
 `test_leaving_blocking_pause_after_lease_expiry_keeps_other_slots`, and
 `test_rolled_back_exit_from_blocking_pause_can_be_retried`.
+
+An acquisition whose transaction rolls back after `create_lease` returns now
+revokes that lease, covered by
+`tests/server/orchestration/api/test_concurrency_limits.py::TestV1ToV2Adapter::test_failed_commit_leaves_no_deployment_lease`.
+`AbortAcquireAfterCreateLease` still applies when the process stops first or the
+storage response is lost, since the lease ID is then unknown.
 
 `runState` is the concurrency-relevant phase rather than a one-to-one flow-run
 state projection; `stateLease` and `dbSlots` correspond to
