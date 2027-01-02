@@ -1,7 +1,30 @@
 ---
 title: prefect-databricks release notes
 sidebarTitle: prefect-databricks
-description: Release notes for prefect-databricks 0.4.0 through 0.4.2, including service principal authentication for Databricks credentials.
+description: Release notes for prefect-databricks 0.4.0 through 0.5.0, including retryable job status polling and Python 3.10 support removal.
+---
+
+## 0.5.0
+
+_Released on December 31, 2026_
+
+**Breaking Changes**
+
+- Drop Python 3.10 support — Python 3.10 users should stay on `prefect-databricks<0.5` or upgrade to Python 3.11+ [#23324](https://github.com/PrefectHQ/prefect/pull/23324) by [@devin-ai-integration](https://github.com/apps/devin-ai-integration)
+
+**Bug Fixes**
+
+- Retry Databricks job status checks after temporary errors without resubmitting jobs [#24708](https://github.com/PrefectHQ/prefect/pull/24708) by [@PushyanthKumarMukkala](https://github.com/PushyanthKumarMukkala)
+
+**Documentation**
+
+- Add full module titles and descriptions to the API reference [#24216](https://github.com/PrefectHQ/prefect/pull/24216) by [@zzstoatzz](https://github.com/zzstoatzz)
+- Link to the docs at www.prefect.io/docs [#23642](https://github.com/PrefectHQ/prefect/pull/23642) by [@maximearmstrong](https://github.com/maximearmstrong)
+
+**Maintenance**
+
+- Update classifiers and add Python 3.14 to integration tests [#23273](https://github.com/PrefectHQ/prefect/pull/23273) by [@vyagubov](https://github.com/vyagubov)
+
 ---
 
 ## 0.4.2
