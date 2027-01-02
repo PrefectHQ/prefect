@@ -10,7 +10,6 @@ WITH pool_slots AS (
             AND fr.state_type IN ('RUNNING', 'PENDING')
     WHERE
         wp.is_paused IS FALSE
-        AND wq.is_paused IS FALSE
         AND wp.concurrency_limit IS NOT NULL
     GROUP BY
         wp.id

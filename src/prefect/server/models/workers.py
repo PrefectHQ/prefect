@@ -1222,10 +1222,8 @@ async def get_work_pool_slot_holders(
     # Matches the work-pool scheduler (get-runs-from-worker-queues.sql.jinja):
     # - Joins on work_queue_id (not name) — fr.work_queue_id = wq.id
     # - Counts only PENDING and RUNNING (not CANCELLING)
-    # Does NOT filter on queue pause status: the Postgres and SQLite scheduler
-    # templates disagree on this (Postgres excludes paused queues, SQLite
-    # doesn't), and as a status/debugging endpoint we want to show all runs
-    # that are actually consuming resources regardless of pause state.
+    # - Does NOT filter on queue pause status — paused queues may still have
+    #   running/pending runs consuming resources.
     query = (
         select(db.FlowRun, slot_acquired_at)
         .join(db.WorkQueue, db.FlowRun.work_queue_id == db.WorkQueue.id)

@@ -518,6 +518,36 @@ class TestGetRunsFromWorkQueueQuery:
         )
         assert len(runs) == expected
 
+    @pytest.mark.parametrize("concurrency_limit,expected", [(6, 0), (8, 2), (25, 10)])
+    async def test_work_pool_concurrency_counts_active_runs_in_paused_queues(
+        self,
+        session,
+        db: PrefectDBInterface,
+        work_pools,
+        work_queues,
+        concurrency_limit,
+        expected,
+    ):
+        assert await models.workers.update_work_pool(
+            session=session,
+            work_pool_id=work_pools["wp_a"].id,
+            work_pool=schemas.actions.WorkPoolUpdate(
+                concurrency_limit=concurrency_limit
+            ),
+            emit_status_change=None,
+        )
+        assert await models.workers.update_work_queue(
+            session=session,
+            work_queue_id=work_queues["wq_aa"].id,
+            work_queue=schemas.actions.WorkQueueUpdate(is_paused=True),
+        )
+        runs = await db.queries.get_scheduled_flow_runs_from_work_pool(
+            session=session,
+            work_pool_ids=[work_pools["wp_a"].id],
+        )
+        assert len(runs) == expected
+        assert all(r.work_queue_id != work_queues["wq_aa"].id for r in runs)
+
     @pytest.mark.parametrize("limit", [100, 7, 0])
     async def test_worker_limit(
         self, session, db: PrefectDBInterface, work_pools, work_queues, limit
