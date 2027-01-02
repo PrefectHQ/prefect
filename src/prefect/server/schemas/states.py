@@ -101,6 +101,9 @@ class StateDetails(PrefectBaseModel):
     # The ID of the lease that is currently holding the deployment concurrency slot
     # for this run.
     deployment_concurrency_lease_id: Optional[UUID] = None
+    # The ID of the concurrency limit that slot was taken from. The deployment can
+    # get another limit, or be deleted, while the run holds the slot.
+    deployment_concurrency_limit_id: Optional[UUID] = None
 
 
 class StateBaseModel(TimeSeriesBaseModel):

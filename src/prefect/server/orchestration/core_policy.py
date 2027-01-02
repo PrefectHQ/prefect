@@ -129,6 +129,42 @@ async def _release_concurrency_lease(
     await lease_storage.revoke_lease(lease_id=lease.id)
 
 
+async def read_held_deployment_concurrency_limit_id(
+    session: AsyncSession,
+    deployment_id: UUID,
+    state_details: states.StateDetails,
+) -> UUID | None:
+    """
+    Read the ID of the concurrency limit that a flow run holds a slot of.
+
+    Returns `None` if the run holds no slot, or if the limit was deleted.
+    """
+    limit_id = state_details.deployment_concurrency_limit_id
+    if lease_id := state_details.deployment_concurrency_lease_id:
+        lease = await get_concurrency_lease_storage().read_lease(lease_id=lease_id)
+        if lease:
+            limit_id = lease.resource_ids[0]
+        else:
+            # The slot was released when the lease expired, or the lease storage
+            # lost the lease. Assume the latter only if the deployment still has
+            # the limit, so that a moved deployment never affects other runs.
+            deployment = await deployments.read_deployment(
+                session=session, deployment_id=deployment_id
+            )
+            current_limit_id = deployment.concurrency_limit_id if deployment else None
+            if limit_id and limit_id != current_limit_id:
+                return None
+            limit_id = current_limit_id
+
+    if not limit_id:
+        return None
+
+    limit = await concurrency_limits_v2.read_concurrency_limit(
+        session=session, concurrency_limit_id=limit_id
+    )
+    return limit.id if limit else None
+
+
 _PENDING_LEASE_REVOCATIONS = "prefect_pending_concurrency_lease_revocations"
 
 
@@ -745,6 +781,9 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
                 ttl=datetime.timedelta(seconds=grace_period),
             )
             proposed_state.state_details.deployment_concurrency_lease_id = lease.id
+            proposed_state.state_details.deployment_concurrency_limit_id = (
+                deployment.concurrency_limit_id
+            )
             self._acquired_deployment_concurrency_limit_id = (
                 deployment.concurrency_limit_id
             )
@@ -803,6 +842,7 @@ class SecureFlowConcurrencySlots(FlowRunOrchestrationRule):
             )
             if validated_state:
                 validated_state.state_details.deployment_concurrency_lease_id = None
+                validated_state.state_details.deployment_concurrency_limit_id = None
         else:
             slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
                 session=context.session,
@@ -839,6 +879,9 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
         # Copy lease ID to proposed state to maintain it through the transition
         lease_id = initial_state.state_details.deployment_concurrency_lease_id
         proposed_state.state_details.deployment_concurrency_lease_id = lease_id
+        proposed_state.state_details.deployment_concurrency_limit_id = (
+            initial_state.state_details.deployment_concurrency_limit_id
+        )
 
         if not lease_id:
             return
@@ -921,6 +964,9 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
                 proposed_state.state_details.deployment_concurrency_lease_id = (
                     new_lease.id
                 )
+                proposed_state.state_details.deployment_concurrency_limit_id = (
+                    deployment.concurrency_limit_id
+                )
                 return
             except Exception:
                 # Lease creation failed - release the slot we acquired
@@ -945,10 +991,35 @@ class ValidateDeploymentConcurrencyAtRunning(FlowRunOrchestrationRule):
 class RemoveDeploymentConcurrencyLeaseForOldClientVersions(FlowRunOrchestrationRule):
     """
     Removes a deployment concurrency lease if the client version is less than the minimum version for leasing.
+
+    The run keeps its slot. Its state keeps only the ID of the limit then, which
+    tells it apart from a run that lost its slot together with its lease.
     """
 
     FROM_STATES = {states.StateType.PENDING}
     TO_STATES = {states.StateType.RUNNING, states.StateType.CANCELLING}
+
+    def _client_supports_leases(
+        self, context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy]
+    ) -> bool:
+        return bool(
+            context.client_version
+            and Version(context.client_version)
+            >= MIN_CLIENT_VERSION_FOR_CONCURRENCY_LIMIT_LEASING
+        )
+
+    async def before_transition(
+        self,
+        initial_state: states.State[Any] | None,
+        proposed_state: states.State[Any] | None,
+        context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
+    ) -> None:
+        if (
+            proposed_state
+            and proposed_state.state_details.deployment_concurrency_limit_id
+            and not self._client_supports_leases(context)
+        ):
+            proposed_state.state_details.deployment_concurrency_lease_id = None
 
     async def after_transition(
         self,
@@ -956,11 +1027,7 @@ class RemoveDeploymentConcurrencyLeaseForOldClientVersions(FlowRunOrchestrationR
         validated_state: states.State[Any] | None,
         context: OrchestrationContext[orm_models.FlowRun, core.FlowRunPolicy],
     ) -> None:
-        if not initial_state or (
-            context.client_version
-            and Version(context.client_version)
-            >= MIN_CLIENT_VERSION_FOR_CONCURRENCY_LIMIT_LEASING
-        ):
+        if not initial_state or self._client_supports_leases(context):
             return
 
         if lease_id := initial_state.state_details.deployment_concurrency_lease_id:
@@ -1055,48 +1122,42 @@ class ReleaseFlowConcurrencySlots(FlowRunUniversalTransform):
         if not context.session or not context.run.deployment_id:
             return
 
-        if (
-            context.initial_state
-            and context.initial_state.state_details.deployment_concurrency_lease_id
-        ):
-            # A paused run holds its slot only through a live lease. A missing
-            # lease was released when the run paused or when the lease expired.
-            if _is_leased_blocking_pause(context.initial_state):
-                await _release_concurrency_lease_on_commit(
-                    session=context.session,
-                    lease_id=context.initial_state.state_details.deployment_concurrency_lease_id,
-                )
-                return
-
-            fallback_concurrency_limit_ids = None
-            deployment = await deployments.read_deployment(
-                session=context.session,
-                deployment_id=context.run.deployment_id,
-            )
-            if deployment and deployment.concurrency_limit_id:
-                fallback_concurrency_limit_ids = [deployment.concurrency_limit_id]
-
-            await _release_concurrency_lease(
-                session=context.session,
-                lease_id=context.initial_state.state_details.deployment_concurrency_lease_id,
-                fallback_concurrency_limit_ids=fallback_concurrency_limit_ids,
-            )
+        if not context.initial_state:
             return
 
-        deployment = await deployments.read_deployment(
+        state_details = context.initial_state.state_details
+        lease_id = state_details.deployment_concurrency_lease_id
+        limit_id = await read_held_deployment_concurrency_limit_id(
             session=context.session,
             deployment_id=context.run.deployment_id,
+            state_details=state_details,
         )
-        if not deployment or not deployment.concurrency_limit_id:
+        if not limit_id:
+            if lease_id:
+                await get_concurrency_lease_storage().revoke_lease(lease_id=lease_id)
             return
 
-        slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
+        if not lease_id:
+            slots_released = await concurrency_limits_v2.bulk_decrement_active_slots(
+                session=context.session, concurrency_limit_ids=[limit_id], slots=1
+            )
+            if not slots_released:
+                raise RuntimeError("Failed to release deployment concurrency slots")
+            return
+
+        # A paused run holds its slot only through a live lease. A missing
+        # lease was released when the run paused or when the lease expired.
+        if _is_leased_blocking_pause(context.initial_state):
+            await _release_concurrency_lease_on_commit(
+                session=context.session, lease_id=lease_id
+            )
+            return
+
+        await _release_concurrency_lease(
             session=context.session,
-            concurrency_limit_ids=[deployment.concurrency_limit_id],
-            slots=1,
+            lease_id=lease_id,
+            fallback_concurrency_limit_ids=[limit_id],
         )
-        if not slots_released:
-            raise RuntimeError("Failed to release deployment concurrency slots")
 
 
 class CacheInsertion(TaskRunOrchestrationRule):
@@ -1278,6 +1339,9 @@ class RetryFailedFlows(FlowRunOrchestrationRule):
         # renewing and eventually releasing it across the in-process retry.
         retry_state.state_details.deployment_concurrency_lease_id = (
             initial_state.state_details.deployment_concurrency_lease_id
+        )
+        retry_state.state_details.deployment_concurrency_limit_id = (
+            initial_state.state_details.deployment_concurrency_limit_id
         )
         await self.reject_transition(state=retry_state, reason="Retrying")
 
@@ -1993,6 +2057,9 @@ class PreventPendingTransitions(GenericOrchestrationRule):
             proposed_state.state_details.deployment_concurrency_lease_id = (
                 initial_state.state_details.deployment_concurrency_lease_id
             )
+            proposed_state.state_details.deployment_concurrency_limit_id = (
+                initial_state.state_details.deployment_concurrency_limit_id
+            )
             return
 
         await self.abort_transition(
@@ -2210,13 +2277,15 @@ class BypassCancellingFlowRunsWithNoInfra(FlowRunOrchestrationRule):
 
 class PreserveDeploymentConcurrencyLeaseId(FlowRunUniversalTransform):
     """
-    Preserves the deployment concurrency lease ID across state transitions.
+    Preserves the deployment concurrency lease ID, and the ID of the limit that the
+    slot was taken from, for as long as the flow run holds its slot.
 
     Workers send deployment_concurrency_lease_id: null in the proposed state JSON
     body (e.g., for PENDING→PENDING(Submitting)). Pydantic v2 treats null JSON
-    fields as explicitly set, so the lease ID would otherwise be silently dropped.
-    This transform copies the lease ID forward whenever the initial state has one
-    and the proposed state does not.
+    fields as explicitly set, so the IDs would otherwise be silently dropped.
+    This transform copies them forward whenever the initial state has them and the
+    proposed state does not. States that release the slot don't get them, so that
+    the run can't release it again later.
     """
 
     async def before_transition(
@@ -2225,14 +2294,38 @@ class PreserveDeploymentConcurrencyLeaseId(FlowRunUniversalTransform):
     ) -> None:
         if context.initial_state is None or context.proposed_state is None:
             return
-        lease_id = context.initial_state.state_details.deployment_concurrency_lease_id
-        if (
-            lease_id is not None
-            and context.proposed_state.state_details.deployment_concurrency_lease_id
-            is None
-        ):
-            context.proposed_state.state_details.deployment_concurrency_lease_id = (
-                lease_id
+        initial_details = context.initial_state.state_details
+        proposed_details = context.proposed_state.state_details
+
+        holds_slot = (
+            context.proposed_state.type
+            in {
+                states.StateType.PENDING,
+                states.StateType.RUNNING,
+                states.StateType.CANCELLING,
+            }
+            or (
+                # A run that awaits an in-process retry keeps its slot
+                context.initial_state.type == states.StateType.SCHEDULED
+                and context.proposed_state.type == states.StateType.SCHEDULED
+            )
+            or (
+                # A paused run holds its slot only through a lease
+                context.proposed_state.type == states.StateType.PAUSED
+                and not proposed_details.pause_reschedule
+                and initial_details.deployment_concurrency_lease_id is not None
+            )
+        )
+        if not holds_slot:
+            return
+
+        if proposed_details.deployment_concurrency_lease_id is None:
+            proposed_details.deployment_concurrency_lease_id = (
+                initial_details.deployment_concurrency_lease_id
+            )
+        if proposed_details.deployment_concurrency_limit_id is None:
+            proposed_details.deployment_concurrency_limit_id = (
+                initial_details.deployment_concurrency_limit_id
             )
 
 

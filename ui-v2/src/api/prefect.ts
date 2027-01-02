@@ -11198,6 +11198,8 @@ export interface components {
             traceparent?: string | null;
             /** Deployment Concurrency Lease Id */
             deployment_concurrency_lease_id?: string | null;
+            /** Deployment Concurrency Limit Id */
+            deployment_concurrency_limit_id?: string | null;
         };
         /**
          * StateRejectDetails

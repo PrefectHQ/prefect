@@ -135,7 +135,8 @@ lease, without the deployment-limit fallback, because a missing lease was
 released on entry or by the repossessor's `revoke_expired_lease`. Those exits and
 `cleanup_flow_run_concurrency_slots` on `DeleteFlowRun` decrement the slot in the
 transaction and revoke the lease only after it commits, so a rolled-back release
-leaves both in place for a retry. `SecureFlowConcurrencySlots` ignores
+leaves both in place for a retry. If the limit was deleted, there is no slot to
+decrement, and the exits only revoke the lease. `SecureFlowConcurrencySlots` ignores
 transitions out of the pause, so the lease identity and occupied slot stay
 unchanged while the flow engine keeps lease renewal active. A reschedule-style
 pause (`suspend_flow_run`) exits the process
@@ -173,6 +174,17 @@ absent. Implementing the target requires removing those marks and passing the
 same boundary assertions; lower-level replacements are insufficient. The model
 still applies: index synchronization does not combine external lease storage
 with SQL accounting, and the target claim protocol remains unimplemented.
+
+`core_policy.py::read_held_deployment_concurrency_limit_id` picks the limit that
+the release actions decrement. States record `deployment_concurrency_limit_id`
+next to the lease ID; for clients without lease support, running states keep only
+the limit ID. Both IDs are dropped when the slot is released, except when a run
+enters a blocking pause after its lease was lost. The model has one fixed limit,
+so this refines to the same actions. The missing-lease fallback stays unsafe
+while the deployment keeps the recorded limit. After the deployment was moved to
+another limit or deleted, a missing lease releases nothing. The mapping is
+covered by
+`tests/server/orchestration/api/test_flow_runs.py::TestDeploymentConcurrencySlotRelease`.
 
 Review the model when deployment or global concurrency changes admission,
 renewal, expiry scanning, terminal release, flow-run deletion, lease

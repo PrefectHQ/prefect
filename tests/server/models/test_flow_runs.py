@@ -1427,6 +1427,9 @@ class TestDeleteFlowRun:
                 deployment_id=deployment_with_concurrency_limit.id,
                 state=schemas.states.State(
                     type=state_type,
+                    state_details=schemas.states.StateDetails(
+                        deployment_concurrency_limit_id=deployment_with_concurrency_limit.concurrency_limit_id
+                    ),
                 ),
             ),
         )
