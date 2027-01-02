@@ -2,6 +2,7 @@ import itertools
 import json
 import sys
 from datetime import timedelta
+from functools import partialmethod
 from typing import Any
 from uuid import UUID
 
@@ -1695,6 +1696,26 @@ class TestDeploymentList:
             ["deployment", "ls", "--by-created"],
             expected_code=0,
             expected_output_contains="Deployments",
+        )
+
+    async def test_list_deployments_reads_every_page(
+        self, prefect_client: PrefectClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        for i in range(3):
+            flow_id = await prefect_client.create_flow_from_name(f"flow-{i}")
+            await prefect_client.create_deployment(flow_id=flow_id, name=f"dep-{i}")
+        for method in ("read_deployments", "read_flows"):
+            monkeypatch.setattr(
+                PrefectClient,
+                method,
+                partialmethod(getattr(PrefectClient, method), limit=2),
+            )
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            ["deployment", "ls"],
+            expected_code=0,
+            expected_output_contains=[f"flow-{i}/dep-{i}" for i in range(3)],
         )
 
     @pytest.mark.usefixtures("setup_many_deployments")

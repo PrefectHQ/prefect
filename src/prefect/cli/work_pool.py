@@ -550,7 +550,9 @@ async def ls(
         exit_with_error("Only 'json' output format is supported.")
 
     async with get_client() as client:
-        pools = await client.read_work_pools()
+        pools: list[WorkPool] = []
+        while page := await client.read_work_pools(offset=len(pools)):
+            pools.extend(page)
 
     def sort_by_created_key(q: WorkPool) -> datetime.timedelta:
         assert q.created is not None

@@ -1,12 +1,14 @@
 import json
 import uuid
 from datetime import timedelta
+from functools import partialmethod
 
 import pytest
 
 import prefect.exceptions
 from prefect import flow
 from prefect.client.orchestration import PrefectClient
+from prefect.client.schemas.actions import WorkPoolCreate
 from prefect.server.database.orm_models import WorkPool
 from prefect.states import Scheduled
 from prefect.testing.cli import invoke_and_assert
@@ -670,6 +672,40 @@ class TestLS:
         payload = json.loads(result.stdout)
         assert isinstance(payload, list)
         assert any(queue["name"] == work_queue_1.name for queue in payload)
+
+    async def test_ls_reads_every_page(
+        self, prefect_client: PrefectClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        for i in range(3):
+            await prefect_client.create_work_pool(WorkPoolCreate(name=f"pool-{i}"))
+            await prefect_client.create_work_queue(
+                f"queue-{i}", work_pool_name="pool-0"
+            )
+        for method in ("read_work_queues", "read_work_pools"):
+            monkeypatch.setattr(
+                PrefectClient,
+                method,
+                partialmethod(getattr(PrefectClient, method), limit=2),
+            )
+
+        await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="work-queue ls",
+            expected_code=0,
+            expected_output_contains=[f"queue-{i}" for i in range(3)]
+            + [f"pool-{i}" for i in range(3)],
+        )
+        result = await run_sync_in_worker_thread(
+            invoke_and_assert,
+            command="work-queue ls -p pool-0 --output json",
+            expected_code=0,
+        )
+        assert sorted(queue["name"] for queue in json.loads(result.stdout)) == [
+            "default",
+            "queue-0",
+            "queue-1",
+            "queue-2",
+        ]
 
     def test_ls_invalid_output_format(self):
         invoke_and_assert(

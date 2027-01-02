@@ -39,7 +39,7 @@ from prefect.client.schemas.filters import (
     FlowFilterId,
     FlowFilterName,
 )
-from prefect.client.schemas.objects import DeploymentSchedule
+from prefect.client.schemas.objects import DeploymentSchedule, Flow
 from prefect.client.schemas.responses import DeploymentResponse
 from prefect.client.schemas.schedules import (
     CronSchedule,
@@ -268,19 +268,20 @@ async def ls(
         exit_with_error("Only 'json' output format is supported.")
 
     async with get_client() as client:
-        deployments = await client.read_deployments(
+        deployments: list[DeploymentResponse] = []
+        flows: dict[UUID, Flow] = {}
+        while page := await client.read_deployments(
             flow_filter=FlowFilter(name=FlowFilterName(any_=flow_name))
             if flow_name
-            else None
-        )
-        flows = {
-            flow.id: flow
+            else None,
+            offset=len(deployments),
+        ):
+            deployments.extend(page)
+            # One page of deployments has at most one page of flows.
             for flow in await client.read_flows(
-                flow_filter=FlowFilter(
-                    id=FlowFilterId(any_=[d.flow_id for d in deployments])
-                )
-            )
-        }
+                flow_filter=FlowFilter(id=FlowFilterId(any_=[d.flow_id for d in page]))
+            ):
+                flows[flow.id] = flow
 
     def sort_by_name_keys(d: DeploymentResponse):
         return flows[d.flow_id].name, d.name

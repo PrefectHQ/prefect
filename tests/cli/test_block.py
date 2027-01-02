@@ -1,6 +1,7 @@
 import json
 import re
 import uuid
+from functools import partialmethod
 
 import httpx
 import pytest
@@ -337,6 +338,25 @@ async def test_listing_blocks_after_saving_a_block_json_output():
             "wildblock",
         ],
     )
+
+
+async def test_listing_blocks_reads_every_page(monkeypatch: pytest.MonkeyPatch):
+    for i in range(3):
+        await system.Secret(value="test").save(f"block-{i}")
+    monkeypatch.setattr(
+        PrefectClient,
+        "read_block_documents",
+        partialmethod(PrefectClient.read_block_documents, limit=2),
+    )
+
+    result = await run_sync_in_worker_thread(
+        invoke_and_assert,
+        command=["block", "ls", "-o", "json"],
+        expected_code=0,
+    )
+
+    names = sorted(block["name"] for block in json.loads(result.stdout))
+    assert names == ["block-0", "block-1", "block-2"]
 
 
 async def test_listing_blocks_after_saving_a_block_not_json_output():

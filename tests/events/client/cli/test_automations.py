@@ -128,7 +128,7 @@ def various_automations(read_automations: mock.AsyncMock) -> List[Automation]:
             actions_on_resolve=[PauseAutomation(automation_id=uuid4())],
         ),
     ]
-    read_automations.return_value = automations
+    read_automations.side_effect = [automations[:3], automations[3:], []]
     return automations
 
 

@@ -41,7 +41,9 @@ async def ls():
     from prefect.client.orchestration import get_client
 
     async with get_client() as client:
-        automations = await client.read_automations()
+        automations = []
+        while page := await client.read_automations(offset=len(automations)):
+            automations.extend(page)
 
     table = Table(title="Automations", show_lines=True)
 
