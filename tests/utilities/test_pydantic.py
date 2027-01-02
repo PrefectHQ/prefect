@@ -1,3 +1,4 @@
+import dataclasses
 from collections import deque
 from pathlib import Path
 
@@ -332,3 +333,31 @@ class TestHandleSecretRender:
             {"username": "alice", "token": "alice-token"},
             {"username": "bob", "token": "bob-token"},
         ]
+
+    def test_json_mode_dataclass_and_passthrough_secret_list_serializer(self):
+        @dataclasses.dataclass
+        class NestedDataclass:
+            token: SecretStr
+            label: str
+
+        class ModelWithDataclassAndPassthrough(BaseModel):
+            dc: NestedDataclass
+            tokens: list[SecretStr]
+
+            @field_serializer("tokens", when_used="json")
+            def passthrough_tokens(self, v: list[SecretStr]) -> list[SecretStr]:
+                return v
+
+        model = ModelWithDataclassAndPassthrough(
+            dc=NestedDataclass(token=SecretStr("dc-secret"), label="prod"),
+            tokens=[SecretStr("tok-a"), SecretStr("tok-b")],
+        )
+
+        result = handle_secret_render(
+            model,
+            context={"include_secrets": True, "serialization_mode": "json"},
+        )
+        assert result == {
+            "dc": {"token": "dc-secret", "label": "prod"},
+            "tokens": ["tok-a", "tok-b"],
+        }

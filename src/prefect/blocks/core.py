@@ -75,6 +75,7 @@ from prefect.utilities.importtools import to_qualified_name
 from prefect.utilities.pydantic import (
     _field_has_custom_serializer,
     _overlay_secrets_onto_json,
+    _sub_spec,
     handle_secret_render,
 )
 from prefect.utilities.slugify import slugify
@@ -553,6 +554,8 @@ class Block(BaseModel, ABC):
                         allow_positional_match=not _field_has_custom_serializer(
                             type(self), field_name
                         ),
+                        include=_sub_spec(info.include, field_name),
+                        exclude=_sub_spec(info.exclude, field_name),
                     )
                 else:
                     jsonable_self[key] = visit_collection(

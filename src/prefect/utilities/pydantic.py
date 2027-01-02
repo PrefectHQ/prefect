@@ -1,3 +1,4 @@
+import dataclasses
 from collections import deque
 from typing import (
     Any,
@@ -353,6 +354,48 @@ def _field_has_custom_serializer(model_cls: type[BaseModel], field_name: str) ->
     return False
 
 
+def _sub_spec(spec: Any, key: Any) -> Any:
+    if isinstance(spec, dict):
+        if key in spec:
+            sub = spec[key]
+            return sub if isinstance(sub, (set, dict)) else None
+        if "__all__" in spec:
+            sub = spec["__all__"]
+            return sub if isinstance(sub, (set, dict)) else None
+    return None
+
+
+def _filter_sequence_items(
+    raw_items: list[Any], include: Any, exclude: Any
+) -> list[tuple[Any, Any, Any]]:
+    filtered: list[tuple[Any, Any, Any]] = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(include, set):
+            if idx not in include and "__all__" not in include:
+                continue
+        elif isinstance(include, dict):
+            if idx in include:
+                if include[idx] is False:
+                    continue
+            elif "__all__" in include:
+                if include["__all__"] is False:
+                    continue
+            else:
+                continue
+
+        if isinstance(exclude, set):
+            if idx in exclude or "__all__" in exclude:
+                continue
+        elif isinstance(exclude, dict):
+            if exclude.get(idx) is True or (
+                idx not in exclude and exclude.get("__all__") is True
+            ):
+                continue
+
+        filtered.append((item, _sub_spec(include, idx), _sub_spec(exclude, idx)))
+    return filtered
+
+
 def _overlay_secrets_onto_json(
     raw_value: object,
     json_value: object,
@@ -360,6 +403,8 @@ def _overlay_secrets_onto_json(
     *,
     preserve_secrets: bool = False,
     allow_positional_match: bool = True,
+    include: Any = None,
+    exclude: Any = None,
 ) -> object:
     """
     Overlay unwrapped (or obfuscated) secret values onto a JSON-mode serialization
@@ -386,6 +431,8 @@ def _overlay_secrets_onto_json(
             context,
             preserve_secrets=preserve_secrets,
             allow_positional_match=allow_positional_match,
+            include=include,
+            exclude=exclude,
         )
     if isinstance(raw_value, BaseModel) and isinstance(json_value, dict):
         result: dict[Any, Any] = dict(json_value)
@@ -409,6 +456,8 @@ def _overlay_secrets_onto_json(
                 context,
                 preserve_secrets=preserve_secrets,
                 allow_positional_match=field_allow_positional,
+                include=_sub_spec(include, field_name),
+                exclude=_sub_spec(exclude, field_name),
             )
         if raw_value.model_extra:
             for extra_key, extra_val in raw_value.model_extra.items():
@@ -419,51 +468,94 @@ def _overlay_secrets_onto_json(
                         context,
                         preserve_secrets=preserve_secrets,
                         allow_positional_match=allow_positional_match,
+                        include=_sub_spec(include, extra_key),
+                        exclude=_sub_spec(exclude, extra_key),
                     )
         return result
     if (
-        isinstance(raw_value, (list, tuple, deque, set, frozenset))
-        and isinstance(json_value, list)
-        and len(raw_value) == len(json_value)
+        dataclasses.is_dataclass(raw_value)
+        and not isinstance(raw_value, type)
+        and isinstance(json_value, dict)
+    ):
+        result = dict(json_value)
+        for dc_field in dataclasses.fields(raw_value):
+            if dc_field.name in result:
+                result[dc_field.name] = _overlay_secrets_onto_json(
+                    getattr(raw_value, dc_field.name),
+                    result[dc_field.name],
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    allow_positional_match=allow_positional_match,
+                    include=_sub_spec(include, dc_field.name),
+                    exclude=_sub_spec(exclude, dc_field.name),
+                )
+        return result
+    if isinstance(raw_value, (list, tuple, deque, set, frozenset)) and isinstance(
+        json_value, list
     ):
         raw_items = list(raw_value)
+        if isinstance(raw_value, (list, tuple, deque)) and (
+            include is not None or exclude is not None
+        ):
+            filtered_items = _filter_sequence_items(raw_items, include, exclude)
+        else:
+            filtered_items = [(item, None, None) for item in raw_items]
+        if len(filtered_items) != len(json_value):
+            return json_value
         if allow_positional_match:
             return [
                 _overlay_secrets_onto_json(
-                    r, j, context, preserve_secrets=preserve_secrets
+                    item,
+                    j,
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    include=item_inc,
+                    exclude=item_exc,
                 )
-                for r, j in zip(raw_items, json_value)
+                for (item, item_inc, item_exc), j in zip(filtered_items, json_value)
             ]
         by_alias = context.get("by_alias")
         raw_json_items = [
-            r.model_dump(mode="json", by_alias=by_alias)
-            if isinstance(r, BaseModel)
-            else to_jsonable_python(r)
-            for r in raw_items
+            item.model_dump(
+                mode="json",
+                by_alias=by_alias,
+                include=item_inc,
+                exclude=item_exc,
+            )
+            if isinstance(item, BaseModel)
+            else to_jsonable_python(item)
+            for item, item_inc, item_exc in filtered_items
         ]
         used_indices: set[int] = set()
         overlaid: list[Any] = []
-        for j in json_value:
+        for pos, j in enumerate(json_value):
             matching_indices = [
                 idx
                 for idx, raw_j in enumerate(raw_json_items)
                 if idx not in used_indices and raw_j == j
             ]
+            chosen: int | None = None
             if len(matching_indices) == 1 or (
                 len(matching_indices) > 1
                 and all(
-                    raw_items[idx] == raw_items[matching_indices[0]]
+                    filtered_items[idx][0] == filtered_items[matching_indices[0]][0]
                     for idx in matching_indices[1:]
                 )
             ):
                 chosen = matching_indices[0]
+            elif pos in matching_indices:
+                chosen = pos
+            if chosen is not None:
                 used_indices.add(chosen)
+                item, item_inc, item_exc = filtered_items[chosen]
                 overlaid.append(
                     _overlay_secrets_onto_json(
-                        raw_items[chosen],
+                        item,
                         j,
                         context,
                         preserve_secrets=preserve_secrets,
+                        include=item_inc,
+                        exclude=item_exc,
                     )
                 )
             else:
@@ -489,6 +581,8 @@ def _overlay_secrets_onto_json(
                 context,
                 preserve_secrets=preserve_secrets,
                 allow_positional_match=allow_positional_match,
+                include=_sub_spec(include, k),
+                exclude=_sub_spec(exclude, k),
             )
         return result
     return json_value

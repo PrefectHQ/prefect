@@ -1,5 +1,6 @@
 import abc
 import collections.abc
+import dataclasses
 import json
 import warnings
 from textwrap import dedent
@@ -2457,6 +2458,51 @@ class TestSaveBlock:
             ("alice", "alice-secret"),
             ("bob", "bob-secret"),
         ]
+
+    async def test_json_dump_list_element_exclude_and_dataclass_secret_round_trip(
+        self, unique_block_slug
+    ):
+        """List element exclusion and nested dataclasses with secrets must preserve credentials."""
+        slug = unique_block_slug("listexcludedataclass")
+
+        @dataclasses.dataclass
+        class DataclassCreds:
+            secret: SecretStr
+
+        class NestedConfig(BaseModel):
+            api_key: SecretStr
+            dc: DataclassCreds
+
+        class TokenBlock(Block):
+            _block_type_slug = slug
+            tokens: list[SecretStr]
+            config: NestedConfig
+
+        block = TokenBlock(
+            tokens=[SecretStr("tok-0"), SecretStr("tok-1")],
+            config=NestedConfig(
+                api_key=SecretStr("api-secret"),
+                dc=DataclassCreds(secret=SecretStr("dc-secret")),
+            ),
+        )
+
+        dumped = block.model_dump(
+            mode="json",
+            exclude={"tokens": {0}},
+            context={"include_secrets": True},
+        )
+        assert dumped["tokens"] == ["tok-1"]
+        assert dumped["config"] == {
+            "api_key": "api-secret",
+            "dc": {"secret": "dc-secret"},
+        }
+
+        block_name = f"token-block-{uuid4()}"
+        await block.save(block_name)
+        loaded = await TokenBlock.load(block_name)
+        assert [t.get_secret_value() for t in loaded.tokens] == ["tok-0", "tok-1"]
+        assert loaded.config.api_key.get_secret_value() == "api-secret"
+        assert loaded.config.dc.secret.get_secret_value() == "dc-secret"
 
 
 class TestToBlockType:
