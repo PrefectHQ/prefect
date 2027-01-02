@@ -609,7 +609,10 @@ class RemoteFileSystem(WritableFileSystem, WritableDeploymentStorage):
             local_path = "."
 
         counter = 0
-        for f, relative_path in self._collect_directory_files(local_path, ignore_file):
+        files = await run_sync_in_worker_thread(
+            self._collect_directory_files, local_path, ignore_file
+        )
+        for f, relative_path in files:
             if to_path.endswith("/"):
                 fpath = to_path + relative_path
             else:
