@@ -1,6 +1,7 @@
 import dataclasses
 from collections import deque
 from pathlib import Path
+from typing import Annotated
 
 import cloudpickle
 import pytest
@@ -8,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
     RootModel,
     SecretBytes,
     SecretStr,
@@ -360,4 +362,53 @@ class TestHandleSecretRender:
         assert result == {
             "dc": {"token": "dc-secret", "label": "prod"},
             "tokens": ["tok-a", "tok-b"],
+        }
+
+    def test_json_mode_nested_secret_dict_annotated_serializer_and_filtered_list(self):
+        class Account(BaseModel):
+            username: str
+            enabled: bool
+            token: SecretStr
+
+        SortedAccounts = Annotated[
+            list[Account],
+            PlainSerializer(
+                lambda v: sorted(v, key=lambda a: a.username), when_used="json"
+            ),
+        ]
+
+        class ModelWithAdvancedCases(BaseModel):
+            nested_secret_dict: SecretDict
+            annotated_accounts: SortedAccounts
+            filtered_accounts: list[Account]
+
+            @field_serializer("filtered_accounts", when_used="json")
+            def keep_enabled(self, v: list[Account]) -> list[Account]:
+                return [a for a in v if a.enabled]
+
+        model = ModelWithAdvancedCases(
+            nested_secret_dict=SecretDict({"token": SecretStr("inner-secret")}),
+            annotated_accounts=[
+                Account(username="bob", enabled=True, token=SecretStr("bob-tok")),
+                Account(username="alice", enabled=True, token=SecretStr("alice-tok")),
+            ],
+            filtered_accounts=[
+                Account(username="disabled", enabled=False, token=SecretStr("off-tok")),
+                Account(username="enabled", enabled=True, token=SecretStr("on-tok")),
+            ],
+        )
+
+        result = handle_secret_render(
+            model,
+            context={"include_secrets": True, "serialization_mode": "json"},
+        )
+        assert result == {
+            "nested_secret_dict": {"token": "inner-secret"},
+            "annotated_accounts": [
+                {"username": "alice", "enabled": True, "token": "alice-tok"},
+                {"username": "bob", "enabled": True, "token": "bob-tok"},
+            ],
+            "filtered_accounts": [
+                {"username": "enabled", "enabled": True, "token": "on-tok"},
+            ],
         }
