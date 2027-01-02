@@ -20,17 +20,22 @@ Example:
     ```
 """
 
+import ast
 import asyncio
 import codecs
+import importlib
 import io
 import logging
 import os
 import shlex
+import site
 import string
 import subprocess
 import sys
+import sysconfig
 from collections.abc import Callable
-from typing import IO, Any, Dict, Optional
+from pathlib import Path
+from typing import IO, Any, Dict, NamedTuple, Optional
 
 import anyio
 from anyio import create_task_group
@@ -349,6 +354,152 @@ async def run_shell_script(
     }
 
 
+class _PthEntry(NamedTuple):
+    content: bytes
+    paths: frozenset[str]
+    modules: dict[str, bytes]
+
+
+def _normpath(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _get_site_directories() -> list[str]:
+    candidates = list(site.getsitepackages())
+    if site.ENABLE_USER_SITE and (user_site := site.getusersitepackages()):
+        candidates.append(user_site)
+    candidates.extend(
+        path for key in ("purelib", "platlib") if (path := sysconfig.get_path(key))
+    )
+
+    directories: dict[str, str] = {}
+    for directory in candidates:
+        directories.setdefault(_normpath(directory), directory)
+    return list(directories.values())
+
+
+def _parse_pth_entries(site_dir: str, content: bytes) -> _PthEntry:
+    paths: set[str] = set()
+    modules: dict[str, bytes] = {}
+    for raw_line in content.decode("utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not line.startswith(("import ", "import\t")):
+            paths.add(_normpath(os.path.join(site_dir, line)))
+            continue
+        try:
+            tree = ast.parse(line)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import):
+                continue
+            for alias in node.names:
+                helper = Path(site_dir, *alias.name.split(".")).with_suffix(".py")
+                try:
+                    if helper.is_file():
+                        modules[alias.name] = helper.read_bytes()
+                except OSError:
+                    continue
+    return _PthEntry(content, frozenset(paths), modules)
+
+
+def _snapshot_site_pth_files(
+    site_dirs: list[str],
+) -> dict[str, dict[str, _PthEntry]]:
+    snapshot: dict[str, dict[str, _PthEntry]] = {}
+    for site_dir in site_dirs:
+        if not os.path.isdir(site_dir):
+            continue
+        pth_files: dict[str, _PthEntry] = {}
+        try:
+            with os.scandir(site_dir) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".pth") or entry.name.startswith("."):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        content = Path(entry.path).read_bytes()
+                    except OSError:
+                        continue
+                    pth_files[entry.name] = _parse_pth_entries(site_dir, content)
+        except OSError:
+            pass
+        snapshot[site_dir] = pth_files
+    return snapshot
+
+
+def _retract_pth_entries(stale_paths: set[str], stale_modules: set[str]) -> None:
+    if stale_paths:
+        sys.path[:] = [
+            entry
+            for entry in sys.path
+            if not entry or _normpath(entry) not in stale_paths
+        ]
+        for cached in list(sys.path_importer_cache):
+            if cached and _normpath(cached) in stale_paths:
+                sys.path_importer_cache.pop(cached, None)
+
+    if stale_modules:
+        sys.meta_path[:] = [
+            finder
+            for finder in sys.meta_path
+            if getattr(finder, "__module__", None) not in stale_modules
+            and getattr(type(finder), "__module__", None) not in stale_modules
+        ]
+        for module_name in stale_modules:
+            sys.modules.pop(module_name, None)
+
+
+def _refresh_import_state(
+    site_dirs: list[str],
+    before: dict[str, dict[str, _PthEntry]],
+) -> None:
+    importlib.invalidate_caches()
+    after = _snapshot_site_pth_files(site_dirs)
+
+    stale_paths: set[str] = set()
+    stale_modules: set[str] = set()
+    for site_dir, before_files in before.items():
+        after_files = after.get(site_dir, {})
+        for name, entry in before_files.items():
+            if after_files.get(name) != entry:
+                stale_paths.update(entry.paths)
+                stale_modules.update(entry.modules)
+
+    if stale_paths or stale_modules:
+        active_paths = {
+            path
+            for files in after.values()
+            for entry in files.values()
+            for path in entry.paths
+        }
+        unchanged_modules = {
+            mod
+            for site_dir, files in after.items()
+            for name, entry in files.items()
+            if before.get(site_dir, {}).get(name) == entry
+            for mod in entry.modules
+        }
+        _retract_pth_entries(
+            stale_paths - active_paths, stale_modules - unchanged_modules
+        )
+
+    for site_dir in site_dirs:
+        if site_dir not in after:
+            continue
+        if site_dir not in before:
+            site.addsitedir(site_dir)
+            continue
+        for name, entry in sorted(after[site_dir].items()):
+            if before[site_dir].get(name) != entry:
+                site.addpackage(site_dir, name, None)
+
+    importlib.invalidate_caches()
+
+
 async def pip_install_requirements(
     directory: Optional[str] = None,
     requirements_file: str = "requirements.txt",
@@ -385,6 +536,8 @@ async def pip_install_requirements(
     """
     stdout_sink = io.StringIO()
     stderr_sink = io.StringIO()
+    site_dirs = _get_site_directories()
+    pth_files_before = _snapshot_site_pth_files(site_dirs)
 
     async with open_process(
         [get_sys_executable(), "-m", "pip", "install", "-r", requirements_file],
@@ -405,6 +558,8 @@ async def pip_install_requirements(
                 f"pip_install_requirements failed with error code {process.returncode}:"
                 f" {stderr_sink.getvalue()}"
             )
+
+    _refresh_import_state(site_dirs, pth_files_before)
 
     return {
         "stdout": stdout_sink.getvalue().strip(),
