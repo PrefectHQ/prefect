@@ -983,6 +983,7 @@ class TestSetInDict:
             ({"a": {"b": {"c": 1}}}, "a.b.c", 2, {"a": {"b": {"c": 2}}}),
             ({"a": {"b": {"c": 1}}}, "a.b.d", 2, {"a": {"b": {"c": 1, "d": 2}}}),
             ({"a": {"b": {"c": 1}}}, "a", 2, {"a": 2}),
+            ({}, "", 5, {"": 5}),
             (
                 {"a": {"b": {"c": 1}}},
                 ["a", "b", "d"],
@@ -1000,6 +1001,15 @@ class TestSetInDict:
             TypeError, match="Key path exists and contains a non-dict value"
         ):
             set_in_dict({"a": {"b": [2]}}, ["a", "b", "c"], 1)
+
+    @pytest.mark.parametrize("initial", [{}, {"a": 1}])
+    def test_set_in_dict_raises_value_error_on_empty_key_list(
+        self, initial: dict[str, int]
+    ):
+        dct = initial.copy()
+        with pytest.raises(ValueError, match="Key path must not be empty"):
+            set_in_dict(dct, [], 5)
+        assert dct == initial
 
 
 class TestDeepMerge:
