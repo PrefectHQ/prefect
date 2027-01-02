@@ -73,6 +73,8 @@ Example:
 from __future__ import annotations
 
 import asyncio  # noqa: I001
+import inspect
+from collections.abc import Mapping
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -85,12 +87,16 @@ from typing import (
 )
 from uuid import UUID, uuid4
 
+from pydantic import AliasChoices, AliasPath
 from typing_extensions import ParamSpec, Self
 
 from prefect.client.schemas.objects import RunInput
 from prefect.context import serialize_context
 from prefect.futures import PrefectFuture, PrefectFutureList, PrefectWrappedFuture
 from prefect.logging.loggers import get_logger
+from prefect.settings import Settings
+from prefect.settings.base import PrefectBaseSettings
+from prefect.settings.sources import EnvFilterSettingsSource
 from prefect.states import State, exception_to_crashed_state
 from prefect.task_engine import run_task_async, run_task_sync
 from prefect.task_runners import TaskRunner
@@ -112,6 +118,101 @@ P = ParamSpec("P")
 T = TypeVar("T")
 F = TypeVar("F", bound=PrefectFuture[Any])
 R = TypeVar("R")
+
+
+class _MappingEnvFilterSettingsSource(EnvFilterSettingsSource):
+    """`EnvFilterSettingsSource` reading from an explicit env-var mapping."""
+
+    def __init__(
+        self,
+        settings_cls: type[PrefectBaseSettings],
+        env_vars: Mapping[str, str],
+        **kwargs: Any,
+    ) -> None:
+        self._mapping_env_vars = env_vars
+        super().__init__(settings_cls, **kwargs)
+
+    def _load_env_vars(self) -> Mapping[str, str | None]:
+        return {
+            (k if self.case_sensitive else k.lower()): v
+            for k, v in self._mapping_env_vars.items()
+        }
+
+
+def _merge_settings_dict(
+    settings_cls: type[PrefectBaseSettings],
+    base: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Recursively merge `PrefectBaseSettings` groups while replacing leaf values."""
+    merged = dict(base)
+    for key, value in overrides.items():
+        field = settings_cls.model_fields.get(key)
+        if (
+            field is not None
+            and inspect.isclass(field.annotation)
+            and issubclass(field.annotation, PrefectBaseSettings)
+            and isinstance(value, Mapping)
+        ):
+            existing = merged.get(key)
+            merged[key] = _merge_settings_dict(
+                field.annotation,
+                existing if isinstance(existing, Mapping) else {},
+                value,
+            )
+        else:
+            merged[key] = value
+    return merged
+
+
+def _read_runtime_env_settings(
+    settings_cls: type[PrefectBaseSettings],
+    env_vars: Mapping[str, str],
+) -> dict[str, Any]:
+    """Parse `env_vars` using Prefect's `EnvFilterSettingsSource`."""
+    env_filter: set[str] = set()
+    for field_name, field in settings_cls.model_fields.items():
+        if isinstance(field.validation_alias, AliasChoices):
+            for alias in field.validation_alias.choices:
+                if (
+                    isinstance(alias, AliasPath)
+                    and len(alias.path) > 0
+                    and isinstance(alias.path[0], str)
+                ):
+                    env_filter.add(alias.path[0])
+        env_filter.add(field_name)
+
+    source = _MappingEnvFilterSettingsSource(
+        settings_cls,
+        env_vars=env_vars,
+        case_sensitive=settings_cls.model_config.get("case_sensitive"),
+        env_prefix=settings_cls.model_config.get("env_prefix"),
+        env_nested_delimiter=settings_cls.model_config.get("env_nested_delimiter"),
+        env_ignore_empty=settings_cls.model_config.get("env_ignore_empty"),
+        env_parse_none_str=settings_cls.model_config.get("env_parse_none_str"),
+        env_parse_enums=settings_cls.model_config.get("env_parse_enums"),
+        env_filter=list(env_filter),
+    )
+    data = source()
+    if settings_cls is Settings and hasattr(
+        Settings, "_hoist_legacy_experiments_plugins"
+    ):
+        data = Settings._hoist_legacy_experiments_plugins(data)
+
+    for field_name, field in settings_cls.model_fields.items():
+        if inspect.isclass(field.annotation) and issubclass(
+            field.annotation, PrefectBaseSettings
+        ):
+            child = _read_runtime_env_settings(field.annotation, env_vars)
+            if child:
+                existing = data.get(field_name)
+                if isinstance(existing, Mapping):
+                    data[field_name] = _merge_settings_dict(
+                        field.annotation, child, existing
+                    )
+                else:
+                    data[field_name] = child
+    return data
 
 
 class PrefectRayFuture(PrefectWrappedFuture[R, "ray.ObjectRef"]):
@@ -256,6 +357,7 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
             k: collect_task_run_inputs_sync(v, future_cls=PrefectRayFuture)
             for k, v in parameters.items()
         }
+        remote_options = RemoteOptionsContext.get().current_remote_options
         context = serialize_context(
             asset_ctx_kwargs={
                 "task": task,
@@ -264,12 +366,20 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
                 "copy_to_child_ctx": True,
             }
         )
+        setting_updates = self._get_runtime_env_setting_updates(remote_options)
+        if setting_updates:
+            settings_context = context.get("settings_context")
+            if isinstance(settings_context, dict) and isinstance(
+                settings_context.get("settings"), dict
+            ):
+                settings_context["settings"] = _merge_settings_dict(
+                    Settings, settings_context["settings"], setting_updates
+                )
 
         parameters, upstream_ray_obj_refs = self._exchange_prefect_for_ray_futures(
             parameters
         )
 
-        remote_options = RemoteOptionsContext.get().current_remote_options
         if remote_options:
             ray_decorator = ray.remote(**remote_options)
         else:
@@ -313,6 +423,30 @@ class RayTaskRunner(TaskRunner[PrefectRayFuture[R]]):
         wait_for: Iterable[PrefectFuture[Any]] | None = None,
     ) -> PrefectFutureList[PrefectRayFuture[R]]:
         return super().map(task, parameters, wait_for)
+
+    def _get_runtime_env_setting_updates(
+        self, remote_options: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Extract Prefect setting overrides configured in Ray `runtime_env.env_vars`."""
+        sources: tuple[Mapping[str, Any], ...] = (
+            (self.init_kwargs, remote_options or {})
+            if self._owns_ray
+            else (remote_options or {},)
+        )
+        env_vars: dict[str, str] = {}
+        for source in sources:
+            runtime_env = source.get("runtime_env")
+            if not isinstance(runtime_env, Mapping):
+                continue
+            source_env_vars = runtime_env.get("env_vars")
+            if not isinstance(source_env_vars, Mapping):
+                continue
+            for key, value in source_env_vars.items():
+                if isinstance(key, str) and value is not None:
+                    env_vars[key] = str(value)
+        if not env_vars:
+            return {}
+        return _read_runtime_env_settings(Settings, env_vars)
 
     def _exchange_prefect_for_ray_futures(self, kwargs_prefect_futures: dict[str, Any]):
         """Exchanges Prefect futures for Ray futures."""
