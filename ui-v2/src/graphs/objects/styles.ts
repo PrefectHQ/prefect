@@ -76,6 +76,9 @@ const defaults: (theme: RunGraphTheme) => Required<RunGraphStyles> = (
 	state: () => ({
 		background: getCssVar("--card", "#ffffff"),
 	}),
+	waiting: {
+		background: getCssVar("--muted", theme === "dark" ? "#35363C" : "#f2f2f2"),
+	},
 });
 
 let styles: Required<RunGraphStyles> | null = null;

@@ -19,3 +19,14 @@ export type RunGraphEvent = {
 	related: EventRelatedResource[];
 	resource: RunGraphEventResource;
 };
+
+export const TASK_RUN_RETRY_EVENT_NAMES = [
+	"prefect.task-run.AwaitingRetry",
+	"prefect.task-run.Retrying",
+] as const;
+
+export function isTaskRunRetryEvent(event: RunGraphEvent): boolean {
+	return TASK_RUN_RETRY_EVENT_NAMES.includes(
+		event.event as (typeof TASK_RUN_RETRY_EVENT_NAMES)[number],
+	);
+}

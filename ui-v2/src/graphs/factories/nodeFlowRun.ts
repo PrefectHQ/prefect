@@ -12,7 +12,11 @@ import { dataFactory } from "@/graphs/factories/data";
 import { eventDataFactory } from "@/graphs/factories/eventData";
 import { nodeLabelFactory } from "@/graphs/factories/label";
 import { nodeArrowButtonFactory } from "@/graphs/factories/nodeArrowButton";
-import { nodeBarFactory } from "@/graphs/factories/nodeBar";
+import {
+	applyTaskRunRetryEventsToGraph,
+	indexTaskRunRetryEventsByResourceId,
+	nodeBarFactory,
+} from "@/graphs/factories/nodeBar";
 import { nodesContainerFactory } from "@/graphs/factories/nodes";
 import { runArtifactsFactory } from "@/graphs/factories/runArtifacts";
 import { runEventsFactory } from "@/graphs/factories/runEvents";
@@ -22,9 +26,10 @@ import type {
 	RunGraphEvent,
 	RunGraphStateEvent,
 } from "@/graphs/models";
+import { isTaskRunRetryEvent } from "@/graphs/models/event";
 import { BoundsContainer } from "@/graphs/models/boundsContainer";
 import type { NodeSize } from "@/graphs/models/layout";
-import type { RunGraphNode } from "@/graphs/models/RunGraph";
+import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
 import { waitForConfig } from "@/graphs/objects/config";
 import { cull } from "@/graphs/objects/culling";
 import { layout, waitForSettings } from "@/graphs/objects/settings";
@@ -72,6 +77,8 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 
 	let internalNode = node;
 	let isOpen = false;
+	let retryEventsByResourceId = new Map<string, RunGraphEvent[]>();
+	let nestedRunGraphData: RunGraphData | null = null;
 
 	container.sortableChildren = true;
 
@@ -91,6 +98,8 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 	const { start: startData, stop: stopData } = await dataFactory(
 		internalNode.id,
 		(data) => {
+			nestedRunGraphData = data;
+			applyTaskRunRetryEventsToGraph(data, retryEventsByResourceId);
 			hasArtifacts = !!data.artifacts && data.artifacts.length > 0;
 
 			renderNodes(data);
@@ -108,9 +117,22 @@ export async function flowRunContainerFactory(node: RunGraphNode) {
 				until: internalNode.end_time ?? new Date(),
 			}),
 			(data) => {
-				hasEvents = data.length > 0;
+				retryEventsByResourceId =
+					indexTaskRunRetryEventsByResourceId(data);
+				if (nestedRunGraphData) {
+					applyTaskRunRetryEventsToGraph(
+						nestedRunGraphData,
+						retryEventsByResourceId,
+					);
+					renderNodes(nestedRunGraphData);
+				}
 
-				renderEvents(data);
+			const visibleEvents = data.filter(
+				(event) => !isTaskRunRetryEvent(event),
+			);
+			hasEvents = visibleEvents.length > 0;
+
+				renderEvents(visibleEvents);
 			},
 		);
 

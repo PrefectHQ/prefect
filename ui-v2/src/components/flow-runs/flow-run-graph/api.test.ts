@@ -2,7 +2,7 @@ import { buildApiUrl, server } from "@tests/utils";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { getColumns } from "@/graphs/utilities/columns";
-import { fetchFlowRunGraph } from "./api";
+import { fetchFlowRunEvents, fetchFlowRunGraph } from "./api";
 
 describe("fetchFlowRunGraph", () => {
 	const createMockGraphResponse = (overrides = {}) => ({
@@ -374,5 +374,87 @@ describe("fetchFlowRunGraph", () => {
 				]),
 			);
 		});
+	});
+});
+
+describe("fetchFlowRunEvents", () => {
+	it("fetches all retry state event pages for a flow run", async () => {
+		const retryEvent = (
+			id: string,
+			state: "AwaitingRetry" | "Retrying",
+			timestamp: string,
+			runCount: number,
+		) => ({
+			id,
+			event: `prefect.task-run.${state}`,
+			occurred: timestamp,
+			received: timestamp,
+			resource: { "prefect.resource.id": "prefect.task-run.task-id" },
+			payload: { task_run: { run_count: runCount } },
+		});
+		let retryFilter: unknown;
+
+		server.use(
+			http.post(buildApiUrl("/events/filter"), async ({ request }) => {
+				const body = (await request.json()) as {
+					filter?: { event?: { name?: string[] } };
+				};
+				if (!body.filter?.event?.name) {
+					return HttpResponse.json({
+						events: [],
+						total: 0,
+						next_page: null,
+					});
+				}
+
+				retryFilter = body.filter;
+				return HttpResponse.json({
+					events: [
+						retryEvent(
+							"awaiting-retry",
+							"AwaitingRetry",
+							"2024-01-01T00:00:01.000Z",
+							1,
+						),
+					],
+					total: 2,
+					next_page: "http://test/api/events/filter/next?page-token=next-token",
+				});
+			}),
+			http.get(buildApiUrl("/events/filter/next"), ({ request }) => {
+				expect(new URL(request.url).searchParams.get("page-token")).toBe(
+					"next-token",
+				);
+				return HttpResponse.json({
+					events: [
+						retryEvent("retrying", "Retrying", "2024-01-01T00:00:02.000Z", 2),
+					],
+					total: 2,
+					next_page: null,
+				});
+			}),
+		);
+
+		const result = await fetchFlowRunEvents({
+			nodeId: "flow-run-id",
+			since: new Date("2024-01-01T00:00:00.000Z"),
+			until: new Date("2024-01-01T00:01:00.000Z"),
+		});
+
+		expect(retryFilter).toMatchObject({
+			related: {
+				id: ["prefect.flow-run.flow-run-id"],
+				role: ["flow-run"],
+			},
+			resource: { id_prefix: ["prefect.task-run."], distinct: false },
+			event: {
+				name: ["prefect.task-run.AwaitingRetry", "prefect.task-run.Retrying"],
+			},
+			order: "ASC",
+		});
+		expect(result.map(({ event }) => event)).toEqual([
+			"prefect.task-run.AwaitingRetry",
+			"prefect.task-run.Retrying",
+		]);
 	});
 });

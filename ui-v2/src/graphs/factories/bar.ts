@@ -22,7 +22,7 @@ export async function barFactory() {
 	bar.addChild(right);
 
 	async function render(style: BarStyle): Promise<Container> {
-		const { width, x, visible } = getRectangleStyles(style);
+		const { width, x, rightX, visible } = getRectangleStyles(style);
 
 		await renderCaps({
 			height: style.height,
@@ -37,7 +37,7 @@ export async function barFactory() {
 		left.visible = getCapVisibility(style.capLeft, style.radius);
 		right.visible = getCapVisibility(style.capRight, style.radius);
 
-		right.x = style.radius + width;
+		right.x = rightX;
 
 		rectangle.tint = style.background;
 		left.tint = style.background;
@@ -45,49 +45,50 @@ export async function barFactory() {
 
 		return bar;
 	}
-
-	function getCapVisibility(
-		enabled: boolean | undefined,
-		radius: number,
-	): boolean {
-		if (radius === 0) {
-			return false;
-		}
-
-		return enabled ?? true;
-	}
-
-	function getRectangleStyles(style: BarStyle): {
-		width: number;
-		x: number;
-		visible: boolean;
-	} {
-		const left = getCapVisibility(style.capLeft, style.radius);
-		const right = getCapVisibility(style.capRight, style.radius);
-
-		let caps = 0;
-
-		if (left) {
-			caps += style.radius;
-		}
-
-		if (right) {
-			caps += style.radius;
-		}
-
-		const width = Math.max(style.width - caps, 0);
-		const visible = width > 0;
-		const x = left ? style.radius : 0;
-
-		return {
-			width,
-			visible,
-			x,
-		};
-	}
-
 	return {
 		element: bar,
 		render,
 	};
+}
+
+export function getRectangleStyles(style: BarStyle): {
+	width: number;
+	x: number;
+	rightX: number;
+	visible: boolean;
+} {
+	const left = getCapVisibility(style.capLeft, style.radius);
+	const right = getCapVisibility(style.capRight, style.radius);
+
+	let caps = 0;
+
+	if (left) {
+		caps += style.radius;
+	}
+
+	if (right) {
+		caps += style.radius;
+	}
+
+	const width = Math.max(style.width - caps, 0);
+	const visible = width > 0;
+	const x = left ? style.radius : 0;
+
+	return {
+		width,
+		x,
+		rightX: x + width,
+		visible,
+	};
+}
+
+function getCapVisibility(
+	enabled: boolean | undefined,
+	radius: number,
+): boolean {
+	if (radius === 0) {
+		return false;
+	}
+
+	return enabled ?? true;
 }

@@ -240,10 +240,14 @@ export async function nodeContainerFactory(
 			.join("|");
 
 		const hasNestedGraph = Boolean(internalNestedGraphData);
+		const nestedGraphTaskRunStatesCacheKey =
+			getNestedGraphTaskRunStatesCacheKey(internalNestedGraphData);
 
 		const values = [
 			nodeData.state_type,
 			getNodeCacheEndTime(nodeData),
+			getNodeTaskRunStatesCacheKey(nodeData),
+			nestedGraphTaskRunStatesCacheKey,
 			layout.horizontal,
 			layout.horizontalScaleMultiplier,
 			config.theme,
@@ -288,4 +292,30 @@ export function getNodeCacheEndTime(
 	}
 
 	return (nodeData.end_time ?? now).getTime();
+}
+
+export function getNodeTaskRunStatesCacheKey(nodeData: RunGraphNode): string {
+	return JSON.stringify(
+		nodeData.task_run_states?.map(({ id, timestamp, type, name }) => [
+			id,
+			timestamp.getTime(),
+			type,
+			name,
+		]) ?? [],
+	);
+}
+
+export function getNestedGraphTaskRunStatesCacheKey(
+	nestedGraphData: RunGraphData | undefined,
+): string {
+	if (!nestedGraphData) {
+		return "";
+	}
+
+	return JSON.stringify(
+		[...nestedGraphData.nodes.values()].map((node) => [
+			node.id,
+			getNodeTaskRunStatesCacheKey(node),
+		]),
+	);
 }

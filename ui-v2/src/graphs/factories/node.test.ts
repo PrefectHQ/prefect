@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { RunGraphNode } from "@/graphs/models/RunGraph";
-import { getNodeCacheEndTime, shouldNodeTick } from "./node";
+import type { RunGraphData, RunGraphNode } from "@/graphs/models/RunGraph";
+import {
+	getNodeCacheEndTime,
+	getNestedGraphTaskRunStatesCacheKey,
+	getNodeTaskRunStatesCacheKey,
+	shouldNodeTick,
+} from "./node";
 
 const startTime = new Date("2024-01-01T00:00:00.000Z");
 const endTime = new Date("2024-01-01T00:00:02.000Z");
@@ -85,5 +90,50 @@ describe("getNodeCacheEndTime", () => {
 
 	it("uses the end time for terminal task runs", () => {
 		expect(getNodeCacheEndTime(createNode(), now)).toBe(endTime.getTime());
+	});
+});
+
+describe("getNodeTaskRunStatesCacheKey", () => {
+	it("changes when retry history arrives", () => {
+		const node = createNode();
+		const withRetryHistory = createNode({
+			task_run_states: [
+				{
+					id: "running",
+					timestamp: startTime,
+					type: "RUNNING",
+					name: "Running",
+				},
+			],
+		});
+
+		expect(getNodeTaskRunStatesCacheKey(node)).not.toBe(
+			getNodeTaskRunStatesCacheKey(withRetryHistory),
+		);
+	});
+});
+
+describe("getNestedGraphTaskRunStatesCacheKey", () => {
+	it("changes when a nested task's retry history arrives", () => {
+		const nestedTask = createNode({ id: "nested-task" });
+		const nestedGraph: RunGraphData = {
+			root_node_ids: [nestedTask.id],
+			start_time: startTime,
+			end_time: endTime,
+			nodes: new Map([[nestedTask.id, nestedTask]]),
+		};
+		const initialCacheKey = getNestedGraphTaskRunStatesCacheKey(nestedGraph);
+		nestedTask.task_run_states = [
+			{
+				id: "running",
+				timestamp: startTime,
+				type: "RUNNING",
+				name: "Running",
+			},
+		];
+
+		expect(getNestedGraphTaskRunStatesCacheKey(nestedGraph)).not.toBe(
+			initialCacheKey,
+		);
 	});
 });

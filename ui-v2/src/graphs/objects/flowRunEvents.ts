@@ -2,6 +2,7 @@ import { DEFAULT_ROOT_EVENT_Z_INDEX } from "@/graphs/consts";
 import { eventDataFactory } from "@/graphs/factories/eventData";
 import { runEventsFactory } from "@/graphs/factories/runEvents";
 import type { RunGraphEvent } from "@/graphs/models";
+import { isTaskRunRetryEvent } from "@/graphs/models/event";
 import { waitForApplication } from "@/graphs/objects/application";
 import { waitForConfig } from "@/graphs/objects/config";
 import { type EventKey, emitter, waitForEvent } from "@/graphs/objects/events";
@@ -47,11 +48,15 @@ export async function startFlowRunEvents(): Promise<void> {
 				? "eventDataUpdated"
 				: "eventDataCreated";
 
-			rootGraphEvents = data;
+			emitter.emit(
+				"taskRunRetryEventsUpdated",
+				data.filter(isTaskRunRetryEvent),
+			);
+			rootGraphEvents = data.filter((event) => !isTaskRunRetryEvent(event));
 
 			emitter.emit(event, rootGraphEvents);
 
-			render(data);
+			render(rootGraphEvents);
 		},
 	);
 

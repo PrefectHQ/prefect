@@ -35,6 +35,7 @@ export type RunGraphNode = {
 	state_type: StateType;
 	start_time: Date;
 	end_time: Date | null;
+	task_run_states?: RunGraphStateEvent[];
 	parents: RunGraphEdge[];
 	children: RunGraphEdge[];
 	artifacts?: RunGraphArtifact[];
@@ -124,6 +125,7 @@ export type RunGraphStyles = {
 	playheadColor?: ColorSource;
 	node?: (node: RunGraphNode) => RunGraphNodeStyles;
 	state?: (state: RunGraphStateEvent) => RunGraphStateStyles;
+	waiting?: RunGraphStateStyles;
 };
 
 export type RunGraphTheme = "dark" | "light";
