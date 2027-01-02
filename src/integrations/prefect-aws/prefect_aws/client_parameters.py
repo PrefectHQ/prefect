@@ -5,7 +5,16 @@ from typing import Any, Dict, Optional, Union
 
 from botocore import UNSIGNED
 from botocore.client import Config
-from pydantic import BaseModel, Field, FilePath, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    FilePath,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from prefect_aws.utilities import hash_collection
 
@@ -66,6 +75,38 @@ class AwsClientParameters(BaseModel):
         description="Advanced configuration for Botocore clients.",
         title="Botocore Config",
     )
+
+    @model_serializer(mode="wrap")
+    def _serialize(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> Dict[str, Any]:
+        # Saved blocks must match UI-created ones: `verify=None` fails
+        # validation in ECS push work pools, where `verify` must be a
+        # bool or a file path. Block documents are serialized with an
+        # `include_secrets` context and no `exclude_none`, so strip
+        # Nones there too, but respect an explicit exclude_none=False
+        # from direct callers (see model_dump below).
+        data = handler(self)
+        context = info.context or {}
+        if info.exclude_none or "include_secrets" in context:
+            return {key: value for key, value in data.items() if value is not None}
+        return data
+
+    def model_dump(
+        self, *, exclude_none: Optional[bool] = None, **kwargs: Any
+    ) -> Dict[str, Any]:
+        # Default to excluding Nones (see _serialize); an explicit
+        # exclude_none=False keeps them.
+        if exclude_none is None:
+            exclude_none = True
+        return super().model_dump(exclude_none=exclude_none, **kwargs)
+
+    def model_dump_json(
+        self, *, exclude_none: Optional[bool] = None, **kwargs: Any
+    ) -> str:
+        if exclude_none is None:
+            exclude_none = True
+        return super().model_dump_json(exclude_none=exclude_none, **kwargs)
 
     def __hash__(self):
         return hash(
@@ -140,7 +181,7 @@ class AwsClientParameters(BaseModel):
         params = self.model_dump()
         if params.get("verify_cert_path"):
             # to ensure that verify doesn't re-overwrite verify_cert_path
-            params.pop("verify")
+            params.pop("verify", None)
 
         params_override = {}
         for key, value in params.items():
