@@ -1,7 +1,7 @@
 ---
 title: prefect-email
-description: Use prefect-email to save SMTP credentials in an EmailServerCredentials block and send emails, including failure alerts, from Prefect flows.
-keywords: ["email", "SMTP", "notification", "send email", "alert"]
+description: Use prefect-email to save SMTP credentials, with a password or OAuth2, in an EmailServerCredentials block and send emails, including failure alerts, from Prefect flows.
+keywords: ["email", "SMTP", "OAuth2", "XOAUTH2", "Microsoft 365", "notification", "send email", "alert"]
 ---
 
 The `prefect-email` library helps you send emails from your Prefect flows.
@@ -53,6 +53,91 @@ credentials.save("BLOCK-NAME-PLACEHOLDER")
 ```
 
 In the examples below you load a credentials block to authenticate with the email server.
+
+## Authenticate with OAuth2
+
+Some providers, such as Microsoft 365, are phasing out password-based SMTP authentication.
+To authenticate with an OAuth2 access token instead (the SMTP `XOAUTH2` mechanism), set `oauth2_credentials` to an `EmailOAuth2Credentials` block and leave `password` empty.
+The `username` is the mailbox to send as.
+
+`EmailOAuth2Credentials` requests an access token from `token_url` and reuses it until shortly before it expires:
+
+- If you set `refresh_token`, it uses the refresh token grant.
+- Otherwise it uses the client credentials grant, which requires `client_secret`.
+- If you manage tokens outside of Prefect, set `access_token` instead of `token_url`. A static token is not refreshed.
+
+Some providers, such as Microsoft, issue a new refresh token with each access token, and each refresh token expires after a fixed time.
+To store new refresh tokens automatically, save the `EmailOAuth2Credentials` block under its own name before you add it to `EmailServerCredentials`:
+
+```python
+from prefect_email import EmailOAuth2Credentials, EmailServerCredentials
+
+
+oauth2_credentials = EmailOAuth2Credentials(
+    token_url="https://login.microsoftonline.com/TENANT-ID-PLACEHOLDER/oauth2/v2.0/token",
+    client_id="CLIENT-ID-PLACEHOLDER",
+    refresh_token="REFRESH-TOKEN-PLACEHOLDER",
+    scopes=["https://outlook.office.com/SMTP.Send", "offline_access"],
+)
+oauth2_credentials.save("OAUTH2-BLOCK-NAME-PLACEHOLDER")
+
+credentials = EmailServerCredentials(
+    username="SENDER-ADDRESS-PLACEHOLDER",
+    smtp_server="office365",
+    smtp_type="STARTTLS",
+    oauth2_credentials=oauth2_credentials,
+)
+credentials.save("BLOCK-NAME-PLACEHOLDER")
+```
+
+The stored token is only renewed when the block requests an access token.
+If you rarely send email, for example only when a flow run fails, call `get_access_token()` on the loaded `EmailOAuth2Credentials` block from a scheduled flow so that the refresh token does not expire.
+
+### Microsoft 365
+
+This example uses the client credentials grant with an app registration in Microsoft Entra ID.
+The app needs the `SMTP.SendAsApp` application permission, a service principal in Exchange Online with access to the mailbox, and SMTP AUTH enabled for the mailbox.
+See Microsoft's guide to [authenticate an SMTP connection with OAuth](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth).
+
+```python
+from prefect_email import EmailOAuth2Credentials, EmailServerCredentials
+
+
+credentials = EmailServerCredentials(
+    username="SENDER-ADDRESS-PLACEHOLDER",
+    smtp_server="office365",
+    smtp_type="STARTTLS",
+    oauth2_credentials=EmailOAuth2Credentials(
+        token_url="https://login.microsoftonline.com/TENANT-ID-PLACEHOLDER/oauth2/v2.0/token",
+        client_id="CLIENT-ID-PLACEHOLDER",
+        client_secret="CLIENT-SECRET-PLACEHOLDER",
+        scopes=["https://outlook.office365.com/.default"],
+    ),
+)
+credentials.save("BLOCK-NAME-PLACEHOLDER")
+```
+
+### Gmail
+
+This example uses the refresh token grant with an OAuth client from the Google Cloud console.
+Request the `https://mail.google.com/` scope when you obtain the refresh token.
+
+```python
+from prefect_email import EmailOAuth2Credentials, EmailServerCredentials
+
+
+credentials = EmailServerCredentials(
+    username="EMAIL-ADDRESS-PLACEHOLDER",
+    smtp_server="gmail",
+    oauth2_credentials=EmailOAuth2Credentials(
+        token_url="https://oauth2.googleapis.com/token",
+        client_id="CLIENT-ID-PLACEHOLDER",
+        client_secret="CLIENT-SECRET-PLACEHOLDER",
+        refresh_token="REFRESH-TOKEN-PLACEHOLDER",
+    ),
+)
+credentials.save("BLOCK-NAME-PLACEHOLDER")
+```
 
 ## Send emails
 
