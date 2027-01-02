@@ -606,6 +606,43 @@ class TestValidateSteps:
         assert isinstance(result, _UncheckedStepError)
         assert "'my_steps.step' could not be" in str(result)
 
+    def test_module_that_takes_too_long(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._VALIDATION_TIMEOUT_SECONDS", 0.1
+        )
+        (project / "my_steps.py").write_text("import time\ntime.sleep(60)")
+
+        (result,) = _validate_steps([({"my_steps.step": {}}, False)])
+
+        assert isinstance(result, _UncheckedStepError)
+        assert "took too long" in str(result)
+
+    def test_does_not_wait_for_threads_of_a_module(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        # The process would be stopped and the step would not be checked
+        monkeypatch.setattr(
+            "prefect.deployments.steps.core._VALIDATION_TIMEOUT_SECONDS", 30
+        )
+        (project / "my_steps.py").write_text(
+            "import threading, time\n"
+            "threading.Thread(target=time.sleep, args=(60,)).start()\n"
+            "def step(a): ..."
+        )
+
+        assert _validate_steps([({"my_steps.step": {"a": 1}}, False)]) == [None]
+
+    def test_does_not_write_bytecode(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+        (project / "my_steps.py").write_text("def step(a): ...")
+
+        assert _validate_steps([({"my_steps.step": {"a": 1}}, False)]) == [None]
+        assert not (project / "__pycache__").exists()
+
     def test_uses_current_settings(self, project: Path):
         (project / "my_steps.py").write_text(
             "from prefect.settings import PREFECT_API_URL\n"

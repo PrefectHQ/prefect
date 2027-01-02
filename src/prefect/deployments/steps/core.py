@@ -62,6 +62,7 @@ _STEP_COMPLETION_OBSERVER: ContextVar[_StepCompletionObserver | None] = ContextV
     default=None,
 )
 _SLOW_PULL_WARNING_TIMEOUT_SECONDS = 60
+_VALIDATION_TIMEOUT_SECONDS = 60
 
 _T = TypeVar("_T")
 
@@ -417,8 +418,11 @@ def _validate_steps_in_subprocess(
         results_file = Path(directory) / "results.json"
         try:
             subprocess.run(
-                [get_sys_executable(), "-c", command, str(results_file)],
+                # Do not write bytecode, because it can be used instead of a module that
+                # an earlier step replaces
+                [get_sys_executable(), "-B", "-c", command, str(results_file)],
                 check=True,
+                timeout=_VALIDATION_TIMEOUT_SECONDS,
                 env=os.environ
                 | get_current_settings().to_environment_variables(exclude_unset=True),
                 input=json.dumps(validation_input, default=str, skipkeys=True).encode(),
@@ -426,11 +430,11 @@ def _validate_steps_in_subprocess(
                 stderr=subprocess.DEVNULL,
             )
             results = json.loads(results_file.read_bytes())
-        except (OSError, subprocess.CalledProcessError):
+        except (OSError, subprocess.SubprocessError):
             return [
                 _UncheckedStepError(
                     f"{next(iter(step))!r} could not be checked: the process that loads it"
-                    " stopped unexpectedly."
+                    " stopped unexpectedly or took too long."
                 )
                 for step, _ in steps
             ]
@@ -469,6 +473,8 @@ def _validate_steps_from_stdin(results_path: str) -> None:
         else:
             results.append(None)
     Path(results_path).write_text(json.dumps(results))
+    # Do not wait for threads that were started when a module was imported
+    os._exit(0)
 
 
 async def run_step(
