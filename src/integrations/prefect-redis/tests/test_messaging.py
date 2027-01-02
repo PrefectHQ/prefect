@@ -5,8 +5,8 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import AsyncGenerator, Generator, Optional
-from unittest.mock import patch
+from typing import Any, AsyncGenerator, Generator, Optional
+from unittest.mock import AsyncMock, patch
 
 import anyio
 import pytest
@@ -27,6 +27,7 @@ from prefect_redis.messaging import (
     _stream_key,
     _trim_stream_to_lowest_delivered_id,
 )
+from pydantic_core import PydanticSerializationError
 from redis.asyncio import Redis, RedisCluster
 from redis.cluster import key_slot
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -416,6 +417,88 @@ async def test_publisher_retains_batch_when_deduplication_fails(
         with pytest.raises(RedisConnectionError):
             await p.publish_data(b"first", {"id": "1"})
         await p.publish_data(b"second", {"id": "2"})
+
+    entries = await redis.xrange(_stream_key("message-tests"))
+    assert [fields["data"] for _, fields in entries] == ["first", "second"]
+
+
+async def test_publisher_periodic_flush_recovers_after_redis_outage(
+    redis: Redis, cache: Cache, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression test for https://github.com/PrefectHQ/prefect/issues/22478"""
+    original_xadd = Redis.xadd
+    outage = True
+    failed_flushes = 0
+
+    async def xadd(self: Redis, name: str, fields: dict[str, Any]) -> Any:
+        nonlocal failed_flushes
+        if outage and fields["data"] != "first":
+            failed_flushes += 1
+            raise RedisConnectionError("boom")
+        return await original_xadd(self, name, fields)
+
+    monkeypatch.setattr(Redis, "xadd", xadd)
+    # Redis can't clear the deduplication markers during the outage either
+    monkeypatch.setattr(
+        cache,
+        "forget_duplicates",
+        AsyncMock(side_effect=RedisConnectionError("boom")),
+    )
+
+    async def stream_data() -> list[str]:
+        entries = await redis.xrange(_stream_key("message-tests"))
+        return [fields["data"] for _, fields in entries]
+
+    async with Publisher(
+        "message-tests",
+        cache=cache,
+        deduplicate_by="id",
+        batch_size=100,
+        publish_every=timedelta(milliseconds=10),
+    ) as p:
+        await p.publish_data(b"first", {"id": "1"})
+        await p.publish_data(b"second", {"id": "2"})
+        with anyio.fail_after(5):
+            while failed_flushes < 2:
+                await asyncio.sleep(0.01)
+
+        outage = False
+        await p.publish_data(b"third", {"id": "3"})
+        # The periodic flush delivers everything while the publisher is open
+        with anyio.fail_after(5):
+            while len(await stream_data()) < 3:
+                await asyncio.sleep(0.01)
+
+    assert await stream_data() == ["first", "second", "third"]
+
+
+async def test_publisher_forgets_unsent_messages_when_closing_fails(
+    redis: Redis, cache: Cache, monkeypatch: pytest.MonkeyPatch
+):
+    with monkeypatch.context() as m:
+        m.setattr(Redis, "xadd", AsyncMock(side_effect=RedisConnectionError("boom")))
+        with pytest.raises(RedisConnectionError):
+            async with Publisher(
+                "message-tests", cache=cache, deduplicate_by="id"
+            ) as p:
+                await p.publish_data(b"first", {"id": "1"})
+
+    # The caller can publish the same message again
+    async with Publisher("message-tests", cache=cache, deduplicate_by="id") as p:
+        await p.publish_data(b"first", {"id": "1"})
+
+    entries = await redis.xrange(_stream_key("message-tests"))
+    assert [fields["data"] for _, fields in entries] == ["first"]
+
+
+async def test_publisher_rejects_unserializable_attributes(redis: Redis, cache: Cache):
+    async with Publisher(
+        "message-tests", cache=cache, deduplicate_by="id", batch_size=2
+    ) as p:
+        with pytest.raises(PydanticSerializationError):
+            await p.publish_data(b"bad", {"id": "1", "value": object()})
+        await p.publish_data(b"first", {"id": "2"})
+        await p.publish_data(b"second", {"id": "3"})
 
     entries = await redis.xrange(_stream_key("message-tests"))
     assert [fields["data"] for _, fields in entries] == ["first", "second"]

@@ -285,6 +285,8 @@ class Publisher(_Publisher):
     async def __aenter__(self) -> Self:
         self._client = get_async_redis_client()
         self._batch: list[RedisStreamsMessage] = []
+        # Deduplicated messages that Redis has not accepted yet
+        self._unsent: list[RedisStreamsMessage] = []
         self._flush_lock = asyncio.Lock()
 
         if self.publish_every is not None:
@@ -293,7 +295,14 @@ class Publisher(_Publisher):
             async def _publish_periodically() -> None:
                 while True:
                     await asyncio.sleep(interval)
-                    await asyncio.shield(self._publish_current_batch())
+                    try:
+                        await asyncio.shield(self._publish_current_batch())
+                    except Exception:
+                        logger.exception(
+                            "Failed to publish messages to %r, retrying in %s seconds",
+                            self.topic,
+                            interval,
+                        )
 
             self._periodic_task = asyncio.create_task(_publish_periodically())
 
@@ -314,27 +323,29 @@ class Publisher(_Publisher):
             await self._publish_current_batch()
         except Exception:
             if self.deduplicate_by:
-                await self.cache.forget_duplicates(self.deduplicate_by, self._batch)
+                await self.cache.forget_duplicates(
+                    self.deduplicate_by, self._unsent + self._batch
+                )
             raise
 
     async def publish_data(self, data: bytes, attributes: dict[str, Any]):
         if not hasattr(self, "_batch"):
             raise RuntimeError("Use this publisher as an async context manager")
 
+        # Reject attributes that can't be serialized before they are queued. A flush
+        # would fail on them every time and hold back the messages behind them.
+        to_json(attributes, inf_nan_mode="null")
         self._batch.append(RedisStreamsMessage(data=data, attributes=attributes))
         if len(self._batch) >= self.batch_size:
             await asyncio.shield(self._publish_current_batch())
 
     async def _publish_current_batch(self) -> None:
         async with self._flush_lock:
-            if not self._batch:
-                return
-
             # Take ownership of the batch before awaiting so that messages
             # published while this flush is in flight land in a fresh batch.
             batch, self._batch = self._batch, []
 
-            if self.deduplicate_by:
+            if batch and self.deduplicate_by:
                 try:
                     to_publish = await self.cache.without_duplicates(
                         self.deduplicate_by, batch
@@ -345,21 +356,19 @@ class Publisher(_Publisher):
             else:
                 to_publish = batch
 
-            try:
-                for message in to_publish:
-                    await self._client.xadd(
-                        self.stream,
-                        {
-                            "data": message.data,
-                            "attributes": to_json(
-                                message.attributes, inf_nan_mode="null"
-                            ),
-                        },
-                    )
-            except Exception:
-                if self.deduplicate_by:
-                    await self.cache.forget_duplicates(self.deduplicate_by, to_publish)
-                raise
+            # Messages stay in `_unsent` until Redis accepts them, so the next
+            # flush retries them without checking them for duplicates again.
+            self._unsent.extend(to_publish)
+            while self._unsent:
+                message = self._unsent[0]
+                await self._client.xadd(
+                    self.stream,
+                    {
+                        "data": message.data,
+                        "attributes": to_json(message.attributes, inf_nan_mode="null"),
+                    },
+                )
+                self._unsent.pop(0)
 
 
 class Consumer(_Consumer):
