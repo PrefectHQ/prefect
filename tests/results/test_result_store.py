@@ -1,3 +1,4 @@
+import shutil
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -1444,6 +1445,29 @@ class TestInMemoryCacheAcrossStorages:
             return read(), refresh(), read()
 
         assert my_flow() == (1, 2, 2)
+
+    @pytest.mark.parametrize("sync", [True, False])
+    async def test_record_written_by_another_block_is_not_returned_to_that_block(
+        self,
+        storages: tuple[LocalFileSystem, LocalFileSystem],
+        tmp_path: Path,
+        sync: bool,
+    ):
+        first, second = storages
+        ResultStore(result_storage=second).write(key="key", obj="old")
+        shutil.copytree(tmp_path / "b", tmp_path / "a", dirs_exist_ok=True)
+        ResultStore(result_storage=second).write(key="key", obj="new")
+
+        @task(result_storage=second)
+        def my_task():
+            pass
+
+        store = ResultStore(result_storage=first)
+        results = [
+            (s.read("key") if sync else await s.aread("key")).result
+            for s in (store, await store.aupdate_for_task(my_task))
+        ]
+        assert results == ["old", "new"]
 
     async def test_repeated_read_does_not_go_back_to_storage(
         self,

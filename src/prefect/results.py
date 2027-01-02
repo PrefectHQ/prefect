@@ -875,7 +875,11 @@ class ResultStore(BaseModel):
                 content, backup_serializer=self.serializer
             )
 
-        if self.cache_result_in_memory:
+        # A record that another block wrote isn't cached, or that block would get it back later
+        if (
+            self.cache_result_in_memory
+            and result_record.metadata.storage_block_id == self.result_storage_block_id
+        ):
             self.cache[resolved_key_path] = result_record
         result_record.mark_persisted()
         return result_record
@@ -949,7 +953,11 @@ class ResultStore(BaseModel):
                 content, backup_serializer=self.serializer
             )
 
-        if self.cache_result_in_memory:
+        # A record that another block wrote isn't cached, or that block would get it back later
+        if (
+            self.cache_result_in_memory
+            and result_record.metadata.storage_block_id == self.result_storage_block_id
+        ):
             self.cache[resolved_key_path] = result_record
         result_record.mark_persisted()
         return result_record
