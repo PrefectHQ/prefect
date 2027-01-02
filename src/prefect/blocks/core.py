@@ -72,7 +72,13 @@ from prefect.utilities.collections import listrepr, remove_nested_keys, visit_co
 from prefect.utilities.dispatch import lookup_type, register_base_type
 from prefect.utilities.hashing import hash_objects
 from prefect.utilities.importtools import to_qualified_name
-from prefect.utilities.pydantic import handle_secret_render
+from prefect.utilities.pydantic import (
+    _extract_ser_json_config,
+    _field_has_custom_serializer,
+    _overlay_secrets_onto_json,
+    _sub_spec,
+    handle_secret_render,
+)
 from prefect.utilities.slugify import slugify
 
 if TYPE_CHECKING:
@@ -516,9 +522,17 @@ class Block(BaseModel, ABC):
 
         jsonable_self = handler(self)
         if (ctx := info.context) and ctx.get("include_secrets") is True:
-            # Add serialization mode to context so handle_secret_render knows how to process nested models
-            ctx["serialization_mode"] = info.mode
-            ctx["by_alias"] = info.by_alias
+            # Copy context to avoid mutating the caller's dict in place
+            ctx = {
+                **ctx,
+                "serialization_mode": info.mode,
+                "by_alias": info.by_alias,
+                "exclude_unset": info.exclude_unset,
+                "exclude_defaults": info.exclude_defaults,
+                "exclude_none": info.exclude_none,
+                "round_trip": info.round_trip,
+                "serialize_as_any": info.serialize_as_any,
+            }
 
             for field_name, field_info in type(self).model_fields.items():
                 field_value = getattr(self, field_name)
@@ -533,17 +547,29 @@ class Block(BaseModel, ABC):
                 else:
                     key = field_name
 
-                # Skip fields that don't contain secrets
+                # Skip excluded fields and fields that don't contain secrets
                 # as they're already properly serialized by the handler
-                if key in jsonable_self and not self._field_has_secrets(field_name):
+                if key not in jsonable_self or not self._field_has_secrets(field_name):
                     continue
 
-                # For all other fields, use visit_collection with handle_secret_render
-                jsonable_self[key] = visit_collection(
-                    expr=field_value,
-                    visit_fn=partial(handle_secret_render, context=ctx),
-                    return_data=True,
-                )
+                if info.mode == "json":
+                    jsonable_self[key] = _overlay_secrets_onto_json(
+                        field_value,
+                        jsonable_self[key],
+                        ctx,
+                        allow_positional_match=not _field_has_custom_serializer(
+                            type(self), field_name
+                        ),
+                        include=_sub_spec(info.include, field_name),
+                        exclude=_sub_spec(info.exclude, field_name),
+                        ser_config=_extract_ser_json_config(self.model_config),
+                    )
+                else:
+                    jsonable_self[key] = visit_collection(
+                        expr=field_value,
+                        visit_fn=partial(handle_secret_render, context=ctx),
+                        return_data=True,
+                    )
         extra_fields = {
             "block_type_slug": self.get_block_type_slug(),
             "_block_document_id": self._block_document_id,
@@ -722,16 +748,33 @@ class Block(BaseModel, ABC):
                 include=data_keys,
                 context={"include_secrets": include_secrets},
             )
-            # Replace non-secret, non-Block fields with their JSON representation
-            # We need to check the original field to determine if it's a secret or Block
+            # Replace non-Block fields with their JSON representation when
+            # include_secrets=True or when the field doesn't contain secrets.
+            # When include_secrets=False, Secret* objects must be preserved so
+            # BlockDocument.serialize_data obfuscates them consistently.
             for key in data_keys:
-                if key in block_document_data and key in json_data:
+                field_info = type(self).model_fields.get(key)
+                alias = (
+                    (field_info.serialization_alias or field_info.alias)
+                    if field_info
+                    else None
+                )
+                data_key = alias or key
+                if data_key in block_document_data and data_key in json_data:
                     field_value = getattr(self, key)
-                    # Only replace if the field doesn't contain secrets and is not a Block
-                    if not self._field_has_secrets(key) and not isinstance(
-                        field_value, Block
-                    ):
-                        block_document_data[key] = json_data[key]
+                    if not isinstance(field_value, Block):
+                        if include_secrets or not self._field_has_secrets(key):
+                            block_document_data[data_key] = json_data[data_key]
+                        else:
+                            block_document_data[data_key] = _overlay_secrets_onto_json(
+                                field_value,
+                                json_data[data_key],
+                                {"include_secrets": False, "by_alias": True},
+                                preserve_secrets=True,
+                                allow_positional_match=not _field_has_custom_serializer(
+                                    type(self), key
+                                ),
+                            )
         except Exception:
             # If JSON serialization fails, we'll handle it later
             pass
@@ -744,7 +787,14 @@ class Block(BaseModel, ABC):
                 isinstance(field_value, Block)
                 and field_value._block_document_id is not None
             ):
-                block_document_data[key] = {
+                field_info = type(self).model_fields.get(key)
+                alias = (
+                    (field_info.serialization_alias or field_info.alias)
+                    if field_info
+                    else None
+                )
+                data_key = alias or key
+                block_document_data[data_key] = {
                     "$ref": {"block_document_id": field_value._block_document_id}
                 }
 
@@ -1035,8 +1085,18 @@ class Block(BaseModel, ABC):
             return
         _visited.add(refs_id)
 
+        alias_to_field = {
+            alias: name
+            for name, field_info in type(self).model_fields.items()
+            if (alias := field_info.serialization_alias or field_info.alias)
+        }
         for item in block_document_references.items():
-            field_name, block_document_reference = item
+            ref_name, block_document_reference = item
+            field_name = (
+                ref_name
+                if ref_name in type(self).model_fields
+                else alias_to_field.get(ref_name, ref_name)
+            )
             nested_block = getattr(self, field_name)
             if isinstance(nested_block, Block):
                 nested_block_document_info = block_document_reference.get(

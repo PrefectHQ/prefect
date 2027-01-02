@@ -1,4 +1,5 @@
-from functools import partial
+import dataclasses
+from collections import deque
 from typing import (
     Any,
     Callable,
@@ -13,14 +14,16 @@ from typing import (
 
 from pydantic import (
     BaseModel,
+    PlainSerializer,
+    RootModel,
     Secret,
     TypeAdapter,
     ValidationError,
+    WrapSerializer,
 )
 from pydantic_core import to_jsonable_python
 from typing_extensions import Literal
 
-from prefect.utilities.collections import visit_collection
 from prefect.utilities.dispatch import get_dispatch_key, lookup_type, register_base_type
 from prefect.utilities.importtools import from_qualified_name, to_qualified_name
 from prefect.utilities.names import obfuscate
@@ -341,35 +344,535 @@ def parse_obj_as(
     return parser(data)
 
 
+def _field_has_custom_serializer(model_cls: type[Any], field_name: str) -> bool:
+    decorators = getattr(model_cls, "__pydantic_decorators__", None)
+    if decorators is not None:
+        if any(
+            name not in ("ser_model", "_ser_model")
+            for name in decorators.model_serializers
+        ):
+            return True
+        for dec in decorators.field_serializers.values():
+            if "*" in dec.info.fields or field_name in dec.info.fields:
+                return True
+    fields = getattr(model_cls, "model_fields", None) or getattr(
+        model_cls, "__pydantic_fields__", None
+    )
+    field_info = fields.get(field_name) if isinstance(fields, dict) else None
+    if field_info and any(
+        isinstance(meta, (PlainSerializer, WrapSerializer))
+        for meta in field_info.metadata
+    ):
+        return True
+    return False
+
+
+_SER_JSON_CONFIG_KEYS = (
+    "ser_json_bytes",
+    "ser_json_timedelta",
+    "ser_json_inf_nan",
+)
+
+
+def _extract_ser_json_config(
+    model_config: Any, parent_config: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    merged = dict(parent_config) if parent_config else {}
+    if isinstance(model_config, dict):
+        for key in _SER_JSON_CONFIG_KEYS:
+            if key in model_config:
+                merged[key] = model_config[key]
+    return merged or None
+
+
+def _merge_specs(all_spec: Any, key_spec: Any) -> Any:
+    if all_spec is None:
+        return key_spec
+    if key_spec is None:
+        return all_spec
+    if key_spec is True or key_spec is Ellipsis:
+        return True
+    if all_spec is True or all_spec is Ellipsis:
+        return key_spec
+    if not isinstance(all_spec, (set, dict)):
+        return key_spec
+    if not isinstance(key_spec, (set, dict)):
+        return all_spec
+    if isinstance(all_spec, set) and isinstance(key_spec, set):
+        return all_spec | key_spec
+    dict_a = (
+        {k: True for k in all_spec} if isinstance(all_spec, set) else dict(all_spec)
+    )
+    dict_b = (
+        {k: True for k in key_spec} if isinstance(key_spec, set) else dict(key_spec)
+    )
+    merged: dict[Any, Any] = dict(dict_a)
+    for k, v in dict_b.items():
+        merged[k] = _merge_specs(merged[k], v) if k in merged else v
+    return merged
+
+
+def _sub_spec(spec: Any, key: Any) -> Any:
+    if isinstance(spec, dict):
+        has_key = key in spec
+        has_all = "__all__" in spec
+        if has_key and has_all:
+            merged = _merge_specs(spec["__all__"], spec[key])
+            return merged if isinstance(merged, (set, dict)) else None
+        if has_key:
+            sub = spec[key]
+            return sub if isinstance(sub, (set, dict)) else None
+        if has_all:
+            sub = spec["__all__"]
+            return sub if isinstance(sub, (set, dict)) else None
+    return None
+
+
+def _normalize_sequence_spec(spec: Any, length: int) -> Any:
+    if isinstance(spec, set):
+        return {
+            k + length
+            if isinstance(k, int) and not isinstance(k, bool) and k < 0
+            else k
+            for k in spec
+        }
+    if isinstance(spec, dict):
+        return {
+            (
+                k + length
+                if isinstance(k, int) and not isinstance(k, bool) and k < 0
+                else k
+            ): v
+            for k, v in spec.items()
+        }
+    return spec
+
+
+def _filter_sequence_items(
+    raw_items: list[Any], include: Any, exclude: Any
+) -> list[tuple[Any, Any, Any]]:
+    length = len(raw_items)
+    include = _normalize_sequence_spec(include, length)
+    exclude = _normalize_sequence_spec(exclude, length)
+    filtered: list[tuple[Any, Any, Any]] = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(include, set):
+            if idx not in include and "__all__" not in include:
+                continue
+        elif isinstance(include, dict):
+            if idx in include:
+                if include[idx] is False:
+                    continue
+            elif "__all__" in include:
+                if include["__all__"] is False:
+                    continue
+            else:
+                continue
+
+        if isinstance(exclude, set):
+            if idx in exclude or "__all__" in exclude:
+                continue
+        elif isinstance(exclude, dict):
+            exc_val = exclude[idx] if idx in exclude else exclude.get("__all__")
+            if exc_val is True or exc_val is Ellipsis:
+                continue
+
+        filtered.append((item, _sub_spec(include, idx), _sub_spec(exclude, idx)))
+    return filtered
+
+
+def _json_dict_key(key: Any, ser_config: dict[str, Any] | None) -> Any:
+    json_map = (
+        TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
+            {key: None}, mode="json"
+        )
+        if ser_config
+        else to_jsonable_python({key: None})
+    )
+    return next(iter(json_map.keys()))
+
+
+def _dump_json_candidate(
+    item: Any,
+    context: dict[str, Any],
+    *,
+    include: Any = None,
+    exclude: Any = None,
+    ser_config: dict[str, Any] | None = None,
+) -> Any:
+    by_alias = context.get("by_alias")
+    kwargs: dict[str, Any] = {
+        "mode": "json",
+        "by_alias": by_alias,
+        "include": include,
+        "exclude": exclude,
+        "exclude_unset": bool(context.get("exclude_unset", False)),
+        "exclude_defaults": bool(context.get("exclude_defaults", False)),
+        "exclude_none": bool(context.get("exclude_none", False)),
+        "round_trip": bool(context.get("round_trip", False)),
+        "serialize_as_any": bool(context.get("serialize_as_any", False)),
+        "context": context,
+    }
+    if isinstance(item, BaseModel):
+        return item.model_dump(**kwargs)
+    try:
+        adapter = (
+            TypeAdapter(type(item), config=cast(Any, ser_config))
+            if ser_config
+            else TypeAdapter(type(item))
+        )
+        return adapter.dump_python(item, **kwargs)
+    except Exception:
+        fallback = (
+            TypeAdapter(object, config=cast(Any, ser_config))
+            if ser_config
+            else TypeAdapter(object)
+        )
+        return fallback.dump_python(item, **kwargs)
+
+
+def _overlay_secrets_onto_json(
+    raw_value: object,
+    json_value: object,
+    context: dict[str, Any],
+    *,
+    preserve_secrets: bool = False,
+    allow_positional_match: bool = True,
+    include: Any = None,
+    exclude: Any = None,
+    ser_config: dict[str, Any] | None = None,
+) -> object:
+    """
+    Overlay unwrapped (or obfuscated) secret values onto a JSON-mode serialization
+    result, preserving Pydantic's JSON output for all non-secret values (custom
+    serializers, excluded fields, aliases, and JSON-stringified dict keys).
+
+    When `preserve_secrets=True`, secret objects are kept as-is instead of being
+    unwrapped or obfuscated so downstream serializers (such as
+    `BlockDocument.serialize_data`) can handle them.
+    """
+    if hasattr(raw_value, "get_secret_value"):
+        if preserve_secrets:
+            return raw_value
+        include_secrets = bool(context.get("include_secrets", False))
+        secret_value = (
+            cast(Secret[object], raw_value).get_secret_value()
+            if include_secrets
+            else obfuscate(raw_value)
+        )
+        json_secret = _dump_json_candidate(
+            secret_value,
+            context,
+            include=include,
+            exclude=exclude,
+            ser_config=ser_config,
+        )
+        if include_secrets:
+            return _overlay_secrets_onto_json(
+                secret_value,
+                json_secret,
+                context,
+                preserve_secrets=preserve_secrets,
+                allow_positional_match=allow_positional_match,
+                include=include,
+                exclude=exclude,
+                ser_config=ser_config,
+            )
+        return json_secret
+    if isinstance(raw_value, RootModel):
+        child_ser_config = _extract_ser_json_config(raw_value.model_config, ser_config)
+        return _overlay_secrets_onto_json(
+            raw_value.root,
+            json_value,
+            context,
+            preserve_secrets=preserve_secrets,
+            allow_positional_match=(
+                allow_positional_match
+                and not _field_has_custom_serializer(type(raw_value), "root")
+            ),
+            include=include,
+            exclude=exclude,
+            ser_config=child_ser_config,
+        )
+    if isinstance(raw_value, BaseModel) and isinstance(json_value, dict):
+        result: dict[Any, Any] = dict(json_value)
+        child_ser_config = _extract_ser_json_config(raw_value.model_config, ser_config)
+        by_alias = context.get("by_alias")
+        if by_alias is None:
+            use_alias = bool(raw_value.model_config.get("serialize_by_alias"))
+        else:
+            use_alias = bool(by_alias)
+        for field_name, field_info in type(raw_value).model_fields.items():
+            alias = field_info.serialization_alias or field_info.alias
+            key = alias if (use_alias and alias) else field_name
+            if key not in result:
+                continue
+            field_allow_positional = (
+                allow_positional_match
+                and not _field_has_custom_serializer(type(raw_value), field_name)
+            )
+            result[key] = _overlay_secrets_onto_json(
+                getattr(raw_value, field_name),
+                result[key],
+                context,
+                preserve_secrets=preserve_secrets,
+                allow_positional_match=field_allow_positional,
+                include=_sub_spec(include, field_name),
+                exclude=_sub_spec(exclude, field_name),
+                ser_config=child_ser_config,
+            )
+        if raw_value.model_extra:
+            for extra_key, extra_val in raw_value.model_extra.items():
+                if extra_key in result:
+                    result[extra_key] = _overlay_secrets_onto_json(
+                        extra_val,
+                        result[extra_key],
+                        context,
+                        preserve_secrets=preserve_secrets,
+                        allow_positional_match=allow_positional_match,
+                        include=_sub_spec(include, extra_key),
+                        exclude=_sub_spec(exclude, extra_key),
+                        ser_config=child_ser_config,
+                    )
+        return result
+    if (
+        dataclasses.is_dataclass(raw_value)
+        and not isinstance(raw_value, type)
+        and isinstance(json_value, dict)
+    ):
+        result = dict(json_value)
+        dc_config = getattr(type(raw_value), "__pydantic_config__", None)
+        child_ser_config = _extract_ser_json_config(dc_config, ser_config)
+        dc_pydantic_fields = getattr(type(raw_value), "__pydantic_fields__", None)
+        by_alias = context.get("by_alias")
+        if by_alias is None:
+            use_alias = bool(
+                isinstance(dc_config, dict) and dc_config.get("serialize_by_alias")
+            )
+        else:
+            use_alias = bool(by_alias)
+        for dc_field in dataclasses.fields(raw_value):
+            field_info = (
+                dc_pydantic_fields.get(dc_field.name)
+                if isinstance(dc_pydantic_fields, dict)
+                else None
+            )
+            alias = (
+                (field_info.serialization_alias or field_info.alias)
+                if field_info is not None
+                else None
+            )
+            key = alias if (use_alias and alias) else dc_field.name
+            if key in result:
+                field_allow_positional = (
+                    allow_positional_match
+                    and not _field_has_custom_serializer(type(raw_value), dc_field.name)
+                )
+                result[key] = _overlay_secrets_onto_json(
+                    getattr(raw_value, dc_field.name),
+                    result[key],
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    allow_positional_match=field_allow_positional,
+                    include=_sub_spec(include, dc_field.name),
+                    exclude=_sub_spec(exclude, dc_field.name),
+                    ser_config=child_ser_config,
+                )
+        return result
+    if isinstance(raw_value, (list, tuple, deque, set, frozenset)) and isinstance(
+        json_value, list
+    ):
+        raw_items = list(raw_value)
+        if isinstance(raw_value, (list, tuple, deque)) and (
+            include is not None or exclude is not None
+        ):
+            filtered_items = _filter_sequence_items(raw_items, include, exclude)
+        else:
+            filtered_items = [(item, None, None) for item in raw_items]
+        if allow_positional_match and len(filtered_items) == len(json_value):
+            return [
+                _overlay_secrets_onto_json(
+                    item,
+                    j,
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    include=item_inc,
+                    exclude=item_exc,
+                    ser_config=ser_config,
+                )
+                for (item, item_inc, item_exc), j in zip(filtered_items, json_value)
+            ]
+        raw_json_items = [
+            _dump_json_candidate(
+                item,
+                context,
+                include=item_inc,
+                exclude=item_exc,
+                ser_config=ser_config,
+            )
+            for item, item_inc, item_exc in filtered_items
+        ]
+        same_length = len(filtered_items) == len(json_value)
+        used_indices: set[int] = set()
+        overlaid: list[Any] = []
+        for pos, j in enumerate(json_value):
+            matching_indices = [
+                idx
+                for idx, raw_j in enumerate(raw_json_items)
+                if idx not in used_indices and raw_j == j
+            ]
+            chosen: int | None = None
+            if len(matching_indices) == 1 or (
+                len(matching_indices) > 1
+                and all(
+                    filtered_items[idx][0] == filtered_items[matching_indices[0]][0]
+                    for idx in matching_indices[1:]
+                )
+            ):
+                chosen = matching_indices[0]
+            elif same_length and pos in matching_indices:
+                chosen = pos
+            if chosen is not None:
+                used_indices.add(chosen)
+                item, item_inc, item_exc = filtered_items[chosen]
+                overlaid.append(
+                    _overlay_secrets_onto_json(
+                        item,
+                        j,
+                        context,
+                        preserve_secrets=preserve_secrets,
+                        include=item_inc,
+                        exclude=item_exc,
+                        ser_config=ser_config,
+                    )
+                )
+            else:
+                overlaid.append(j)
+        return overlaid
+    if isinstance(raw_value, dict) and isinstance(json_value, dict):
+        raw_dict = cast(dict[Any, Any], raw_value)
+        include_secrets = bool(context.get("include_secrets", False))
+        if (
+            include_secrets
+            and not preserve_secrets
+            and any(hasattr(k, "get_secret_value") for k in raw_dict)
+        ):
+            rebuilt: dict[Any, Any] = {}
+            for k, v in raw_dict.items():
+                if isinstance(include, set):
+                    if k not in include and "__all__" not in include:
+                        continue
+                elif isinstance(include, dict):
+                    inc_val = include[k] if k in include else include.get("__all__")
+                    if (k not in include and "__all__" not in include) or (
+                        inc_val is False
+                    ):
+                        continue
+                if isinstance(exclude, set):
+                    if k in exclude or "__all__" in exclude:
+                        continue
+                elif isinstance(exclude, dict):
+                    exc_val = exclude[k] if k in exclude else exclude.get("__all__")
+                    if exc_val is True or exc_val is Ellipsis:
+                        continue
+
+                val_inc = _sub_spec(include, k)
+                val_exc = _sub_spec(exclude, k)
+                if hasattr(k, "get_secret_value"):
+                    try:
+                        masked_key = _json_dict_key(k, ser_config)
+                    except Exception:
+                        masked_key = None
+                    if masked_key is None or masked_key not in json_value:
+                        continue
+                    unwrapped_k = cast(Secret[object], k).get_secret_value()
+                    target_key = _json_dict_key(unwrapped_k, ser_config)
+                    json_v = _dump_json_candidate(
+                        v,
+                        context,
+                        include=val_inc,
+                        exclude=val_exc,
+                        ser_config=ser_config,
+                    )
+                    if not allow_positional_match and json_v != json_value[masked_key]:
+                        continue
+                else:
+                    if k in json_value:
+                        target_key = k
+                    elif not isinstance(k, str):
+                        try:
+                            target_key = _json_dict_key(k, ser_config)
+                        except Exception:
+                            continue
+                        if target_key not in json_value:
+                            continue
+                    else:
+                        continue
+                    json_v = json_value[target_key]
+                rebuilt[target_key] = _overlay_secrets_onto_json(
+                    v,
+                    json_v,
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    allow_positional_match=allow_positional_match,
+                    include=val_inc,
+                    exclude=val_exc,
+                    ser_config=ser_config,
+                )
+            return rebuilt
+
+        result = dict(json_value)
+        for k, v in raw_dict.items():
+            if k in result:
+                target_key = k
+            elif not isinstance(k, str):
+                try:
+                    target_key = _json_dict_key(k, ser_config)
+                except Exception:
+                    continue
+                if target_key not in result:
+                    continue
+            else:
+                continue
+            result[target_key] = _overlay_secrets_onto_json(
+                v,
+                result[target_key],
+                context,
+                preserve_secrets=preserve_secrets,
+                allow_positional_match=allow_positional_match,
+                include=_sub_spec(include, k),
+                exclude=_sub_spec(exclude, k),
+                ser_config=ser_config,
+            )
+        return result
+    return json_value
+
+
 def handle_secret_render(value: object, context: dict[str, Any]) -> object:
     if hasattr(value, "get_secret_value"):
-        return (
+        include_secrets = bool(context.get("include_secrets", False))
+        secret_value = (
             cast(Secret[object], value).get_secret_value()
-            if context.get("include_secrets", False)
+            if include_secrets
             else obfuscate(value)
         )
+        if context.get("serialization_mode") == "json":
+            json_secret = _dump_json_candidate(secret_value, context)
+            if include_secrets:
+                return _overlay_secrets_onto_json(secret_value, json_secret, context)
+            return json_secret
+        return secret_value
     elif isinstance(value, BaseModel):
         # Pass the serialization mode if available in context
         mode = context.get("serialization_mode", "python")
-        by_alias = context.get("by_alias", False)
+        by_alias = context.get("by_alias")
         if mode == "json":
-            # For JSON mode with nested models, we need to recursively process fields
-            # because regular Pydantic models don't understand include_secrets
-
-            json_data = value.model_dump(mode="json", by_alias=by_alias)
-            for field_name, field_info in type(value).model_fields.items():
-                field_value = getattr(value, field_name)
-                alias = field_info.serialization_alias or field_info.alias
-                if by_alias and alias:
-                    key = alias
-                else:
-                    key = field_name
-                json_data[key] = visit_collection(
-                    expr=field_value,
-                    visit_fn=partial(handle_secret_render, context=context),
-                    return_data=True,
-                )
-            return json_data
+            # Overlay secret values onto Pydantic's JSON output so custom serializers,
+            # Field(exclude=True), aliases, and non-string dict keys are preserved.
+            json_data = value.model_dump(
+                mode="json", by_alias=by_alias, context=context
+            )
+            return _overlay_secrets_onto_json(value, json_data, context)
         else:
             return value.model_dump(by_alias=by_alias, context=context)
     return value

@@ -1,5 +1,6 @@
 import abc
 import collections.abc
+import dataclasses
 import json
 import warnings
 from textwrap import dedent
@@ -13,10 +14,12 @@ from packaging.version import Version
 from pydantic import (
     AliasPath,
     BaseModel,
+    ConfigDict,
     Field,
     SecretBytes,
     SecretStr,
     ValidationError,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -2331,6 +2334,232 @@ class TestSaveBlock:
         assert updated_block.version == SemanticVersion(2, 0, 0)
         assert str(updated_block.version) == "2.0.0"
 
+    async def test_save_and_load_block_with_nested_secrets_and_semantic_version(
+        self, unique_block_slug
+    ):
+        """Test saving/loading a block with nested secrets, SemanticVersion, custom serializer, aliases, and Field(exclude=True)."""
+        slug = unique_block_slug("blocknestedsecretssemver")
+
+        class NestedConfigWithSerializer(BaseModel):
+            api_key: SecretStr
+            version: SemanticVersion
+            hidden: str = Field(default="internal", exclude=True)
+
+            @field_serializer("version")
+            def serialize_version(self, v: SemanticVersion) -> str:
+                return str(v)
+
+        class NestedConfigPlain(BaseModel):
+            token: SecretStr
+            version: SemanticVersion
+
+        class BlockWithNestedSecretsAndSemVer(Block):
+            _block_type_slug = slug
+            config: NestedConfigWithSerializer
+            plain_config: NestedConfigPlain
+            aliased_version: SemanticVersion = Field(alias="aliasedVersion")
+            internal_note: str = Field(default="skip-me", exclude=True)
+
+        block = BlockWithNestedSecretsAndSemVer(
+            config=NestedConfigWithSerializer(
+                api_key=SecretStr("s3cr3t"),
+                version=SemanticVersion.parse("1.2.3"),
+            ),
+            plain_config=NestedConfigPlain(
+                token=SecretStr("t0k3n"),
+                version=SemanticVersion.parse("4.5.6"),
+            ),
+            aliasedVersion=SemanticVersion.parse("7.8.9"),
+        )
+
+        # Verify include_secrets=False still preserves SecretStr objects and obfuscates to 8 asterisks
+        doc_no_secrets = block._to_block_document(
+            name="check-no-secrets",
+            block_schema_id=uuid4(),
+            block_type_id=uuid4(),
+            include_secrets=False,
+        )
+        assert isinstance(doc_no_secrets.data["config"]["api_key"], SecretStr)
+        assert doc_no_secrets.data["aliasedVersion"] == "7.8.9"
+        assert "internal_note" not in doc_no_secrets.data
+        assert "hidden" not in doc_no_secrets.data["config"]
+        assert doc_no_secrets.model_dump(mode="json")["data"]["config"]["api_key"] == (
+            "********"
+        )
+
+        # Verify save() and load() round-trip cleanly
+        block_name = f"test-nested-secrets-semver-{uuid4()}"
+        await block.save(block_name)
+
+        loaded = await BlockWithNestedSecretsAndSemVer.load(block_name)
+        assert loaded.config.api_key.get_secret_value() == "s3cr3t"
+        assert loaded.config.version == SemanticVersion(1, 2, 3)
+        assert loaded.plain_config.token.get_secret_value() == "t0k3n"
+        assert loaded.plain_config.version == SemanticVersion(4, 5, 6)
+        assert loaded.aliased_version == SemanticVersion(7, 8, 9)
+
+    async def test_save_and_load_aliased_child_block_reference(self, unique_block_slug):
+        """Aliased saved child block references should load with metadata intact."""
+        child_slug = unique_block_slug("aliasedchild")
+        parent_slug = unique_block_slug("aliasedparent")
+
+        class ChildBlock(Block):
+            _block_type_slug = child_slug
+            value: str
+
+        class ParentBlock(Block):
+            _block_type_slug = parent_slug
+            child: ChildBlock = Field(alias="childConfig")
+
+        child = ChildBlock(value="hello")
+        child_name = f"child-{uuid4()}"
+        await child.save(child_name)
+        assert child._block_document_id is not None
+
+        parent = ParentBlock(childConfig=child)
+        parent_name = f"parent-{uuid4()}"
+        await parent.save(parent_name)
+
+        loaded_parent = await ParentBlock.load(parent_name)
+        assert loaded_parent.child.value == "hello"
+        assert loaded_parent.child._block_document_id == child._block_document_id
+
+    async def test_save_and_load_block_with_secret_set_and_sorted_accounts(
+        self, unique_block_slug
+    ):
+        """Sets of secrets and JSON-reordered credential lists must round-trip accurately."""
+        slug = unique_block_slug("secretsetandsorted")
+
+        class Account(BaseModel):
+            username: str
+            token: SecretStr
+            note: str | None = None
+
+        class AccountBlock(Block):
+            _block_type_slug = slug
+            tokens: set[SecretStr]
+            accounts: list[Account]
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(self, v: list[Account]) -> list[Account]:
+                return sorted(v, key=lambda a: a.username)
+
+        block = AccountBlock(
+            tokens={SecretStr("tok-1"), SecretStr("tok-2")},
+            accounts=[
+                Account(username="bob", token=SecretStr("bob-secret")),
+                Account(username="alice", token=SecretStr("alice-secret")),
+            ],
+        )
+        dumped_no_none = block.model_dump(
+            mode="json",
+            exclude_none=True,
+            context={"include_secrets": True},
+        )
+        assert dumped_no_none["accounts"] == [
+            {"username": "alice", "token": "alice-secret"},
+            {"username": "bob", "token": "bob-secret"},
+        ]
+        block_name = f"account-block-{uuid4()}"
+        await block.save(block_name)
+
+        loaded = await AccountBlock.load(block_name)
+        assert {t.get_secret_value() for t in loaded.tokens} == {"tok-1", "tok-2"}
+        assert [(a.username, a.token.get_secret_value()) for a in loaded.accounts] == [
+            ("alice", "alice-secret"),
+            ("bob", "bob-secret"),
+        ]
+
+    async def test_json_dump_list_element_exclude_and_dataclass_secret_round_trip(
+        self, unique_block_slug
+    ):
+        """List element exclusion and nested dataclasses with secrets must preserve credentials."""
+        slug = unique_block_slug("listexcludedataclass")
+
+        @dataclasses.dataclass
+        class DataclassCreds:
+            secret: SecretStr
+
+        class NestedConfig(BaseModel):
+            api_key: SecretStr
+            dc: DataclassCreds
+
+        class TokenBlock(Block):
+            _block_type_slug = slug
+            tokens: list[SecretStr]
+            config: NestedConfig
+
+        block = TokenBlock(
+            tokens=[SecretStr("tok-0"), SecretStr("tok-1")],
+            config=NestedConfig(
+                api_key=SecretStr("api-secret"),
+                dc=DataclassCreds(secret=SecretStr("dc-secret")),
+            ),
+        )
+
+        dumped = block.model_dump(
+            mode="json",
+            exclude={"tokens": {0}},
+            context={"include_secrets": True},
+        )
+        assert dumped["tokens"] == ["tok-1"]
+        assert dumped["config"] == {
+            "api_key": "api-secret",
+            "dc": {"secret": "dc-secret"},
+        }
+
+        dumped_neg = block.model_dump(
+            mode="json",
+            include={"tokens": {-1}},
+            context={"include_secrets": True},
+        )
+        assert dumped_neg["tokens"] == ["tok-1"]
+
+        dumped_ellipsis_exc = block.model_dump(
+            mode="json",
+            exclude={"tokens": {0: ...}},
+            context={"include_secrets": True},
+        )
+        assert dumped_ellipsis_exc["tokens"] == ["tok-1"]
+
+        block_name = f"token-block-{uuid4()}"
+        await block.save(block_name)
+        loaded = await TokenBlock.load(block_name)
+        assert [t.get_secret_value() for t in loaded.tokens] == ["tok-0", "tok-1"]
+        assert loaded.config.api_key.get_secret_value() == "api-secret"
+        assert loaded.config.dc.secret.get_secret_value() == "dc-secret"
+
+    def test_json_dump_merged_sequence_selectors_and_base64_secret_bytes(
+        self, unique_block_slug
+    ):
+        """Merged __all__/index include selectors and ser_json_bytes config must work."""
+        slug = unique_block_slug("mergedselectorsb64")
+
+        class BytesAndNestedListBlock(Block):
+            _block_type_slug = slug
+            model_config = ConfigDict(ser_json_bytes="base64")
+            tokens: list[list[SecretStr]]
+            raw_bytes: SecretBytes
+
+        block = BytesAndNestedListBlock(
+            tokens=[[SecretStr("a"), SecretStr("b")]],
+            raw_bytes=SecretBytes(b"\xff"),
+        )
+        dumped = block.model_dump(
+            mode="json",
+            include={"tokens": {"__all__": {0}, 0: {1}}, "raw_bytes": True},
+            context={"include_secrets": True},
+        )
+        assert dumped["tokens"] == [["a", "b"]]
+        assert dumped["raw_bytes"] == "_w=="
+
+        dumped_ellipsis = block.model_dump(
+            mode="json",
+            include={"tokens": {"__all__": ..., 0: {0}}},
+            context={"include_secrets": True},
+        )
+        assert dumped_ellipsis["tokens"] == [["a"]]
+
 
 class TestToBlockType:
     def test_to_block_type_from_block(self, test_block: Type[Block]):
@@ -3351,6 +3580,71 @@ class TestDumpSecrets:
                 }
             ).decode()
         )
+
+    def test_dump_json_nested_model_preserves_custom_serializers_and_excludes(self):
+        class NestedConfig(BaseModel):
+            api_key: SecretStr
+            version: SemanticVersion
+            tag: str
+            hidden: str = Field(default="internal", exclude=True)
+            int_secrets: dict[int, SecretStr] = Field(
+                default_factory=lambda: {1: SecretStr("one")}
+            )
+
+            @field_serializer("version")
+            def serialize_version(self, v: SemanticVersion) -> str:
+                return str(v)
+
+            @field_serializer("tag")
+            def serialize_tag(self, v: str) -> str:
+                return f"formatted:{v}"
+
+        class ConfigBlock(Block):
+            config: NestedConfig
+            extra_field: str = "keep"
+            internal_note: str = Field(default="skip-me", exclude=True)
+
+        block = ConfigBlock(
+            config=NestedConfig(
+                api_key=SecretStr("s3cr3t"),
+                version=SemanticVersion.parse("1.2.3"),
+                tag="prod",
+            )
+        )
+
+        ctx = {"include_secrets": True}
+        dumped = block.model_dump(mode="json", context=ctx)
+        assert ctx == {"include_secrets": True}
+        assert dumped == {
+            "config": {
+                "api_key": "s3cr3t",
+                "version": "1.2.3",
+                "tag": "formatted:prod",
+                "int_secrets": {"1": "one"},
+            },
+            "extra_field": "keep",
+            "block_type_slug": "configblock",
+        }
+
+        dumped_json = json.loads(
+            block.model_dump_json(context={"include_secrets": True})
+        )
+        assert dumped_json == dumped
+
+        # Runtime include/exclude must also be respected without re-inserting fields
+        assert block.model_dump(
+            mode="json",
+            include={"config"},
+            context={"include_secrets": True},
+        ) == {"config": dumped["config"]}
+        assert block.model_dump(
+            mode="json",
+            exclude={"extra_field"},
+            context={"include_secrets": True},
+        ) == {
+            "config": dumped["config"],
+            "block_type_slug": "configblock",
+        }
 
 
 @patch("prefect.blocks.core.load_prefect_collections")
