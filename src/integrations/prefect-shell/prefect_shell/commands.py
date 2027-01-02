@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+from bisect import bisect_left
 from contextlib import AsyncExitStack, ExitStack, contextmanager
 from contextvars import copy_context
-from typing import IO, Any, Generator, Optional, Union
+from typing import IO, Any, AsyncIterator, Generator, Optional, Union
 
 import anyio
-from anyio.abc import Process
+from anyio.abc import ByteReceiveStream, Process
 from anyio.streams.text import TextReceiveStream
 from pydantic import DirectoryPath, Field, PrivateAttr
 
@@ -122,6 +123,84 @@ def _script_command(shell: str, script_path: str) -> list[str]:
     return [shell, script_path]
 
 
+async def _read_complete_lines(stream: ByteReceiveStream) -> AsyncIterator[str]:
+    """Read text from `stream` one line at a time.
+
+    A pipe read can stop partway through a line. Holding the unfinished line
+    back until the rest of it arrives keeps that line from being cut in two
+    (GH #13080). Each line is yielded on its own, so a long line never shares
+    a piece, or the log record made from it, with the lines after it. Each
+    piece except a final unterminated line ends with a line break.
+    """
+    unfinished: list[str] = []
+    async for text in TextReceiveStream(stream):
+        if unfinished:
+            end, newline, text = text.partition("\n")
+            unfinished.append(end)
+            if not newline:
+                continue
+            yield "".join([*unfinished, newline])
+            unfinished.clear()
+        *lines, rest = text.split("\n")
+        for line in lines:
+            yield line + "\n"
+        if rest:
+            unfinished.append(rest)
+    if unfinished:
+        yield "".join(unfinished)
+
+
+class _OutputLines:
+    """Adds the output lines of one or more streams to `output` as they arrive.
+
+    Each stream ends up with what one `rstrip()` of its whole output would
+    give: once the stream is complete, `finish` strips its last non-blank line
+    in place and removes the blank lines after it.
+    """
+
+    def __init__(self, output: list[str], sep: str) -> None:
+        self._output = output
+        self._sep = sep
+        # Per stream: the index of its last non-blank line and the indices of
+        # the blank lines after it.
+        self._last_index: dict[str, int] = {}
+        self._blank_indices: dict[str, list[int]] = {}
+
+    def add(self, stream: str, piece: str) -> None:
+        """Add the lines of a `_read_complete_lines` piece from `stream`."""
+        blank_indices = self._blank_indices.setdefault(stream, [])
+        for line in piece.removesuffix("\n").removesuffix("\r").split(self._sep):
+            if line.strip():
+                self._last_index[stream] = len(self._output)
+                blank_indices.clear()
+            else:
+                blank_indices.append(len(self._output))
+            self._output.append(line)
+
+    def finish(self, stream: str) -> None:
+        """Strip the end of `stream`'s output once it is complete."""
+        last_index = self._last_index.pop(stream, None)
+        blank_indices = self._blank_indices.pop(stream, [])
+        if last_index is not None:
+            self._output[last_index] = self._output[last_index].rstrip()
+        elif blank_indices:
+            # Output of only blank lines strips to one empty line.
+            self._output[blank_indices.pop(0)] = ""
+        if not blank_indices:
+            return
+        # Remove the blank lines in one pass, then move the other streams'
+        # indices back by the number of removed lines before them.
+        removed = set(blank_indices)
+        first = blank_indices[0]
+        self._output[first:] = [
+            self._output[i] for i in range(first, len(self._output)) if i not in removed
+        ]
+        for other, index in self._last_index.items():
+            self._last_index[other] = index - bisect_left(blank_indices, index)
+        for indices in self._blank_indices.values():
+            indices[:] = [i - bisect_left(blank_indices, i) for i in indices]
+
+
 @task
 async def shell_run_command(
     command: str,
@@ -196,6 +275,7 @@ async def shell_run_command(
         shell_command = _script_command(shell, tmp.name)
 
         lines: list[str] = []
+        output_lines = _OutputLines(lines, "\n")
         stderr_tail = bytearray()
         stderr_truncated = False
         stderr_complete = False
@@ -218,9 +298,11 @@ async def shell_run_command(
             # full stderr pipe never closes stdout or exits.
             stderr_reader = asyncio.create_task(read_stderr())
             try:
-                async for text in TextReceiveStream(process.stdout):
-                    logger.log(level=stream_level, msg=text)
-                    lines.extend(text.rstrip().split("\n"))
+                async for text in _read_complete_lines(process.stdout):
+                    if not text.isspace():
+                        logger.log(level=stream_level, msg=text)
+                    output_lines.add("stdout", text)
+                output_lines.finish("stdout")
 
                 await process.wait()
                 if process.returncode:
@@ -312,15 +394,18 @@ class ShellProcess(JobRun[list[str]]):
         )
         return prefix + text
 
-    async def _capture_output(self, source: Any, output_label: str):
+    async def _capture_output(
+        self, source: Any, output_label: str, output_lines: _OutputLines
+    ):
         """
         Capture output from source (async version for anyio Process).
         """
-        async for output in TextReceiveStream(source):
-            text = output.rstrip()
-            if self._shell_operation.stream_output:
+        async for output in _read_complete_lines(source):
+            if self._shell_operation.stream_output and not output.isspace():
+                text = output.removesuffix("\n").removesuffix("\r")
                 self.logger.info(self._format_output_log(output_label, text))
-            self._output.extend(text.split(os.linesep))
+            output_lines.add(output_label, output)
+        output_lines.finish(output_label)
 
     def _capture_output_sync(
         self,
@@ -352,9 +437,10 @@ class ShellProcess(JobRun[list[str]]):
 
         self.logger.debug(f"Waiting for PID {self.pid} to complete.")
 
+        output_lines = _OutputLines(self._output, os.linesep)
         await asyncio.gather(
-            self._capture_output(self._process.stdout, "stream output"),
-            self._capture_output(self._process.stderr, "stderr"),
+            self._capture_output(self._process.stdout, "stream output", output_lines),
+            self._capture_output(self._process.stderr, "stderr", output_lines),
         )
         await self._process.wait()
 
