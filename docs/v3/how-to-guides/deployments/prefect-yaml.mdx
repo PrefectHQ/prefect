@@ -925,6 +925,47 @@ Each time a step runs, the following actions take place in order:
 
 To update a deployment, make any desired changes to the `prefect.yaml` file, and run `prefect deploy`. Running just this command will prompt you to select a deployment interactively, or you may specify the deployment to update with `--name your-deployment`.
 
+### Copy settings from the UI
+
+Changes you make in the UI don't update your local `prefect.yaml`.
+Before you redeploy, inspect the deployment in the same workspace where you
+made the changes. Use the flow name followed by the deployment name.
+
+```bash
+prefect deployment inspect daily-report/production --output json
+```
+
+Copy the settings you want to keep into the existing `production` entry under
+`deployments`. Map `work_pool_name` to `work_pool.name` and `work_queue_name` to
+`work_pool.work_queue_name`. For each cron schedule, move the fields inside
+`schedule` up one level alongside `active`. Keep the `slug` if the schedule has one.
+
+<Warning>
+Include every schedule you want to keep in `schedules`, and copy each schedule's
+`parameters` alongside `active`. For schedules without slugs, redeploying can
+remove omitted schedules and clear parameter overrides you leave out.
+</Warning>
+
+The following example runs at 9 AM on weekdays in New York. It uses the
+`priority` queue in the `reports` work pool.
+
+```yaml
+work_pool:
+  name: reports
+  work_queue_name: priority
+schedules:
+  - cron: "0 9 * * 1-5"
+    timezone: America/New_York
+    active: true
+```
+
+Keep your existing entrypoint, deployment steps, and references to blocks or
+variables. The JSON describes the deployed configuration and can contain
+resolved values. Avoid committing the full output to version control.
+
+After you run `prefect deploy --name production`, run the inspect command
+again to verify the settings.
+
 ## Further reading
 
 Now that you are familiar with creating deployments, you can explore infrastructure options for running your deployments:
