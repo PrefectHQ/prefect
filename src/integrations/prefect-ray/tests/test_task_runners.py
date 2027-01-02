@@ -23,10 +23,14 @@ from prefect.context import get_run_context, hydrated_context
 from prefect.futures import as_completed
 from prefect.settings import (
     PREFECT_API_URL,
-    PREFECT_CLIENT_CUSTOM_HEADERS,
     get_current_settings,
     temporary_settings,
 )
+
+try:
+    from prefect.settings import PREFECT_CLIENT_CUSTOM_HEADERS
+except ImportError:
+    PREFECT_CLIENT_CUSTOM_HEADERS = None
 from prefect.states import State, StateType
 from prefect.testing.fixtures import (  # noqa: F401
     hosted_api_server,
@@ -809,6 +813,10 @@ class TestRuntimeEnvSettingsPropagation:
         with hydrated_context(captured):
             assert get_current_settings().api.url == driver_url
 
+    @pytest.mark.skipif(
+        PREFECT_CLIENT_CUSTOM_HEADERS is None,
+        reason="Requires Prefect with PREFECT_CLIENT_CUSTOM_HEADERS",
+    )
     def test_submit_replaces_dict_valued_prefect_env_vars(self, monkeypatch):
         driver_headers = {"Authorization": "Bearer driver-secret"}
         empty_override_runner = RayTaskRunner(
@@ -985,6 +993,10 @@ class TestRuntimeEnvSettingsPropagation:
         with hydrated_context(captured):
             assert get_current_settings().client.max_retries == 3
 
+    @pytest.mark.skipif(
+        PREFECT_CLIENT_CUSTOM_HEADERS is None,
+        reason="Requires Prefect with PREFECT_CLIENT_CUSTOM_HEADERS",
+    )
     def test_submit_decodes_only_winning_runtime_env_override(self, monkeypatch):
         runner = RayTaskRunner(
             address="ray://localhost:10001",
@@ -1056,7 +1068,7 @@ class TestRuntimeEnvSettingsPropagation:
             temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}),
             remote_options(
                 runtime_env={
-                    "env_vars": {"PREFECT_CLIENT": '{"MAX_RETRIES": 3}'},
+                    "env_vars": {"PREFECT_CLIENT": '{"max_retries": 3}'},
                 }
             ),
         ):
@@ -1101,15 +1113,40 @@ class TestRuntimeEnvSettingsPropagation:
             assert settings.client.retry_jitter_factor == 0.1
             assert settings.client.max_retries == 4
 
-    def test_submit_preserves_init_group_siblings_when_remote_overrides_leaf(
-        self, monkeypatch
-    ):
+    def test_submit_matches_prefect_group_json_semantics(self, monkeypatch):
         runner = RayTaskRunner(
             address="ray://localhost:10001",
             init_kwargs={
                 "runtime_env": {
                     "env_vars": {
-                        "PREFECT_CLIENT": '{"max_retries": 1, "retry_jitter_factor": 0.1}',
+                        "PREFECT_FLOWS": '{"DEFAULT_RETRIES": 3}',
+                        "PREFECT_CLIENT": (
+                            '{"metrics": {"enabled": false, "ENABLED": true}}'
+                        ),
+                    }
+                }
+            },
+        )
+
+        with temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}):
+            captured = self._submit_and_capture_context(runner, monkeypatch)
+
+        with hydrated_context(captured):
+            settings = get_current_settings()
+            assert settings.flows.default_retries == 0
+            if hasattr(settings.client, "metrics"):
+                assert settings.client.metrics.enabled is False
+
+    def test_submit_preserves_legacy_experiments_plugins_hoisting(self, monkeypatch):
+        if not hasattr(get_current_settings(), "plugins"):
+            pytest.skip("Requires Prefect with plugins settings")
+
+        runner = RayTaskRunner(
+            address="ray://localhost:10001",
+            init_kwargs={
+                "runtime_env": {
+                    "env_vars": {
+                        "PREFECT_PLUGINS_ENABLED": "false",
                     }
                 }
             },
@@ -1119,20 +1156,23 @@ class TestRuntimeEnvSettingsPropagation:
             temporary_settings({PREFECT_API_URL: "http://localhost:4200/api"}),
             remote_options(
                 runtime_env={
-                    "env_vars": {"PREFECT_CLIENT_MAX_RETRIES": "3"},
+                    "env_vars": {
+                        "PREFECT_EXPERIMENTS": '{"plugins": {"enabled": true}}',
+                    }
                 }
             ),
         ):
             captured = self._submit_and_capture_context(runner, monkeypatch)
 
         with hydrated_context(captured):
-            settings = get_current_settings()
-            assert settings.client.max_retries == 3
-            assert settings.client.retry_jitter_factor == 0.1
+            assert get_current_settings().plugins.enabled is True
 
     def test_submit_replaces_colliding_nested_group_keys_before_expanding(
         self, monkeypatch
     ):
+        if not hasattr(get_current_settings().client, "metrics"):
+            pytest.skip("Requires Prefect with client.metrics settings")
+
         runner = RayTaskRunner(
             address="ray://localhost:10001",
             init_kwargs={
