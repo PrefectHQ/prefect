@@ -1,4 +1,6 @@
 import asyncio
+import contextvars
+import errno
 import os
 import shlex
 import signal
@@ -34,6 +36,10 @@ if TYPE_CHECKING:
 TextSink: TypeAlias = Union[anyio.AsyncFile[AnyStr], TextIO, TextSendStream]
 PrintFn: TypeAlias = Callable[[str], object]
 T = TypeVar("T", infer_variance=True)
+_UNWRITABLE_STDIO_ERRNOS = frozenset({errno.EINVAL, errno.EBADF})
+_STDIO_SINKS: contextvars.ContextVar[tuple[object, ...]] = contextvars.ContextVar(
+    "_STDIO_SINKS", default=()
+)
 
 
 def sanitize_subprocess_env(
@@ -458,8 +464,11 @@ async def run_process(
         process has been created. When used, the PID is returned to the task status.
 
     """
+    captured_stdio: tuple[object, ...] = ()
     if stream_output is True:
-        stream_output = (sys.stdout, sys.stderr)
+        default_stdio = (sys.stdout, sys.stderr)
+        captured_stdio = default_stdio
+        stream_output = default_stdio
 
     async with open_process(
         command,
@@ -474,6 +483,7 @@ async def run_process(
             task_status.started(value)
 
         if stream_output:
+            token = _STDIO_SINKS.set(captured_stdio) if captured_stdio else None
             try:
                 await consume_process_output(
                     process, stdout_sink=stream_output[0], stderr_sink=stream_output[1]
@@ -484,6 +494,9 @@ async def run_process(
                 await _drain_process_output(process)
                 await process.wait()
                 raise
+            finally:
+                if token is not None:
+                    _STDIO_SINKS.reset(token)
 
         await process.wait()
 
@@ -524,25 +537,66 @@ async def consume_process_output(
             )
 
 
+def _is_stdio_sink(sink: object, captured_stdio: tuple[object, ...]) -> bool:
+    return any(
+        sink is stdio
+        for stdio in (
+            *captured_stdio,
+            sys.stdout,
+            sys.stderr,
+            sys.__stdout__,
+            sys.__stderr__,
+        )
+    )
+
+
 async def stream_text(
     source: TextReceiveStream, *sinks: Optional[TextSink[str]]
 ) -> None:
-    wrapped_sinks = [
+    """
+    Forward text chunks from `source` to each non-None sink.
+
+    Daemonized workers on Windows can run with invalid, detached, or closed
+    standard handles where writes or flushes raise `OSError` with `EINVAL` or
+    `EBADF`. Drop failing stdio sinks once and keep draining `source` (even if
+    no active sinks remain) so the subprocess cannot block on a full pipe.
+    Errors from non-stdio sinks and other `OSError` errnos still propagate.
+    """
+    captured_stdio = _STDIO_SINKS.get()
+    active_sinks = [
         (
-            anyio.wrap_file(cast(IO[str], sink))
-            if hasattr(sink, "write") and hasattr(sink, "flush")
-            else sink
+            (
+                anyio.wrap_file(cast(IO[str], sink))
+                if hasattr(sink, "write") and hasattr(sink, "flush")
+                else sink
+            ),
+            _is_stdio_sink(sink, captured_stdio),
         )
         for sink in sinks
         if sink is not None
     ]
     async for item in source:
-        for sink in wrapped_sinks:
+        broken_indices: set[int] = set()
+        for idx, (sink, is_stdio) in enumerate(active_sinks):
             if isinstance(sink, TextSendStream):
                 await sink.send(item)
             elif isinstance(sink, anyio.AsyncFile):
-                await sink.write(item)
-                await sink.flush()
+                try:
+                    await sink.write(item)
+                    await sink.flush()
+                except OSError as exc:
+                    if is_stdio and exc.errno in _UNWRITABLE_STDIO_ERRNOS:
+                        # Stop retrying this broken stdio sink, but continue
+                        # draining `source` and feeding any remaining sinks.
+                        broken_indices.add(idx)
+                        continue
+                    raise
+        if broken_indices:
+            active_sinks = [
+                entry
+                for idx, entry in enumerate(active_sinks)
+                if idx not in broken_indices
+            ]
 
 
 def _register_signal(

@@ -1,5 +1,8 @@
 import asyncio
+import errno
+import io
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -8,6 +11,8 @@ from unittest import mock
 
 import anyio
 import pytest
+from anyio import create_memory_object_stream
+from anyio.streams.text import TextReceiveStream
 
 import prefect.utilities.processutils
 from prefect.utilities.processutils import (
@@ -16,6 +21,7 @@ from prefect.utilities.processutils import (
     open_process,
     run_process,
     sanitize_subprocess_env,
+    stream_text,
 )
 
 
@@ -228,6 +234,187 @@ class TestRunProcess:
 
         consume_process_output.assert_awaited_once()
         assert completed.read_text() == "done"
+
+    @pytest.mark.parametrize("err_no", [errno.EINVAL, errno.EBADF])
+    @pytest.mark.parametrize("fail_on", ["write", "flush"])
+    @pytest.mark.parametrize("stdio_name", ["stdout", "stderr"])
+    async def test_stream_text_drops_unwritable_stdio_sink_and_drains(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        err_no: int,
+        fail_on: str,
+        stdio_name: str,
+    ):
+        class BrokenStdio:
+            def __init__(self) -> None:
+                self.write_calls = 0
+                self.flush_calls = 0
+
+            def write(self, data: str) -> int:
+                self.write_calls += 1
+                if fail_on == "write":
+                    raise OSError(err_no, os.strerror(err_no))
+                return len(data)
+
+            def flush(self) -> None:
+                self.flush_calls += 1
+                if fail_on == "flush":
+                    raise OSError(err_no, os.strerror(err_no))
+
+        broken = BrokenStdio()
+        healthy = io.StringIO()
+        monkeypatch.setattr(sys, stdio_name, broken)
+
+        send_stream, receive_stream = create_memory_object_stream[bytes](
+            max_buffer_size=4
+        )
+        async with send_stream:
+            await send_stream.send(b"first ")
+            await send_stream.send(b"second")
+
+        async with receive_stream:
+            await stream_text(TextReceiveStream(receive_stream), broken, healthy)
+
+        assert healthy.getvalue() == "first second"
+        assert broken.write_calls == 1
+        assert broken.flush_calls == (1 if fail_on == "flush" else 0)
+
+    async def test_stream_text_propagates_non_stdio_einval(self):
+        class BrokenFile:
+            def write(self, data: str) -> int:
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+            def flush(self) -> None:
+                pass
+
+        send_stream, receive_stream = create_memory_object_stream[bytes](
+            max_buffer_size=2
+        )
+        async with send_stream:
+            await send_stream.send(b"hello")
+
+        with pytest.raises(OSError) as exc_info:
+            async with receive_stream:
+                await stream_text(TextReceiveStream(receive_stream), BrokenFile())
+
+        assert exc_info.value.errno == errno.EINVAL
+
+    async def test_stream_text_propagates_other_oserror_from_stdio(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        class FullDiskStdio:
+            def write(self, data: str) -> int:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            def flush(self) -> None:
+                pass
+
+        broken = FullDiskStdio()
+        monkeypatch.setattr(sys, "stdout", broken)
+
+        send_stream, receive_stream = create_memory_object_stream[bytes](
+            max_buffer_size=2
+        )
+        async with send_stream:
+            await send_stream.send(b"hello")
+
+        with pytest.raises(OSError) as exc_info:
+            async with receive_stream:
+                await stream_text(TextReceiveStream(receive_stream), broken)
+
+        assert exc_info.value.errno == errno.ENOSPC
+
+    async def test_stream_text_drains_when_sole_stdio_sink_fails_on_second_chunk(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        class FailsOnSecondChunk:
+            def __init__(self) -> None:
+                self.write_calls = 0
+
+            def write(self, data: str) -> int:
+                self.write_calls += 1
+                if self.write_calls == 2:
+                    raise OSError(errno.EINVAL, "Invalid argument")
+                return len(data)
+
+            def flush(self) -> None:
+                pass
+
+        broken = FailsOnSecondChunk()
+        monkeypatch.setattr(sys, "stdout", broken)
+
+        send_stream, receive_stream = create_memory_object_stream[bytes](
+            max_buffer_size=4
+        )
+        async with send_stream:
+            await send_stream.send(b"one")
+            await send_stream.send(b"two")
+            await send_stream.send(b"three")
+
+        async with receive_stream:
+            await stream_text(TextReceiveStream(receive_stream), broken)
+
+        assert broken.write_calls == 2
+
+    async def test_run_process_drops_snapshotted_stdio_even_if_redirected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        class BrokenStdio:
+            def __init__(self) -> None:
+                self.write_calls = 0
+
+            def write(self, data: str) -> int:
+                self.write_calls += 1
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+            def flush(self) -> None:
+                pass
+
+        broken = BrokenStdio()
+        replacement = io.StringIO()
+        orig_consume = prefect.utilities.processutils.consume_process_output
+
+        async def swap_stdout_then_consume(*args, **kwargs):
+            monkeypatch.setattr(sys, "stdout", replacement)
+            await orig_consume(*args, **kwargs)
+
+        monkeypatch.setattr(sys, "stdout", broken)
+        monkeypatch.setattr(
+            prefect.utilities.processutils,
+            "consume_process_output",
+            swap_stdout_then_consume,
+        )
+
+        process = await run_process(self.echo_cmd, stream_output=True)
+
+        assert process.returncode == 0
+        assert broken.write_calls == 1
+        assert replacement.getvalue() == ""
+
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="Windows closed pipes raise OSError(EINVAL) instead of BrokenPipeError",
+    )
+    @pytest.mark.windows
+    async def test_run_process_completes_with_closed_stdout_pipe_on_windows(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        broken_stdout = None
+        try:
+            broken_stdout = os.fdopen(write_fd, "w")
+            monkeypatch.setattr(sys, "stdout", broken_stdout)
+            process = await run_process(self.echo_cmd, stream_output=True)
+            assert process.returncode == 0
+        finally:
+            if broken_stdout is not None:
+                try:
+                    broken_stdout.close()
+                except OSError:
+                    pass
+            else:
+                os.close(write_fd)
 
 
 class TestOpenProcess:
