@@ -2191,6 +2191,66 @@ class TestSaveBlock:
         loaded_inner_block.size = 2
         assert loaded_inner_block == inner_block
 
+    @pytest.mark.parametrize("sync", [True, False])
+    async def test_save_with_overwrite_removes_fields_from_previous_schema(
+        self, unique_block_slug, prefect_client: PrefectClient, sync: bool
+    ):
+        slug = unique_block_slug("changing-schema")
+        block_name = f"changing-schema-{uuid4()}"
+
+        async def save(block: Block, overwrite: bool = False):
+            if sync:
+                block.save(block_name, overwrite=overwrite, _sync=True)
+            else:
+                await block.asave(block_name, overwrite=overwrite)
+
+        class Original(Block):
+            _block_type_name = slug
+            _block_type_slug = slug
+            kept: str
+            removed: str
+            removed_secret: SecretStr
+
+        await save(Original(kept="old", removed="stale", removed_secret="stale"))
+
+        with pytest.warns(UserWarning, match="matches existing registered type"):
+
+            class Updated(Block):
+                _block_type_name = slug
+                _block_type_slug = slug
+                kept: str
+                added: SecretStr
+
+        updated = Updated(kept="new", added="secret")
+        await save(updated, overwrite=True)
+
+        block_document = await prefect_client.read_block_document_by_name(
+            name=block_name, block_type_slug=slug, include_secrets=True
+        )
+        assert block_document.data == {"kept": "new", "added": "secret"}
+        assert block_document.block_schema_id == updated._block_schema_id
+
+    @pytest.mark.parametrize("sync", [True, False])
+    async def test_save_with_overwrite_to_another_name(
+        self, InnerBlock, prefect_client: PrefectClient, sync: bool
+    ):
+        async def save(block: Block, name: str, overwrite: bool = False):
+            if sync:
+                return block.save(name, overwrite=overwrite, _sync=True)
+            return await block.asave(name, overwrite=overwrite)
+
+        name_a, name_b = f"a-{uuid4()}", f"b-{uuid4()}"
+        id_a = await save(InnerBlock(size=1), name_a)
+        id_b = await save(InnerBlock(size=2), name_b)
+
+        block = await InnerBlock.aload(name_a)
+        block.size = 3
+        assert await save(block, name_b, overwrite=True) == id_b
+        assert block._block_document_name == name_b
+
+        assert (await prefect_client.read_block_document(id_a)).data == {"size": 1}
+        assert (await prefect_client.read_block_document(id_b)).data == {"size": 3}
+
     async def test_save_block_without_overwrite_raises(self, InnerBlock):
         inner_block = InnerBlock(size=1)
         block_name = f"my-inner-block-{uuid4()}"
