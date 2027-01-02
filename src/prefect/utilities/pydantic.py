@@ -362,12 +362,52 @@ def _field_has_custom_serializer(model_cls: type[BaseModel], field_name: str) ->
     return False
 
 
+_SER_JSON_CONFIG_KEYS = (
+    "ser_json_bytes",
+    "ser_json_timedelta",
+    "ser_json_inf_nan",
+)
+
+
+def _extract_ser_json_config(
+    model_config: Any, parent_config: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    merged = dict(parent_config) if parent_config else {}
+    if isinstance(model_config, dict):
+        for key in _SER_JSON_CONFIG_KEYS:
+            if key in model_config:
+                merged[key] = model_config[key]
+    return merged or None
+
+
+def _merge_specs(a: Any, b: Any) -> Any:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if a is True or b is True:
+        return True
+    if isinstance(a, set) and isinstance(b, set):
+        return a | b
+    dict_a = {k: True for k in a} if isinstance(a, set) else dict(a)
+    dict_b = {k: True for k in b} if isinstance(b, set) else dict(b)
+    merged: dict[Any, Any] = dict(dict_a)
+    for k, v in dict_b.items():
+        merged[k] = _merge_specs(merged[k], v) if k in merged else v
+    return merged
+
+
 def _sub_spec(spec: Any, key: Any) -> Any:
     if isinstance(spec, dict):
-        if key in spec:
+        has_key = key in spec
+        has_all = "__all__" in spec
+        if has_key and has_all:
+            merged = _merge_specs(spec["__all__"], spec[key])
+            return merged if isinstance(merged, (set, dict)) else None
+        if has_key:
             sub = spec[key]
             return sub if isinstance(sub, (set, dict)) else None
-        if "__all__" in spec:
+        if has_all:
             sub = spec["__all__"]
             return sub if isinstance(sub, (set, dict)) else None
     return None
@@ -436,6 +476,7 @@ def _overlay_secrets_onto_json(
     allow_positional_match: bool = True,
     include: Any = None,
     exclude: Any = None,
+    ser_config: dict[str, Any] | None = None,
 ) -> object:
     """
     Overlay unwrapped (or obfuscated) secret values onto a JSON-mode serialization
@@ -455,7 +496,13 @@ def _overlay_secrets_onto_json(
             if include_secrets
             else obfuscate(raw_value)
         )
-        json_secret = to_jsonable_python(secret_value)
+        json_secret = (
+            TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
+                secret_value, mode="json"
+            )
+            if ser_config
+            else to_jsonable_python(secret_value)
+        )
         if include_secrets:
             return _overlay_secrets_onto_json(
                 secret_value,
@@ -465,9 +512,11 @@ def _overlay_secrets_onto_json(
                 allow_positional_match=allow_positional_match,
                 include=include,
                 exclude=exclude,
+                ser_config=ser_config,
             )
         return json_secret
     if isinstance(raw_value, RootModel):
+        child_ser_config = _extract_ser_json_config(raw_value.model_config, ser_config)
         return _overlay_secrets_onto_json(
             raw_value.root,
             json_value,
@@ -476,9 +525,11 @@ def _overlay_secrets_onto_json(
             allow_positional_match=allow_positional_match,
             include=include,
             exclude=exclude,
+            ser_config=child_ser_config,
         )
     if isinstance(raw_value, BaseModel) and isinstance(json_value, dict):
         result: dict[Any, Any] = dict(json_value)
+        child_ser_config = _extract_ser_json_config(raw_value.model_config, ser_config)
         by_alias = context.get("by_alias")
         if by_alias is None:
             use_alias = bool(raw_value.model_config.get("serialize_by_alias"))
@@ -501,6 +552,7 @@ def _overlay_secrets_onto_json(
                 allow_positional_match=field_allow_positional,
                 include=_sub_spec(include, field_name),
                 exclude=_sub_spec(exclude, field_name),
+                ser_config=child_ser_config,
             )
         if raw_value.model_extra:
             for extra_key, extra_val in raw_value.model_extra.items():
@@ -513,6 +565,7 @@ def _overlay_secrets_onto_json(
                         allow_positional_match=allow_positional_match,
                         include=_sub_spec(include, extra_key),
                         exclude=_sub_spec(exclude, extra_key),
+                        ser_config=child_ser_config,
                     )
         return result
     if (
@@ -531,6 +584,7 @@ def _overlay_secrets_onto_json(
                     allow_positional_match=allow_positional_match,
                     include=_sub_spec(include, dc_field.name),
                     exclude=_sub_spec(exclude, dc_field.name),
+                    ser_config=ser_config,
                 )
         return result
     if isinstance(raw_value, (list, tuple, deque, set, frozenset)) and isinstance(
@@ -552,6 +606,7 @@ def _overlay_secrets_onto_json(
                     preserve_secrets=preserve_secrets,
                     include=item_inc,
                     exclude=item_exc,
+                    ser_config=ser_config,
                 )
                 for (item, item_inc, item_exc), j in zip(filtered_items, json_value)
             ]
@@ -598,6 +653,7 @@ def _overlay_secrets_onto_json(
                         preserve_secrets=preserve_secrets,
                         include=item_inc,
                         exclude=item_exc,
+                        ser_config=ser_config,
                     )
                 )
             else:
@@ -625,6 +681,7 @@ def _overlay_secrets_onto_json(
                 allow_positional_match=allow_positional_match,
                 include=_sub_spec(include, k),
                 exclude=_sub_spec(exclude, k),
+                ser_config=ser_config,
             )
         return result
     return json_value

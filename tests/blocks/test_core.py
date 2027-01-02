@@ -14,6 +14,7 @@ from packaging.version import Version
 from pydantic import (
     AliasPath,
     BaseModel,
+    ConfigDict,
     Field,
     SecretBytes,
     SecretStr,
@@ -2510,6 +2511,30 @@ class TestSaveBlock:
         assert [t.get_secret_value() for t in loaded.tokens] == ["tok-0", "tok-1"]
         assert loaded.config.api_key.get_secret_value() == "api-secret"
         assert loaded.config.dc.secret.get_secret_value() == "dc-secret"
+
+    def test_json_dump_merged_sequence_selectors_and_base64_secret_bytes(
+        self, unique_block_slug
+    ):
+        """Merged __all__/index include selectors and ser_json_bytes config must work."""
+        slug = unique_block_slug("mergedselectorsb64")
+
+        class BytesAndNestedListBlock(Block):
+            _block_type_slug = slug
+            model_config = ConfigDict(ser_json_bytes="base64")
+            tokens: list[list[SecretStr]]
+            raw_bytes: SecretBytes
+
+        block = BytesAndNestedListBlock(
+            tokens=[[SecretStr("a"), SecretStr("b")]],
+            raw_bytes=SecretBytes(b"\xff"),
+        )
+        dumped = block.model_dump(
+            mode="json",
+            include={"tokens": {"__all__": {0}, 0: {1}}, "raw_bytes": True},
+            context={"include_secrets": True},
+        )
+        assert dumped["tokens"] == [["a", "b"]]
+        assert dumped["raw_bytes"] == "_w=="
 
 
 class TestToBlockType:

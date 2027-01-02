@@ -73,6 +73,7 @@ from prefect.utilities.dispatch import lookup_type, register_base_type
 from prefect.utilities.hashing import hash_objects
 from prefect.utilities.importtools import to_qualified_name
 from prefect.utilities.pydantic import (
+    _extract_ser_json_config,
     _field_has_custom_serializer,
     _overlay_secrets_onto_json,
     _sub_spec,
@@ -556,6 +557,7 @@ class Block(BaseModel, ABC):
                         ),
                         include=_sub_spec(info.include, field_name),
                         exclude=_sub_spec(info.exclude, field_name),
+                        ser_config=_extract_ser_json_config(self.model_config),
                     )
                 else:
                     jsonable_self[key] = visit_collection(
