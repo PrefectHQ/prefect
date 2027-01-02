@@ -484,6 +484,11 @@ class TestHandleSecretRender:
         @pydantic_dataclass
         class AliasedCreds:
             token: SecretStr = Field(alias="apiKey")
+            accounts: list[Account] = Field(default_factory=list)
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(self, v: list[Account]) -> list[Account]:
+                return sorted(v, key=lambda a: a.username)
 
         class SecretDictKeysAndDataclassModel(BaseModel):
             tokens: dict[SecretStr, str]
@@ -495,7 +500,19 @@ class TestHandleSecretRender:
                     SecretStr("alice-key"): "alice",
                     SecretStr("bob-key"): "bob",
                 },
-                creds=AliasedCreds(apiKey=SecretStr("dc-secret")),
+                creds=AliasedCreds(
+                    apiKey=SecretStr("dc-secret"),
+                    accounts=[
+                        Account(
+                            username="bob", enabled=True, token=SecretStr("bob-tok")
+                        ),
+                        Account(
+                            username="alice",
+                            enabled=True,
+                            token=SecretStr("alice-tok"),
+                        ),
+                    ],
+                ),
             ),
             context={
                 "include_secrets": True,
@@ -505,5 +522,11 @@ class TestHandleSecretRender:
         )
         assert secret_keys_result == {
             "tokens": {"alice-key": "alice", "bob-key": "bob"},
-            "creds": {"apiKey": "dc-secret"},
+            "creds": {
+                "apiKey": "dc-secret",
+                "accounts": [
+                    {"username": "alice", "enabled": True, "token": "alice-tok"},
+                    {"username": "bob", "enabled": True, "token": "bob-tok"},
+                ],
+            },
         }

@@ -344,16 +344,21 @@ def parse_obj_as(
     return parser(data)
 
 
-def _field_has_custom_serializer(model_cls: type[BaseModel], field_name: str) -> bool:
-    decorators = model_cls.__pydantic_decorators__
-    if any(
-        name not in ("ser_model", "_ser_model") for name in decorators.model_serializers
-    ):
-        return True
-    for dec in decorators.field_serializers.values():
-        if "*" in dec.info.fields or field_name in dec.info.fields:
+def _field_has_custom_serializer(model_cls: type[Any], field_name: str) -> bool:
+    decorators = getattr(model_cls, "__pydantic_decorators__", None)
+    if decorators is not None:
+        if any(
+            name not in ("ser_model", "_ser_model")
+            for name in decorators.model_serializers
+        ):
             return True
-    field_info = model_cls.model_fields.get(field_name)
+        for dec in decorators.field_serializers.values():
+            if "*" in dec.info.fields or field_name in dec.info.fields:
+                return True
+    fields = getattr(model_cls, "model_fields", None) or getattr(
+        model_cls, "__pydantic_fields__", None
+    )
+    field_info = fields.get(field_name) if isinstance(fields, dict) else None
     if field_info and any(
         isinstance(meta, (PlainSerializer, WrapSerializer))
         for meta in field_info.metadata
@@ -609,12 +614,16 @@ def _overlay_secrets_onto_json(
             )
             key = alias if (use_alias and alias) else dc_field.name
             if key in result:
+                field_allow_positional = (
+                    allow_positional_match
+                    and not _field_has_custom_serializer(type(raw_value), dc_field.name)
+                )
                 result[key] = _overlay_secrets_onto_json(
                     getattr(raw_value, dc_field.name),
                     result[key],
                     context,
                     preserve_secrets=preserve_secrets,
-                    allow_positional_match=allow_positional_match,
+                    allow_positional_match=field_allow_positional,
                     include=_sub_spec(include, dc_field.name),
                     exclude=_sub_spec(exclude, dc_field.name),
                     ser_config=child_ser_config,
