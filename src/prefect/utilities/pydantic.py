@@ -586,17 +586,38 @@ def _overlay_secrets_onto_json(
         and isinstance(json_value, dict)
     ):
         result = dict(json_value)
+        dc_config = getattr(type(raw_value), "__pydantic_config__", None)
+        child_ser_config = _extract_ser_json_config(dc_config, ser_config)
+        dc_pydantic_fields = getattr(type(raw_value), "__pydantic_fields__", None)
+        by_alias = context.get("by_alias")
+        if by_alias is None:
+            use_alias = bool(
+                isinstance(dc_config, dict) and dc_config.get("serialize_by_alias")
+            )
+        else:
+            use_alias = bool(by_alias)
         for dc_field in dataclasses.fields(raw_value):
-            if dc_field.name in result:
-                result[dc_field.name] = _overlay_secrets_onto_json(
+            field_info = (
+                dc_pydantic_fields.get(dc_field.name)
+                if isinstance(dc_pydantic_fields, dict)
+                else None
+            )
+            alias = (
+                (field_info.serialization_alias or field_info.alias)
+                if field_info is not None
+                else None
+            )
+            key = alias if (use_alias and alias) else dc_field.name
+            if key in result:
+                result[key] = _overlay_secrets_onto_json(
                     getattr(raw_value, dc_field.name),
-                    result[dc_field.name],
+                    result[key],
                     context,
                     preserve_secrets=preserve_secrets,
                     allow_positional_match=allow_positional_match,
                     include=_sub_spec(include, dc_field.name),
                     exclude=_sub_spec(exclude, dc_field.name),
-                    ser_config=ser_config,
+                    ser_config=child_ser_config,
                 )
         return result
     if isinstance(raw_value, (list, tuple, deque, set, frozenset)) and isinstance(
@@ -678,8 +699,97 @@ def _overlay_secrets_onto_json(
                 overlaid.append(j)
         return overlaid
     if isinstance(raw_value, dict) and isinstance(json_value, dict):
+        raw_dict = cast(dict[Any, Any], raw_value)
+        include_secrets = bool(context.get("include_secrets", False))
+        if (
+            include_secrets
+            and not preserve_secrets
+            and any(hasattr(k, "get_secret_value") for k in raw_dict)
+        ):
+            rebuilt: dict[Any, Any] = {}
+            by_alias = context.get("by_alias")
+            for k, v in raw_dict.items():
+                if isinstance(include, set):
+                    if k not in include and "__all__" not in include:
+                        continue
+                elif isinstance(include, dict):
+                    inc_val = include[k] if k in include else include.get("__all__")
+                    if (k not in include and "__all__" not in include) or (
+                        inc_val is False
+                    ):
+                        continue
+                if isinstance(exclude, set):
+                    if k in exclude or "__all__" in exclude:
+                        continue
+                elif isinstance(exclude, dict):
+                    exc_val = exclude[k] if k in exclude else exclude.get("__all__")
+                    if exc_val is True or exc_val is Ellipsis:
+                        continue
+
+                val_inc = _sub_spec(include, k)
+                val_exc = _sub_spec(exclude, k)
+                if hasattr(k, "get_secret_value"):
+                    unwrapped_k = cast(Secret[object], k).get_secret_value()
+                    json_k_map = (
+                        TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
+                            {unwrapped_k: None}, mode="json"
+                        )
+                        if ser_config
+                        else to_jsonable_python({unwrapped_k: None})
+                    )
+                    target_key = next(iter(json_k_map.keys()))
+                    if isinstance(v, BaseModel):
+                        json_v = v.model_dump(
+                            mode="json",
+                            by_alias=by_alias,
+                            include=val_inc,
+                            exclude=val_exc,
+                            exclude_unset=bool(context.get("exclude_unset", False)),
+                            exclude_defaults=bool(
+                                context.get("exclude_defaults", False)
+                            ),
+                            exclude_none=bool(context.get("exclude_none", False)),
+                            round_trip=bool(context.get("round_trip", False)),
+                            serialize_as_any=bool(
+                                context.get("serialize_as_any", False)
+                            ),
+                            context=context,
+                        )
+                    elif ser_config:
+                        json_v = TypeAdapter(
+                            object, config=cast(Any, ser_config)
+                        ).dump_python(v, mode="json")
+                    else:
+                        json_v = to_jsonable_python(v)
+                else:
+                    if k in json_value:
+                        target_key = k
+                    elif not isinstance(k, str):
+                        try:
+                            target_key = next(
+                                iter(to_jsonable_python({k: None}).keys())
+                            )
+                        except Exception:
+                            continue
+                        if target_key not in json_value:
+                            continue
+                    else:
+                        continue
+                    json_v = json_value[target_key]
+                rebuilt[target_key] = _overlay_secrets_onto_json(
+                    v,
+                    json_v,
+                    context,
+                    preserve_secrets=preserve_secrets,
+                    allow_positional_match=allow_positional_match,
+                    include=val_inc,
+                    exclude=val_exc,
+                    ser_config=ser_config,
+                )
+            return rebuilt
+
         result = dict(json_value)
-        for k, v in cast(dict[Any, Any], raw_value).items():
+        for k, v in raw_dict.items():
             if k in result:
                 target_key = k
             elif not isinstance(k, str):

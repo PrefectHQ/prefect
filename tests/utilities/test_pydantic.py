@@ -17,6 +17,7 @@ from pydantic import (
     field_serializer,
     model_serializer,
 )
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic_extra_types.semantic_version import SemanticVersion
 
 from prefect.types import SecretDict
@@ -478,4 +479,31 @@ class TestHandleSecretRender:
                 {"username": "org:alice", "token": "alice-secret"},
                 {"username": "org:bob", "token": "bob-secret"},
             ]
+        }
+
+        @pydantic_dataclass
+        class AliasedCreds:
+            token: SecretStr = Field(alias="apiKey")
+
+        class SecretDictKeysAndDataclassModel(BaseModel):
+            tokens: dict[SecretStr, str]
+            creds: AliasedCreds
+
+        secret_keys_result = handle_secret_render(
+            SecretDictKeysAndDataclassModel(
+                tokens={
+                    SecretStr("alice-key"): "alice",
+                    SecretStr("bob-key"): "bob",
+                },
+                creds=AliasedCreds(apiKey=SecretStr("dc-secret")),
+            ),
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "by_alias": True,
+            },
+        )
+        assert secret_keys_result == {
+            "tokens": {"alice-key": "alice", "bob-key": "bob"},
+            "creds": {"apiKey": "dc-secret"},
         }
