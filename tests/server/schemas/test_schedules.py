@@ -1604,6 +1604,388 @@ class TestRRuleScheduleDaylightSavingsTime:
         ]
         assert [d.astimezone(ZoneInfo("UTC")).hour for d in dates] == [9, 9, 9, 9, 9]
 
+    @pytest.mark.parametrize(
+        "rrule_str, timezone, start, expected",
+        [
+            (
+                "DTSTART:20240308T023000\nRRULE:FREQ=DAILY",
+                "America/New_York",
+                "2024-03-08T00:00:00-05:00",
+                [
+                    "2024-03-08T02:30:00-05:00",
+                    "2024-03-09T02:30:00-05:00",
+                    "2024-03-10T03:30:00-04:00",
+                ],
+            ),
+            (
+                "DTSTART:20270327T023000\nRRULE:FREQ=DAILY",
+                "Europe/Berlin",
+                "2027-03-27T00:00:00+01:00",
+                [
+                    "2027-03-27T02:30:00+01:00",
+                    "2027-03-28T03:30:00+02:00",
+                    "2027-03-29T02:30:00+02:00",
+                ],
+            ),
+            (
+                "DTSTART:20241005T023000\nRRULE:FREQ=DAILY",
+                "Australia/Sydney",
+                "2024-10-05T00:00:00+10:00",
+                [
+                    "2024-10-05T02:30:00+10:00",
+                    "2024-10-06T03:30:00+11:00",
+                    "2024-10-07T02:30:00+11:00",
+                ],
+            ),
+            (
+                "DTSTART:20241005T021500\nRRULE:FREQ=DAILY",
+                "Australia/Lord_Howe",
+                "2024-10-05T00:00:00+10:30",
+                [
+                    "2024-10-05T02:15:00+10:30",
+                    "2024-10-06T02:45:00+11:00",
+                    "2024-10-07T02:15:00+11:00",
+                ],
+            ),
+            (
+                "DTSTART:20240907T003000\nRRULE:FREQ=DAILY",
+                "America/Santiago",
+                "2024-09-07T00:00:00-04:00",
+                [
+                    "2024-09-07T00:30:00-04:00",
+                    "2024-09-08T01:30:00-03:00",
+                    "2024-09-09T00:30:00-03:00",
+                ],
+            ),
+            (
+                "DTSTART:20240309T003000\nRRULE:FREQ=DAILY",
+                "America/Havana",
+                "2024-03-09T00:00:00-05:00",
+                [
+                    "2024-03-09T00:30:00-05:00",
+                    "2024-03-10T01:30:00-04:00",
+                    "2024-03-11T00:30:00-04:00",
+                ],
+            ),
+            (
+                "DTSTART:20111223T120000\nRRULE:FREQ=WEEKLY;BYDAY=FR",
+                "Pacific/Apia",
+                "2011-12-31T00:00:00+14:00",
+                [
+                    "2011-12-31T12:00:00+14:00",
+                    "2012-01-06T12:00:00+14:00",
+                    "2012-01-13T12:00:00+14:00",
+                ],
+            ),
+        ],
+    )
+    async def test_rrule_spring_forward_gap_resolution(
+        self, rrule_str: str, timezone: str, start: str, expected: list[str]
+    ):
+        schedule = RRuleSchedule(rrule=rrule_str, timezone=timezone)
+        start_dt = datetime.fromisoformat(start)
+
+        dates = await schedule.get_dates(n=3, start=start_dt)
+        gen_dates = list(schedule._get_dates_generator(n=3, start=start_dt))
+
+        assert [d.isoformat() for d in dates] == expected
+        assert [d.isoformat() for d in gen_dates] == expected
+
+    @pytest.mark.parametrize(
+        "timezone, day",
+        [("Europe/Berlin", "2027-03-28"), ("America/New_York", "2024-03-10")],
+    )
+    @pytest.mark.parametrize(
+        "start_time, end_time, expected_shift",
+        [
+            ("00:00:00", "04:00:00", True),
+            ("01:45:00", "04:00:00", True),
+            ("03:00:00", "03:20:00", False),
+            ("03:00:00", "03:30:00", True),
+            ("03:30:00", "04:00:00", True),
+            ("03:30:00.000001", "04:00:00", False),
+            ("04:00:00", "05:00:00", False),
+        ],
+    )
+    async def test_rrule_gap_shifted_start_and_end_bounds(
+        self,
+        timezone: str,
+        day: str,
+        start_time: str,
+        end_time: str,
+        expected_shift: bool,
+    ):
+        zone = ZoneInfo(timezone)
+        dtstart_day = (datetime.fromisoformat(day) - timedelta(days=2)).strftime(
+            "%Y%m%d"
+        )
+        schedule = RRuleSchedule(
+            rrule=f"DTSTART:{dtstart_day}T023000\nRRULE:FREQ=DAILY",
+            timezone=timezone,
+        )
+        cron_schedule = CronSchedule(cron="30 2 * * *", timezone=timezone)
+        start = datetime.fromisoformat(f"{day}T{start_time}").replace(tzinfo=zone)
+        end = datetime.fromisoformat(f"{day}T{end_time}").replace(tzinfo=zone)
+        shifted = datetime.fromisoformat(f"{day}T03:30:00").replace(tzinfo=zone)
+
+        dates = await schedule.get_dates(start=start, end=end)
+        gen_dates = list(schedule._get_dates_generator(start=start, end=end))
+        cron_dates = await cron_schedule.get_dates(start=start, end=end)
+
+        assert dates == ([shifted] if expected_shift else [])
+        assert gen_dates == dates
+        assert dates == cron_dates
+
+        next_dates = await schedule.get_dates(n=2, start=start)
+        next_day = (shifted + timedelta(days=1)).replace(hour=2)
+        assert next_dates[0] == (shifted if start <= shifted else next_day)
+        assert all(value.timestamp() >= start.timestamp() for value in next_dates)
+
+    @pytest.mark.parametrize(
+        "start_iso",
+        [
+            "2024-10-06T00:00:00+10:30",
+            "2024-10-06T02:30:00+11:00",
+        ],
+    )
+    async def test_rrule_gap_preserves_utc_order(self, start_iso: str):
+        schedule = RRuleSchedule(
+            rrule="DTSTART:20241005T022000\nRRULE:FREQ=DAILY;BYHOUR=2;BYMINUTE=20,40",
+            timezone="Australia/Lord_Howe",
+        )
+        start = datetime.fromisoformat(start_iso)
+        expected = [
+            "2024-10-06T02:40:00+11:00",
+            "2024-10-06T02:50:00+11:00",
+            "2024-10-07T02:20:00+11:00",
+        ]
+
+        gen_dates = list(schedule._get_dates_generator(n=3, start=start))
+        assert [d.isoformat() for d in gen_dates] == expected
+        assert [d.isoformat() for d in await schedule.get_dates(n=1, start=start)] == [
+            expected[0]
+        ]
+        assert [
+            d.isoformat()
+            for d in await schedule.get_dates(
+                start=start, end=datetime.fromisoformat("2024-10-06T02:45:00+11:00")
+            )
+        ] == [expected[0]]
+
+    async def test_rrule_dtstart_rdate_exdate_spring_forward_and_fallback(self):
+        ny = ZoneInfo("America/New_York")
+
+        # DTSTART itself inside a spring-forward gap with finite COUNT=1
+        dtstart_gap = RRuleSchedule(
+            rrule="DTSTART:20240310T023000\nRRULE:FREQ=DAILY;COUNT=1",
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await dtstart_gap.get_dates(
+                n=3, start=datetime(2024, 3, 10, 3, 0, tzinfo=ny)
+            )
+        ] == ["2024-03-10T03:30:00-04:00"]
+
+        # RDATE inside a spring-forward gap shifts forward
+        rdate_gap = RRuleSchedule(
+            rrule="DTSTART:20240309T090000\nRRULE:FREQ=DAILY;COUNT=1\nRDATE:20240310T023000",
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await rdate_gap.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T09:00:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+        ]
+
+        # EXDATE matching a spring-forward gap occurrence excludes it
+        exdate_gap = RRuleSchedule(
+            rrule="DTSTART:20240309T023000\nRRULE:FREQ=DAILY;COUNT=3\nEXDATE:20240310T023000",
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await exdate_gap.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T02:30:00-05:00",
+            "2024-03-11T02:30:00-04:00",
+        ]
+
+        # Explicit-offset EXDATE matching the resolved post-gap instant also excludes it
+        exdate_resolved = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240309T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=3\n"
+                "EXDATE:20240310T033000-0400"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await exdate_resolved.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T02:30:00-05:00",
+            "2024-03-11T02:30:00-04:00",
+        ]
+
+        # Hourly rule excluding 03:00-04:00 must not emit 03:00 from shifted 02:00
+        hourly_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T010000\n"
+                "RRULE:FREQ=HOURLY;COUNT=4\n"
+                "EXDATE:20240310T030000-0400"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await hourly_exdate.get_dates(
+                n=4, start=datetime(2024, 3, 10, 1, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:00:00-05:00",
+            "2024-03-10T04:00:00-04:00",
+        ]
+
+        # Explicit-offset RDATEs on fall-back repeated hour remain distinct exact instants
+        fallback_rdates = RRuleSchedule(
+            rrule=(
+                "DTSTART:20241103T010000\n"
+                "RRULE:FREQ=DAILY;COUNT=1\n"
+                "RDATE:20241103T013000-0400,20241103T013000-0500"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await fallback_rdates.get_dates(
+                n=5, start=datetime(2024, 11, 3, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-11-03T01:00:00-04:00",
+            "2024-11-03T01:30:00-04:00",
+            "2024-11-03T01:30:00-05:00",
+        ]
+
+    @pytest.mark.parametrize(
+        "freq, start_iso, expected_first",
+        [
+            (
+                "MINUTELY",
+                "2024-03-10T03:00:00-04:00",
+                "2024-03-10T03:00:00-04:00",
+            ),
+            (
+                "SECONDLY",
+                "2024-03-10T03:00:00-04:00",
+                "2024-03-10T03:00:00-04:00",
+            ),
+            (
+                "SECONDLY",
+                "2024-03-10T03:30:00-04:00",
+                "2024-03-10T03:30:00-04:00",
+            ),
+        ],
+    )
+    async def test_rrule_high_frequency_lookback_does_not_exhaust_max_iterations(
+        self, freq: str, start_iso: str, expected_first: str
+    ):
+        schedule = RRuleSchedule(
+            rrule=f"DTSTART:20240310T000000\nRRULE:FREQ={freq}",
+            timezone="America/New_York",
+        )
+        start = datetime.fromisoformat(start_iso)
+
+        dates = await schedule.get_dates(n=3, start=start)
+        assert len(dates) == 3
+        assert dates[0].isoformat() == expected_first
+
+    async def test_rrule_secondly_backfill_at_spring_forward_not_truncated(self):
+        schedule = RRuleSchedule(
+            rrule="DTSTART:20240310T000000\nRRULE:FREQ=SECONDLY",
+            timezone="America/New_York",
+        )
+        start = datetime.fromisoformat("2024-03-10T03:00:00-04:00")
+
+        dates = await schedule.get_dates(n=1000, start=start)
+        assert len(dates) == 1000
+        assert dates[0].isoformat() == "2024-03-10T03:00:00-04:00"
+        assert dates[-1].isoformat() == "2024-03-10T03:16:39-04:00"
+
+    async def test_rrule_gap_does_not_collide_with_explicit_pre_gap_rdate_or_exdate(
+        self,
+    ):
+        ny = ZoneInfo("America/New_York")
+
+        # An unresolved 02:30 gap occurrence has the same dateutil instant as
+        # 01:30-05:00; resolving before rruleset deduplication preserves both.
+        with_rdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=1\n"
+                "RDATE:20240310T013000-0500"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await with_rdate.get_dates(
+                n=3, start=datetime(2024, 3, 10, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+        ]
+
+        # Explicit pre-gap EXDATE at 01:30-05:00 must not exclude the shifted 03:30-04:00.
+        with_pre_gap_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240309T023000\n"
+                "RRULE:FREQ=DAILY;COUNT=3\n"
+                "EXDATE:20240310T013000-0500"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await with_pre_gap_exdate.get_dates(
+                n=3, start=datetime(2024, 3, 9, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-09T02:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+            "2024-03-11T02:30:00-04:00",
+        ]
+
+        # Nominal gap EXDATE on an hourly schedule excludes only the gap occurrence,
+        # not the distinct 03:30-04:00 occurrence.
+        hourly_nominal_exdate = RRuleSchedule(
+            rrule=(
+                "DTSTART:20240310T013000\n"
+                "RRULE:FREQ=HOURLY;COUNT=4\n"
+                "EXDATE:20240310T023000"
+            ),
+            timezone="America/New_York",
+        )
+        assert [
+            d.isoformat()
+            for d in await hourly_nominal_exdate.get_dates(
+                n=4, start=datetime(2024, 3, 10, 0, 0, tzinfo=ny)
+            )
+        ] == [
+            "2024-03-10T01:30:00-05:00",
+            "2024-03-10T03:30:00-04:00",
+            "2024-03-10T04:30:00-04:00",
+        ]
+
 
 class TestCreateRRuleSchedule:
     async def test_rrule_is_required(self):
