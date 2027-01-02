@@ -489,6 +489,13 @@ async def delete_work_queue(
 
     await emit_work_queue_deleted_event(session=session, work_queue=work_queue)
 
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.work_queue_id == work_queue_id)
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     await session.execute(delete(db.WorkQueue).where(db.WorkQueue.id == work_queue_id))
     return True
 

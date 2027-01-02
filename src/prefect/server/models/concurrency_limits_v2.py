@@ -226,6 +226,13 @@ async def delete_concurrency_limit(
 
     await emit_concurrency_limit_v2_deleted_event(existing)
 
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(db.Deployment.concurrency_limit_id == existing.id)
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     where = (
         db.ConcurrencyLimitV2.id == concurrency_limit_id
         if concurrency_limit_id

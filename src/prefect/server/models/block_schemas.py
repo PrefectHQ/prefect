@@ -305,6 +305,21 @@ async def delete_block_schema(
         )
     )
 
+    block_document_ids = sa.select(db.BlockDocument.id).where(
+        db.BlockDocument.block_schema_id == block_schema_id
+    )
+    await session.execute(
+        sa.select(db.Deployment.id)
+        .where(
+            sa.or_(
+                db.Deployment.infrastructure_document_id.in_(block_document_ids),
+                db.Deployment.storage_document_id.in_(block_document_ids),
+            )
+        )
+        .order_by(db.Deployment.id)
+        .with_for_update()
+    )
+
     result = await session.execute(
         delete(db.BlockSchema).where(db.BlockSchema.id == block_schema_id)
     )

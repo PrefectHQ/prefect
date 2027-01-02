@@ -269,7 +269,12 @@ async def schedule_deployments(
 
         # bulk insert the runs based on batch size setting
         for batch in batched_iterable(runs_to_insert, insert_batch_size):
-            async with db.session_context(begin_transaction=True) as session:
+            # `with_for_update=True` makes SQLite begin with `BEGIN IMMEDIATE`
+            # so the staleness check in `_insert_scheduled_flow_runs` and the
+            # insert are serialized against concurrent deployment updates.
+            async with db.session_context(
+                begin_transaction=True, with_for_update=True
+            ) as session:
                 inserted_runs = await models.deployments._insert_scheduled_flow_runs(
                     session=session, runs=list(batch)
                 )
@@ -344,7 +349,9 @@ async def schedule_recent_deployments(
                 continue
 
         for batch in batched_iterable(runs_to_insert, insert_batch_size):
-            async with db.session_context(begin_transaction=True) as session:
+            async with db.session_context(
+                begin_transaction=True, with_for_update=True
+            ) as session:
                 inserted_runs = await models.deployments._insert_scheduled_flow_runs(
                     session=session, runs=list(batch)
                 )
