@@ -1001,6 +1001,10 @@ class TestSetInDict:
         ):
             set_in_dict({"a": {"b": [2]}}, ["a", "b", "c"], 1)
 
+    def test_set_in_dict_raises_on_empty_keys(self):
+        with pytest.raises(ValueError, match="The key path must not be empty"):
+            set_in_dict({}, [], 1)
+
 
 class TestDeepMerge:
     @pytest.mark.parametrize(
