@@ -17,6 +17,7 @@ from prefect.cli._prompts import (
     prompt_push_custom_docker_image,
     prompt_select_work_pool,
 )
+from prefect.cli._utilities import print_verbatim
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.filters import WorkerFilter
 from prefect.client.schemas.objects import ConcurrencyLimitStrategy
@@ -25,7 +26,7 @@ from prefect.deployments.base import (
     _save_deployment_to_prefect_file,
 )
 from prefect.deployments.runner import RunnerDeployment
-from prefect.deployments.steps.core import run_steps
+from prefect.deployments.steps.core import _validate_steps, run_steps
 from prefect.exceptions import ObjectNotFound
 from prefect.flows import load_flow_from_entrypoint
 from prefect.settings import get_current_settings
@@ -63,6 +64,46 @@ if TYPE_CHECKING:
     from rich.console import Console
 
     from prefect.client.orchestration import PrefectClient
+
+
+def _check_steps(
+    steps_by_action: dict[str, list[dict[str, Any]]], console: "Console"
+) -> None:
+    """
+    Check the build, push and pull steps of a deployment before any of them run.
+
+    Raises:
+        ValueError: If any of the steps are invalid
+    """
+    actions: list[str] = []
+    steps_to_validate: list[tuple[dict[str, Any], bool]] = []
+    version_may_change = False
+    for action, steps in steps_by_action.items():
+        if action == "pull":
+            # Pull steps do not run in the same environment as build and push steps
+            version_may_change = False
+        for step in filter(None, steps):
+            actions.append(action)
+            steps_to_validate.append((step, version_may_change))
+            # For example, a step can change the working directory or install a package
+            version_may_change = True
+
+    errors: list[str] = []
+    for action, exc in zip(actions, _validate_steps(steps_to_validate)):
+        if isinstance(exc, ValueError):
+            errors.append(f"- {action}: {exc}")
+        # A build or push step that cannot be loaded may still be installed by `requires`
+        # or an earlier step. It runs on this machine right after this check.
+        elif exc and (exc.loaded or action == "pull"):
+            if exc.script_traceback:
+                print_verbatim(exc.script_traceback)
+            console.print(
+                f"Unable to check {action} step: {escape(str(exc))}",
+                style="yellow",
+                soft_wrap=True,
+            )
+    if errors:
+        raise ValueError("\n".join(["Invalid deployment steps:", *errors]))
 
 
 async def _run_single_deploy(
@@ -117,6 +158,16 @@ async def _run_single_deploy(
     flow = load_flow_from_entrypoint(deploy_config["entrypoint"])
 
     deploy_config["flow_name"] = flow.name
+
+    # These fall back to the top-level steps in the same way as when they are used below
+    _check_steps(
+        {
+            "build": build_steps,
+            "push": push_steps or actions.get("push") or [],
+            "pull": [] if explicit_no_pull else pull_steps or actions.get("pull") or [],
+        },
+        console=console,
+    )
 
     deployment_name = deploy_config.get("name")
     if not deployment_name:

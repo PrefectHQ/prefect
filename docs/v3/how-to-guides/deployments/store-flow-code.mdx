@@ -58,9 +58,11 @@ As detailed in the [Deployment overview](/v3/concepts/deployments), you can crea
         - Pull from blob storage:
         ```yaml
         pull:
-            - prefect.deployments.steps.pull_from_blob_storage:
+            - prefect_azure.deployments.steps.pull_from_azure_blob_storage:
+                requires: prefect-azure[blob_storage]
                 container: my-container
                 folder: my-folder
+                credentials: "{{ prefect.blocks.azure-blob-storage-credentials.my-credentials }}"
         ```
 
 Depending on how you configure your deployment, workers retrieve flow code by running pull steps or by copying it directly from the configured storage location.

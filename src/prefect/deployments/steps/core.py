@@ -14,12 +14,17 @@ Whenever a step is run, the following actions are taken:
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import time
 import warnings
 from collections.abc import Callable, Coroutine, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -34,12 +39,15 @@ from prefect._internal.installation import install_packages
 from prefect._internal.integrations import KNOWN_EXTRAS_FOR_PACKAGES
 from prefect.events.clients import get_events_client
 from prefect.events.schemas.events import Event, RelatedResource, Resource
+from prefect.exceptions import ScriptError, exception_traceback
 from prefect.filesystems import _get_directory_for_deployment
 from prefect.logging.loggers import get_logger
-from prefect.settings import PREFECT_DEBUG_MODE
+from prefect.settings import PREFECT_DEBUG_MODE, get_current_settings
 from prefect.utilities.importtools import import_object
+from prefect.utilities.processutils import get_sys_executable
 from prefect.utilities.templating import (
     apply_values,
+    find_placeholders,
     resolve_block_document_references,
     resolve_variables,
 )
@@ -55,6 +63,7 @@ _STEP_COMPLETION_OBSERVER: ContextVar[_StepCompletionObserver | None] = ContextV
     default=None,
 )
 _SLOW_PULL_WARNING_TIMEOUT_SECONDS = 60
+_VALIDATION_TIMEOUT_SECONDS = 60
 
 _T = TypeVar("_T")
 
@@ -73,6 +82,27 @@ class StepExecutionError(Exception):
     """
     Raised when a step fails to execute.
     """
+
+
+class _UncheckedStepError(Exception):
+    """
+    Raised when a step cannot be checked in the current environment.
+
+    Args:
+        message: The reason that the step cannot be checked
+        script_traceback: The traceback of the step's script, if it failed to load
+        loaded: Whether the step function was loaded, but may not accept the inputs
+    """
+
+    def __init__(
+        self,
+        message: str,
+        script_traceback: str | None = None,
+        loaded: bool = False,
+    ):
+        super().__init__(message)
+        self.script_traceback = script_traceback
+        self.loaded = loaded
 
 
 def _safe_current_working_directory() -> Path | None:
@@ -202,6 +232,258 @@ def _get_function_for_step(
         )
     step_func = import_object(fully_qualified_name)
     return step_func
+
+
+def _is_prefect_step(fqn: str) -> bool:
+    # A script can be named `prefect.py`
+    return fqn.startswith("prefect.") and ".py:" not in fqn
+
+
+def _is_integration_step(fqn: str) -> bool:
+    package = fqn.split(".")[0].replace("_", "-")
+    return package in KNOWN_EXTRAS_FOR_PACKAGES and ".py:" not in fqn
+
+
+def _validate_step(step: dict[str, Any], version_may_change: bool = False) -> None:
+    """
+    Checks that a step can be called with its inputs, without running it.
+
+    The step function is imported into this process to read its signature. Use
+    `_validate_steps` if steps are run afterwards. Packages in `requires` are not
+    installed, and templates in the inputs are not resolved.
+
+    Args:
+        step: A step in the format accepted by `run_step`
+        version_may_change: Whether a different version of a custom step may be used
+            when it runs, for example because an earlier step installs a package
+
+    Raises:
+        ValueError: If the step is malformed or has inputs its function does not accept
+        _UncheckedStepError: If the step may be valid, but that cannot be determined in
+            the current environment
+    """
+    (fqn, inputs), *additional_keys = step.items()
+
+    if additional_keys:
+        raise ValueError(
+            f"{fqn!r} has unexpected additional keys:"
+            f" {', '.join(key for key, _ in additional_keys)}. Indent the inputs of a"
+            " step below its name."
+        )
+
+    # Besides `module.function`, a step can be `module:function` or `script.py:function`
+    path_parts = fqn.rsplit(":", 1) if ".py:" in fqn else re.split(r"[.:]", fqn)
+    if len(path_parts) < 2 or not all(path_parts):
+        raise ValueError(
+            f"{fqn!r} is not a full import path, such as"
+            " 'prefect.deployments.steps.set_working_directory'."
+        )
+
+    # A template can be replaced with a mapping before the step runs
+    inputs_are_templated = isinstance(inputs, str) and bool(find_placeholders(inputs))
+    if not isinstance(inputs, dict) and not inputs_are_templated:
+        raise ValueError(
+            f"The inputs of {fqn!r} must be a mapping. Use {{}} if it has no inputs."
+        )
+
+    if ".py:" in fqn and not Path(path_parts[0]).exists():
+        raise _UncheckedStepError(
+            f"{fqn!r} could not be loaded: the script does not exist here. Make sure it"
+            " is available in the environment where the flow will run."
+        )
+
+    try:
+        step_func = import_object(fqn)
+        if not callable(step_func):
+            raise TypeError(f"{fqn!r} is not callable")
+    except (Exception, SystemExit) as exc:
+        # Other packages can differ between environments, but Prefect is always installed
+        if _is_prefect_step(fqn) and (
+            isinstance(exc, (AttributeError, TypeError))
+            or (
+                isinstance(exc, ModuleNotFoundError)
+                and (exc.name or "").startswith("prefect.")
+            )
+        ):
+            raise ValueError(
+                f"{fqn!r} does not exist in the installed version of Prefect."
+            ) from exc
+        raise _UncheckedStepError(
+            f"{fqn!r} could not be loaded: {type(exc).__name__}: {exc}. Make sure it is"
+            " available in the environment where the flow will run.",
+            script_traceback=exception_traceback(exc.user_exc)
+            if isinstance(exc, ScriptError)
+            else None,
+        ) from exc
+
+    if inputs_are_templated:
+        return
+
+    try:
+        parameters = inspect.signature(step_func).parameters.values()
+    except (TypeError, ValueError):
+        # Some callables, such as builtins, do not have a signature
+        return
+
+    if any(p.kind is p.VAR_KEYWORD for p in parameters):
+        return
+    accepted = [
+        p.name
+        for p in parameters
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    ]
+    ignored = set(RESERVED_KEYWORDS)
+    if hasattr(step_func, "aio"):
+        # Consumed by the `async_dispatch` decorator, so it is not in the signature
+        ignored.add("_sync")
+
+    unsupported = [key for key in inputs if key not in ignored and key not in accepted]
+    if not unsupported:
+        return
+
+    message = (
+        f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
+        f" Accepted inputs: {', '.join(accepted) or 'none'}."
+    )
+    if version_may_change and not _is_prefect_step(fqn):
+        raise _UncheckedStepError(
+            f"{message} Ignore this if a different version of {fqn!r} is used when the"
+            " step runs.",
+            loaded=True,
+        )
+    if hasattr(step_func, "__wrapped__") and not (
+        _is_prefect_step(fqn) or _is_integration_step(fqn)
+    ):
+        # The signature is the one of the wrapped function. A custom decorator can
+        # accept inputs that are not part of it.
+        raise _UncheckedStepError(
+            f"{message} Ignore this if they are handled by a decorator.", loaded=True
+        )
+    raise ValueError(message)
+
+
+def _validate_steps(
+    steps: list[tuple[dict[str, Any], bool]],
+) -> list[ValueError | _UncheckedStepError | None]:
+    """
+    Checks steps with `_validate_step`, without affecting steps that run afterwards.
+
+    An earlier step can change which module a later step imports, for example by
+    changing the working directory or by installing a package. Steps that are not part
+    of Prefect are each checked in a separate process, so their modules are not cached
+    here and do not affect each other.
+
+    Args:
+        steps: The arguments of `_validate_step` for each step
+
+    Returns:
+        The error for each step, or `None` if the step is valid
+    """
+    sys_path = [str(path) for path in sys.path]
+    env = os.environ | get_current_settings().to_environment_variables(
+        exclude_unset=True
+    )
+    results: list[Any] = []
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for step, version_may_change in steps:
+            fqn = str(next(iter(step)))
+            if _is_prefect_step(fqn):
+                # Not in a thread, because `import_object` is not thread safe
+                try:
+                    results.append(_validate_step(step, version_may_change))
+                except (ValueError, _UncheckedStepError) as exc:
+                    results.append(exc)
+                continue
+
+            # The flow may have imported another module with the same name. It is used
+            # when the step runs, but not in the separate process.
+            if re.split(r"[.:]", fqn)[0] in sys.modules and not (
+                ".py:" in fqn or _is_integration_step(fqn)
+            ):
+                version_may_change = True
+            results.append(
+                executor.submit(
+                    _validate_step_in_subprocess,
+                    step,
+                    version_may_change,
+                    sys_path=sys_path,
+                    env=env,
+                )
+            )
+        return [
+            result.result() if isinstance(result, Future) else result
+            for result in results
+        ]
+
+
+def _validate_step_in_subprocess(
+    step: dict[str, Any],
+    version_may_change: bool,
+    sys_path: list[str],
+    env: dict[str, str],
+) -> ValueError | _UncheckedStepError | None:
+    # Import Prefect before the current `sys.path` is used, so that files next to the flow
+    # or in the working directory are not imported instead of Prefect or its dependencies
+    command = (
+        "import sys; sys.path[:] = filter(None, sys.path);"
+        " from prefect.deployments.steps.core import _validate_step_from_stdin;"
+        " _validate_step_from_stdin(sys.argv[1])"
+    )
+    validation_input = {
+        "sys_path": sys_path,
+        "step": step,
+        "version_may_change": version_may_change,
+    }
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        # Modules can print when they are imported, so the result is not sent to stdout
+        result_file = Path(directory) / "result.json"
+        try:
+            subprocess.run(
+                # Do not write bytecode, because it can be used instead of a module that
+                # an earlier step replaces
+                [get_sys_executable(), "-B", "-c", command, str(result_file)],
+                check=True,
+                timeout=_VALIDATION_TIMEOUT_SECONDS,
+                env=env,
+                input=json.dumps(validation_input, default=str, skipkeys=True).encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            result = json.loads(result_file.read_bytes())
+        except (OSError, subprocess.SubprocessError):
+            return _UncheckedStepError(
+                f"{next(iter(step))!r} could not be checked: the process that loads it"
+                " stopped unexpectedly or took too long."
+            )
+
+    if result is None:
+        return None
+    if result["invalid"]:
+        return ValueError(result["message"])
+    return _UncheckedStepError(
+        result["message"], result["script_traceback"], result["loaded"]
+    )
+
+
+def _validate_step_from_stdin(result_path: str) -> None:
+    """
+    Checks the JSON step in stdin with `_validate_step` and writes the result to a file.
+    """
+    validation_input = json.loads(sys.stdin.buffer.read())
+    sys.path[:] = validation_input["sys_path"]
+    result: dict[str, Any] | None = None
+    try:
+        _validate_step(validation_input["step"], validation_input["version_may_change"])
+    except (ValueError, _UncheckedStepError) as exc:
+        result = {
+            "invalid": isinstance(exc, ValueError),
+            "message": str(exc),
+            "script_traceback": getattr(exc, "script_traceback", None),
+            "loaded": getattr(exc, "loaded", False),
+        }
+    Path(result_path).write_text(json.dumps(result))
+    # Do not wait for threads that were started when the module was imported
+    os._exit(0)
 
 
 async def run_step(
