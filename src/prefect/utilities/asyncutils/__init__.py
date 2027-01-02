@@ -30,6 +30,7 @@ from typing_extensions import (
     Unpack,
 )
 
+from prefect._internal.compatibility.async_dispatch import is_in_sync_call_scope
 from prefect._internal.concurrency.api import cast_to_call, from_sync
 from prefect._internal.concurrency.threads import (
     get_run_sync_loop,
@@ -311,11 +312,12 @@ def sync_compatible(
         if _sync is False:
             return async_fn(*args, **kwargs)
 
+        force_sync = _sync is True or (_sync is None and is_in_sync_call_scope())
         is_async = True
 
-        # if _sync is set, we do as we're told
-        # otherwise, we make some determinations
-        if _sync is None:
+        # if _sync is set or we are in a forced sync scope, we don't need to
+        # inspect run context or event loop
+        if _sync is None and not force_sync:
             try:
                 run_ctx = get_run_context()
                 parent_obj = getattr(run_ctx, "task", None)
@@ -343,7 +345,7 @@ def sync_compatible(
                 RUNNING_ASYNC_FLAG.reset(token)
             return result
 
-        if _sync is True:
+        if force_sync:
             return run_coro_as_sync(ctx_call())
         elif RUNNING_ASYNC_FLAG.get() or is_async:
             return ctx_call()

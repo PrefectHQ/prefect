@@ -1,8 +1,11 @@
 import asyncio
 import inspect
-from collections.abc import Coroutine
+import threading
+from collections.abc import Coroutine, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Callable, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union, cast
 
 from typing_extensions import ParamSpec
 
@@ -12,6 +15,66 @@ if TYPE_CHECKING:
 
 R = TypeVar("R")
 P = ParamSpec("P")
+
+_ExecutionIdentity = tuple[
+    int,
+    Optional[asyncio.AbstractEventLoop],
+    Optional[asyncio.Task[Any]],
+]
+
+
+class _SyncCallScope:
+    __slots__ = ("identity",)
+
+    def __init__(self, identity: _ExecutionIdentity) -> None:
+        self.identity: Optional[_ExecutionIdentity] = identity
+
+
+_SYNC_CALL_SCOPE: ContextVar[Optional[_SyncCallScope]] = ContextVar(
+    "prefect_sync_call_scope", default=None
+)
+
+
+def _current_execution_identity() -> _ExecutionIdentity:
+    thread_id = threading.get_ident()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return (thread_id, None, None)
+    return (thread_id, loop, asyncio.current_task(loop))
+
+
+def is_in_sync_call_scope() -> bool:
+    """
+    Returns True if executing directly within a `sync_call_scope` on the same
+    thread, event loop, and asyncio task (excluding coroutines or callbacks
+    spawned from within that scope).
+    """
+    scope = _SYNC_CALL_SCOPE.get()
+    return (
+        scope is not None
+        and scope.identity is not None
+        and scope.identity == _current_execution_identity()
+    )
+
+
+@contextmanager
+def sync_call_scope() -> Generator[None, None, None]:
+    """
+    Mark the current synchronous call stack so dual sync/async APIs
+    (`async_dispatch` and `sync_compatible`) execute synchronously even when
+    an enclosing run context or event loop is async.
+
+    Coroutines spawned from within the scope run with a different execution
+    identity and are unaffected.
+    """
+    scope = _SyncCallScope(_current_execution_identity())
+    token = _SYNC_CALL_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        scope.identity = None
+        _SYNC_CALL_SCOPE.reset(token)
 
 
 def is_in_async_context() -> bool:
@@ -88,7 +151,9 @@ def async_dispatch(
         ) -> Union[R, Coroutine[Any, Any, R]]:
             _sync = kwargs.pop("_sync", None)
             should_run_sync = (
-                bool(_sync) if _sync is not None else not is_in_async_context()
+                bool(_sync)
+                if _sync is not None
+                else is_in_sync_call_scope() or not is_in_async_context()
             )
             fn = sync_fn if should_run_sync else async_impl
             return fn(*args, **kwargs)
