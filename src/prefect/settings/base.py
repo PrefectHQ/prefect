@@ -162,6 +162,9 @@ class PrefectBaseSettings(BaseSettings):
                 )
                 env_variables.update(child_env)
             elif (value := env.get(key)) is not None:
+                # Retry delay lists must retain their order and list shape.
+                if key == "default_retry_delay_seconds" and isinstance(value, list):
+                    value = json.dumps(value)
                 validation_alias = type(self).model_fields[key].validation_alias
                 if include_aliases and validation_alias is not None:
                     if isinstance(validation_alias, AliasChoices):

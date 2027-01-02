@@ -493,6 +493,7 @@ jobs:
               tests/test_plugins.py
               tests/test_schedules.py
               tests/test_serializers.py
+              tests/test_server_maintenance.py
               tests/test_types.py
               tests/test_ui_build_validation.py
               tests/test_variables.py
