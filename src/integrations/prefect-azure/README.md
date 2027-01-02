@@ -71,26 +71,31 @@ development.
 
 ### Download a blob
 
-```python
-from prefect import flow
+Install `prefect-azure[blob_storage]` and set `AZURE_STORAGE_CONNECTION_STRING` to your storage account's connection string.
+This flow downloads `prefect.txt` from the `prefect` container and returns its contents as bytes.
 
+```python
+import asyncio
+import os
+
+from prefect import flow
 from prefect_azure import AzureBlobStorageCredentials
 from prefect_azure.blob_storage import blob_storage_download
 
+
 @flow
-def example_blob_storage_download_flow():
-    connection_string = "connection_string"
-    blob_storage_credentials = AzureBlobStorageCredentials(
-        connection_string=connection_string,
+async def example_blob_storage_download_flow():
+    credentials = AzureBlobStorageCredentials(
+        connection_string=os.environ["AZURE_STORAGE_CONNECTION_STRING"],
     )
-    data = blob_storage_download(
+    return await blob_storage_download(
         blob="prefect.txt",
         container="prefect",
-        azure_credentials=blob_storage_credentials,
+        blob_storage_credentials=credentials,
     )
-    return data
 
-example_blob_storage_download_flow()
+
+data = asyncio.run(example_blob_storage_download_flow())
 ```
 
 Use `with_options` to customize options on any existing task or flow:

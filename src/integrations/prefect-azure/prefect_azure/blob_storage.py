@@ -41,25 +41,27 @@ async def blob_storage_download(
     Example:
         Download a file from a Blob Storage container
         ```python
-        from prefect import flow
+        import asyncio
+        import os
 
+        from prefect import flow
         from prefect_azure import AzureBlobStorageCredentials
         from prefect_azure.blob_storage import blob_storage_download
 
+
         @flow
-        def example_blob_storage_download_flow():
-            connection_string = "connection_string"
+        async def example_blob_storage_download_flow():
             blob_storage_credentials = AzureBlobStorageCredentials(
-                connection_string=connection_string,
+                connection_string=os.environ["AZURE_STORAGE_CONNECTION_STRING"],
             )
-            data = blob_storage_download(
+            return await blob_storage_download(
                 container="prefect",
                 blob="prefect.txt",
                 blob_storage_credentials=blob_storage_credentials,
             )
-            return data
 
-        example_blob_storage_download_flow()
+
+        asyncio.run(example_blob_storage_download_flow())
         ```
     """
     logger = get_run_logger()
@@ -95,28 +97,30 @@ async def blob_storage_upload(
     Example:
         Read and upload a file to a Blob Storage container
         ```python
-        from prefect import flow
+        import asyncio
+        import os
 
+        from prefect import flow
         from prefect_azure import AzureBlobStorageCredentials
         from prefect_azure.blob_storage import blob_storage_upload
 
+
         @flow
-        def example_blob_storage_upload_flow():
-            connection_string = "connection_string"
+        async def example_blob_storage_upload_flow():
             blob_storage_credentials = AzureBlobStorageCredentials(
-                connection_string=connection_string,
+                connection_string=os.environ["AZURE_STORAGE_CONNECTION_STRING"],
             )
             with open("data.csv", "rb") as f:
-                blob = blob_storage_upload(
+                return await blob_storage_upload(
                     data=f.read(),
                     container="container",
                     blob="data.csv",
                     blob_storage_credentials=blob_storage_credentials,
                     overwrite=False,
                 )
-            return blob
 
-        example_blob_storage_upload_flow()
+
+        asyncio.run(example_blob_storage_upload_flow())
         ```
     """
     logger = get_run_logger()
@@ -157,24 +161,26 @@ async def blob_storage_list(
         A `list` of `dict`s containing metadata about the blob.
     Example:
         ```python
-        from prefect import flow
+        import asyncio
+        import os
 
+        from prefect import flow
         from prefect_azure import AzureBlobStorageCredentials
         from prefect_azure.blob_storage import blob_storage_list
 
+
         @flow
-        def example_blob_storage_list_flow():
-            connection_string = "connection_string"
+        async def example_blob_storage_list_flow():
             blob_storage_credentials = AzureBlobStorageCredentials(
-                connection_string="connection_string",
+                connection_string=os.environ["AZURE_STORAGE_CONNECTION_STRING"],
             )
-            data = blob_storage_list(
+            return await blob_storage_list(
                 container="container",
                 blob_storage_credentials=blob_storage_credentials,
             )
-            return data
 
-        example_blob_storage_list_flow()
+
+        asyncio.run(example_blob_storage_list_flow())
         ```
     """
     logger = get_run_logger()
