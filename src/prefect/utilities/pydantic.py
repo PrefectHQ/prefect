@@ -380,17 +380,27 @@ def _extract_ser_json_config(
     return merged or None
 
 
-def _merge_specs(a: Any, b: Any) -> Any:
-    if a is None:
-        return b
-    if b is None:
-        return a
-    if a is True or b is True:
+def _merge_specs(all_spec: Any, key_spec: Any) -> Any:
+    if all_spec is None:
+        return key_spec
+    if key_spec is None:
+        return all_spec
+    if key_spec is True or key_spec is Ellipsis:
         return True
-    if isinstance(a, set) and isinstance(b, set):
-        return a | b
-    dict_a = {k: True for k in a} if isinstance(a, set) else dict(a)
-    dict_b = {k: True for k in b} if isinstance(b, set) else dict(b)
+    if all_spec is True or all_spec is Ellipsis:
+        return key_spec
+    if not isinstance(all_spec, (set, dict)):
+        return key_spec
+    if not isinstance(key_spec, (set, dict)):
+        return all_spec
+    if isinstance(all_spec, set) and isinstance(key_spec, set):
+        return all_spec | key_spec
+    dict_a = (
+        {k: True for k in all_spec} if isinstance(all_spec, set) else dict(all_spec)
+    )
+    dict_b = (
+        {k: True for k in key_spec} if isinstance(key_spec, set) else dict(key_spec)
+    )
     merged: dict[Any, Any] = dict(dict_a)
     for k, v in dict_b.items():
         merged[k] = _merge_specs(merged[k], v) if k in merged else v
@@ -522,7 +532,10 @@ def _overlay_secrets_onto_json(
             json_value,
             context,
             preserve_secrets=preserve_secrets,
-            allow_positional_match=allow_positional_match,
+            allow_positional_match=(
+                allow_positional_match
+                and not _field_has_custom_serializer(type(raw_value), "root")
+            ),
             include=include,
             exclude=exclude,
             ser_config=child_ser_config,

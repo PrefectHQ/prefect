@@ -2536,6 +2536,13 @@ class TestSaveBlock:
         assert dumped["tokens"] == [["a", "b"]]
         assert dumped["raw_bytes"] == "_w=="
 
+        dumped_ellipsis = block.model_dump(
+            mode="json",
+            include={"tokens": {"__all__": ..., 0: {0}}},
+            context={"include_secrets": True},
+        )
+        assert dumped_ellipsis["tokens"] == [["a"]]
+
 
 class TestToBlockType:
     def test_to_block_type_from_block(self, test_block: Type[Block]):

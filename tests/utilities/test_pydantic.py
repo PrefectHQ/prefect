@@ -15,6 +15,7 @@ from pydantic import (
     SecretStr,
     ValidationError,
     field_serializer,
+    model_serializer,
 )
 from pydantic_extra_types.semantic_version import SemanticVersion
 
@@ -412,3 +413,27 @@ class TestHandleSecretRender:
                 {"username": "enabled", "enabled": True, "token": "on-tok"},
             ],
         }
+
+        class SortedRootAccounts(RootModel[list[Account]]):
+            @model_serializer(mode="plain")
+            def serialize_sorted(self) -> list[dict[str, object]]:
+                return [
+                    a.model_dump(mode="json")
+                    for a in sorted(self.root, key=lambda a: a.username)
+                ]
+
+        root_result = handle_secret_render(
+            SortedRootAccounts(
+                [
+                    Account(username="bob", enabled=True, token=SecretStr("bob-tok")),
+                    Account(
+                        username="alice", enabled=True, token=SecretStr("alice-tok")
+                    ),
+                ]
+            ),
+            context={"include_secrets": True, "serialization_mode": "json"},
+        )
+        assert root_result == [
+            {"username": "alice", "enabled": True, "token": "alice-tok"},
+            {"username": "bob", "enabled": True, "token": "bob-tok"},
+        ]
