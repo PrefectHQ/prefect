@@ -2,6 +2,7 @@
 Utilities for extensions of and operations on Python collections.
 """
 
+import copy
 import io
 import itertools
 import types
@@ -762,11 +763,46 @@ def set_in_dict(
     dct[keys[-1]] = value
 
 
+def _copy_nested_dicts(value: Any, memo: dict[int, Any] | None = None) -> Any:
+    """
+    Copy every dictionary reachable through dictionary keys, keeping each one's own type.
+
+    Each dictionary is copied with ``copy.copy``, so a ``Counter`` stays a ``Counter``, a
+    ``defaultdict`` keeps its factory and any other ``dict`` subclass keeps its class, and only
+    then are its nested dictionaries replaced with copies of themselves. Lists and other containers
+    are returned unchanged, so a dictionary inside a list is still shared with the input.
+
+    ``memo`` maps the id of a dictionary already copied to its copy, so a dictionary that refers to
+    itself, or one reached twice, is copied once and the copy is reused. Without it a self-
+    referential dictionary would recurse until Python gives up.
+    """
+    if not isinstance(value, dict):
+        return value
+    if memo is None:
+        memo = {}
+    existing = memo.get(id(value))
+    if existing is not None:
+        return existing
+    copied = copy.copy(value)
+    memo[id(value)] = copied
+    for key, nested in copied.items():
+        if isinstance(nested, dict):
+            copied[key] = _copy_nested_dicts(nested, memo)
+    return copied
+
+
 def deep_merge(
     dct: NestedDict[str, VT1], merge: NestedDict[str, VT2]
 ) -> NestedDict[str, Union[VT1, VT2]]:
     """
     Recursively merges `merge` into `dct`.
+
+    The result shares no dictionary with either input: every dictionary reached
+    through dictionary keys is copied, at any depth, so adding, removing or replacing
+    a key in the result never changes `dct` or `merge`. Each dictionary keeps its own
+    type, so a `Counter` stays a `Counter` and a `defaultdict` keeps its factory,
+    including `dct` itself. Values that are not dictionaries, such as lists, are still
+    shared by reference, including any dictionary inside a list.
 
     Args:
         dct: The dictionary to merge into.
@@ -775,7 +811,9 @@ def deep_merge(
     Returns:
         A new dictionary with the merged contents.
     """
-    result: dict[str, Any] = dct.copy()  # Start with keys and values from `dct`
+    # Start from a copy of `dct`, so that the result never shares a dictionary with it and keeps
+    # the type of `dct` itself, such as a Counter or a defaultdict.
+    result: dict[str, Any] = _copy_nested_dicts(dct)
     for key, value in merge.items():
         if key in result and isinstance(result[key], dict) and isinstance(value, dict):
             # If both values are dictionaries, merge them recursively
@@ -784,8 +822,9 @@ def deep_merge(
                 cast(NestedDict[str, VT2], value),
             )
         else:
-            # Otherwise, overwrite with the new value
-            result[key] = cast(Union[VT2, NestedDict[str, VT2]], value)
+            # Otherwise, overwrite with the new value, copying any dictionary in it
+            # so that the result never shares one with `merge`
+            result[key] = _copy_nested_dicts(value)
     return result
 
 

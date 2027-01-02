@@ -1025,6 +1025,118 @@ class TestDeepMerge:
     def test_deep_merge(self, dct, merge, expected):
         assert deep_merge(dct, merge) == expected
 
+    def test_deep_merge_does_not_share_a_nested_dict_with_dct(self):
+        dct = {"a": {"b": 1}}
+        result = deep_merge(dct, {})
+
+        result["a"]["b"] = 2
+        result["a"]["c"] = 3
+
+        assert dct == {"a": {"b": 1}}
+
+    def test_deep_merge_does_not_share_a_nested_dict_with_merge(self):
+        merge = {"a": {"c": 2}}
+        result = deep_merge({}, merge)
+
+        result["a"]["c"] = 3
+        result["a"]["d"] = 4
+
+        assert merge == {"a": {"c": 2}}
+
+    def test_deep_merge_copies_a_merged_dict_that_overwrites_a_scalar(self):
+        dct = {"a": 1}
+        merge = {"a": {"b": 2}}
+        result = deep_merge(dct, merge)
+
+        result["a"]["b"] = 3
+
+        assert merge == {"a": {"b": 2}}
+
+    def test_deep_merge_copies_dictionaries_below_the_first_level_of_dct(self):
+        dct = {"a": {"b": {"c": 1}}}
+        result = deep_merge(dct, {})
+
+        result["a"]["b"]["c"] = 2
+
+        assert dct == {"a": {"b": {"c": 1}}}
+
+    def test_deep_merge_copies_dictionaries_below_the_first_level_of_merge(self):
+        merge = {"a": {"b": {"c": 1}}}
+        result = deep_merge({}, merge)
+
+        result["a"]["b"]["c"] = 2
+
+        assert merge == {"a": {"b": {"c": 1}}}
+
+    def test_deep_merge_does_not_share_a_nested_dict_when_both_sides_have_it(self):
+        dct = {"a": {"b": 1}}
+        merge = {"a": {"c": 2}}
+        result = deep_merge(dct, merge)
+
+        result["a"]["b"] = 10
+        result["a"]["c"] = 20
+
+        assert dct == {"a": {"b": 1}}
+        assert merge == {"a": {"c": 2}}
+
+    def test_deep_merge_keeps_a_nested_counter(self):
+        merged = deep_merge({"nested": Counter({"a": 1})}, {})
+
+        assert isinstance(merged["nested"], Counter)
+        assert merged["nested"]["missing"] == 0
+
+    def test_deep_merge_keeps_a_nested_defaultdict_factory(self):
+        merged = deep_merge({"nested": defaultdict(list, {"a": []})}, {})
+
+        assert isinstance(merged["nested"], defaultdict)
+        assert merged["nested"].default_factory is list
+        assert merged["nested"]["missing"] == []
+
+    def test_deep_merge_keeps_a_counter_below_the_first_level(self):
+        merged = deep_merge({"outer": {"inner": Counter({"a": 1})}}, {})
+
+        assert isinstance(merged["outer"]["inner"], Counter)
+        assert merged["outer"]["inner"]["missing"] == 0
+
+    def test_deep_merge_keeps_the_type_of_dct(self):
+        merged = deep_merge(Counter({"a": 1}), {"b": 2})
+
+        assert isinstance(merged, Counter)
+        assert merged["missing"] == 0
+        assert merged == Counter({"a": 1, "b": 2})
+
+    def test_deep_merge_keeps_the_factory_of_dct(self):
+        merged = deep_merge(defaultdict(list, {"a": []}), {"b": []})
+
+        assert isinstance(merged, defaultdict)
+        assert merged.default_factory is list
+        assert merged["missing"] == []
+
+    def test_deep_merge_keeps_a_custom_dict_subclass(self):
+        class CustomDict(dict):
+            pass
+
+        merged = deep_merge({"nested": CustomDict({"a": 1})}, {})
+
+        assert isinstance(merged["nested"], CustomDict)
+        assert merged["nested"] == {"a": 1}
+
+    def test_deep_merge_handles_a_self_referential_dict(self):
+        dct: dict[str, Any] = {}
+        dct["self"] = dct
+
+        merged = deep_merge(dct, {})
+
+        assert merged["self"] is merged
+
+    def test_deep_merge_copies_a_shared_dict_once(self):
+        shared = {"a": 1}
+
+        merged = deep_merge({"x": shared, "y": shared}, {})
+
+        assert merged["x"] is merged["y"]
+        assert merged["x"] is not shared
+
 
 class TestDeepMergeDicts:
     @pytest.mark.parametrize(
@@ -1054,6 +1166,17 @@ class TestDeepMergeDicts:
     )
     def test_deep_merge_dicts(self, dicts, expected):
         assert deep_merge_dicts(*dicts) == expected
+
+    def test_deep_merge_dicts_does_not_share_nested_dicts_with_its_inputs(self):
+        first = {"a": {"b": 1}}
+        second = {"a": {"c": 2}}
+
+        result = deep_merge_dicts(first, second)
+        result["a"]["b"] = 10
+        result["a"]["c"] = 20
+
+        assert first == {"a": {"b": 1}}
+        assert second == {"a": {"c": 2}}
 
 
 class TestVisitCollectionAnnotationCache:
