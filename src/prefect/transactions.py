@@ -85,6 +85,7 @@ class BaseTransaction(ContextModel, abc.ABC):
     _stored_values: dict[str, Any] = PrivateAttr(default_factory=dict)
     _staged_value: ResultRecord[Any] | Any = None
     _holder: str = PrivateAttr(default_factory=lambda: str(uuid.uuid4()))
+    _attach_to_parent: bool = PrivateAttr(default=True)
     __var__: ClassVar[ContextVar[Self]] = ContextVar("transaction")
 
     def set(self, name: str, value: Any) -> None:
@@ -320,7 +321,7 @@ class Transaction(BaseTransaction):
     def reset(self) -> None:
         parent = self.get_parent()
 
-        if parent:
+        if parent and self._attach_to_parent:
             # parent takes responsibility
             parent.add_child(self)
 
@@ -329,7 +330,11 @@ class Transaction(BaseTransaction):
             self._token = None
 
         # do this below reset so that get_transaction() returns the relevant txn
-        if parent and self.state == TransactionState.ROLLED_BACK:
+        if (
+            parent
+            and self._attach_to_parent
+            and self.state == TransactionState.ROLLED_BACK
+        ):
             parent.rollback()
 
     def commit(self) -> bool:
@@ -482,7 +487,7 @@ class AsyncTransaction(BaseTransaction):
     async def reset(self) -> None:
         parent = self.get_parent()
 
-        if parent:
+        if parent and self._attach_to_parent:
             # parent takes responsibility
             parent.add_child(self)
 
@@ -491,7 +496,11 @@ class AsyncTransaction(BaseTransaction):
             self._token = None
 
         # do this below reset so that get_transaction() returns the relevant txn
-        if parent and self.state == TransactionState.ROLLED_BACK:
+        if (
+            parent
+            and self._attach_to_parent
+            and self.state == TransactionState.ROLLED_BACK
+        ):
             maybe_coro = parent.rollback()
             if inspect.isawaitable(maybe_coro):
                 await maybe_coro

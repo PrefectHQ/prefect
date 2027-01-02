@@ -104,9 +104,11 @@ from prefect.states import (
 from prefect.telemetry.run_telemetry import RunTelemetry
 from prefect.transactions import (
     AsyncTransaction,
+    CommitMode,
     IsolationLevel,
     Transaction,
     atransaction,
+    get_transaction,
     transaction,
 )
 from prefect.utilities.annotations import NotSet
@@ -447,6 +449,8 @@ class BaseTaskRunEngine(Generic[P, R]):
 class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: Optional[TaskRun] = None
     _client: Optional[SyncPrefectClient] = None
+    _attempt_transaction: Optional[Transaction] = field(default=None, init=False)
+    _deferred_retry_hook_state: Optional[State] = field(default=None, init=False)
 
     @property
     def client(self) -> SyncPrefectClient:
@@ -745,7 +749,13 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             self.set_state(new_state, force=True)
             # Call on_running hooks if we transitioned to a Running state (immediate retry)
             if new_state.is_running():
-                self.call_hooks(new_state)
+                if (
+                    self._attempt_transaction is not None
+                    and get_transaction() is self._attempt_transaction
+                ):
+                    self._deferred_retry_hook_state = new_state
+                else:
+                    self.call_hooks(new_state)
             self.retries: int = self.retries + 1
             return True
         elif self.retries >= self.task.retries:
@@ -1038,12 +1048,42 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             write_on_commit=should_persist_result(),
             isolation_level=isolation_level,
         ) as txn:
-            yield txn
+            txn._attach_to_parent = False
+            self._attempt_transaction = txn
+            try:
+                yield txn
+                if self.is_running():
+                    txn.commit_mode = CommitMode.OFF
+                    txn.rollback()
+                elif self.state.is_failed():
+                    txn.commit_mode = CommitMode.OFF
+                    txn._attach_to_parent = True
+                    txn.rollback()
+                else:
+                    txn._attach_to_parent = True
+            finally:
+                if txn._attach_to_parent:
+                    self._attempt_transaction = None
+
+    def _propagate_attempt_rollback(self) -> None:
+        txn = self._attempt_transaction
+        self._attempt_transaction = None
+        if txn is not None and txn.is_rolled_back():
+            parent = get_transaction()
+            if isinstance(parent, Transaction):
+                parent.add_child(txn)
+                parent.rollback()
+            elif isinstance(parent, AsyncTransaction):
+                parent.add_child(txn)
+                run_coro_as_sync(parent.rollback())
 
     @contextmanager
     def run_context(self):
         # reenter the run context to ensure it is up to date for every run
         with self.setup_run_context():
+            self._attempt_transaction = None
+            self._deferred_retry_hook_state = None
+            propagate_rollback = True
             try:
                 # Warn if timeout is set but we're not on the main thread
                 if (
@@ -1074,12 +1114,25 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                     yield self
             except TimeoutError as exc:
                 self.handle_timeout(exc)
+                propagate_rollback = not self.is_running()
             except _GeneratorFinalizerError:
                 # A generator task's finalizer failed while the consumer closed
                 # it; not a retryable task failure, so re-raise unchanged.
                 raise
             except Exception as exc:
                 self.handle_exception(exc)
+                propagate_rollback = not self.is_running()
+            else:
+                if self._deferred_retry_hook_state is not None:
+                    deferred_state = self._deferred_retry_hook_state
+                    self._deferred_retry_hook_state = None
+                    self.call_hooks(deferred_state)
+                propagate_rollback = False
+            finally:
+                if propagate_rollback:
+                    self._propagate_attempt_rollback()
+                self._attempt_transaction = None
+                self._deferred_retry_hook_state = None
 
     def call_task_fn(
         self, transaction: Transaction
@@ -1101,6 +1154,8 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
 class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     task_run: TaskRun | None = None
     _client: Optional[PrefectClient] = None
+    _attempt_transaction: Optional[AsyncTransaction] = field(default=None, init=False)
+    _deferred_retry_hook_state: Optional[State] = field(default=None, init=False)
 
     @property
     def client(self) -> PrefectClient:
@@ -1412,7 +1467,13 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             await self.set_state(new_state, force=True)
             # Call on_running hooks if we transitioned to a Running state (immediate retry)
             if new_state.is_running():
-                await self.call_hooks(new_state)
+                if (
+                    self._attempt_transaction is not None
+                    and get_transaction() is self._attempt_transaction
+                ):
+                    self._deferred_retry_hook_state = new_state
+                else:
+                    await self.call_hooks(new_state)
             self.retries: int = self.retries + 1
             return True
         elif self.retries >= self.task.retries:
@@ -1707,12 +1768,41 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             write_on_commit=should_persist_result(),
             isolation_level=isolation_level,
         ) as txn:
-            yield txn
+            txn._attach_to_parent = False
+            self._attempt_transaction = txn
+            try:
+                yield txn
+                if self.is_running():
+                    txn.commit_mode = CommitMode.OFF
+                    await txn.rollback()
+                elif self.state.is_failed():
+                    txn.commit_mode = CommitMode.OFF
+                    txn._attach_to_parent = True
+                    await txn.rollback()
+                else:
+                    txn._attach_to_parent = True
+            finally:
+                if txn._attach_to_parent:
+                    self._attempt_transaction = None
+
+    async def _propagate_attempt_rollback(self) -> None:
+        txn = self._attempt_transaction
+        self._attempt_transaction = None
+        if txn is not None and txn.is_rolled_back():
+            parent = get_transaction()
+            if isinstance(parent, (Transaction, AsyncTransaction)):
+                parent.add_child(txn)
+                maybe_coro = parent.rollback()
+                if inspect.isawaitable(maybe_coro):
+                    await maybe_coro
 
     @asynccontextmanager
     async def run_context(self):
         # reenter the run context to ensure it is up to date for every run
         async with self.setup_run_context():
+            self._attempt_transaction = None
+            self._deferred_retry_hook_state = None
+            propagate_rollback = True
             try:
                 with timeout_async(
                     seconds=self.task.timeout_seconds,
@@ -1727,12 +1817,25 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
                     yield self
             except TimeoutError as exc:
                 await self.handle_timeout(exc)
+                propagate_rollback = not self.is_running()
             except _GeneratorFinalizerError:
                 # A generator task's finalizer failed while the consumer closed
                 # it; not a retryable task failure, so re-raise unchanged.
                 raise
             except Exception as exc:
                 await self.handle_exception(exc)
+                propagate_rollback = not self.is_running()
+            else:
+                if self._deferred_retry_hook_state is not None:
+                    deferred_state = self._deferred_retry_hook_state
+                    self._deferred_retry_hook_state = None
+                    await self.call_hooks(deferred_state)
+                propagate_rollback = False
+            finally:
+                if propagate_rollback:
+                    await self._propagate_attempt_rollback()
+                self._attempt_transaction = None
+                self._deferred_retry_hook_state = None
 
     async def call_task_fn(
         self, transaction: AsyncTransaction
@@ -1952,9 +2055,7 @@ async def run_generator_task_async(
                                 # contexts do not schedule a retry; the
                                 # consumer sees the original error from
                                 # aclose(), like a plain async generator.
-                                raise _GeneratorFinalizerError(close_exc) from (
-                                    close_exc
-                                )
+                                raise _GeneratorFinalizerError(close_exc) from close_exc
                             else:
                                 # the generator yielded while handling
                                 # GeneratorExit; a plain async generator's
