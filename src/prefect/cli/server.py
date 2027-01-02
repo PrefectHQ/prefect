@@ -122,6 +122,7 @@ def start(
     from prefect.cli._server_utils import (
         SERVER_PID_FILE_NAME,
         _format_host_for_url,
+        _resolve_ui_api_url,
         _run_in_background,
         _run_in_foreground,
         _validate_multi_worker,
@@ -185,6 +186,9 @@ def start(
 
     if no_services:
         server_settings["PREFECT_SERVER_ANALYTICS_ENABLED"] = "False"
+
+    if ui and (ui_api_url := _resolve_ui_api_url(host, base_url)) is not None:
+        server_settings["PREFECT_SERVER_UI_API_URL"] = ui_api_url
 
     pid_file = Path(PREFECT_HOME.value()) / SERVER_PID_FILE_NAME
 

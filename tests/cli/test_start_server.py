@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import errno
+import json
 import os
 import signal
 import socket
@@ -22,19 +23,25 @@ from prefect.cli._server_utils import (
     SERVER_PID_FILE_NAME,
     _format_host_for_url,
     _run_in_background,
+    _run_in_foreground,
 )
-from prefect.context import get_settings_context
+from prefect.context import SettingsContext, get_settings_context
 from prefect.settings import (
     PREFECT_API_DATABASE_CONNECTION_URL,
     PREFECT_API_URL,
+    PREFECT_CLOUD_API_URL,
     PREFECT_HOME,
     PREFECT_MESSAGING_BROKER,
     PREFECT_MESSAGING_CACHE,
     PREFECT_PROFILES_PATH,
+    PREFECT_SERVER_API_BASE_PATH,
     PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE,
     PREFECT_SERVER_EVENTS_CAUSAL_ORDERING,
+    PREFECT_SERVER_UI_API_URL,
+    PREFECT_UI_API_URL,
     Profile,
     ProfilesCollection,
+    Settings,
     get_current_settings,
     load_profiles,
     save_profiles,
@@ -975,3 +982,545 @@ class TestFormatHostForUrl:
         Regression test for https://github.com/PrefectHQ/prefect/issues/20343
         """
         assert _format_host_for_url(host) == expected
+
+
+class TestUIApiUrlSettings:
+    """Regression tests for https://github.com/PrefectHQ/prefect/issues/15902
+    (and related to https://github.com/PrefectHQ/prefect/issues/18764)."""
+
+    @pytest.fixture
+    def server_runners(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
+        mock_fg = MagicMock()
+        mock_bg = MagicMock()
+        monkeypatch.setattr("prefect.cli._server_utils._run_in_foreground", mock_fg)
+        monkeypatch.setattr("prefect.cli._server_utils._run_in_background", mock_bg)
+        monkeypatch.setattr("prefect.cli._server_utils.prestart_check", MagicMock())
+        monkeypatch.setattr("prefect.cli._app.is_interactive", lambda: False)
+        return {"foreground": mock_fg, "background": mock_bg}
+
+    def test_sets_ui_api_url_for_local_server_with_cloud_profile(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        api_url = "https://api.prefect.cloud/api/accounts/abc/workspaces/def"
+        with temporary_settings({PREFECT_API_URL: api_url}):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        expected_url = f"http://127.0.0.1:{unused_tcp_port}/api"
+        assert server_settings["PREFECT_SERVER_UI_API_URL"] == expected_url
+
+        # Confirm server runtime settings override the active profile's API URL
+        with (
+            temporary_settings({PREFECT_API_URL: api_url}),
+            temporary_settings(
+                {
+                    PREFECT_SERVER_UI_API_URL: server_settings[
+                        "PREFECT_SERVER_UI_API_URL"
+                    ]
+                }
+            ),
+        ):
+            assert PREFECT_UI_API_URL.value() == expected_url
+
+    def test_sets_ui_api_url_when_api_url_unset(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings({PREFECT_API_URL: None}):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert (
+            server_settings["PREFECT_SERVER_UI_API_URL"]
+            == f"http://127.0.0.1:{unused_tcp_port}/api"
+        )
+
+    def test_wildcard_host_with_unset_api_url_preserves_default(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings({PREFECT_API_URL: None}):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--host",
+                    "0.0.0.0",
+                    "--port",
+                    str(unused_tcp_port),
+                ],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize(
+        "api_url",
+        [
+            # Split-origin dashboard (e.g. https://dashboard.example.com + https://api.example.com/api)
+            "https://api.example.com/api",
+            # Path-rewriting proxy prefix and query parameters
+            "https://prefect.example.com/prefect/api",
+            "https://proxy.example.com/api?tenant=A",
+            # Local URLs (including V2 dev UI on a separate port)
+            "http://127.0.0.1:4200/api",
+            "http://localhost:4200/api",
+        ],
+    )
+    def test_preserves_non_cloud_profile_api_url(
+        self,
+        api_url: str,
+        tmp_path: Path,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        with SettingsContext(
+            profile=Profile(name="self-hosted", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={PREFECT_API_URL: api_url}
+            ),
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize(
+        ("filename", "content", "api_url"),
+        [
+            (
+                "prefect.toml",
+                '[api]\nurl = "https://prefect.example.com/api"\n',
+                "https://prefect.example.com/api",
+            ),
+            (
+                "prefect.toml",
+                '[api]\nurl = "https://prefect.example.com/prefect/api"\n',
+                "https://prefect.example.com/prefect/api",
+            ),
+            (
+                ".env",
+                'PREFECT_API_URL="https://prefect.example.com/api"\n',
+                "https://prefect.example.com/api",
+            ),
+            (
+                "pyproject.toml",
+                '[tool.prefect.api]\nurl = "https://prefect.example.com/api"\n',
+                "https://prefect.example.com/api",
+            ),
+        ],
+    )
+    def test_preserves_non_profile_config_file_matching_profile(
+        self,
+        filename: str,
+        content: str,
+        api_url: str,
+        tmp_path: Path,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("PREFECT_API_URL", raising=False)
+        (tmp_path / filename).write_text(content)
+        loaded_settings = Settings()
+        assert loaded_settings.api.url == api_url
+        with SettingsContext(
+            profile=Profile(name="proxy", settings={PREFECT_API_URL: api_url}),
+            settings=loaded_settings,
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    def test_foreground_workers_serve_local_ui_api_url_from_ui_settings(
+        self,
+        unused_tcp_port: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        cloud_url = "https://api.prefect.cloud/api/accounts/abc/workspaces/def"
+        monkeypatch.setattr(
+            "prefect.cli._server_utils._validate_multi_worker", MagicMock()
+        )
+        monkeypatch.setattr("prefect.cli._server_utils.prestart_check", MagicMock())
+        monkeypatch.setattr("prefect.cli._app.is_interactive", lambda: False)
+        monkeypatch.setenv("PREFECT_API_URL", cloud_url)
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_FINAL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_WEBSERVER_ONLY", raising=False)
+        monkeypatch.setenv("PREFECT_API_DATABASE_MIGRATE_ON_START", "false")
+        monkeypatch.setenv("PREFECT_API_BLOCKS_REGISTER_ON_START", "false")
+
+        child_script = (
+            "import asyncio, json, os, httpx\n"
+            "from prefect.server.api.server import create_app\n"
+            "assert os.environ['PREFECT__SERVER_FINAL'] == '1'\n"
+            "assert os.environ['PREFECT__SERVER_WEBSERVER_ONLY'] == '1'\n"
+            "async def main():\n"
+            "    app = create_app()\n"
+            "    async with httpx.AsyncClient("
+            "transport=httpx.ASGITransport(app=app), base_url='http://test'"
+            ") as client:\n"
+            "        r = await client.get('/ui-settings')\n"
+            "        r.raise_for_status()\n"
+            "        print(json.dumps(r.json()))\n"
+            "asyncio.run(main())\n"
+        )
+        captured: dict[str, object] = {}
+
+        def fake_uvicorn_run(**kwargs: object) -> None:
+            captured["app"] = kwargs["app"]
+            captured["factory"] = kwargs["factory"]
+            captured["workers"] = kwargs["workers"]
+            output = subprocess.check_output(
+                [sys.executable, "-c", child_script],
+                text=True,
+            )
+            captured["ui_settings"] = json.loads(output.strip().splitlines()[-1])
+
+        monkeypatch.setattr("prefect.cli._server_utils.uvicorn.run", fake_uvicorn_run)
+
+        with temporary_settings({PREFECT_API_URL: cloud_url}):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--port",
+                    str(unused_tcp_port),
+                    "--workers",
+                    "2",
+                ],
+                expected_code=0,
+            )
+
+        assert captured["app"] == "prefect.server.api.server:create_app"
+        assert captured["factory"] is True
+        assert captured["workers"] == 2
+        ui_settings = captured["ui_settings"]
+        assert isinstance(ui_settings, dict)
+        assert ui_settings["api_url"] == f"http://127.0.0.1:{unused_tcp_port}/api"
+        assert "PREFECT_SERVER_UI_API_URL" not in os.environ
+        assert "PREFECT__SERVER_FINAL" not in os.environ
+        assert "PREFECT__SERVER_WEBSERVER_ONLY" not in os.environ
+
+    def test_foreground_workers_restore_env_on_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("PREFECT_SERVER_LOGGING_LEVEL", "WARNING")
+        monkeypatch.setenv("PREFECT_TEST_UNRELATED_VAR", "keep")
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_FINAL", raising=False)
+        monkeypatch.delenv("PREFECT__SERVER_WEBSERVER_ONLY", raising=False)
+        monkeypatch.setattr(
+            "prefect.cli._server_utils.uvicorn.run",
+            MagicMock(side_effect=RuntimeError("boom")),
+        )
+
+        with pytest.raises(RuntimeError, match="boom"):
+            _run_in_foreground(
+                MagicMock(),
+                {
+                    "PREFECT_SERVER_LOGGING_LEVEL": "INFO",
+                    "PREFECT_SERVER_UI_API_URL": "http://127.0.0.1:4200/api",
+                },
+                "127.0.0.1",
+                4200,
+                5,
+                True,
+                2,
+            )
+
+        assert os.environ["PREFECT_SERVER_LOGGING_LEVEL"] == "WARNING"
+        assert os.environ["PREFECT_TEST_UNRELATED_VAR"] == "keep"
+        assert "PREFECT_SERVER_UI_API_URL" not in os.environ
+        assert "PREFECT__SERVER_FINAL" not in os.environ
+        assert "PREFECT__SERVER_WEBSERVER_ONLY" not in os.environ
+
+    def test_preserves_non_cloud_env_api_url_for_loopback_reverse_proxy(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        api_url = "https://prefect.example.com/api"
+        monkeypatch.setenv("PREFECT_API_URL", api_url)
+        with SettingsContext(
+            profile=Profile(name="proxy", settings={PREFECT_API_URL: api_url}),
+            settings=get_current_settings().copy_with_update(
+                updates={PREFECT_API_URL: api_url}
+            ),
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    def test_sets_ui_api_url_in_background_mode(
+        self,
+        tmp_path: Path,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_HOME: tmp_path,
+                PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b",
+            }
+        ):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--port",
+                    str(unused_tcp_port),
+                    "--background",
+                ],
+                expected_code=0,
+            )
+
+        mock_bg = server_runners["background"]
+        assert mock_bg.called
+        server_settings = mock_bg.call_args[0][2]
+        assert (
+            server_settings["PREFECT_SERVER_UI_API_URL"]
+            == f"http://127.0.0.1:{unused_tcp_port}/api"
+        )
+
+    @pytest.mark.parametrize(
+        "env_var", ["PREFECT_SERVER_UI_API_URL", "PREFECT_UI_API_URL"]
+    )
+    def test_preserves_explicit_ui_api_url(
+        self,
+        env_var: str,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.delenv("PREFECT_SERVER_UI_API_URL", raising=False)
+        monkeypatch.delenv("PREFECT_UI_API_URL", raising=False)
+        monkeypatch.setenv(
+            "PREFECT_API_URL", "https://api.prefect.cloud/api/accounts/a/workspaces/b"
+        )
+        monkeypatch.setenv(env_var, "https://proxy.example.com/api")
+        loaded_settings = Settings()
+        assert loaded_settings.server.ui.api_url == "https://proxy.example.com/api"
+        assert "api_url" in loaded_settings.server.ui.model_fields_set
+        with SettingsContext(
+            profile=Profile(name="cloud", settings={}),
+            settings=loaded_settings,
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    def test_no_ui_does_not_set_ui_api_url(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b",
+            }
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--no-ui", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert server_settings["PREFECT_SERVER_UI_ENABLED"] == "False"
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize(
+        ("cloud_api_url", "api_url", "should_override"),
+        [
+            (
+                "https://api.stg.prefect.dev/api",
+                "https://api.stg.prefect.dev/api/accounts/a/workspaces/b",
+                True,
+            ),
+            (
+                "https://api.stg.prefect.dev/api/",
+                "https://api.stg.prefect.dev/api",
+                True,
+            ),
+            (
+                "https://cloud.example.com",
+                "https://cloud.example.com.other/api",
+                False,
+            ),
+            (
+                "https://api.stg.prefect.dev/api",
+                "https://api.stg.prefect.dev/api2/foo",
+                False,
+            ),
+            ("", "https://api.example.com/api", False),
+        ],
+    )
+    def test_custom_and_empty_cloud_api_url_matching(
+        self,
+        cloud_api_url: str,
+        api_url: str,
+        should_override: bool,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_CLOUD_API_URL: cloud_api_url,
+                PREFECT_API_URL: api_url,
+            }
+        ):
+            invoke_and_assert(
+                command=["server", "start", "--port", str(unused_tcp_port)],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        if should_override:
+            assert (
+                server_settings["PREFECT_SERVER_UI_API_URL"]
+                == f"http://127.0.0.1:{unused_tcp_port}/api"
+            )
+        else:
+            assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize("host", ["0.0.0.0", "::", "0:0:0:0:0:0:0:0"])
+    def test_wildcard_host_with_cloud_api_url_uses_relative_api_path(
+        self,
+        host: str,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b"}
+        ):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--host",
+                    host,
+                    "--port",
+                    str(unused_tcp_port),
+                ],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert server_settings["PREFECT_SERVER_UI_API_URL"] == "/api"
+
+    def test_wildcard_host_with_non_cloud_api_url_preserves_fallback(
+        self,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings({PREFECT_API_URL: "https://proxy.example.com/api"}):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--host",
+                    "0.0.0.0",
+                    "--port",
+                    str(unused_tcp_port),
+                ],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert "PREFECT_SERVER_UI_API_URL" not in server_settings
+
+    @pytest.mark.parametrize(
+        ("host", "base_path", "expected_url_template"),
+        [
+            ("127.0.0.1", "/custom-api", "http://127.0.0.1:{port}/custom-api"),
+            ("127.0.0.1", "/custom-api/", "http://127.0.0.1:{port}/custom-api"),
+            ("0.0.0.0", "/custom-api/", "/custom-api"),
+        ],
+    )
+    def test_respects_custom_api_base_path(
+        self,
+        host: str,
+        base_path: str,
+        expected_url_template: str,
+        unused_tcp_port: int,
+        server_runners: dict[str, MagicMock],
+    ):
+        with temporary_settings(
+            {
+                PREFECT_API_URL: "https://api.prefect.cloud/api/accounts/a/workspaces/b",
+                PREFECT_SERVER_API_BASE_PATH: base_path,
+            }
+        ):
+            invoke_and_assert(
+                command=[
+                    "server",
+                    "start",
+                    "--host",
+                    host,
+                    "--port",
+                    str(unused_tcp_port),
+                ],
+                expected_code=0,
+            )
+
+        mock_fg = server_runners["foreground"]
+        assert mock_fg.called
+        server_settings = mock_fg.call_args[0][1]
+        assert server_settings[
+            "PREFECT_SERVER_UI_API_URL"
+        ] == expected_url_template.format(port=unused_tcp_port)

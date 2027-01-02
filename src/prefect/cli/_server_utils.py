@@ -9,9 +9,12 @@ import shlex
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -51,6 +54,69 @@ def _format_host_for_url(host: str) -> str:
     except ValueError:
         pass  # not an IP address (e.g., hostname)
     return host
+
+
+def _is_unspecified_host(host: str) -> bool:
+    """Return True if host is an unspecified IPv4 or IPv6 wildcard address."""
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def _is_cloud_api_url(api_url: str, cloud_api_url: str) -> bool:
+    """Return True if api_url points to Prefect Cloud."""
+    parsed_api = urlsplit(api_url)
+    if parsed_api.hostname == "api.prefect.cloud":
+        return True
+    if not cloud_api_url:
+        return False
+    parsed_cloud = urlsplit(cloud_api_url)
+    if not parsed_cloud.netloc:
+        return False
+    cloud_path = parsed_cloud.path.rstrip("/")
+    api_path = parsed_api.path.rstrip("/")
+    return (
+        parsed_api.scheme.lower() == parsed_cloud.scheme.lower()
+        and parsed_api.netloc.lower() == parsed_cloud.netloc.lower()
+        and (
+            not cloud_path
+            or api_path == cloud_path
+            or api_path.startswith(f"{cloud_path}/")
+        )
+    )
+
+
+def _normalize_api_path(path: str) -> str:
+    """Normalize an API path to a single leading slash and no trailing slash."""
+    stripped = path.strip("/")
+    return f"/{stripped}" if stripped else "/"
+
+
+def _resolve_ui_api_url(host: str, base_url: str) -> str | None:
+    """Resolve the UI API URL for a locally started server unless explicitly set.
+
+    When `server.ui.api_url` has not been explicitly configured, override unset
+    or Prefect Cloud `api.url` values with this server's local API URL (or
+    relative API base path for wildcard binds). Configured non-Cloud `api.url`
+    values are preserved so reverse-proxy and split-origin setups continue to
+    work as documented.
+    """
+    settings = get_current_settings()
+    if "api_url" in settings.server.ui.model_fields_set:
+        return None
+
+    api_base_path = _normalize_api_path(settings.server.api.base_path or "/api")
+    wildcard = _is_unspecified_host(host)
+
+    api_url = settings.api.url
+    if not isinstance(api_url, str) or not api_url:
+        return None if wildcard else f"{base_url}{api_base_path}"
+
+    if _is_cloud_api_url(api_url, settings.cloud.api_url):
+        return api_base_path if wildcard else f"{base_url}{api_base_path}"
+
+    return None
 
 
 def generate_welcome_blurb(base_url: str, ui_enabled: bool) -> str:
@@ -332,6 +398,21 @@ def _run_in_background(
     )
 
 
+@contextmanager
+def _temporary_environment(overrides: dict[str, str]) -> Iterator[None]:
+    """Temporarily apply environment variable overrides and restore them on exit."""
+    previous = {key: os.environ.get(key) for key in overrides}
+    try:
+        os.environ.update(overrides)
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def _run_in_foreground(
     console: "Console",
     server_settings: dict[str, str],
@@ -365,22 +446,25 @@ def _run_in_foreground(
                 )
 
             else:
-                os.environ["PREFECT__SERVER_FINAL"] = "1"
-                os.environ["PREFECT__SERVER_WEBSERVER_ONLY"] = "1"
-
-                uvicorn.run(
-                    app="prefect.server.api.server:create_app",
-                    factory=True,
-                    host=host,
-                    port=port,
-                    timeout_keep_alive=keep_alive_timeout,
-                    ws_ping_interval=ws_ping_interval,
-                    ws_ping_timeout=ws_ping_timeout,
-                    log_level=server_settings.get(
-                        "PREFECT_SERVER_LOGGING_LEVEL", "info"
-                    ).lower(),
-                    workers=workers,
-                )
+                env_overrides = {
+                    **server_settings,
+                    "PREFECT__SERVER_FINAL": "1",
+                    "PREFECT__SERVER_WEBSERVER_ONLY": "1",
+                }
+                with _temporary_environment(env_overrides):
+                    uvicorn.run(
+                        app="prefect.server.api.server:create_app",
+                        factory=True,
+                        host=host,
+                        port=port,
+                        timeout_keep_alive=keep_alive_timeout,
+                        ws_ping_interval=ws_ping_interval,
+                        ws_ping_timeout=ws_ping_timeout,
+                        log_level=server_settings.get(
+                            "PREFECT_SERVER_LOGGING_LEVEL", "info"
+                        ).lower(),
+                        workers=workers,
+                    )
 
     finally:
         console.print("Server stopped!")
