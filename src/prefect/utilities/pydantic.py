@@ -1,3 +1,4 @@
+from collections import deque
 from typing import (
     Any,
     Callable,
@@ -12,6 +13,7 @@ from typing import (
 
 from pydantic import (
     BaseModel,
+    RootModel,
     Secret,
     TypeAdapter,
     ValidationError,
@@ -339,12 +341,25 @@ def parse_obj_as(
     return parser(data)
 
 
+def _field_has_custom_serializer(model_cls: type[BaseModel], field_name: str) -> bool:
+    decorators = model_cls.__pydantic_decorators__
+    if any(
+        name not in ("ser_model", "_ser_model") for name in decorators.model_serializers
+    ):
+        return True
+    for dec in decorators.field_serializers.values():
+        if "*" in dec.info.fields or field_name in dec.info.fields:
+            return True
+    return False
+
+
 def _overlay_secrets_onto_json(
     raw_value: object,
     json_value: object,
     context: dict[str, Any],
     *,
     preserve_secrets: bool = False,
+    allow_positional_match: bool = True,
 ) -> object:
     """
     Overlay unwrapped (or obfuscated) secret values onto a JSON-mode serialization
@@ -364,20 +379,36 @@ def _overlay_secrets_onto_json(
             else obfuscate(raw_value)
         )
         return to_jsonable_python(secret_value)
+    if isinstance(raw_value, RootModel):
+        return _overlay_secrets_onto_json(
+            raw_value.root,
+            json_value,
+            context,
+            preserve_secrets=preserve_secrets,
+            allow_positional_match=allow_positional_match,
+        )
     if isinstance(raw_value, BaseModel) and isinstance(json_value, dict):
         result: dict[Any, Any] = dict(json_value)
-        by_alias = context.get("by_alias", False)
-        use_alias = by_alias or bool(raw_value.model_config.get("serialize_by_alias"))
+        by_alias = context.get("by_alias")
+        if by_alias is None:
+            use_alias = bool(raw_value.model_config.get("serialize_by_alias"))
+        else:
+            use_alias = bool(by_alias)
         for field_name, field_info in type(raw_value).model_fields.items():
             alias = field_info.serialization_alias or field_info.alias
             key = alias if (use_alias and alias) else field_name
             if key not in result:
                 continue
+            field_allow_positional = (
+                allow_positional_match
+                and not _field_has_custom_serializer(type(raw_value), field_name)
+            )
             result[key] = _overlay_secrets_onto_json(
                 getattr(raw_value, field_name),
                 result[key],
                 context,
                 preserve_secrets=preserve_secrets,
+                allow_positional_match=field_allow_positional,
             )
         if raw_value.model_extra:
             for extra_key, extra_val in raw_value.model_extra.items():
@@ -387,32 +418,69 @@ def _overlay_secrets_onto_json(
                         result[extra_key],
                         context,
                         preserve_secrets=preserve_secrets,
+                        allow_positional_match=allow_positional_match,
                     )
         return result
     if (
-        isinstance(raw_value, (list, tuple))
+        isinstance(raw_value, (list, tuple, deque, set, frozenset))
         and isinstance(json_value, list)
         and len(raw_value) == len(json_value)
     ):
-        return [
-            _overlay_secrets_onto_json(r, j, context, preserve_secrets=preserve_secrets)
-            for r, j in zip(raw_value, json_value)
+        raw_items = list(raw_value)
+        if allow_positional_match:
+            return [
+                _overlay_secrets_onto_json(
+                    r, j, context, preserve_secrets=preserve_secrets
+                )
+                for r, j in zip(raw_items, json_value)
+            ]
+        by_alias = context.get("by_alias")
+        raw_json_items = [
+            r.model_dump(mode="json", by_alias=by_alias)
+            if isinstance(r, BaseModel)
+            else to_jsonable_python(r)
+            for r in raw_items
         ]
+        used_indices: set[int] = set()
+        overlaid: list[Any] = []
+        for j in json_value:
+            matching_indices = [
+                idx
+                for idx, raw_j in enumerate(raw_json_items)
+                if idx not in used_indices and raw_j == j
+            ]
+            if len(matching_indices) == 1 or (
+                len(matching_indices) > 1
+                and all(
+                    raw_items[idx] == raw_items[matching_indices[0]]
+                    for idx in matching_indices[1:]
+                )
+            ):
+                chosen = matching_indices[0]
+                used_indices.add(chosen)
+                overlaid.append(
+                    _overlay_secrets_onto_json(
+                        raw_items[chosen],
+                        j,
+                        context,
+                        preserve_secrets=preserve_secrets,
+                    )
+                )
+            else:
+                overlaid.append(j)
+        return overlaid
     if isinstance(raw_value, dict) and isinstance(json_value, dict):
         result = dict(json_value)
         for k, v in cast(dict[Any, Any], raw_value).items():
             if k in result:
                 target_key = k
             elif not isinstance(k, str):
-                str_k = str(k)
-                if str_k in result:
-                    target_key = str_k
-                else:
-                    json_k = str(to_jsonable_python(k))
-                    if json_k in result:
-                        target_key = json_k
-                    else:
-                        continue
+                try:
+                    target_key = next(iter(to_jsonable_python({k: None}).keys()))
+                except Exception:
+                    continue
+                if target_key not in result:
+                    continue
             else:
                 continue
             result[target_key] = _overlay_secrets_onto_json(
@@ -420,6 +488,7 @@ def _overlay_secrets_onto_json(
                 result[target_key],
                 context,
                 preserve_secrets=preserve_secrets,
+                allow_positional_match=allow_positional_match,
             )
         return result
     return json_value
@@ -438,7 +507,7 @@ def handle_secret_render(value: object, context: dict[str, Any]) -> object:
     elif isinstance(value, BaseModel):
         # Pass the serialization mode if available in context
         mode = context.get("serialization_mode", "python")
-        by_alias = context.get("by_alias", False)
+        by_alias = context.get("by_alias")
         if mode == "json":
             # Overlay secret values onto Pydantic's JSON output so custom serializers,
             # Field(exclude=True), aliases, and non-string dict keys are preserved.

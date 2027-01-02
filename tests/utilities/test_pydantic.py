@@ -1,10 +1,13 @@
+from collections import deque
 from pathlib import Path
 
 import cloudpickle
 import pytest
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
+    RootModel,
     SecretBytes,
     SecretStr,
     ValidationError,
@@ -269,3 +272,63 @@ class TestHandleSecretRender:
             "api_key": "********",
             "tag": "formatted:prod",
         }
+
+    def test_json_mode_bool_dict_keys_explicit_by_alias_false_collections_root_model_and_reordered_list(
+        self,
+    ):
+        class AliasedSecret(BaseModel):
+            model_config = ConfigDict(serialize_by_alias=True)
+            api_key: SecretStr = Field(alias="apiKey")
+
+        class Account(BaseModel):
+            username: str
+            token: SecretStr
+
+        class SecretRootMap(RootModel[dict[str, SecretStr]]):
+            pass
+
+        class ComplexConfig(BaseModel):
+            bool_secrets: dict[bool, SecretStr]
+            aliased: AliasedSecret
+            token_set: set[SecretStr]
+            token_frozenset: frozenset[SecretStr]
+            token_deque: deque[SecretStr]
+            root_secrets: SecretRootMap
+            accounts: list[Account]
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(self, v: list[Account]) -> list[Account]:
+                return sorted(v, key=lambda a: a.username)
+
+        model = ComplexConfig(
+            bool_secrets={True: SecretStr("yes-secret"), False: SecretStr("no-secret")},
+            aliased=AliasedSecret(apiKey=SecretStr("alias-secret")),
+            token_set={SecretStr("set-a"), SecretStr("set-b")},
+            token_frozenset=frozenset({SecretStr("fset-a")}),
+            token_deque=deque([SecretStr("dq-1"), SecretStr("dq-2")]),
+            root_secrets=SecretRootMap({"primary": SecretStr("root-secret")}),
+            accounts=[
+                Account(username="bob", token=SecretStr("bob-token")),
+                Account(username="alice", token=SecretStr("alice-token")),
+            ],
+        )
+
+        result = handle_secret_render(
+            model,
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "by_alias": False,
+            },
+        )
+        assert isinstance(result, dict)
+        assert result["bool_secrets"] == {"true": "yes-secret", "false": "no-secret"}
+        assert result["aliased"] == {"api_key": "alias-secret"}
+        assert set(result["token_set"]) == {"set-a", "set-b"}
+        assert result["token_frozenset"] == ["fset-a"]
+        assert result["token_deque"] == ["dq-1", "dq-2"]
+        assert result["root_secrets"] == {"primary": "root-secret"}
+        assert result["accounts"] == [
+            {"username": "alice", "token": "alice-token"},
+            {"username": "bob", "token": "bob-token"},
+        ]

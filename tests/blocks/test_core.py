@@ -2396,6 +2396,68 @@ class TestSaveBlock:
         assert loaded.plain_config.version == SemanticVersion(4, 5, 6)
         assert loaded.aliased_version == SemanticVersion(7, 8, 9)
 
+    async def test_save_and_load_aliased_child_block_reference(self, unique_block_slug):
+        """Aliased saved child block references should load with metadata intact."""
+        child_slug = unique_block_slug("aliasedchild")
+        parent_slug = unique_block_slug("aliasedparent")
+
+        class ChildBlock(Block):
+            _block_type_slug = child_slug
+            value: str
+
+        class ParentBlock(Block):
+            _block_type_slug = parent_slug
+            child: ChildBlock = Field(alias="childConfig")
+
+        child = ChildBlock(value="hello")
+        child_name = f"child-{uuid4()}"
+        await child.save(child_name)
+        assert child._block_document_id is not None
+
+        parent = ParentBlock(childConfig=child)
+        parent_name = f"parent-{uuid4()}"
+        await parent.save(parent_name)
+
+        loaded_parent = await ParentBlock.load(parent_name)
+        assert loaded_parent.child.value == "hello"
+        assert loaded_parent.child._block_document_id == child._block_document_id
+
+    async def test_save_and_load_block_with_secret_set_and_sorted_accounts(
+        self, unique_block_slug
+    ):
+        """Sets of secrets and JSON-reordered credential lists must round-trip accurately."""
+        slug = unique_block_slug("secretsetandsorted")
+
+        class Account(BaseModel):
+            username: str
+            token: SecretStr
+
+        class AccountBlock(Block):
+            _block_type_slug = slug
+            tokens: set[SecretStr]
+            accounts: list[Account]
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(self, v: list[Account]) -> list[Account]:
+                return sorted(v, key=lambda a: a.username)
+
+        block = AccountBlock(
+            tokens={SecretStr("tok-1"), SecretStr("tok-2")},
+            accounts=[
+                Account(username="bob", token=SecretStr("bob-secret")),
+                Account(username="alice", token=SecretStr("alice-secret")),
+            ],
+        )
+        block_name = f"account-block-{uuid4()}"
+        await block.save(block_name)
+
+        loaded = await AccountBlock.load(block_name)
+        assert {t.get_secret_value() for t in loaded.tokens} == {"tok-1", "tok-2"}
+        assert [(a.username, a.token.get_secret_value()) for a in loaded.accounts] == [
+            ("alice", "alice-secret"),
+            ("bob", "bob-secret"),
+        ]
+
 
 class TestToBlockType:
     def test_to_block_type_from_block(self, test_block: Type[Block]):

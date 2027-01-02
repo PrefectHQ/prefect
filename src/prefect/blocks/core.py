@@ -73,6 +73,7 @@ from prefect.utilities.dispatch import lookup_type, register_base_type
 from prefect.utilities.hashing import hash_objects
 from prefect.utilities.importtools import to_qualified_name
 from prefect.utilities.pydantic import (
+    _field_has_custom_serializer,
     _overlay_secrets_onto_json,
     handle_secret_render,
 )
@@ -546,7 +547,12 @@ class Block(BaseModel, ABC):
 
                 if info.mode == "json":
                     jsonable_self[key] = _overlay_secrets_onto_json(
-                        field_value, jsonable_self[key], ctx
+                        field_value,
+                        jsonable_self[key],
+                        ctx,
+                        allow_positional_match=not _field_has_custom_serializer(
+                            type(self), field_name
+                        ),
                     )
                 else:
                     jsonable_self[key] = visit_collection(
@@ -755,6 +761,9 @@ class Block(BaseModel, ABC):
                                 json_data[data_key],
                                 {"include_secrets": False, "by_alias": True},
                                 preserve_secrets=True,
+                                allow_positional_match=not _field_has_custom_serializer(
+                                    type(self), key
+                                ),
                             )
         except Exception:
             # If JSON serialization fails, we'll handle it later
@@ -1066,8 +1075,18 @@ class Block(BaseModel, ABC):
             return
         _visited.add(refs_id)
 
+        alias_to_field = {
+            alias: name
+            for name, field_info in type(self).model_fields.items()
+            if (alias := field_info.serialization_alias or field_info.alias)
+        }
         for item in block_document_references.items():
-            field_name, block_document_reference = item
+            ref_name, block_document_reference = item
+            field_name = (
+                ref_name
+                if ref_name in type(self).model_fields
+                else alias_to_field.get(ref_name, ref_name)
+            )
             nested_block = getattr(self, field_name)
             if isinstance(nested_block, Block):
                 nested_block_document_info = block_document_reference.get(
