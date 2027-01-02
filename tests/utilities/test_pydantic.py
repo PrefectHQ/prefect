@@ -2,13 +2,23 @@ from pathlib import Path
 
 import cloudpickle
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    SecretBytes,
+    SecretStr,
+    ValidationError,
+    field_serializer,
+)
+from pydantic_extra_types.semantic_version import SemanticVersion
 
+from prefect.types import SecretDict
 from prefect.utilities.dispatch import register_type
 from prefect.utilities.pydantic import (
     PartialModel,
     add_cloudpickle_reduction,
     get_class_fields_only,
+    handle_secret_render,
     parse_obj_as,
 )
 
@@ -185,3 +195,77 @@ def test_parse_obj_as_list_with_empty_dict_raises_validation_error():
     """parse_obj_as should raise ValidationError, not StopIteration, for empty dict."""
     with pytest.raises(ValidationError):
         parse_obj_as(list[str], {})
+
+
+class TestHandleSecretRender:
+    def test_json_mode_preserves_custom_serializers_excludes_aliases_and_dict_keys(
+        self,
+    ):
+        class Item(BaseModel):
+            token: SecretStr
+            note: str = Field(default="omit", exclude=True)
+
+        class NestedConfig(BaseModel):
+            api_key: SecretStr = Field(alias="apiKey")
+            raw_key: SecretBytes
+            secret_map: SecretDict
+            version: SemanticVersion
+            tag: str
+            hidden: str = Field(default="internal", exclude=True)
+            int_secrets: dict[int, SecretStr]
+            int_labels: dict[int, str]
+            items: list[Item]
+
+            @field_serializer("tag")
+            def serialize_tag(self, v: str) -> str:
+                return f"formatted:{v}"
+
+        model = NestedConfig(
+            apiKey=SecretStr("s3cr3t"),
+            raw_key=SecretBytes(b"raw-bytes"),
+            secret_map=SecretDict({"k": "v"}),
+            version=SemanticVersion.parse("1.2.3"),
+            tag="prod",
+            int_secrets={1: SecretStr("one-secret")},
+            int_labels={2: "two"},
+            items=[Item(token=SecretStr("item-secret"))],
+        )
+
+        result = handle_secret_render(
+            model,
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "by_alias": True,
+            },
+        )
+        assert result == {
+            "apiKey": "s3cr3t",
+            "raw_key": "raw-bytes",
+            "secret_map": {"k": "v"},
+            "version": "1.2.3",
+            "tag": "formatted:prod",
+            "int_secrets": {"1": "one-secret"},
+            "int_labels": {"2": "two"},
+            "items": [{"token": "item-secret"}],
+        }
+
+    def test_json_mode_obfuscates_secrets_when_include_secrets_false(self):
+        class NestedConfig(BaseModel):
+            api_key: SecretStr
+            tag: str
+            hidden: str = Field(default="internal", exclude=True)
+
+            @field_serializer("tag")
+            def serialize_tag(self, v: str) -> str:
+                return f"formatted:{v}"
+
+        model = NestedConfig(api_key=SecretStr("s3cr3t"), tag="prod")
+        result = handle_secret_render(
+            model,
+            context={"include_secrets": False, "serialization_mode": "json"},
+        )
+        assert result == {
+            "api_key": "********",
+            "tag": "formatted:prod",
+        }

@@ -1,4 +1,3 @@
-from functools import partial
 from typing import (
     Any,
     Callable,
@@ -20,7 +19,6 @@ from pydantic import (
 from pydantic_core import to_jsonable_python
 from typing_extensions import Literal
 
-from prefect.utilities.collections import visit_collection
 from prefect.utilities.dispatch import get_dispatch_key, lookup_type, register_base_type
 from prefect.utilities.importtools import from_qualified_name, to_qualified_name
 from prefect.utilities.names import obfuscate
@@ -341,35 +339,113 @@ def parse_obj_as(
     return parser(data)
 
 
+def _overlay_secrets_onto_json(
+    raw_value: object,
+    json_value: object,
+    context: dict[str, Any],
+    *,
+    preserve_secrets: bool = False,
+) -> object:
+    """
+    Overlay unwrapped (or obfuscated) secret values onto a JSON-mode serialization
+    result, preserving Pydantic's JSON output for all non-secret values (custom
+    serializers, excluded fields, aliases, and JSON-stringified dict keys).
+
+    When `preserve_secrets=True`, secret objects are kept as-is instead of being
+    unwrapped or obfuscated so downstream serializers (such as
+    `BlockDocument.serialize_data`) can handle them.
+    """
+    if hasattr(raw_value, "get_secret_value"):
+        if preserve_secrets:
+            return raw_value
+        secret_value = (
+            cast(Secret[object], raw_value).get_secret_value()
+            if context.get("include_secrets", False)
+            else obfuscate(raw_value)
+        )
+        return to_jsonable_python(secret_value)
+    if isinstance(raw_value, BaseModel) and isinstance(json_value, dict):
+        result: dict[Any, Any] = dict(json_value)
+        by_alias = context.get("by_alias", False)
+        use_alias = by_alias or bool(raw_value.model_config.get("serialize_by_alias"))
+        for field_name, field_info in type(raw_value).model_fields.items():
+            alias = field_info.serialization_alias or field_info.alias
+            key = alias if (use_alias and alias) else field_name
+            if key not in result:
+                continue
+            result[key] = _overlay_secrets_onto_json(
+                getattr(raw_value, field_name),
+                result[key],
+                context,
+                preserve_secrets=preserve_secrets,
+            )
+        if raw_value.model_extra:
+            for extra_key, extra_val in raw_value.model_extra.items():
+                if extra_key in result:
+                    result[extra_key] = _overlay_secrets_onto_json(
+                        extra_val,
+                        result[extra_key],
+                        context,
+                        preserve_secrets=preserve_secrets,
+                    )
+        return result
+    if (
+        isinstance(raw_value, (list, tuple))
+        and isinstance(json_value, list)
+        and len(raw_value) == len(json_value)
+    ):
+        return [
+            _overlay_secrets_onto_json(r, j, context, preserve_secrets=preserve_secrets)
+            for r, j in zip(raw_value, json_value)
+        ]
+    if isinstance(raw_value, dict) and isinstance(json_value, dict):
+        result = dict(json_value)
+        for k, v in cast(dict[Any, Any], raw_value).items():
+            if k in result:
+                target_key = k
+            elif not isinstance(k, str):
+                str_k = str(k)
+                if str_k in result:
+                    target_key = str_k
+                else:
+                    json_k = str(to_jsonable_python(k))
+                    if json_k in result:
+                        target_key = json_k
+                    else:
+                        continue
+            else:
+                continue
+            result[target_key] = _overlay_secrets_onto_json(
+                v,
+                result[target_key],
+                context,
+                preserve_secrets=preserve_secrets,
+            )
+        return result
+    return json_value
+
+
 def handle_secret_render(value: object, context: dict[str, Any]) -> object:
     if hasattr(value, "get_secret_value"):
-        return (
+        secret_value = (
             cast(Secret[object], value).get_secret_value()
             if context.get("include_secrets", False)
             else obfuscate(value)
         )
+        if context.get("serialization_mode") == "json":
+            return to_jsonable_python(secret_value)
+        return secret_value
     elif isinstance(value, BaseModel):
         # Pass the serialization mode if available in context
         mode = context.get("serialization_mode", "python")
         by_alias = context.get("by_alias", False)
         if mode == "json":
-            # For JSON mode with nested models, we need to recursively process fields
-            # because regular Pydantic models don't understand include_secrets
-
-            json_data = value.model_dump(mode="json", by_alias=by_alias)
-            for field_name, field_info in type(value).model_fields.items():
-                field_value = getattr(value, field_name)
-                alias = field_info.serialization_alias or field_info.alias
-                if by_alias and alias:
-                    key = alias
-                else:
-                    key = field_name
-                json_data[key] = visit_collection(
-                    expr=field_value,
-                    visit_fn=partial(handle_secret_render, context=context),
-                    return_data=True,
-                )
-            return json_data
+            # Overlay secret values onto Pydantic's JSON output so custom serializers,
+            # Field(exclude=True), aliases, and non-string dict keys are preserved.
+            json_data = value.model_dump(
+                mode="json", by_alias=by_alias, context=context
+            )
+            return _overlay_secrets_onto_json(value, json_data, context)
         else:
             return value.model_dump(by_alias=by_alias, context=context)
     return value
