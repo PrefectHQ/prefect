@@ -2505,6 +2505,13 @@ class TestSaveBlock:
         )
         assert dumped_neg["tokens"] == ["tok-1"]
 
+        dumped_ellipsis_exc = block.model_dump(
+            mode="json",
+            exclude={"tokens": {0: ...}},
+            context={"include_secrets": True},
+        )
+        assert dumped_ellipsis_exc["tokens"] == ["tok-1"]
+
         block_name = f"token-block-{uuid4()}"
         await block.save(block_name)
         loaded = await TokenBlock.load(block_name)

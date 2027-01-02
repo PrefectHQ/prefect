@@ -468,9 +468,8 @@ def _filter_sequence_items(
             if idx in exclude or "__all__" in exclude:
                 continue
         elif isinstance(exclude, dict):
-            if exclude.get(idx) is True or (
-                idx not in exclude and exclude.get("__all__") is True
-            ):
+            exc_val = exclude[idx] if idx in exclude else exclude.get("__all__")
+            if exc_val is True or exc_val is Ellipsis:
                 continue
 
         filtered.append((item, _sub_spec(include, idx), _sub_spec(exclude, idx)))
@@ -630,6 +629,7 @@ def _overlay_secrets_onto_json(
                 by_alias=by_alias,
                 include=item_inc,
                 exclude=item_exc,
+                context=context,
             )
             if isinstance(item, BaseModel)
             else to_jsonable_python(item)

@@ -437,3 +437,45 @@ class TestHandleSecretRender:
             {"username": "alice", "enabled": True, "token": "alice-tok"},
             {"username": "bob", "enabled": True, "token": "bob-tok"},
         ]
+
+        class ContextPrefixedAccount(BaseModel):
+            username: str
+            token: SecretStr
+
+            @field_serializer("username", when_used="json")
+            def prefix_username(self, v: str, info) -> str:
+                prefix = (info.context or {}).get("prefix", "")
+                return f"{prefix}{v}"
+
+        class ContextSortedModel(BaseModel):
+            accounts: list[ContextPrefixedAccount]
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(
+                self, v: list[ContextPrefixedAccount]
+            ) -> list[ContextPrefixedAccount]:
+                return sorted(v, key=lambda a: a.username)
+
+        ctx_result = handle_secret_render(
+            ContextSortedModel(
+                accounts=[
+                    ContextPrefixedAccount(
+                        username="bob", token=SecretStr("bob-secret")
+                    ),
+                    ContextPrefixedAccount(
+                        username="alice", token=SecretStr("alice-secret")
+                    ),
+                ]
+            ),
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "prefix": "org:",
+            },
+        )
+        assert ctx_result == {
+            "accounts": [
+                {"username": "org:alice", "token": "alice-secret"},
+                {"username": "org:bob", "token": "bob-secret"},
+            ]
+        }
