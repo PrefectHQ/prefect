@@ -92,6 +92,7 @@ class ValidatedFunction:
 
         # Build the validation model
         fields, takes_args, takes_kwargs, has_forward_refs = self._build_fields()
+        self.takes_kwargs = takes_kwargs
         self._create_model(fields, takes_args, takes_kwargs, config, has_forward_refs)
 
     def _build_fields(self) -> tuple[dict[str, Any], bool, bool, bool]:
@@ -292,8 +293,15 @@ class ValidatedFunction:
                 positional_only_passed_as_kw.append(key)
                 continue
 
-            # Check if this is a known parameter
-            if key in self.signature.parameters:
+            # Check if this is a known parameter. When the function takes
+            # **kwargs, the names of *args and **kwargs are not:
+            # fn(**{"args": 1}) passes `args` in **kwargs.
+            parameter = self.signature.parameters.get(key)
+            if parameter is not None and not (
+                self.takes_kwargs
+                and parameter.kind
+                in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            ):
                 values[key] = value
             else:
                 # Unknown parameter goes into **kwargs

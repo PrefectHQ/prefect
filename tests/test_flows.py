@@ -3,6 +3,7 @@ import dataclasses
 import datetime
 import enum
 import inspect
+import itertools
 import os
 import shutil
 import signal
@@ -1937,6 +1938,124 @@ class TestFlowParameterTypes:
 
         with pytest.raises(ParameterTypeError):
             my_flow.validate_parameters({"args": value})
+
+    def test_keyword_named_after_var_positional(self):
+        @flow
+        def my_flow(*args, **kwargs):
+            return args, kwargs
+
+        parameters = {"args": (1,), "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "args": [1],
+            "kwargs": {"args": 2},
+        }
+        assert my_flow(1, args=2) == ((1,), {"args": 2})
+
+    @pytest.mark.parametrize("value", [None, 0, False, "ab", {"b": 2}])
+    def test_invalid_var_positional_values_are_rejected_with_var_keyword(self, value):
+        @flow
+        def my_flow(*args: int, **kwargs):
+            return args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": value})
+
+    def test_var_positional_values_that_cannot_bind_by_position_are_rejected(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3}})
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3, "args": 4}})
+
+    def test_var_positional_values_after_a_required_field_are_rejected(self):
+        @flow
+        def my_flow(a: int = pydantic.Field(...), *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError):
+            my_flow.validate_parameters({"args": [1], "kwargs": {"a": 3}})
+
+    def test_var_positional_values_with_a_default_before_them(self):
+        @flow
+        def my_flow(a=0, *args, **kwargs):
+            return a, args, kwargs
+
+        assert my_flow.validate_parameters({"args": [1]}) == {
+            "a": 0,
+            "args": [1],
+            "kwargs": {},
+        }
+
+    def test_empty_var_positional_with_a_default_before_it(self):
+        @flow
+        def my_flow(a=0, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"args": [], "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 0,
+            "args": [],
+            "kwargs": {"args": 2},
+        }
+
+    def test_empty_var_positional_next_to_a_keyword_named_after_it(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"a": 1, "args": [], "kwargs": {"args": 2}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 1,
+            "args": [],
+            "kwargs": {"args": 2},
+        }
+
+    def test_empty_var_positional_iterator_next_to_a_missing_parameter(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        parameters = {"args": iter(()), "kwargs": {"a": 3}}
+        assert my_flow.validate_parameters(parameters) == {
+            "a": 3,
+            "args": [],
+            "kwargs": {},
+        }
+
+    def test_var_positional_iterator_values_after_a_missing_parameter_are_rejected(
+        self,
+    ):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        with pytest.raises(ParameterTypeError, match="must be given"):
+            my_flow.validate_parameters({"args": iter([1]), "kwargs": {"a": 3}})
+
+    def test_endless_var_positional_iterator_after_a_missing_parameter(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        values = itertools.count()
+        with pytest.raises(ParameterTypeError, match="must be given"):
+            my_flow.validate_parameters({"args": values, "kwargs": {"a": 3}})
+        assert next(values) == 1
+
+    def test_var_positional_generator_values_are_passed_once(self):
+        @flow
+        def my_flow(a, *args, **kwargs):
+            return a, args, kwargs
+
+        values = (value for value in [2, 3])
+        assert my_flow.validate_parameters({"a": 1, "args": values}) == {
+            "a": 1,
+            "args": [2, 3],
+            "kwargs": {},
+        }
 
 
 class TestSubflowTaskInputs:

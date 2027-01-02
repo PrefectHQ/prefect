@@ -11,6 +11,7 @@ import asyncio
 import datetime
 import importlib.util
 import inspect
+import itertools
 import os
 import re
 import sys
@@ -28,11 +29,14 @@ from typing import (
     Coroutine,
     Generic,
     Iterable,
+    Iterator,
     List,
+    Mapping,
     NoReturn,
     Optional,
     Protocol,
     Sequence,
+    Sized,
     Tuple,
     Type,
     TypeVar,
@@ -97,7 +101,7 @@ from prefect.utilities.callables import (
     parameters_to_args_kwargs,
     raise_for_reserved_arguments,
 )
-from prefect.utilities.collections import listrepr, visit_collection
+from prefect.utilities.collections import isiterable, listrepr, visit_collection
 from prefect.utilities.filesystem import relative_path_to_current_platform
 from prefect.utilities.hashing import file_hash
 from prefect.utilities.importtools import import_object, safe_load_namespace
@@ -652,7 +656,7 @@ class Flow(Generic[P, R]):
                 "Failed to resolve block references in parameters."
             ) from exc
 
-        args, kwargs = parameters_to_args_kwargs(self.fn, parameters)
+        args, kwargs = _check_var_positional_parameters(self.fn, parameters)
 
         if sys.version_info >= (3, 14):  # Pydantic v1 is not supported in Python 3.14+
             has_v1_models = False
@@ -2902,6 +2906,127 @@ class InfrastructureBoundFlow(Flow[P, R]):
             else self.include_files_base_dir,
         )
         return new_infrastructure_bound_flow
+
+
+def _missing_before_var_positional(
+    signature_parameters: Iterable[inspect.Parameter], parameters: Mapping[str, Any]
+) -> list[inspect.Parameter]:
+    """
+    The parameters before *args that are missing and have no default (or are a
+    required pydantic Field). Any of them stops the values for *args from being
+    passed by position; a missing parameter with a default does not.
+    """
+    before_var_positional = itertools.takewhile(
+        lambda p: p.kind != p.VAR_POSITIONAL, signature_parameters
+    )
+    return [
+        p
+        for p in before_var_positional
+        if p.name not in parameters
+        and (
+            p.default is p.empty
+            or (
+                isinstance(p.default, pydantic.fields.FieldInfo)
+                and p.default.is_required()
+            )
+        )
+    ]
+
+
+class _PeekedIterator:
+    """
+    An iterator given for *args whose first value was read ahead to learn that
+    it has one. Iterating it yields every value, the first included.
+    """
+
+    def __init__(self, first: Any, rest: Iterator[Any]) -> None:
+        self._values = itertools.chain((first,), rest)
+
+    def __iter__(self) -> Iterator[Any]:
+        return self._values
+
+    def __next__(self) -> Any:
+        return next(self._values)
+
+
+def _peek_var_positional_parameters(
+    fn: Callable[..., Any], parameters: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """
+    Return the parameters with an iterator or generator given for *args
+    replaced by one that yields the same values, after reading its first value
+    to learn whether it has any. This is done only when a parameter before
+    *args is missing, where an empty *args binds and a nonempty one does not.
+
+    The caller must use the returned mapping from then on: the first value has
+    been read from the original iterator. A mapping this returned comes back
+    unchanged, so the values are never read ahead twice.
+    """
+    signature_parameters = list(inspect.signature(fn).parameters.values())
+    var_positional = next(
+        (p for p in signature_parameters if p.kind == p.VAR_POSITIONAL), None
+    )
+    if var_positional is None or var_positional.name not in parameters:
+        return parameters
+    value = parameters[var_positional.name]
+    if (
+        not isiterable(value)
+        or isinstance(value, (Mapping, Sized, _PeekedIterator))
+        or not _missing_before_var_positional(signature_parameters, parameters)
+    ):
+        return parameters
+    # Only the first value is read, so an endless iterator is not read forever.
+    iterator = iter(value)
+    no_value = object()
+    first = next(iterator, no_value)
+    peeked = () if first is no_value else _PeekedIterator(first, iterator)
+    return {**parameters, var_positional.name: peeked}
+
+
+def _check_var_positional_parameters(
+    fn: Callable[..., Any], parameters: Mapping[str, Any]
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """
+    Check that the values given for a function's *args can be passed by position,
+    then split the parameters into call arguments.
+
+    Raises ParameterTypeError when the values for *args are not an iterable of
+    values, or when a parameter before *args is missing, so the values would be
+    passed as a keyword instead and change meaning. An iterator given for *args
+    may have had its first value read: pass parameters that went through
+    _peek_var_positional_parameters when the caller keeps them after an error.
+    """
+    signature_parameters = list(inspect.signature(fn).parameters.values())
+    var_positional = next(
+        (p for p in signature_parameters if p.kind == p.VAR_POSITIONAL), None
+    )
+    if var_positional is not None and var_positional.name in parameters:
+        value = parameters[var_positional.name]
+        if not isiterable(value) or isinstance(value, Mapping):
+            raise ParameterTypeError(
+                f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                f" expected an iterable of values for *{var_positional.name}, got"
+                f" {type(value).__name__}"
+            )
+
+        missing = _missing_before_var_positional(signature_parameters, parameters)
+        if missing:
+            parameters = _peek_var_positional_parameters(fn, parameters)
+            value = parameters[var_positional.name]
+        empty = isinstance(value, Sized) and len(value) == 0
+        if not empty and missing:
+            # The values of *args are passed as a keyword when a parameter
+            # before *args is missing, so they cannot be passed by position. A
+            # flow that takes **kwargs would accept that keyword, and the
+            # values would silently change meaning or be replaced by a
+            # **kwargs key of the same name.
+            raise ParameterTypeError(
+                f"Flow run received invalid parameters:\n - {var_positional.name}:"
+                f" every parameter before *{var_positional.name} must be given to"
+                f" pass values for *{var_positional.name}"
+            )
+
+    return parameters_to_args_kwargs(fn, dict(parameters))
 
 
 def bind_flow_to_infrastructure(
