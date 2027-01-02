@@ -104,6 +104,8 @@ from prefect.states import (
 from prefect.telemetry.run_telemetry import RunTelemetry
 from prefect.transactions import (
     AsyncTransaction,
+    BaseTransaction,
+    CommitMode,
     IsolationLevel,
     Transaction,
     atransaction,
@@ -262,6 +264,8 @@ class BaseTaskRunEngine(Generic[P, R]):
     _is_started: bool = False
     _task_name_set: bool = False
     _last_event: Optional[PrefectEvent] = None
+    _pending_terminal_state: Optional[State[R]] = None
+    _suppress_commit_retry: bool = False
     _telemetry: RunTelemetry = field(default_factory=RunTelemetry)
 
     def __post_init__(self) -> None:
@@ -427,7 +431,73 @@ class BaseTaskRunEngine(Generic[P, R]):
             msg=msg,
         )
 
+    @staticmethod
+    def _commits_on_exit(txn: BaseTransaction) -> bool:
+        return txn.write_on_commit and (
+            txn.commit_mode == CommitMode.EAGER
+            or (txn.commit_mode == CommitMode.LAZY and txn.get_parent() is None)
+        )
+
+    def _record_local_state(self, state: State[R]) -> tuple[State, State[R]]:
+        last_state = self.state
+        if not self.task_run:
+            raise ValueError("Task run is not set")
+
+        self.task_run.state = new_state = state
+
+        if last_state.timestamp == new_state.timestamp:
+            # Ensure that the state timestamp is unique, or at least not equal to the last state.
+            # This might occur especially on Windows where the timestamp resolution is limited.
+            new_state.timestamp += timedelta(microseconds=1)
+
+        # Ensure that the state_details are populated with the current run IDs
+        new_state.state_details.task_run_id = self.task_run.id
+        new_state.state_details.flow_run_id = self.task_run.flow_run_id
+
+        # Predictively update the de-normalized task_run.state_* attributes
+        self.task_run.state_id = new_state.id
+        self.task_run.state_type = new_state.type
+        self.task_run.state_name = new_state.name
+        if last_state.is_running():
+            self.task_run.total_run_time += new_state.timestamp - last_state.timestamp
+
+        if new_state.is_running():
+            self.task_run.run_count += 1
+
+        if new_state.is_final():
+            if (
+                self.task_run
+                and self.task_run.start_time
+                and not self.task_run.end_time
+            ):
+                self.task_run.end_time = new_state.timestamp
+
+            if isinstance(new_state.data, ResultRecord):
+                result = new_state.data.result
+            else:
+                result = new_state.data
+
+            link_state_to_task_run_result(new_state, result)
+
+        return last_state, new_state
+
+    def _finalize_rolled_back_commit(self, pending_state: State[R]) -> None:
+        assert self.task_run is not None
+        pending_state.name = "RolledBack"
+        pending_state.message = "Task rolled back as part of transaction"
+        last_state, new_state = self._record_local_state(pending_state)
+        self._last_event = emit_task_run_state_change_event(
+            task_run=self.task_run,
+            initial_state=last_state,
+            validated_state=new_state,
+            follows=self._last_event,
+        )
+        self._telemetry.update_state(new_state)
+        self._telemetry.end_span_on_success()
+
     def handle_rollback(self, txn: Transaction) -> None:
+        if self._pending_terminal_state is not None:
+            return
         assert self.task_run is not None
 
         rolled_back_state = Completed(
@@ -573,45 +643,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             self.call_hooks(state)
 
     def set_state(self, state: State[R], force: bool = False) -> State[R]:
-        last_state = self.state
-        if not self.task_run:
-            raise ValueError("Task run is not set")
-
-        self.task_run.state = new_state = state
-
-        if last_state.timestamp == new_state.timestamp:
-            # Ensure that the state timestamp is unique, or at least not equal to the last state.
-            # This might occur especially on Windows where the timestamp resolution is limited.
-            new_state.timestamp += timedelta(microseconds=1)
-
-        # Ensure that the state_details are populated with the current run IDs
-        new_state.state_details.task_run_id = self.task_run.id
-        new_state.state_details.flow_run_id = self.task_run.flow_run_id
-
-        # Predictively update the de-normalized task_run.state_* attributes
-        self.task_run.state_id = new_state.id
-        self.task_run.state_type = new_state.type
-        self.task_run.state_name = new_state.name
-        if last_state.is_running():
-            self.task_run.total_run_time += new_state.timestamp - last_state.timestamp
-
-        if new_state.is_running():
-            self.task_run.run_count += 1
-
-        if new_state.is_final():
-            if (
-                self.task_run
-                and self.task_run.start_time
-                and not self.task_run.end_time
-            ):
-                self.task_run.end_time = new_state.timestamp
-
-            if isinstance(state.data, ResultRecord):
-                result = state.data.result
-            else:
-                result = state.data
-
-            link_state_to_task_run_result(new_state, result)
+        last_state, new_state = self._record_local_state(state)
 
         # emit a state change event
         self._last_event = emit_task_run_state_change_event(
@@ -641,6 +673,7 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     def handle_success(
         self, result: R, transaction: Transaction
     ) -> Union[ResultRecord[R], None, Coroutine[Any, Any, R], R]:
+        self._pending_terminal_state = None
         # Handle the case where the task explicitly returns a failed state, in
         # which case we should retry the task if it has retries left.
         if isinstance(result, State) and result.is_failed():
@@ -696,6 +729,11 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
+        if terminal_state.is_completed() and self._commits_on_exit(transaction):
+            self._return_value = result
+            self._pending_terminal_state = terminal_state
+            return None
+
         self.set_state(terminal_state)
         self._return_value = result
 
@@ -704,6 +742,40 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         else:
             self._telemetry.end_span_on_success()
 
+    def handle_commit(self, txn: Transaction) -> None:
+        pending_state = self._pending_terminal_state
+        self._pending_terminal_state = None
+        try:
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and (pending_state is not None or self.state.is_completed())
+            ):
+                self._return_value = NotSet
+                self.handle_exception(txn._commit_error)
+            elif pending_state is not None:
+                if txn.is_rolled_back():
+                    self._finalize_rolled_back_commit(pending_state)
+                else:
+                    try:
+                        self.set_state(pending_state)
+                    except Exception:
+                        self._return_value = NotSet
+                        raise
+                    self._telemetry.end_span_on_success()
+        finally:
+            self._suppress_commit_retry = False
+
+    @contextmanager
+    def _transaction_commit_context(self) -> Generator[Transaction, None, None]:
+        txn: Optional[Transaction] = None
+        try:
+            with self.transaction_context() as txn:
+                yield txn
+        finally:
+            if txn is not None:
+                self.handle_commit(txn)
+
     def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
         """Handle any task run retries.
 
@@ -711,6 +783,8 @@ class SyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         - If the task has a retry delay, place in AwaitingRetry state with a delayed scheduled time.
         - If the task has no retries left, or the retry condition is not met, return False.
         """
+        if self._suppress_commit_retry:
+            return False
         failure_type = "exception" if isinstance(exc_or_state, Exception) else "state"
         if self.retries < self.task.retries and self.can_retry(exc_or_state):
             if self.task.retry_delay_seconds:
@@ -1238,46 +1312,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
             await self.call_hooks(state)
 
     async def set_state(self, state: State, force: bool = False) -> State:
-        last_state = self.state
-        if not self.task_run:
-            raise ValueError("Task run is not set")
-
-        self.task_run.state = new_state = state
-
-        if last_state.timestamp == new_state.timestamp:
-            # Ensure that the state timestamp is unique, or at least not equal to the last state.
-            # This might occur especially on Windows where the timestamp resolution is limited.
-            new_state.timestamp += timedelta(microseconds=1)
-
-        # Ensure that the state_details are populated with the current run IDs
-        new_state.state_details.task_run_id = self.task_run.id
-        new_state.state_details.flow_run_id = self.task_run.flow_run_id
-
-        # Predictively update the de-normalized task_run.state_* attributes
-        self.task_run.state_id = new_state.id
-        self.task_run.state_type = new_state.type
-        self.task_run.state_name = new_state.name
-
-        if last_state.is_running():
-            self.task_run.total_run_time += new_state.timestamp - last_state.timestamp
-
-        if new_state.is_running():
-            self.task_run.run_count += 1
-
-        if new_state.is_final():
-            if (
-                self.task_run
-                and self.task_run.start_time
-                and not self.task_run.end_time
-            ):
-                self.task_run.end_time = new_state.timestamp
-
-            if isinstance(new_state.data, ResultRecord):
-                result = new_state.data.result
-            else:
-                result = new_state.data
-
-            link_state_to_task_run_result(new_state, result)
+        last_state, new_state = self._record_local_state(state)
 
         # emit a state change event
         self._last_event = emit_task_run_state_change_event(
@@ -1308,6 +1343,7 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
     async def handle_success(
         self, result: R, transaction: AsyncTransaction
     ) -> Union[ResultRecord[R], None, Coroutine[Any, Any, R], R]:
+        self._pending_terminal_state = None
         if isinstance(result, State) and result.is_failed():
             if await self.handle_retry(result):
                 transaction.write_on_commit = False
@@ -1361,6 +1397,11 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         elif transaction.is_committed():
             terminal_state.name = "Cached"
 
+        if terminal_state.is_completed() and self._commits_on_exit(transaction):
+            self._return_value = result
+            self._pending_terminal_state = terminal_state
+            return result
+
         await self.set_state(terminal_state)
         self._return_value = result
         if terminal_state.is_failed():
@@ -1370,6 +1411,42 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
 
         return result
 
+    async def handle_commit(self, txn: AsyncTransaction) -> None:
+        pending_state = self._pending_terminal_state
+        self._pending_terminal_state = None
+        try:
+            if (
+                txn.write_on_commit
+                and txn._commit_error is not None
+                and (pending_state is not None or self.state.is_completed())
+            ):
+                self._return_value = NotSet
+                await self.handle_exception(txn._commit_error)
+            elif pending_state is not None:
+                if txn.is_rolled_back():
+                    self._finalize_rolled_back_commit(pending_state)
+                else:
+                    try:
+                        await self.set_state(pending_state)
+                    except Exception:
+                        self._return_value = NotSet
+                        raise
+                    self._telemetry.end_span_on_success()
+        finally:
+            self._suppress_commit_retry = False
+
+    @asynccontextmanager
+    async def _transaction_commit_context(
+        self,
+    ) -> AsyncGenerator[AsyncTransaction, None]:
+        txn: Optional[AsyncTransaction] = None
+        try:
+            async with self.transaction_context() as txn:
+                yield txn
+        finally:
+            if txn is not None:
+                await self.handle_commit(txn)
+
     async def handle_retry(self, exc_or_state: Exception | State[R]) -> bool:
         """Handle any task run retries.
 
@@ -1377,6 +1454,8 @@ class AsyncTaskRunEngine(BaseTaskRunEngine[P, R]):
         - If the task has a retry delay, place in AwaitingRetry state with a delayed scheduled time.
         - If the task has no retries left, or the retry condition is not met, return False.
         """
+        if self._suppress_commit_retry:
+            return False
         failure_type = "exception" if isinstance(exc_or_state, Exception) else "state"
 
         if self.retries < self.task.retries and await self.can_retry(exc_or_state):
@@ -1771,12 +1850,10 @@ def run_task_sync(
     with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             engine.wait_until_ready()
-            with (
-                engine.asset_context(),
-                engine.run_context(),
-                engine.transaction_context() as txn,
-            ):
-                engine.call_task_fn(txn)
+            with engine.asset_context(), engine.run_context():
+                with engine.transaction_context() as txn:
+                    engine.call_task_fn(txn)
+                engine.handle_commit(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else engine.result()
@@ -1803,12 +1880,10 @@ async def run_task_async(
     async with engine.start(task_run_id=task_run_id, dependencies=dependencies):
         while engine.is_running():
             await engine.wait_until_ready()
-            async with (
-                engine.asset_context(),
-                engine.run_context(),
-                engine.transaction_context() as txn,
-            ):
-                await engine.call_task_fn(txn)
+            async with engine.asset_context(), engine.run_context():
+                async with engine.transaction_context() as txn:
+                    await engine.call_task_fn(txn)
+                await engine.handle_commit(txn)
             raise_if_flow_run_suspension_requested()
 
     return engine.state if return_type == "state" else await engine.result()
@@ -1842,7 +1917,7 @@ def run_generator_task_sync(
                 with (
                     engine.asset_context(),
                     engine.run_context(),
-                    engine.transaction_context() as txn,
+                    engine._transaction_commit_context() as txn,
                 ):
                     # TODO: generators should default to commit_mode=OFF
                     # because they are dynamic by definition
@@ -1865,6 +1940,7 @@ def run_generator_task_sync(
                     except StopIteration as exc:
                         engine.handle_success(exc.value, transaction=txn)
                     except GeneratorExit as exc:
+                        engine._suppress_commit_retry = True
                         engine.handle_success(None, transaction=txn)
                         try:
                             gen.throw(exc)
@@ -1915,7 +1991,7 @@ async def run_generator_task_async(
                 async with (
                     engine.asset_context(),
                     engine.run_context(),
-                    engine.transaction_context() as txn,
+                    engine._transaction_commit_context() as txn,
                 ):
                     # TODO: generators should default to commit_mode=OFF
                     # because they are dynamic by definition
@@ -1937,6 +2013,8 @@ async def run_generator_task_async(
                             raise_if_flow_run_suspension_requested()
                             yield gen_result
                     except (StopAsyncIteration, GeneratorExit) as exc:
+                        if isinstance(exc, GeneratorExit):
+                            engine._suppress_commit_retry = True
                         await engine.handle_success(None, transaction=txn)
                         if isinstance(exc, GeneratorExit):
                             try:
