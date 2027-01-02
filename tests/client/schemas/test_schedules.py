@@ -3109,6 +3109,45 @@ class TestRRuleScheduleFromRRule:
             target
         ]
 
+    def test_rdate_only_yearly_bymonthday_suppresses_implicit_month_check(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                bymonthday=29,
+                dtstart=datetime.datetime(2015, 1, 5, 0, 30, tzinfo=az),
+            )
+        )
+        with pytest.raises(ValueError, match="generated DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_daily_gap_occurrence_preserving_cutoff_membership_allowed(self):
+        ny = dateutil.tz.gettz("America/New_York")
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 3, 7, 2, 30, tzinfo=ny),
+            until=datetime.datetime(2026, 3, 8, 7, 45, tzinfo=datetime.timezone.utc),
+        )
+        orig_occs = [dt.astimezone(datetime.timezone.utc) for dt in r]
+        schedule = RRuleSchedule.from_rrule(r)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == (
+            orig_occs
+        )
+
+    def test_antarctica_troll_two_hour_fallback_until_rejected(self):
+        troll = ZoneInfo("Antarctica/Troll")
+        plus_3 = datetime.timezone(datetime.timedelta(hours=3))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 10, 24, 2, 30, tzinfo=troll),
+            until=datetime.datetime(2026, 10, 25, 4, 15, tzinfo=plus_3),
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(r)
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(

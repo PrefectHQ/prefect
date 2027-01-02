@@ -620,6 +620,7 @@ def _matches_rrule_selectors_and_phase(
             orig.get("bymonth") is None
             and orig.get("byyearday") is None
             and orig.get("byweekday") is None
+            and orig.get("bymonthday") is None
             and cand_naive.month != ex_naive.month
         ):
             return False
@@ -944,25 +945,39 @@ def _validate_dst_gap_until_shift(
             first_in_gap = naive_dtstart + k * step_td
             if first_in_gap >= gap_end:
                 continue
+            plain_until_utc = plain_until.astimezone(datetime.timezone.utc).replace(
+                tzinfo=None
+            )
+            norm_until_naive = plain_until.astimezone(target_tz).replace(tzinfo=None)
             if not dateutil.tz.datetime_exists(first_in_gap.replace(tzinfo=target_tz)):
-                raise ValueError(
-                    "Cannot normalize rrule UNTIL across a generated "
-                    f"DST gap in timezone {effective_tz!r}"
-                )
+                pre_in = (first_in_gap - before_off) <= plain_until_utc
+                post_in = (first_in_gap - after_off) <= plain_until_utc
+                norm_in = first_in_gap <= norm_until_naive
+                if pre_in != norm_in or post_in != norm_in:
+                    raise ValueError(
+                        "Cannot normalize rrule UNTIL across a generated "
+                        f"DST gap in timezone {effective_tz!r}"
+                    )
             continue
         if freq is not None and freq <= dateutil.rrule.DAILY:
             if naive_rule is None:
                 naive_rule = r.replace(dtstart=naive_dtstart, until=None)
-            if any(
-                not dateutil.tz.datetime_exists(occ.replace(tzinfo=target_tz))
-                for occ in naive_rule.between(
-                    gap_start, gap_end - datetime.timedelta(microseconds=1), inc=True
-                )
+            plain_until_utc = plain_until.astimezone(datetime.timezone.utc).replace(
+                tzinfo=None
+            )
+            norm_until_naive = plain_until.astimezone(target_tz).replace(tzinfo=None)
+            for occ in naive_rule.between(
+                gap_start, gap_end - datetime.timedelta(microseconds=1), inc=True
             ):
-                raise ValueError(
-                    "Cannot normalize rrule UNTIL across a generated "
-                    f"DST gap in timezone {effective_tz!r}"
-                )
+                if not dateutil.tz.datetime_exists(occ.replace(tzinfo=target_tz)):
+                    pre_in = (occ - before_off) <= plain_until_utc
+                    post_in = (occ - after_off) <= plain_until_utc
+                    norm_in = occ <= norm_until_naive
+                    if pre_in != norm_in or post_in != norm_in:
+                        raise ValueError(
+                            "Cannot normalize rrule UNTIL across a generated "
+                            f"DST gap in timezone {effective_tz!r}"
+                        )
         else:
             raise ValueError(
                 "Cannot normalize rrule UNTIL across a generated "
@@ -1023,12 +1038,22 @@ def _normalize_rrule_dtstart(
                 if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
                     _raw_bh = getattr(r, "_original_rule", {}).get("byhour")
                     _freq_u = getattr(r, "_freq", None)
+                    _ambig_hours = {
+                        h
+                        for h in range(24)
+                        if dateutil.tz.datetime_ambiguous(
+                            shifted_until.replace(
+                                hour=h, minute=0, second=0, microsecond=0
+                            )
+                        )
+                    }
                     _hits_fold_hour = (
-                        shifted_until.hour
-                        in ({_raw_bh} if isinstance(_raw_bh, int) else set(_raw_bh))
+                        not _ambig_hours.isdisjoint(
+                            {_raw_bh} if isinstance(_raw_bh, int) else set(_raw_bh)
+                        )
                         if _raw_bh is not None
                         else (
-                            shifted_until.hour == plain_dtstart.hour
+                            plain_dtstart.hour in _ambig_hours
                             if _freq_u
                             in (
                                 dateutil.rrule.YEARLY,
