@@ -508,6 +508,30 @@ def validate_rrule_schedule_interval(schedule: _T) -> _T:
     return schedule
 
 
+def validate_cron_schedule_not_random(schedule: _T) -> _T:
+    """`AfterValidator` for server action-schema schedule fields.
+
+    `validate_cron_string` only rejects a bare `R` field, but croniter also
+    expands random fields with a range or step, such as `R(0-29)` or `R/5`, to
+    a new value every time the string is parsed, so the schedule's dates change
+    between scheduler loops. They are rejected on writes rather than on
+    `CronSchedule` so that schedules already stored with them stay readable and
+    replaceable.
+    """
+    cron = getattr(schedule, "cron", None)
+    if not isinstance(cron, str):
+        return schedule
+    # Imported here, like in `validate_cron_string`, so that importing this
+    # module (which every CLI command does) doesn't load croniter.
+    from prefect._vendor.croniter.croniter import hash_expression_re
+
+    if any(hash_expression_re.match(field.lower()) for field in cron.split()):
+        raise ValueError(
+            f'Random and Hashed expressions are unsupported, received: "{cron}"'
+        )
+    return schedule
+
+
 ### STATE SCHEMA VALIDATORS ###
 
 

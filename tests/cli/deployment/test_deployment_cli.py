@@ -971,6 +971,37 @@ class TestDeploymentSchedules:
         )
 
     @pytest.mark.usefixtures("create_flojo_deployment")
+    @pytest.mark.parametrize("cron", ["R/5 * * * *", "R(0-29) * * * *"])
+    def test_create_schedule_replace_with_random_cron_keeps_original_schedule(
+        self, cron: str
+    ):
+        deployment_name = "rence-griffith/test-deployment"
+        invoke_and_assert(
+            [
+                "deployment",
+                "schedule",
+                "create",
+                deployment_name,
+                "--cron",
+                cron,
+                "--replace",
+                "-y",
+            ],
+            expected_code=1,
+            expected_output_contains="Random and Hashed expressions are unsupported",
+        )
+
+        invoke_and_assert(
+            [
+                "deployment",
+                "inspect",
+                deployment_name,
+            ],
+            expected_output_contains=["'interval': 10.76,"],  # original schedule
+            expected_code=0,
+        )
+
+    @pytest.mark.usefixtures("create_flojo_deployment")
     def test_clear_schedule_deletes(self):
         invoke_and_assert(
             [
