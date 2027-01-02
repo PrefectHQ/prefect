@@ -1868,3 +1868,132 @@ async def test_observed_state_covering_indexes(
                 assert name not in actual
     finally:
         await run_sync_in_worker_thread(alembic_upgrade)
+
+
+async def test_composite_trigger_for_each_migration(
+    db: PrefectDBInterface, database_engine: AsyncEngine
+):
+    """The composite trigger `for_each` migration adds `bucketing_key`, swaps the
+    unique index, and safely deduplicates multiple groups on downgrade."""
+
+    async def table_info() -> tuple[set[str], dict[str, list[str]]]:
+        async with database_engine.connect() as connection:
+            return await connection.run_sync(
+                lambda conn: (
+                    {
+                        col["name"]
+                        for col in sa.inspect(conn).get_columns(
+                            "composite_trigger_child_firing"
+                        )
+                    },
+                    {
+                        index["name"]: index["column_names"]
+                        for index in sa.inspect(conn).get_indexes(
+                            "composite_trigger_child_firing"
+                        )
+                    },
+                )
+            )
+
+    previous = "80b8c25269b8" if db.dialect.name == "sqlite" else "eabe8d83132d"
+    try:
+        # Start from previous revision and verify upgrade
+        await run_sync_in_worker_thread(alembic_downgrade, revision=previous)
+        cols, idxs = await table_info()
+        assert "bucketing_key" not in cols
+        assert "uq_composite_trigger_child_firing__a_id__pt_id__ct__id" in idxs
+
+        await run_sync_in_worker_thread(alembic_upgrade)
+        cols, idxs = await table_info()
+        assert "bucketing_key" in cols
+        assert idxs["uq_composite_trigger_child_firing__a_id__pt_id__ct_id__bk"] == [
+            "automation_id",
+            "parent_trigger_id",
+            "child_trigger_id",
+            "bucketing_key",
+        ]
+
+        # Insert two rows sharing (automation_id, parent_trigger_id, child_trigger_id)
+        # under distinct bucketing_keys and verify downgrade keeps only the newest row.
+        automation_id = uuid4()
+        parent_trigger_id = uuid4()
+        child_trigger_id = uuid4()
+        older_firing_id = uuid4()
+        newer_firing_id = uuid4()
+        older_ts = now("UTC")
+        newer_ts = older_ts.add(seconds=5)
+
+        async with db.session_context(begin_transaction=True) as session:
+            await session.execute(
+                sa.insert(db.Automation).values(
+                    id=automation_id,
+                    name="migration-test-automation",
+                    description="",
+                    enabled=True,
+                    tags=[],
+                    trigger={"type": "event", "posture": "Reactive"},
+                    actions=[{"type": "do-nothing"}],
+                    actions_on_trigger=[],
+                    actions_on_resolve=[],
+                )
+            )
+            await session.execute(
+                sa.insert(db.CompositeTriggerChildFiring).values(
+                    [
+                        {
+                            "id": uuid4(),
+                            "automation_id": automation_id,
+                            "parent_trigger_id": parent_trigger_id,
+                            "child_trigger_id": child_trigger_id,
+                            "bucketing_key": ["slot-1"],
+                            "child_firing_id": older_firing_id,
+                            "child_fired_at": older_ts,
+                            "child_firing": {
+                                "id": str(older_firing_id),
+                                "trigger": {"type": "event", "posture": "Reactive"},
+                                "trigger_states": ["Triggered"],
+                                "triggered": older_ts.isoformat(),
+                            },
+                        },
+                        {
+                            "id": uuid4(),
+                            "automation_id": automation_id,
+                            "parent_trigger_id": parent_trigger_id,
+                            "child_trigger_id": child_trigger_id,
+                            "bucketing_key": ["slot-2"],
+                            "child_firing_id": newer_firing_id,
+                            "child_fired_at": newer_ts,
+                            "child_firing": {
+                                "id": str(newer_firing_id),
+                                "trigger": {"type": "event", "posture": "Reactive"},
+                                "trigger_states": ["Triggered"],
+                                "triggered": newer_ts.isoformat(),
+                            },
+                        },
+                    ]
+                )
+            )
+
+        await run_sync_in_worker_thread(alembic_downgrade, revision=previous)
+        cols, idxs = await table_info()
+        assert "bucketing_key" not in cols
+        assert idxs["uq_composite_trigger_child_firing__a_id__pt_id__ct__id"] == [
+            "automation_id",
+            "parent_trigger_id",
+            "child_trigger_id",
+        ]
+
+        async with database_engine.connect() as connection:
+            rows = (
+                await connection.execute(
+                    sa.text(
+                        "SELECT child_firing_id FROM composite_trigger_child_firing "
+                        "WHERE automation_id = :aid"
+                    ),
+                    {"aid": str(automation_id)},
+                )
+            ).all()
+        assert len(rows) == 1
+        assert str(rows[0][0]).replace("-", "") == newer_firing_id.hex
+    finally:
+        await run_sync_in_worker_thread(alembic_upgrade)

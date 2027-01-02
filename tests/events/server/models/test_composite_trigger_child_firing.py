@@ -352,3 +352,106 @@ async def test_clear_old_child_firings(
         session=automations_session, trigger=saw_a_red_and_green_dragon
     )
     assert len(child_firings) == 1
+
+
+async def test_upsert_and_get_child_firings_isolated_by_bucketing_key(
+    automations_session: AsyncSession,
+    saw_a_red_and_green_dragon: CompoundTrigger,
+    saw_a_red_dragon: EventTrigger,
+    baby_red_dragon_passed_by: ReceivedEvent,
+    old_red_dragon_passed_by: ReceivedEvent,
+    frozen_time: DateTime,
+):
+    slot_a_firing = Firing(
+        trigger=saw_a_red_dragon,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time,
+        triggering_labels={"task.slot": "slot-a"},
+        triggering_event=baby_red_dragon_passed_by,
+    )
+    slot_b_firing = Firing(
+        trigger=saw_a_red_dragon,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time + timedelta(seconds=1),
+        triggering_labels={"task.slot": "slot-b"},
+        triggering_event=old_red_dragon_passed_by,
+    )
+
+    row_a = await upsert_child_firing(
+        session=automations_session,
+        firing=slot_a_firing,
+        bucketing_key=["slot-a"],
+    )
+    row_b = await upsert_child_firing(
+        session=automations_session,
+        firing=slot_b_firing,
+        bucketing_key=["slot-b"],
+    )
+
+    assert row_a.id != row_b.id
+    assert row_a.bucketing_key == ["slot-a"]
+    assert row_b.bucketing_key == ["slot-b"]
+
+    only_a = await get_child_firings(
+        session=automations_session,
+        trigger=saw_a_red_and_green_dragon,
+        bucketing_key=["slot-a"],
+    )
+    assert [cf.child_firing_id for cf in only_a] == [slot_a_firing.id]
+
+    only_b = await get_child_firings(
+        session=automations_session,
+        trigger=saw_a_red_and_green_dragon,
+        bucketing_key=["slot-b"],
+    )
+    assert [cf.child_firing_id for cf in only_b] == [slot_b_firing.id]
+
+    all_groups = await get_child_firings(
+        session=automations_session, trigger=saw_a_red_and_green_dragon
+    )
+    assert {cf.child_firing_id for cf in all_groups} == {
+        slot_a_firing.id,
+        slot_b_firing.id,
+    }
+
+    # Upserting the same child trigger + bucketing_key updates only that group's row
+    replacement_a = Firing(
+        trigger=saw_a_red_dragon,
+        trigger_states={TriggerState.Triggered},
+        triggered=frozen_time + timedelta(seconds=2),
+        triggering_labels={"task.slot": "slot-a"},
+        triggering_event=old_red_dragon_passed_by,
+    )
+    await upsert_child_firing(
+        session=automations_session,
+        firing=replacement_a,
+        bucketing_key=["slot-a"],
+    )
+    automations_session.expunge_all()
+
+    only_a_after = await get_child_firings(
+        session=automations_session,
+        trigger=saw_a_red_and_green_dragon,
+        bucketing_key=["slot-a"],
+    )
+    assert [cf.child_firing_id for cf in only_a_after] == [replacement_a.id]
+
+    # Slot B remained untouched
+    only_b_after = await get_child_firings(
+        session=automations_session,
+        trigger=saw_a_red_and_green_dragon,
+        bucketing_key=["slot-b"],
+    )
+    assert [cf.child_firing_id for cf in only_b_after] == [slot_b_firing.id]
+
+    # Clearing slot A leaves slot B intact
+    deleted = await clear_child_firings(
+        session=automations_session,
+        trigger=saw_a_red_and_green_dragon,
+        firing_ids=[replacement_a.id],
+    )
+    assert deleted == {replacement_a.id}
+    remaining = await get_child_firings(
+        session=automations_session, trigger=saw_a_red_and_green_dragon
+    )
+    assert [cf.child_firing_id for cf in remaining] == [slot_b_firing.id]

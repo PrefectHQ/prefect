@@ -389,6 +389,13 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
     assert isinstance(firing.trigger.parent, CompositeTrigger)
     trigger: CompositeTrigger = firing.trigger.parent
 
+    bucketing_key = trigger.bucketing_key(firing)
+    triggering_labels = (
+        {label: value for label, value in zip(sorted(trigger.for_each), bucketing_key)}
+        if trigger.for_each
+        else {}
+    )
+
     # If we only need to see 1 child firing,
     # then the parent trigger can fire immediately.
     if trigger.num_expected_firings == 1:
@@ -411,6 +418,7 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 trigger=trigger,
                 trigger_states={TriggerState.Triggered},
                 triggered=prefect.types._datetime.now("UTC"),
+                triggering_labels=triggering_labels,
                 triggering_firings=[firing],
                 triggering_event=firing.triggering_event,
             ),
@@ -431,10 +439,14 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
 
     # Otherwise we need N child firings. We'll upsert this firing and then check
     # what the current state of the world is. If we have enough firings, we'll
-    # fire the parent trigger.
-    await upsert_child_firing(session, firing)
+    # fire the parent trigger.  When the trigger has a `for_each`, we group firings
+    # by the resolved label values so that only children sharing the same group are
+    # paired together; without one, every firing resolves to an empty key and the
+    # grouping is a no-op.
+    await upsert_child_firing(session, firing, bucketing_key=bucketing_key)
     firings: list[Firing] = [
-        cf.child_firing for cf in await get_child_firings(session, trigger)
+        cf.child_firing
+        for cf in await get_child_firings(session, trigger, bucketing_key=bucketing_key)
     ]
     firing_ids: set[UUID] = {f.id for f in firings}
 
@@ -486,6 +498,7 @@ async def evaluate_composite_trigger(session: AsyncSession, firing: Firing) -> N
                 trigger=trigger,
                 trigger_states={TriggerState.Triggered},
                 triggered=prefect.types._datetime.now("UTC"),
+                triggering_labels=triggering_labels,
                 triggering_firings=firings,
                 triggering_event=firing.triggering_event,
             ),

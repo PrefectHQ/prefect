@@ -606,6 +606,34 @@ If this isn't a concern for you, you may set `within` to `null`, in which case t
 time the child triggers occur. The `within` key itself is required on compound and sequence triggers — leaving it out
 entirely is a validation error.
 
+You can also set `for_each` on `compound` and `sequence` triggers to group child firings by shared resource labels
+instead of pairing them by timing alone. Just like on `event` triggers, labels refer to the primary resource of the
+triggering event by default, or to a related resource via `related:<role>:<label>`:
+
+```json
+{
+  "type": "compound",
+  "require": "all",
+  "within": 3600,
+  "for_each": ["partition.date"],
+  "triggers": [
+    {
+      "type": "event",
+      "posture": "Reactive",
+      "expect": ["etl.customers.completed"]
+    },
+    {
+      "type": "event",
+      "posture": "Reactive",
+      "expect": ["etl.orders.completed"]
+    }
+  ]
+}
+```
+
+In this example, `etl.customers.completed` for `partition.date=2027-01-02` will only pair with
+`etl.orders.completed` for `partition.date=2027-01-02`, even if events for `2027-01-03` arrive concurrently.
+
 You can compose any type of trigger into higher-order composite triggers, including proactive event triggers and metric
 triggers. In the following example, the compound trigger fires if any of the following events occur: a flow run
 stuck in `Pending`, a work pool becoming unready, or the average amount of `Late` work in your workspace going over

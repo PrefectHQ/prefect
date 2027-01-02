@@ -26,6 +26,10 @@ from prefect.events.schemas.automations import (
     PrefectMetric,
     SequenceTrigger,
 )
+from prefect.events.schemas.deployment_triggers import (
+    DeploymentCompoundTrigger,
+    DeploymentSequenceTrigger,
+)
 
 
 def test_metric_trigger_deserialization():
@@ -438,3 +442,50 @@ class TestWorkPoolActionValidation:
                     "actions": [{"type": action_type, **action_fields}],
                 }
             )
+
+
+@pytest.mark.parametrize("trigger_cls", [CompoundTrigger, SequenceTrigger])
+def test_composite_trigger_for_each_defaults_empty_and_round_trips(
+    trigger_cls: type[CompoundTrigger] | type[SequenceTrigger],
+):
+    base_data: dict[str, Any] = {
+        "triggers": [{"type": "event", "posture": "Reactive"}],
+    }
+    if trigger_cls is CompoundTrigger:
+        base_data["require"] = "all"
+
+    default_trigger = trigger_cls.model_validate(base_data)
+    assert default_trigger.for_each == set()
+
+    grouped_trigger = trigger_cls.model_validate(
+        {
+            **base_data,
+            "for_each": ["task.slot", "related:deployment:prefect.resource.id"],
+        }
+    )
+    assert grouped_trigger.for_each == {
+        "task.slot",
+        "related:deployment:prefect.resource.id",
+    }
+
+    reloaded = trigger_cls.model_validate_json(grouped_trigger.model_dump_json())
+    assert reloaded.for_each == grouped_trigger.for_each
+
+
+def test_deployment_composite_triggers_inherit_for_each():
+    compound = DeploymentCompoundTrigger.model_validate(
+        {
+            "triggers": [{"type": "event", "posture": "Reactive"}],
+            "require": "all",
+            "for_each": ["task.slot"],
+        }
+    )
+    assert compound.for_each == {"task.slot"}
+
+    sequence = DeploymentSequenceTrigger.model_validate(
+        {
+            "triggers": [{"type": "event", "posture": "Reactive"}],
+            "for_each": ["related:deployment:prefect.resource.id"],
+        }
+    )
+    assert sequence.for_each == {"related:deployment:prefect.resource.id"}
