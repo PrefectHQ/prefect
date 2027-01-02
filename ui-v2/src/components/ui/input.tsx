@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useDebounce from "@/hooks/use-debounce";
 import { cn } from "@/utils";
 import { ICONS } from "./icons";
@@ -53,13 +53,24 @@ const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
 			event?: React.ChangeEvent<HTMLInputElement>;
 		}>({ value });
 		const debouncedValue = useDebounce(state.value, debounceMs);
+		const lastEmittedEvent = useRef<
+			React.ChangeEvent<HTMLInputElement> | undefined
+		>(undefined);
 
 		useEffect(() => {
 			// Only fire onChange when debounced value matches the current state value
 			// and we have an event to pass. This ensures the debounce is complete
 			// and handles empty string values correctly (not using truthiness check).
-			if (debouncedValue === state.value && state.event) {
-				onChange?.(state.event);
+			// Deduplicate by event identity: a re-render that changes the `onChange`
+			// prop must not replay the previous keystroke's event.
+			if (
+				debouncedValue === state.value &&
+				state.event &&
+				onChange &&
+				lastEmittedEvent.current !== state.event
+			) {
+				lastEmittedEvent.current = state.event;
+				onChange(state.event);
 			}
 		}, [debouncedValue, onChange, state.event, state.value]);
 
