@@ -564,3 +564,30 @@ class TestHandleSecretRender:
                 {"token": "bob-dc-tok", "username": "bob"},
             ]
         }
+
+        class AliasedNestedSecret(BaseModel):
+            model_config = ConfigDict(serialize_by_alias=True)
+            token: SecretStr = Field(alias="apiKey")
+
+        class Base64BytesKeyAndSecretDictModel(BaseModel):
+            model_config = ConfigDict(ser_json_bytes="base64")
+            bytes_tokens: dict[bytes, SecretStr]
+            wrapped: SecretDict
+
+        b64_result = handle_secret_render(
+            Base64BytesKeyAndSecretDictModel(
+                bytes_tokens={b"\xff": SecretStr("b64-key-secret")},
+                wrapped=SecretDict(
+                    {"nested": AliasedNestedSecret(apiKey=SecretStr("inner-tok"))}
+                ),
+            ),
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "by_alias": False,
+            },
+        )
+        assert b64_result == {
+            "bytes_tokens": {"_w==": "b64-key-secret"},
+            "wrapped": {"nested": {"token": "inner-tok"}},
+        }

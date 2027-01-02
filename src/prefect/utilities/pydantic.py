@@ -481,6 +481,17 @@ def _filter_sequence_items(
     return filtered
 
 
+def _json_dict_key(key: Any, ser_config: dict[str, Any] | None) -> Any:
+    json_map = (
+        TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
+            {key: None}, mode="json"
+        )
+        if ser_config
+        else to_jsonable_python({key: None})
+    )
+    return next(iter(json_map.keys()))
+
+
 def _dump_json_candidate(
     item: Any,
     context: dict[str, Any],
@@ -541,12 +552,12 @@ def _overlay_secrets_onto_json(
             if include_secrets
             else obfuscate(raw_value)
         )
-        json_secret = (
-            TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
-                secret_value, mode="json"
-            )
-            if ser_config
-            else to_jsonable_python(secret_value)
+        json_secret = _dump_json_candidate(
+            secret_value,
+            context,
+            include=include,
+            exclude=exclude,
+            ser_config=ser_config,
         )
         if include_secrets:
             return _overlay_secrets_onto_json(
@@ -761,14 +772,7 @@ def _overlay_secrets_onto_json(
                 val_exc = _sub_spec(exclude, k)
                 if hasattr(k, "get_secret_value"):
                     unwrapped_k = cast(Secret[object], k).get_secret_value()
-                    json_k_map = (
-                        TypeAdapter(object, config=cast(Any, ser_config)).dump_python(
-                            {unwrapped_k: None}, mode="json"
-                        )
-                        if ser_config
-                        else to_jsonable_python({unwrapped_k: None})
-                    )
-                    target_key = next(iter(json_k_map.keys()))
+                    target_key = _json_dict_key(unwrapped_k, ser_config)
                     json_v = _dump_json_candidate(
                         v,
                         context,
@@ -781,9 +785,7 @@ def _overlay_secrets_onto_json(
                         target_key = k
                     elif not isinstance(k, str):
                         try:
-                            target_key = next(
-                                iter(to_jsonable_python({k: None}).keys())
-                            )
+                            target_key = _json_dict_key(k, ser_config)
                         except Exception:
                             continue
                         if target_key not in json_value:
@@ -809,7 +811,7 @@ def _overlay_secrets_onto_json(
                 target_key = k
             elif not isinstance(k, str):
                 try:
-                    target_key = next(iter(to_jsonable_python({k: None}).keys()))
+                    target_key = _json_dict_key(k, ser_config)
                 except Exception:
                     continue
                 if target_key not in result:
@@ -839,7 +841,7 @@ def handle_secret_render(value: object, context: dict[str, Any]) -> object:
             else obfuscate(value)
         )
         if context.get("serialization_mode") == "json":
-            json_secret = to_jsonable_python(secret_value)
+            json_secret = _dump_json_candidate(secret_value, context)
             if include_secrets:
                 return _overlay_secrets_onto_json(secret_value, json_secret, context)
             return json_secret
