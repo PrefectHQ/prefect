@@ -85,6 +85,7 @@ class BaseTransaction(ContextModel, abc.ABC):
     _stored_values: dict[str, Any] = PrivateAttr(default_factory=dict)
     _staged_value: ResultRecord[Any] | Any = None
     _holder: str = PrivateAttr(default_factory=lambda: str(uuid.uuid4()))
+    _lock_held: bool = PrivateAttr(default=False)
     __var__: ClassVar[ContextVar[Self]] = ContextVar("transaction")
 
     def set(self, name: str, value: Any) -> None:
@@ -246,6 +247,17 @@ class BaseTransaction(ContextModel, abc.ABC):
             self.on_commit_hooks += on_commit_hooks
             self.state = TransactionState.STAGED
 
+    def _release_lock(self) -> None:
+        if (
+            self._lock_held
+            and self.store
+            and self.key
+            and self.isolation_level == IsolationLevel.SERIALIZABLE
+        ):
+            self.logger.debug(f"Releasing lock for transaction {self.key!r}")
+            self.store.release_lock(self.key, holder=self._holder)
+            self._lock_held = False
+
     @classmethod
     def get_active(cls: Type[Self]) -> Optional[Self]:
         return cls.__var__.get(None)
@@ -273,28 +285,27 @@ class Transaction(BaseTransaction):
             raise RuntimeError(
                 "Asymmetric use of context. Context exit called without an enter."
             )
-        if exc_type:
-            self.rollback()
+        try:
+            if exc_type:
+                self.rollback()
+                raise exc_val
+
+            if self.commit_mode == CommitMode.EAGER:
+                self.commit()
+
+            # if parent, let them take responsibility
+            if self.get_parent():
+                return
+
+            if self.commit_mode == CommitMode.OFF:
+                # if no one took responsibility to commit, rolling back
+                # note that rollback returns if already committed
+                self.rollback()
+            elif self.commit_mode == CommitMode.LAZY:
+                # no one left to take responsibility for committing
+                self.commit()
+        finally:
             self.reset()
-            raise exc_val
-
-        if self.commit_mode == CommitMode.EAGER:
-            self.commit()
-
-        # if parent, let them take responsibility
-        if self.get_parent():
-            self.reset()
-            return
-
-        if self.commit_mode == CommitMode.OFF:
-            # if no one took responsibility to commit, rolling back
-            # note that rollback returns if already committed
-            self.rollback()
-        elif self.commit_mode == CommitMode.LAZY:
-            # no one left to take responsibility for committing
-            self.commit()
-
-        self.reset()
 
     def begin(self) -> None:
         if (
@@ -303,14 +314,20 @@ class Transaction(BaseTransaction):
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Acquiring lock for transaction {self.key!r}")
-            self.store.acquire_lock(self.key, holder=self._holder)
-        if (
-            not self.overwrite
-            and self.store
-            and self.key
-            and self.store.exists(key=self.key)
-        ):
-            self.state = TransactionState.COMMITTED
+            self._lock_held = bool(
+                self.store.acquire_lock(self.key, holder=self._holder)
+            )
+        try:
+            if (
+                not self.overwrite
+                and self.store
+                and self.key
+                and self.store.exists(key=self.key)
+            ):
+                self.state = TransactionState.COMMITTED
+        except BaseException:
+            self._release_lock()
+            raise
 
     def read(self) -> ResultRecord[Any] | None:
         if self.store and self.key:
@@ -331,17 +348,12 @@ class Transaction(BaseTransaction):
         # do this below reset so that get_transaction() returns the relevant txn
         if parent and self.state == TransactionState.ROLLED_BACK:
             parent.rollback()
+        elif parent and parent.is_rolled_back():
+            self.rollback()
 
     def commit(self) -> bool:
         if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
-
+            self._release_lock()
             return False
 
         try:
@@ -369,13 +381,7 @@ class Transaction(BaseTransaction):
                     )
 
             self.state = TransactionState.COMMITTED
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
+            self._release_lock()
             return True
         except SerializationError as exc:
             if self.logger:
@@ -420,37 +426,65 @@ class Transaction(BaseTransaction):
                 )
 
     def rollback(self) -> bool:
-        if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
+        if self.state == TransactionState.COMMITTED:
+            self._release_lock()
             return False
 
+        if self.state == TransactionState.ROLLED_BACK:
+            try:
+                for child in reversed(self.children):
+                    if (
+                        child.state
+                        not in (
+                            TransactionState.ROLLED_BACK,
+                            TransactionState.COMMITTED,
+                        )
+                        or child._lock_held
+                    ):
+                        try:
+                            if inspect.iscoroutinefunction(child.rollback):
+                                run_coro_as_sync(child.rollback())
+                            else:
+                                child.rollback()
+                        except Exception:
+                            if self.logger:
+                                self.logger.exception(
+                                    f"An error was encountered while rolling back transaction {self.key!r}",
+                                )
+                return False
+            finally:
+                self._release_lock()
+
+        rollback_failed = False
         try:
             for hook in reversed(self.on_rollback_hooks):
-                self.run_hook(hook, "rollback")
+                try:
+                    self.run_hook(hook, "rollback")
+                except Exception:
+                    rollback_failed = True
+                    if self.logger:
+                        self.logger.exception(
+                            f"An error was encountered while rolling back transaction {self.key!r}",
+                        )
 
             self.state: TransactionState = TransactionState.ROLLED_BACK
 
             for child in reversed(self.children):
-                if inspect.iscoroutinefunction(child.rollback):
-                    run_coro_as_sync(child.rollback())
-                else:
-                    child.rollback()
+                try:
+                    if inspect.iscoroutinefunction(child.rollback):
+                        run_coro_as_sync(child.rollback())
+                    else:
+                        child.rollback()
+                except Exception:
+                    rollback_failed = True
+                    if self.logger:
+                        self.logger.exception(
+                            f"An error was encountered while rolling back transaction {self.key!r}",
+                        )
 
-            return True
-        except Exception:
-            if self.logger:
-                self.logger.exception(
-                    f"An error was encountered while rolling back transaction {self.key!r}",
-                    exc_info=True,
-                )
-            return False
+            return not rollback_failed
         finally:
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
+            self._release_lock()
 
 
 class AsyncTransaction(BaseTransaction):
@@ -465,14 +499,20 @@ class AsyncTransaction(BaseTransaction):
             and self.isolation_level == IsolationLevel.SERIALIZABLE
         ):
             self.logger.debug(f"Acquiring lock for transaction {self.key!r}")
-            await self.store.aacquire_lock(self.key, holder=self._holder)
-        if (
-            not self.overwrite
-            and self.store
-            and self.key
-            and await self.store.aexists(key=self.key)
-        ):
-            self.state = TransactionState.COMMITTED
+            self._lock_held = bool(
+                await self.store.aacquire_lock(self.key, holder=self._holder)
+            )
+        try:
+            if (
+                not self.overwrite
+                and self.store
+                and self.key
+                and await self.store.aexists(key=self.key)
+            ):
+                self.state = TransactionState.COMMITTED
+        except BaseException:
+            self._release_lock()
+            raise
 
     async def read(self) -> ResultRecord[Any] | None:
         if self.store and self.key:
@@ -495,17 +535,12 @@ class AsyncTransaction(BaseTransaction):
             maybe_coro = parent.rollback()
             if inspect.isawaitable(maybe_coro):
                 await maybe_coro
+        elif parent and parent.is_rolled_back():
+            await self.rollback()
 
     async def commit(self) -> bool:
         if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
-
+            self._release_lock()
             return False
 
         try:
@@ -533,13 +568,7 @@ class AsyncTransaction(BaseTransaction):
                     )
 
             self.state = TransactionState.COMMITTED
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
+            self._release_lock()
             return True
         except SerializationError as exc:
             if self.logger:
@@ -584,37 +613,65 @@ class AsyncTransaction(BaseTransaction):
                 )
 
     async def rollback(self) -> bool:
-        if self.state in [TransactionState.ROLLED_BACK, TransactionState.COMMITTED]:
+        if self.state == TransactionState.COMMITTED:
+            self._release_lock()
             return False
 
+        if self.state == TransactionState.ROLLED_BACK:
+            try:
+                for child in reversed(self.children):
+                    if (
+                        child.state
+                        not in (
+                            TransactionState.ROLLED_BACK,
+                            TransactionState.COMMITTED,
+                        )
+                        or child._lock_held
+                    ):
+                        try:
+                            if isinstance(child, AsyncTransaction):
+                                await child.rollback()
+                            else:
+                                child.rollback()
+                        except Exception:
+                            if self.logger:
+                                self.logger.exception(
+                                    f"An error was encountered while rolling back transaction {self.key!r}",
+                                )
+                return False
+            finally:
+                self._release_lock()
+
+        rollback_failed = False
         try:
             for hook in reversed(self.on_rollback_hooks):
-                await self.run_hook(hook, "rollback")
+                try:
+                    await self.run_hook(hook, "rollback")
+                except Exception:
+                    rollback_failed = True
+                    if self.logger:
+                        self.logger.exception(
+                            f"An error was encountered while rolling back transaction {self.key!r}",
+                        )
 
             self.state: TransactionState = TransactionState.ROLLED_BACK
 
             for child in reversed(self.children):
-                if isinstance(child, AsyncTransaction):
-                    await child.rollback()
-                else:
-                    child.rollback()
+                try:
+                    if isinstance(child, AsyncTransaction):
+                        await child.rollback()
+                    else:
+                        child.rollback()
+                except Exception:
+                    rollback_failed = True
+                    if self.logger:
+                        self.logger.exception(
+                            f"An error was encountered while rolling back transaction {self.key!r}",
+                        )
 
-            return True
-        except Exception:
-            if self.logger:
-                self.logger.exception(
-                    f"An error was encountered while rolling back transaction {self.key!r}",
-                    exc_info=True,
-                )
-            return False
+            return not rollback_failed
         finally:
-            if (
-                self.store
-                and self.key
-                and self.isolation_level == IsolationLevel.SERIALIZABLE
-            ):
-                self.logger.debug(f"Releasing lock for transaction {self.key!r}")
-                self.store.release_lock(self.key, holder=self._holder)
+            self._release_lock()
 
     async def __aenter__(self) -> Self:
         self.prepare_transaction()
@@ -628,28 +685,27 @@ class AsyncTransaction(BaseTransaction):
             raise RuntimeError(
                 "Asymmetric use of context. Context exit called without an enter."
             )
-        if exc_type:
-            await self.rollback()
+        try:
+            if exc_type:
+                await self.rollback()
+                raise exc_val
+
+            if self.commit_mode == CommitMode.EAGER:
+                await self.commit()
+
+            # if parent, let them take responsibility
+            if self.get_parent():
+                return
+
+            if self.commit_mode == CommitMode.OFF:
+                # if no one took responsibility to commit, rolling back
+                # note that rollback returns if already committed
+                await self.rollback()
+            elif self.commit_mode == CommitMode.LAZY:
+                # no one left to take responsibility for committing
+                await self.commit()
+        finally:
             await self.reset()
-            raise exc_val
-
-        if self.commit_mode == CommitMode.EAGER:
-            await self.commit()
-
-        # if parent, let them take responsibility
-        if self.get_parent():
-            await self.reset()
-            return
-
-        if self.commit_mode == CommitMode.OFF:
-            # if no one took responsibility to commit, rolling back
-            # note that rollback returns if already committed
-            await self.rollback()
-        elif self.commit_mode == CommitMode.LAZY:
-            # no one left to take responsibility for committing
-            await self.commit()
-
-        await self.reset()
 
     def __enter__(self) -> NoReturn:
         raise NotImplementedError(

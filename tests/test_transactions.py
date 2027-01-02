@@ -14,6 +14,7 @@ import pytest
 from prefect.exceptions import ConfigurationError
 from prefect.filesystems import LocalFileSystem, NullFileSystem
 from prefect.flows import flow
+from prefect.locking.filesystem import FileSystemLockManager
 from prefect.locking.memory import MemoryLockManager
 from prefect.results import (
     ResultRecord,
@@ -1379,3 +1380,710 @@ class TestHooks:
 
             assert txn is not None
             spy.assert_called_once_with(txn)
+
+
+def _make_serializable_store(tmp_path: Path) -> ResultStore:
+    return ResultStore(
+        result_storage=LocalFileSystem(basepath=tmp_path / "results"),
+        lock_manager=FileSystemLockManager(lock_files_directory=tmp_path / "locks"),
+    )
+
+
+class TestRollbackLockReleaseAndErrorIsolation:
+    class TestTransaction:
+        def test_existing_key_releases_lock_on_exception_rollback(self, tmp_path: Path):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            with pytest.raises(ValueError, match="boom"):
+                with Transaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as txn:
+                    assert txn.is_committed()
+                    assert store.is_locked("existing")
+                    raise ValueError("boom")
+
+            assert not store.is_locked("existing")
+            assert store.acquire_lock("existing", holder="followup", timeout=0.2)
+            store.release_lock("existing", holder="followup")
+
+        def test_existing_key_releases_lock_on_commit_mode_off_exit(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                assert txn.is_committed()
+                assert store.is_locked("existing")
+
+            assert not store.is_locked("existing")
+
+        def test_nested_existing_key_releases_lock_when_parent_rolls_back(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            with pytest.raises(ValueError, match="parent boom"):
+                with Transaction(key="parent", store=store):
+                    with Transaction(
+                        key="existing",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child:
+                        assert child.is_committed()
+                    raise ValueError("parent boom")
+
+            assert not store.is_locked("existing")
+
+        def test_begin_releases_lock_if_exists_raises(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+
+            def failing_exists(self: ResultStore, key: str) -> bool:
+                raise RuntimeError("storage error")
+
+            monkeypatch.setattr(ResultStore, "exists", failing_exists)
+
+            with pytest.raises(RuntimeError, match="storage error"):
+                with Transaction(
+                    key="k",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ):
+                    pass
+
+            assert not store.is_locked("k")
+
+        def test_failing_rollback_hook_continues_cleanup_and_returns_false(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            events: list[str] = []
+
+            def earlier_hook(txn: Transaction) -> None:
+                events.append("earlier_hook")
+
+            def failing_hook(txn: Transaction) -> None:
+                events.append("failing_hook")
+                raise RuntimeError("hook failed")
+
+            def child_hook(txn: Transaction) -> None:
+                events.append("child_hook")
+
+            parent = Transaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            )
+            parent.prepare_transaction()
+            parent.begin()
+            parent.stage("parent-val", on_rollback_hooks=[earlier_hook, failing_hook])
+
+            child = Transaction(
+                key="child",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            )
+            child.prepare_transaction()
+            child.begin()
+            child.stage("child-val", on_rollback_hooks=[child_hook])
+            parent.add_child(child)
+
+            assert parent.rollback() is False
+            assert events == ["failing_hook", "earlier_hook", "child_hook"]
+            assert parent.is_rolled_back()
+            assert child.is_rolled_back()
+            assert not store.is_locked("parent")
+            assert not store.is_locked("child")
+
+        def test_child_with_failing_rollback_hook_rolls_back_parent(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            rolled_back_parents: list[Transaction] = []
+
+            def parent_rollback(txn: Transaction) -> None:
+                rolled_back_parents.append(txn)
+
+            def failing_child_hook(txn: Transaction) -> None:
+                raise RuntimeError("child hook failed")
+
+            with Transaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as parent:
+                parent.stage("p", on_rollback_hooks=[parent_rollback])
+                with pytest.raises(ValueError, match="child boom"):
+                    with Transaction(
+                        key="child",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child:
+                        child.stage("c", on_rollback_hooks=[failing_child_hook])
+                        raise ValueError("child boom")
+
+            assert child.is_rolled_back()
+            assert parent.is_rolled_back()
+            assert rolled_back_parents == [parent]
+            assert not store.is_locked("child")
+            assert not store.is_locked("parent")
+
+        def test_manual_commit_in_commit_mode_off_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is True
+                assert store.acquire_lock("k", holder="other-worker", timeout=0.2)
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        def test_manual_commit_in_commit_mode_lazy_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is True
+                assert store.acquire_lock("k", holder="other-worker", timeout=0.2)
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        def test_manual_commit_retries_lock_release_after_transient_failure(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "k":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient lock release error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            with Transaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert txn.commit() is False
+                assert release_calls == 2
+                assert not store.is_locked("k")
+
+            assert get_transaction() is None
+            assert release_calls == 2
+            assert not store.is_locked("k")
+            assert store.acquire_lock("k", holder="followup", timeout=0.2)
+            original_release_lock(store, "k", holder="followup")
+            assert not store.is_locked("k")
+
+        def test_existing_key_commit_mode_off_resets_context_when_release_lock_fails(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "existing":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient unlock error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            with pytest.raises(RuntimeError, match="transient unlock error"):
+                with Transaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                    commit_mode=CommitMode.OFF,
+                ) as txn:
+                    assert txn.is_committed()
+                    assert store.is_locked("existing")
+
+            assert get_transaction() is None
+            with Transaction(key="followup", store=store) as followup:
+                followup.stage("next-val")
+
+            assert followup.is_committed()
+            assert store.read("followup").result == "next-val"
+
+            assert txn.rollback() is False
+            assert release_calls == 2
+            assert not store.is_locked("existing")
+
+        def test_child_joining_already_rolled_back_parent_is_rolled_back_and_unlocked(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            with Transaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            events: list[str] = []
+
+            def failing_child_hook(txn: Transaction) -> None:
+                raise RuntimeError("child hook failed")
+
+            def child2_rollback(txn: Transaction) -> None:
+                events.append("child2_rollback")
+
+            with Transaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as parent:
+                with pytest.raises(ValueError, match="child1 boom"):
+                    with Transaction(
+                        key="child1",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child1:
+                        child1.stage("c1", on_rollback_hooks=[failing_child_hook])
+                        raise ValueError("child1 boom")
+
+                assert child1.is_rolled_back()
+                assert parent.is_rolled_back()
+                assert not store.is_locked("child1")
+                assert not store.is_locked("parent")
+
+                with Transaction(
+                    key="child2",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as child2:
+                    child2.stage("c2", on_rollback_hooks=[child2_rollback])
+
+                with Transaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as child3:
+                    assert child3.is_committed()
+
+            assert child2.is_rolled_back()
+            assert events == ["child2_rollback"]
+            assert not store.exists("child2")
+            assert not store.is_locked("child2")
+            assert not store.is_locked("existing")
+            assert not store.is_locked("parent")
+            assert get_transaction() is None
+
+    class TestAsyncTransaction:
+        async def test_existing_key_releases_lock_on_exception_rollback(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            with pytest.raises(ValueError, match="boom"):
+                async with AsyncTransaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as txn:
+                    assert txn.is_committed()
+                    assert store.is_locked("existing")
+                    raise ValueError("boom")
+
+            assert not store.is_locked("existing")
+            assert await store.aacquire_lock("existing", holder="followup", timeout=0.2)
+            store.release_lock("existing", holder="followup")
+
+        async def test_existing_key_releases_lock_on_commit_mode_off_exit(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                assert txn.is_committed()
+                assert store.is_locked("existing")
+
+            assert not store.is_locked("existing")
+
+        async def test_nested_existing_key_releases_lock_when_parent_rolls_back(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            with pytest.raises(ValueError, match="parent boom"):
+                async with AsyncTransaction(key="parent", store=store):
+                    async with AsyncTransaction(
+                        key="existing",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child:
+                        assert child.is_committed()
+                    raise ValueError("parent boom")
+
+            assert not store.is_locked("existing")
+
+        async def test_begin_releases_lock_if_aexists_raises(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+
+            async def failing_aexists(self: ResultStore, key: str) -> bool:
+                raise RuntimeError("storage error")
+
+            monkeypatch.setattr(ResultStore, "aexists", failing_aexists)
+
+            with pytest.raises(RuntimeError, match="storage error"):
+                async with AsyncTransaction(
+                    key="k",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ):
+                    pass
+
+            assert not store.is_locked("k")
+
+        async def test_failing_rollback_hook_continues_cleanup_and_returns_false(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            events: list[str] = []
+
+            async def earlier_hook(txn: AsyncTransaction) -> None:
+                events.append("earlier_hook")
+
+            async def failing_hook(txn: AsyncTransaction) -> None:
+                events.append("failing_hook")
+                raise RuntimeError("hook failed")
+
+            async def child_hook(txn: AsyncTransaction) -> None:
+                events.append("child_hook")
+
+            parent = AsyncTransaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            )
+            parent.prepare_transaction()
+            await parent.begin()
+            parent.stage("parent-val", on_rollback_hooks=[earlier_hook, failing_hook])
+
+            child = AsyncTransaction(
+                key="child",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            )
+            child.prepare_transaction()
+            await child.begin()
+            child.stage("child-val", on_rollback_hooks=[child_hook])
+            parent.add_child(child)
+
+            assert await parent.rollback() is False
+            assert events == ["failing_hook", "earlier_hook", "child_hook"]
+            assert parent.is_rolled_back()
+            assert child.is_rolled_back()
+            assert not store.is_locked("parent")
+            assert not store.is_locked("child")
+
+        async def test_child_with_failing_rollback_hook_rolls_back_parent(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            rolled_back_parents: list[AsyncTransaction] = []
+
+            async def parent_rollback(txn: AsyncTransaction) -> None:
+                rolled_back_parents.append(txn)
+
+            async def failing_child_hook(txn: AsyncTransaction) -> None:
+                raise RuntimeError("child hook failed")
+
+            async with AsyncTransaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as parent:
+                parent.stage("p", on_rollback_hooks=[parent_rollback])
+                with pytest.raises(ValueError, match="child boom"):
+                    async with AsyncTransaction(
+                        key="child",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child:
+                        child.stage("c", on_rollback_hooks=[failing_child_hook])
+                        raise ValueError("child boom")
+
+            assert child.is_rolled_back()
+            assert parent.is_rolled_back()
+            assert rolled_back_parents == [parent]
+            assert not store.is_locked("child")
+            assert not store.is_locked("parent")
+
+        async def test_manual_commit_in_commit_mode_off_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.OFF,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is True
+                assert await store.aacquire_lock(
+                    "k", holder="other-worker", timeout=0.2
+                )
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        async def test_manual_commit_in_commit_mode_lazy_does_not_release_reacquired_lock(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is True
+                assert await store.aacquire_lock(
+                    "k", holder="other-worker", timeout=0.2
+                )
+
+            assert get_transaction() is None
+            assert store.is_locked("k")
+            store.release_lock("k", holder="other-worker")
+            assert not store.is_locked("k")
+
+        async def test_manual_commit_retries_lock_release_after_transient_failure(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "k":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient lock release error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            async with AsyncTransaction(
+                key="k",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+                commit_mode=CommitMode.LAZY,
+            ) as txn:
+                txn.stage("val")
+                assert await txn.commit() is False
+                assert release_calls == 2
+                assert not store.is_locked("k")
+
+            assert get_transaction() is None
+            assert release_calls == 2
+            assert not store.is_locked("k")
+            assert await store.aacquire_lock("k", holder="followup", timeout=0.2)
+            original_release_lock(store, "k", holder="followup")
+            assert not store.is_locked("k")
+
+        async def test_existing_key_commit_mode_off_resets_context_when_release_lock_fails(
+            self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            original_release_lock = ResultStore.release_lock
+            release_calls = 0
+
+            def flaky_release_lock(
+                store_self: ResultStore, key: str, holder: str | None = None
+            ) -> None:
+                nonlocal release_calls
+                if store_self is store and key == "existing":
+                    release_calls += 1
+                    if release_calls == 1:
+                        raise RuntimeError("transient unlock error")
+                original_release_lock(store_self, key, holder=holder)
+
+            monkeypatch.setattr(ResultStore, "release_lock", flaky_release_lock)
+
+            with pytest.raises(RuntimeError, match="transient unlock error"):
+                async with AsyncTransaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                    commit_mode=CommitMode.OFF,
+                ) as txn:
+                    assert txn.is_committed()
+                    assert store.is_locked("existing")
+
+            assert get_transaction() is None
+            async with AsyncTransaction(key="followup", store=store) as followup:
+                followup.stage("next-val")
+
+            assert followup.is_committed()
+            assert store.read("followup").result == "next-val"
+
+            assert await txn.rollback() is False
+            assert release_calls == 2
+            assert not store.is_locked("existing")
+
+        async def test_child_joining_already_rolled_back_parent_is_rolled_back_and_unlocked(
+            self, tmp_path: Path
+        ):
+            store = _make_serializable_store(tmp_path)
+            async with AsyncTransaction(
+                key="existing",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as seed:
+                seed.stage("initial")
+
+            events: list[str] = []
+
+            async def failing_child_hook(txn: AsyncTransaction) -> None:
+                raise RuntimeError("child hook failed")
+
+            async def child2_rollback(txn: AsyncTransaction) -> None:
+                events.append("child2_rollback")
+
+            async with AsyncTransaction(
+                key="parent",
+                store=store,
+                isolation_level=IsolationLevel.SERIALIZABLE,
+            ) as parent:
+                with pytest.raises(ValueError, match="child1 boom"):
+                    async with AsyncTransaction(
+                        key="child1",
+                        store=store,
+                        isolation_level=IsolationLevel.SERIALIZABLE,
+                    ) as child1:
+                        child1.stage("c1", on_rollback_hooks=[failing_child_hook])
+                        raise ValueError("child1 boom")
+
+                assert child1.is_rolled_back()
+                assert parent.is_rolled_back()
+                assert not store.is_locked("child1")
+                assert not store.is_locked("parent")
+
+                async with AsyncTransaction(
+                    key="child2",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as child2:
+                    child2.stage("c2", on_rollback_hooks=[child2_rollback])
+
+                async with AsyncTransaction(
+                    key="existing",
+                    store=store,
+                    isolation_level=IsolationLevel.SERIALIZABLE,
+                ) as child3:
+                    assert child3.is_committed()
+
+            assert child2.is_rolled_back()
+            assert events == ["child2_rollback"]
+            assert not store.exists("child2")
+            assert not store.is_locked("child2")
+            assert not store.is_locked("existing")
+            assert not store.is_locked("parent")
+            assert get_transaction() is None
