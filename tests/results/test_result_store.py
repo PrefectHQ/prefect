@@ -1409,6 +1409,42 @@ class TestInMemoryCacheAcrossStorages:
 
         assert my_flow() == (1, 2, 2)
 
+    async def test_refresh_is_visible_through_another_block_for_the_same_folder(
+        self, tmp_path: Path
+    ):
+        first, second = (
+            LocalFileSystem(basepath=str(tmp_path)),
+            LocalFileSystem(basepath=str(tmp_path)),
+        )
+        await first.save("first", overwrite=True)
+        await second.save("second", overwrite=True)
+        runs = 0
+
+        def run():
+            nonlocal runs
+            runs += 1
+            return runs
+
+        read = task(
+            run,
+            persist_result=True,
+            result_storage=first,
+            result_storage_key="shared",
+        )
+        refresh = task(
+            run,
+            persist_result=True,
+            result_storage=second,
+            result_storage_key="shared",
+            refresh_cache=True,
+        )
+
+        @flow
+        def my_flow():
+            return read(), refresh(), read()
+
+        assert my_flow() == (1, 2, 2)
+
     async def test_repeated_read_does_not_go_back_to_storage(
         self,
         storages: tuple[LocalFileSystem, LocalFileSystem],
