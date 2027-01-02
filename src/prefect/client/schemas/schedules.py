@@ -1038,13 +1038,24 @@ def _normalize_rrule_dtstart(
                 if shifted_until.fold and dateutil.tz.datetime_ambiguous(shifted_until):
                     _raw_bh = getattr(r, "_original_rule", {}).get("byhour")
                     _freq_u = getattr(r, "_freq", None)
+                    _sample_mins = {
+                        0,
+                        15,
+                        30,
+                        45,
+                        plain_dtstart.minute,
+                        shifted_until.minute,
+                    }
                     _ambig_hours = {
                         h
                         for h in range(24)
-                        if dateutil.tz.datetime_ambiguous(
-                            shifted_until.replace(
-                                hour=h, minute=0, second=0, microsecond=0
+                        if any(
+                            dateutil.tz.datetime_ambiguous(
+                                shifted_until.replace(
+                                    hour=h, minute=m, second=0, microsecond=0
+                                )
                             )
+                            for m in _sample_mins
                         )
                     }
                     _hits_fold_hour = (
@@ -1814,6 +1825,8 @@ class RRuleSchedule(PrefectBaseModel):
         has_inclusion_rrules = bool(unique_dstarts or unique_tz_names)
         normalized_exrules: list[dateutil.rrule.rrule] = []
         for rr in _rrule(rrule, "_exrule"):
+            if getattr(rr, "_count", None) == 0:
+                continue
             ex_dt = _rrule_dt(rr)
             ex_until = _rrule_dt(rr, "_until")
             if ex_dt is not None and ex_dt.tzinfo is not None:

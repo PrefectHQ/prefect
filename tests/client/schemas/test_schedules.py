@@ -3148,6 +3148,44 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="ambiguous repeated-hour"):
             RRuleSchedule.from_rrule(r)
 
+    def test_lord_howe_partial_hour_fallback_until_rejected(self):
+        lh = ZoneInfo("Australia/Lord_Howe")
+        plus_11 = datetime.timezone(datetime.timedelta(hours=11))
+        r = dateutil.rrule.rrule(
+            dateutil.rrule.DAILY,
+            dtstart=datetime.datetime(2026, 4, 4, 1, 45, tzinfo=lh),
+            until=datetime.datetime(2026, 4, 5, 2, 5, tzinfo=plus_11),
+        )
+        with pytest.raises(ValueError, match="ambiguous repeated-hour"):
+            RRuleSchedule.from_rrule(r)
+
+    def test_empty_count_zero_exrule_skips_shared_anchor_check(self):
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                byhour=9,
+                byminute=0,
+                bysecond=0,
+                count=2,
+                dtstart=datetime.datetime(2026, 1, 5, 8, 0, tzinfo=ny),
+            )
+        )
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=0,
+                dtstart=datetime.datetime(2026, 1, 5, 8, 30, tzinfo=ny),
+            )
+        )
+        expected = [dt.astimezone(datetime.timezone.utc) for dt in rset]
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == (
+            expected
+        )
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
