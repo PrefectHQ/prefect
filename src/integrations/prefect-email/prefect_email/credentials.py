@@ -14,6 +14,10 @@ from prefect.logging.loggers import get_logger, get_run_logger
 internal_logger = get_logger(__name__)
 
 
+# Seconds to wait for each answer of the server; smtplib waits forever by default
+SMTP_TIMEOUT = 30
+
+
 class SMTPType(Enum):
     """
     Protocols used to secure email transmissions.
@@ -191,7 +195,7 @@ class EmailServerCredentials(Block):
             smtp_port = smtp_type.value
 
         if smtp_type == SMTPType.INSECURE:
-            server = SMTP(smtp_server, smtp_port)
+            server = SMTP(smtp_server, smtp_port, timeout=SMTP_TIMEOUT)
         else:
             context = (
                 ssl.create_default_context()
@@ -199,9 +203,11 @@ class EmailServerCredentials(Block):
                 else ssl._create_unverified_context(protocol=ssl.PROTOCOL_TLS_CLIENT)
             )
             if smtp_type == SMTPType.SSL:
-                server = SMTP_SSL(smtp_server, smtp_port, context=context)
+                server = SMTP_SSL(
+                    smtp_server, smtp_port, timeout=SMTP_TIMEOUT, context=context
+                )
             elif smtp_type == SMTPType.STARTTLS:
-                server = SMTP(smtp_server, smtp_port)
+                server = SMTP(smtp_server, smtp_port, timeout=SMTP_TIMEOUT)
                 server.starttls(context=context)
         if self.username is not None:
             if not self.verify or smtp_type == SMTPType.INSECURE:
