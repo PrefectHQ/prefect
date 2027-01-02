@@ -671,6 +671,8 @@ class DeploymentClient(BaseClient):
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
         labels: "KeyValueLabelsField | None" = None,
+        retries: int | None = None,
+        retry_delay_seconds: int | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a deployment.
@@ -695,6 +697,12 @@ class DeploymentClient(BaseClient):
                 will default to the deployment's set work queue.  If one is provided that does not
                 exist, a new work queue will be created within the deployment's work pool.
             job_variables: Optional variables that will be supplied to the flow run job.
+            retries: Optional number of retries for the flow run. If not provided,
+                retries are left unset on creation and populated by the flow engine
+                when the run starts.
+            retry_delay_seconds: Optional delay in seconds between retries for the
+                flow run. If not provided, retry delay is left unset on creation and
+                populated by the flow engine when the run starts.
 
         Raises:
             RequestError: if the Prefect API does not successfully create a run for any reason
@@ -703,7 +711,7 @@ class DeploymentClient(BaseClient):
             The flow run model
         """
         from prefect.client.schemas.actions import DeploymentFlowRunCreate
-        from prefect.client.schemas.objects import FlowRun
+        from prefect.client.schemas.objects import FlowRun, FlowRunPolicy
         from prefect.states import Scheduled, to_state_create
 
         parameters = parameters or {}
@@ -727,6 +735,12 @@ class DeploymentClient(BaseClient):
         # done separately to avoid including this field in payloads sent to older API versions
         if work_queue_name:
             flow_run_create.work_queue_name = work_queue_name
+
+        if retries is not None or retry_delay_seconds is not None:
+            flow_run_create.empirical_policy = FlowRunPolicy(
+                retries=retries,
+                retry_delay=retry_delay_seconds,
+            )
 
         response = self.request(
             "POST",
@@ -1392,6 +1406,8 @@ class DeploymentAsyncClient(BaseAsyncClient):
         work_queue_name: str | None = None,
         job_variables: dict[str, Any] | None = None,
         labels: "KeyValueLabelsField | None" = None,
+        retries: int | None = None,
+        retry_delay_seconds: int | None = None,
     ) -> "FlowRun":
         """
         Create a flow run for a deployment.
@@ -1416,6 +1432,12 @@ class DeploymentAsyncClient(BaseAsyncClient):
                 will default to the deployment's set work queue.  If one is provided that does not
                 exist, a new work queue will be created within the deployment's work pool.
             job_variables: Optional variables that will be supplied to the flow run job.
+            retries: Optional number of retries for the flow run. If not provided,
+                retries are left unset on creation and populated by the flow engine
+                when the run starts.
+            retry_delay_seconds: Optional delay in seconds between retries for the
+                flow run. If not provided, retry delay is left unset on creation and
+                populated by the flow engine when the run starts.
 
         Raises:
             RequestError: if the Prefect API does not successfully create a run for any reason
@@ -1424,7 +1446,7 @@ class DeploymentAsyncClient(BaseAsyncClient):
             The flow run model
         """
         from prefect.client.schemas.actions import DeploymentFlowRunCreate
-        from prefect.client.schemas.objects import FlowRun
+        from prefect.client.schemas.objects import FlowRun, FlowRunPolicy
         from prefect.states import Scheduled, to_state_create
 
         parameters = parameters or {}
@@ -1448,6 +1470,12 @@ class DeploymentAsyncClient(BaseAsyncClient):
         # done separately to avoid including this field in payloads sent to older API versions
         if work_queue_name:
             flow_run_create.work_queue_name = work_queue_name
+
+        if retries is not None or retry_delay_seconds is not None:
+            flow_run_create.empirical_policy = FlowRunPolicy(
+                retries=retries,
+                retry_delay=retry_delay_seconds,
+            )
 
         response = await self.request(
             "POST",
