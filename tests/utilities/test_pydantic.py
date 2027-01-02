@@ -530,3 +530,37 @@ class TestHandleSecretRender:
                 ],
             },
         }
+
+        @pydantic_dataclass
+        class AliasedAccountDC:
+            token: SecretStr
+            username: str = Field(..., serialization_alias="name")
+
+        class SortedDataclassAccountsModel(BaseModel):
+            accounts: list[AliasedAccountDC]
+
+            @field_serializer("accounts", when_used="json")
+            def sort_accounts(
+                self, v: list[AliasedAccountDC]
+            ) -> list[AliasedAccountDC]:
+                return sorted(v, key=lambda a: a.username)
+
+        dc_sorted_result = handle_secret_render(
+            SortedDataclassAccountsModel(
+                accounts=[
+                    AliasedAccountDC(username="bob", token=SecretStr("bob-dc-tok")),
+                    AliasedAccountDC(username="alice", token=SecretStr("alice-dc-tok")),
+                ]
+            ),
+            context={
+                "include_secrets": True,
+                "serialization_mode": "json",
+                "by_alias": False,
+            },
+        )
+        assert dc_sorted_result == {
+            "accounts": [
+                {"token": "alice-dc-tok", "username": "alice"},
+                {"token": "bob-dc-tok", "username": "bob"},
+            ]
+        }

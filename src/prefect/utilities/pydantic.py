@@ -481,6 +481,37 @@ def _filter_sequence_items(
     return filtered
 
 
+def _dump_json_candidate(
+    item: Any,
+    context: dict[str, Any],
+    *,
+    include: Any = None,
+    exclude: Any = None,
+    ser_config: dict[str, Any] | None = None,
+) -> Any:
+    by_alias = context.get("by_alias")
+    kwargs: dict[str, Any] = {
+        "mode": "json",
+        "by_alias": by_alias,
+        "include": include,
+        "exclude": exclude,
+        "exclude_unset": bool(context.get("exclude_unset", False)),
+        "exclude_defaults": bool(context.get("exclude_defaults", False)),
+        "exclude_none": bool(context.get("exclude_none", False)),
+        "round_trip": bool(context.get("round_trip", False)),
+        "serialize_as_any": bool(context.get("serialize_as_any", False)),
+        "context": context,
+    }
+    if isinstance(item, BaseModel):
+        return item.model_dump(**kwargs)
+    adapter = (
+        TypeAdapter(object, config=cast(Any, ser_config))
+        if ser_config
+        else TypeAdapter(object)
+    )
+    return adapter.dump_python(item, **kwargs)
+
+
 def _overlay_secrets_onto_json(
     raw_value: object,
     json_value: object,
@@ -652,22 +683,14 @@ def _overlay_secrets_onto_json(
                 )
                 for (item, item_inc, item_exc), j in zip(filtered_items, json_value)
             ]
-        by_alias = context.get("by_alias")
         raw_json_items = [
-            item.model_dump(
-                mode="json",
-                by_alias=by_alias,
+            _dump_json_candidate(
+                item,
+                context,
                 include=item_inc,
                 exclude=item_exc,
-                exclude_unset=bool(context.get("exclude_unset", False)),
-                exclude_defaults=bool(context.get("exclude_defaults", False)),
-                exclude_none=bool(context.get("exclude_none", False)),
-                round_trip=bool(context.get("round_trip", False)),
-                serialize_as_any=bool(context.get("serialize_as_any", False)),
-                context=context,
+                ser_config=ser_config,
             )
-            if isinstance(item, BaseModel)
-            else to_jsonable_python(item)
             for item, item_inc, item_exc in filtered_items
         ]
         same_length = len(filtered_items) == len(json_value)
@@ -716,7 +739,6 @@ def _overlay_secrets_onto_json(
             and any(hasattr(k, "get_secret_value") for k in raw_dict)
         ):
             rebuilt: dict[Any, Any] = {}
-            by_alias = context.get("by_alias")
             for k, v in raw_dict.items():
                 if isinstance(include, set):
                     if k not in include and "__all__" not in include:
@@ -747,29 +769,13 @@ def _overlay_secrets_onto_json(
                         else to_jsonable_python({unwrapped_k: None})
                     )
                     target_key = next(iter(json_k_map.keys()))
-                    if isinstance(v, BaseModel):
-                        json_v = v.model_dump(
-                            mode="json",
-                            by_alias=by_alias,
-                            include=val_inc,
-                            exclude=val_exc,
-                            exclude_unset=bool(context.get("exclude_unset", False)),
-                            exclude_defaults=bool(
-                                context.get("exclude_defaults", False)
-                            ),
-                            exclude_none=bool(context.get("exclude_none", False)),
-                            round_trip=bool(context.get("round_trip", False)),
-                            serialize_as_any=bool(
-                                context.get("serialize_as_any", False)
-                            ),
-                            context=context,
-                        )
-                    elif ser_config:
-                        json_v = TypeAdapter(
-                            object, config=cast(Any, ser_config)
-                        ).dump_python(v, mode="json")
-                    else:
-                        json_v = to_jsonable_python(v)
+                    json_v = _dump_json_candidate(
+                        v,
+                        context,
+                        include=val_inc,
+                        exclude=val_exc,
+                        ser_config=ser_config,
+                    )
                 else:
                     if k in json_value:
                         target_key = k
