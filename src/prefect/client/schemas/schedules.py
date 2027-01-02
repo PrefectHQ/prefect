@@ -594,7 +594,15 @@ def _exrule_matches_rdate_via_dst_gap(
     if ex_dt is None or ex_dt.tzinfo is None or rd_src.tzinfo is ex_dt.tzinfo:
         return False
     ex_tz = ex_dt.tzinfo
-    ex_naive = ex_dt.replace(tzinfo=None)
+    ex_naive = datetime.datetime(
+        ex_dt.year,
+        ex_dt.month,
+        ex_dt.day,
+        ex_dt.hour,
+        ex_dt.minute,
+        ex_dt.second,
+        ex_dt.microsecond,
+    )
     rd_utc = rd_src.astimezone(datetime.timezone.utc)
     ts = _find_nearby_spring_transition(rd_utc.timestamp(), ex_tz)
     if ts is None:
@@ -617,13 +625,37 @@ def _exrule_matches_rdate_via_dst_gap(
     ex_until = _rrule_dt(exrule, "_until")
     ex_until_naive: Optional[datetime.datetime] = None
     if ex_until is not None:
-        ex_until_naive = (
-            ex_until.astimezone(ex_tz).replace(tzinfo=None)
-            if ex_until.tzinfo is not None
-            else ex_until.replace(tzinfo=None)
-        )
+        if ex_until.tzinfo is not None:
+            _eu = ex_until.astimezone(ex_tz)
+            ex_until_naive = datetime.datetime(
+                _eu.year,
+                _eu.month,
+                _eu.day,
+                _eu.hour,
+                _eu.minute,
+                _eu.second,
+                _eu.microsecond,
+            )
+        else:
+            ex_until_naive = datetime.datetime(
+                ex_until.year,
+                ex_until.month,
+                ex_until.day,
+                ex_until.hour,
+                ex_until.minute,
+                ex_until.second,
+                ex_until.microsecond,
+            )
     ex_count: Optional[int] = getattr(exrule, "_count", None)
-    rd_plain_wall = rd_plain.replace(tzinfo=None)
+    rd_plain_wall = datetime.datetime(
+        rd_plain.year,
+        rd_plain.month,
+        rd_plain.day,
+        rd_plain.hour,
+        rd_plain.minute,
+        rd_plain.second,
+        rd_plain.microsecond,
+    )
     for off in (after_off, before_off):
         cand_naive = (rd_utc + off).replace(tzinfo=None)
         if cand_naive == rd_plain_wall or cand_naive < ex_naive:
@@ -641,6 +673,39 @@ def _exrule_matches_rdate_via_dst_gap(
             continue
         match = _matches_rrule_selectors_and_phase(exrule, ex_naive, cand_naive)
         if match is True:
+            if ex_count is not None:
+                orig: dict[str, Any] = getattr(exrule, "_original_rule", {})
+                has_filters = any(
+                    orig.get(k) is not None
+                    for k in (
+                        "bymonth",
+                        "bymonthday",
+                        "byweekday",
+                        "byyearday",
+                        "byweekno",
+                        "byeaster",
+                        "byhour",
+                        "byminute",
+                        "bysecond",
+                    )
+                )
+                freq_val = getattr(exrule, "_freq", None)
+                interval_val = int(getattr(exrule, "_interval", 1) or 1)
+                if not has_filters and interval_val > 0 and isinstance(freq_val, int):
+                    unit = {
+                        dateutil.rrule.SECONDLY: 1,
+                        dateutil.rrule.MINUTELY: 60,
+                        dateutil.rrule.HOURLY: 3600,
+                        dateutil.rrule.DAILY: 86400,
+                    }.get(freq_val)
+                    if unit is not None:
+                        step_idx = (
+                            int((cand_naive - ex_naive).total_seconds())
+                            // (unit * interval_val)
+                            + 1
+                        )
+                        if step_idx > ex_count:
+                            continue
             return True
         if match is False:
             continue
@@ -1747,6 +1812,7 @@ class RRuleSchedule(PrefectBaseModel):
                             tzinfo=_er_dt.tzinfo,
                             fold=_er_dt.fold,
                         ).astimezone(datetime.timezone.utc)
+                        _er_orig_start = _er_start
                         _er_ts = _find_nearby_spring_transition(
                             _er_start.timestamp(), _er_dt.tzinfo
                         )
@@ -1788,7 +1854,7 @@ class RRuleSchedule(PrefectBaseModel):
                             and not getattr(_er, "_bynweekday", None)
                             and not getattr(_er, "_bysetpos", None)
                         ):
-                            _er_end = _er_start
+                            _er_end = _er_orig_start
                         ex_spans.append((_er_start, _er_end))
                     for rd in _rrule(rrule, "_rdate"):
                         if isinstance(rd, datetime.datetime) and rd.tzinfo is not None:

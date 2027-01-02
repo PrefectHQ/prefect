@@ -3009,6 +3009,57 @@ class TestRRuleScheduleFromRRule:
         assert schedule.timezone == "Atlantic/Azores"
         assert "RDATE:20260328T233000Z" in schedule.rrule
 
+    def test_rdate_only_count_one_gap_span_keeps_original_upper_bound(self):
+        ny = ZoneInfo("America/New_York")
+        chi = ZoneInfo("America/Chicago")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 3, 8, 2, 30, tzinfo=ny, fold=1))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                dtstart=datetime.datetime(2026, 3, 8, 0, 30, tzinfo=chi),
+                count=1,
+            )
+        )
+        assert len(list(rset)) == 1
+        with pytest.raises(ValueError, match="DST gap"):
+            RRuleSchedule.from_rrule(rset)
+
+    def test_rdate_only_finite_secondly_count_past_horizon_allowed(self):
+        az = ZoneInfo("Atlantic/Azores")
+        target = datetime.datetime(2026, 3, 29, 1, 30, tzinfo=datetime.timezone.utc)
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(target)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.SECONDLY,
+                count=5000,
+                dtstart=datetime.datetime(2000, 1, 1, 0, 0, tzinfo=az),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Atlantic/Azores"
+
+    def test_rdate_only_prefect_datetime_exrule_anchor_emits_no_warning(self):
+        import warnings
+        from prefect.types import DateTime as PrefectDateTime
+
+        ny = ZoneInfo("America/New_York")
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(datetime.datetime(2026, 1, 5, 14, 0, tzinfo=datetime.timezone.utc))
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=2,
+                dtstart=PrefectDateTime(2026, 1, 5, 9, 0, tzinfo=ny),
+            )
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "America/New_York"
+        assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
