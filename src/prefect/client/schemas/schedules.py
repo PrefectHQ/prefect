@@ -581,6 +581,62 @@ def _matches_rrule_selectors_and_phase(
         if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
             return False
         return (cand_naive.date() - ex_naive.date()).days % interval == 0
+    if freq == dateutil.rrule.WEEKLY:
+        if orig.get("byweekday") is None and cand_naive.weekday() != ex_naive.weekday():
+            return False
+        if orig.get("byhour") is None and cand_naive.hour != ex_naive.hour:
+            return False
+        if orig.get("byminute") is None and cand_naive.minute != ex_naive.minute:
+            return False
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        wkst = getattr(exrule, "_wkst", 0)
+        ex_wk_start = ex_naive.date() - datetime.timedelta(
+            days=(ex_naive.weekday() - wkst) % 7
+        )
+        cand_wk_start = cand_naive.date() - datetime.timedelta(
+            days=(cand_naive.weekday() - wkst) % 7
+        )
+        return ((cand_wk_start - ex_wk_start).days // 7) % interval == 0
+    if freq == dateutil.rrule.MONTHLY:
+        if (
+            orig.get("bymonthday") is None
+            and orig.get("byweekday") is None
+            and cand_naive.day != ex_naive.day
+        ):
+            return False
+        if orig.get("byhour") is None and cand_naive.hour != ex_naive.hour:
+            return False
+        if orig.get("byminute") is None and cand_naive.minute != ex_naive.minute:
+            return False
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        month_delta = (cand_naive.year - ex_naive.year) * 12 + (
+            cand_naive.month - ex_naive.month
+        )
+        return month_delta % interval == 0
+    if freq == dateutil.rrule.YEARLY:
+        if (
+            orig.get("bymonth") is None
+            and orig.get("byyearday") is None
+            and orig.get("byweekday") is None
+            and cand_naive.month != ex_naive.month
+        ):
+            return False
+        if (
+            orig.get("bymonthday") is None
+            and orig.get("byweekday") is None
+            and orig.get("byyearday") is None
+            and cand_naive.day != ex_naive.day
+        ):
+            return False
+        if orig.get("byhour") is None and cand_naive.hour != ex_naive.hour:
+            return False
+        if orig.get("byminute") is None and cand_naive.minute != ex_naive.minute:
+            return False
+        if orig.get("bysecond") is None and cand_naive.second != ex_naive.second:
+            return False
+        return (cand_naive.year - ex_naive.year) % interval == 0
     return None
 
 
@@ -665,7 +721,7 @@ def _exrule_matches_rdate_via_dst_gap(
         cand = cand_naive.replace(tzinfo=ex_tz)
         if dateutil.tz.datetime_exists(cand):
             continue
-        if cand.astimezone(datetime.timezone.utc) != rd_utc:
+        if cand != rd_src:
             continue
         if ex_count is not None and ex_count <= 4096:
             if exrule.between(cand, cand, inc=True):  # pyright: ignore[reportUnknownMemberType] missing type hints

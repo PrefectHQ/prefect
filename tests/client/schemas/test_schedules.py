@@ -3073,6 +3073,42 @@ class TestRRuleScheduleFromRRule:
         with pytest.raises(ValueError, match="EXDATE.*DST gap"):
             RRuleSchedule.from_rrule(rset)
 
+    def test_rdate_only_zoneinfo_non_equal_gap_occurrence_allowed(self):
+        az = ZoneInfo("Atlantic/Azores")
+        target = datetime.datetime(2026, 3, 29, 1, 30, tzinfo=datetime.timezone.utc)
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(target)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.DAILY,
+                count=2,
+                dtstart=datetime.datetime(2026, 3, 28, 0, 30, tzinfo=az),
+            )
+        )
+        assert [dt.astimezone(datetime.timezone.utc) for dt in rset] == [target]
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Atlantic/Azores"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            target
+        ]
+
+    def test_rdate_only_unbounded_yearly_exrule_non_matching_date_allowed(self):
+        az = dateutil.tz.gettz("Atlantic/Azores")
+        target = datetime.datetime(2026, 3, 29, 0, 30, tzinfo=datetime.timezone.utc)
+        rset = dateutil.rrule.rruleset()
+        rset.rdate(target)
+        rset.exrule(
+            dateutil.rrule.rrule(
+                dateutil.rrule.YEARLY,
+                dtstart=datetime.datetime(2015, 1, 5, 0, 30, tzinfo=az),
+            )
+        )
+        schedule = RRuleSchedule.from_rrule(rset)
+        assert schedule.timezone == "Atlantic/Azores"
+        assert [dt.astimezone(datetime.timezone.utc) for dt in schedule.to_rrule()] == [
+            target
+        ]
+
 
 class TestIsValidTimezone:
     @pytest.mark.skipif(
