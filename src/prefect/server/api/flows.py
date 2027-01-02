@@ -190,7 +190,9 @@ async def bulk_delete_flows(
 
     Returns the IDs of flows that were deleted.
     """
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         # Query matching flows
         db_flows = await models.flows.read_flows(
             session=session,

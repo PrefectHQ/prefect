@@ -5,9 +5,11 @@ Intended for internal use by the Prefect REST API.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import logging
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -784,13 +786,20 @@ async def delete_deployment(
         bool: whether or not the deployment was deleted
     """
 
+    # Lock the deployment row before deleting scheduled runs so concurrent
+    # scheduler inserts wait for this transaction and cannot deadlock or leave
+    # orphaned runs behind.
+    deployment_result = await session.execute(
+        select(db.Deployment).where(db.Deployment.id == deployment_id).with_for_update()
+    )
+    deployment = deployment_result.scalar_one_or_none()
+    if deployment is None:
+        return False
+
     # Build the delete event before deletion while the deployment is still in session
-    deployment = await read_deployment(session=session, deployment_id=deployment_id)
-    delete_event = None
-    if deployment is not None:
-        delete_event = await deployment_deleted_event(
-            session=session, deployment=deployment, occurred=now("UTC")
-        )
+    delete_event = await deployment_deleted_event(
+        session=session, deployment=deployment, occurred=now("UTC")
+    )
 
     # delete scheduled runs, both auto- and user- created.
     await _delete_scheduled_runs(
@@ -845,11 +854,19 @@ async def delete_deployments(
     if not deployment_ids:
         return []
 
-    # Build delete events before deletion while deployments are still in session
-    result = await session.execute(
-        select(db.Deployment).where(db.Deployment.id.in_(deployment_ids))
-    )
-    existing_deployments = list(result.scalars().unique().all())
+    # Lock deployment rows in ascending ID order before deleting scheduled runs
+    # so concurrent deletes and scheduler inserts cannot deadlock or leave
+    # orphaned runs behind.
+    sorted_deployment_ids = sorted(set(deployment_ids))
+    existing_deployments: list[orm_models.Deployment] = []
+    for id_batch in batched_iterable(sorted_deployment_ids, get_max_query_parameters()):
+        result = await session.execute(
+            select(db.Deployment)
+            .where(db.Deployment.id.in_(list(id_batch)))
+            .order_by(db.Deployment.id)
+            .with_for_update()
+        )
+        existing_deployments.extend(result.scalars().unique().all())
 
     if not existing_deployments:
         return []
@@ -966,6 +983,68 @@ async def schedule_runs(
     return await _insert_scheduled_flow_runs(session=session, runs=runs)
 
 
+@dataclass(frozen=True)
+class _ScheduledRunSnapshot:
+    """Snapshot of the deployment and schedule state used to generate scheduled runs."""
+
+    deployment_id: UUID
+    deployment_flow_id: UUID
+    deployment_paused: bool
+    deployment_updated: datetime.datetime | None
+    deployment_version: str | None
+    deployment_work_queue_name: str | None
+    deployment_work_queue_id: UUID | None
+    deployment_parameters: dict[str, Any]
+    deployment_infrastructure_document_id: UUID | None
+    deployment_tags: tuple[str, ...]
+    deployment_labels: dict[str, Any] | None
+    schedule_active: bool
+    schedule_updated: datetime.datetime | None
+    schedule: schemas.schedules.SCHEDULE_TYPES
+    schedule_parameters: dict[str, Any]
+    schedule_slug: str | None
+
+    @classmethod
+    def from_fields(
+        cls,
+        *,
+        deployment_id: UUID,
+        deployment_flow_id: UUID,
+        deployment_paused: bool,
+        deployment_updated: datetime.datetime | None,
+        deployment_version: str | None,
+        deployment_work_queue_name: str | None,
+        deployment_work_queue_id: UUID | None,
+        deployment_parameters: dict[str, Any],
+        deployment_infrastructure_document_id: UUID | None,
+        deployment_tags: Sequence[str],
+        deployment_labels: dict[str, Any] | None,
+        schedule_active: bool,
+        schedule_updated: datetime.datetime | None,
+        schedule: schemas.schedules.SCHEDULE_TYPES,
+        schedule_parameters: dict[str, Any],
+        schedule_slug: str | None,
+    ) -> _ScheduledRunSnapshot:
+        return cls(
+            deployment_id=deployment_id,
+            deployment_flow_id=deployment_flow_id,
+            deployment_paused=bool(deployment_paused),
+            deployment_updated=deployment_updated,
+            deployment_version=deployment_version,
+            deployment_work_queue_name=deployment_work_queue_name,
+            deployment_work_queue_id=deployment_work_queue_id,
+            deployment_parameters=copy.deepcopy(deployment_parameters),
+            deployment_infrastructure_document_id=deployment_infrastructure_document_id,
+            deployment_tags=tuple(deployment_tags),
+            deployment_labels=copy.deepcopy(deployment_labels),
+            schedule_active=bool(schedule_active),
+            schedule_updated=schedule_updated,
+            schedule=schedule,
+            schedule_parameters=copy.deepcopy(schedule_parameters),
+            schedule_slug=schedule_slug,
+        )
+
+
 async def _generate_scheduled_flow_runs(
     db: PrefectDBInterface,
     session: AsyncSession,
@@ -976,6 +1055,7 @@ async def _generate_scheduled_flow_runs(
     min_runs: int,
     max_runs: int,
     auto_scheduled: bool = True,
+    schedule_snapshots: dict[UUID, _ScheduledRunSnapshot] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Given a `deployment_id` and schedule, generates a list of flow run objects and
@@ -1053,6 +1133,28 @@ async def _generate_scheduled_flow_runs(
             session=session,
             deployment=deployment,
         )
+
+        if schedule_snapshots is not None and dates:
+            schedule_snapshots[deployment_schedule.id] = (
+                _ScheduledRunSnapshot.from_fields(
+                    deployment_id=deployment.id,
+                    deployment_flow_id=deployment.flow_id,
+                    deployment_paused=deployment.paused,
+                    deployment_updated=deployment.updated,
+                    deployment_version=deployment.version,
+                    deployment_work_queue_name=deployment.work_queue_name,
+                    deployment_work_queue_id=deployment.work_queue_id,
+                    deployment_parameters=deployment.parameters,
+                    deployment_infrastructure_document_id=deployment.infrastructure_document_id,
+                    deployment_tags=deployment.tags,
+                    deployment_labels=deployment.labels,
+                    schedule_active=deployment_schedule.active,
+                    schedule_updated=deployment_schedule.updated,
+                    schedule=deployment_schedule.schedule,
+                    schedule_parameters=deployment_schedule.parameters,
+                    schedule_slug=deployment_schedule.slug,
+                )
+            )
 
         for date in dates:
             runs.append(

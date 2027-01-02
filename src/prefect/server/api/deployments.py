@@ -791,7 +791,9 @@ async def delete_deployment(
     """
     Delete a deployment by id.
     """
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         result = await models.deployments.delete_deployment(
             session=session, deployment_id=deployment_id
         )
@@ -822,7 +824,9 @@ async def bulk_delete_deployments(
 
     Returns the IDs of deployments that were deleted.
     """
-    async with db.session_context(begin_transaction=True) as session:
+    async with db.session_context(
+        begin_transaction=True, with_for_update=True
+    ) as session:
         # Query matching deployments
         db_deployments = await models.deployments.read_deployments(
             session=session,
