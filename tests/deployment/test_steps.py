@@ -470,6 +470,20 @@ class TestValidateStep:
         with pytest.raises(_UncheckedStepError, match="does not accept 'retries'"):
             _validate_step({f"{custom_steps}.wrapped_step": {"a": 1, "retries": 3}})
 
+    def test_inputs_of_a_step_that_follows_other_steps(self, custom_steps: str):
+        # An earlier step may change which version of a custom step is used
+        with pytest.raises(_UncheckedStepError, match="does not accept 'c'") as exc:
+            _validate_step({f"{custom_steps}.step": {"c": 1}}, follows_other_steps=True)
+        assert exc.value.loaded
+
+        with pytest.raises(ValueError, match="does not accept 'c'"):
+            _validate_step(
+                {"prefect.deployments.steps.git_clone": {"c": 1}},
+                follows_other_steps=True,
+            )
+        with pytest.raises(ValueError, match="must be a mapping"):
+            _validate_step({f"{custom_steps}.step": None}, follows_other_steps=True)
+
 
 class TestValidateSteps:
     @pytest.fixture(autouse=True)
@@ -481,13 +495,15 @@ class TestValidateSteps:
         (project / "my_steps.py").write_text("def step(a): ...")
         (project / "broken.py").write_text("settings = {}\nsettings['missing']")
 
+        set_working_directory = "prefect.deployments.steps.set_working_directory"
         results = _validate_steps(
             [
-                {"my_steps.step": {"b": 1}},
-                {"prefect.deployments.steps.set_working_directory": {"path": "."}},
-                {"my_steps.step": {"a": datetime.date(2025, 1, 1)}},
-                {"broken.py:step": {}},
-                {"prefect.deployments.steps.set_working_directory": {"directory": "."}},
+                ({"my_steps.step": {"b": 1}}, False),
+                ({set_working_directory: {"path": "."}}, True),
+                ({"my_steps.step": {"a": datetime.date(2025, 1, 1)}}, True),
+                ({"broken.py:step": {}}, True),
+                ({set_working_directory: {"directory": "."}}, True),
+                ({"my_steps.step": {"b": 1}}, True),
             ]
         )
 
@@ -497,10 +513,14 @@ class TestValidateSteps:
             type(None),
             _UncheckedStepError,
             type(None),
+            _UncheckedStepError,
         ]
         assert "'my_steps.step' does not accept 'b'" in str(results[0])
         assert "does not accept 'path'" in str(results[1])
         assert "settings['missing']" in results[3].script_traceback
+        assert not results[3].loaded
+        assert "'my_steps.step' does not accept 'b'" in str(results[5])
+        assert results[5].loaded
 
     @pytest.mark.parametrize("separator", [".", ":", ".py:"])
     async def test_does_not_change_which_module_is_run(
@@ -525,7 +545,7 @@ class TestValidateSteps:
             {f"{module}{separator}step": {"id": "custom"}},
         ]
 
-        assert _validate_steps(steps) == [None, None]
+        assert _validate_steps([(step, True) for step in steps]) == [None, None]
         assert module not in sys.modules
         assert helper not in sys.modules
 
@@ -539,7 +559,7 @@ class TestValidateSteps:
         for name in ("json", "pydantic", "prefect"):
             (project / f"{name}.py").write_text("raise RuntimeError('wrong module')")
 
-        (result,) = _validate_steps([{"my_steps.step": {"b": 1}}])
+        (result,) = _validate_steps([({"my_steps.step": {"b": 1}}, False)])
 
         assert "does not accept 'b'" in str(result)
 
@@ -547,7 +567,7 @@ class TestValidateSteps:
     def test_module_that_stops_the_process(self, project: Path, code: str):
         (project / "my_steps.py").write_text(f"import os, sys\n{code}")
 
-        (result,) = _validate_steps([{"my_steps.step": {}}])
+        (result,) = _validate_steps([({"my_steps.step": {}}, False)])
 
         assert isinstance(result, _UncheckedStepError)
         assert "'my_steps.step' could not be" in str(result)
@@ -560,7 +580,7 @@ class TestValidateSteps:
         )
 
         with temporary_settings({PREFECT_API_URL: "http://test/api"}):
-            assert _validate_steps([{"my_steps.step": {"a": 1}}]) == [None]
+            assert _validate_steps([({"my_steps.step": {"a": 1}}, False)]) == [None]
 
     def test_does_not_start_a_process_for_prefect_steps(
         self, monkeypatch: pytest.MonkeyPatch
@@ -572,7 +592,16 @@ class TestValidateSteps:
 
         assert _validate_steps([]) == []
         assert _validate_steps(
-            [{"prefect.deployments.steps.set_working_directory": {"directory": "."}}]
+            [
+                (
+                    {
+                        "prefect.deployments.steps.set_working_directory": {
+                            "directory": "."
+                        }
+                    },
+                    False,
+                )
+            ]
         ) == [None]
 
 

@@ -89,11 +89,18 @@ class _UncheckedStepError(Exception):
     Args:
         message: The reason that the step cannot be checked
         script_traceback: The traceback of the step's script, if it failed to load
+        loaded: Whether the step function was loaded, but may not accept the inputs
     """
 
-    def __init__(self, message: str, script_traceback: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        script_traceback: str | None = None,
+        loaded: bool = False,
+    ):
         super().__init__(message)
         self.script_traceback = script_traceback
+        self.loaded = loaded
 
 
 def _safe_current_working_directory() -> Path | None:
@@ -225,7 +232,7 @@ def _get_function_for_step(
     return step_func
 
 
-def _validate_step(step: dict[str, Any]) -> None:
+def _validate_step(step: dict[str, Any], follows_other_steps: bool = False) -> None:
     """
     Checks that a step can be called with its inputs, without running it.
 
@@ -235,6 +242,8 @@ def _validate_step(step: dict[str, Any]) -> None:
 
     Args:
         step: A step in the format accepted by `run_step`
+        follows_other_steps: Whether other steps run before this step. They can change
+            which version of a custom step is run.
 
     Raises:
         ValueError: If the step is malformed or has inputs its function does not accept
@@ -324,19 +333,26 @@ def _validate_step(step: dict[str, Any]) -> None:
         f"{fqn!r} does not accept {', '.join(map(repr, unsupported))}."
         f" Accepted inputs: {', '.join(accepted) or 'none'}."
     )
+    if follows_other_steps and not fqn.startswith("prefect."):
+        # For example, a step can change the working directory or install a package
+        raise _UncheckedStepError(
+            f"{message} Ignore this if an earlier step changes which version of"
+            f" {fqn!r} is used.",
+            loaded=True,
+        )
     if hasattr(step_func, "__wrapped__") and not fqn.startswith(
         ("prefect.", "prefect_")
     ):
         # The signature is the one of the wrapped function. A custom decorator can
         # accept inputs that are not part of it.
         raise _UncheckedStepError(
-            f"{message} Ignore this if they are handled by a decorator."
+            f"{message} Ignore this if they are handled by a decorator.", loaded=True
         )
     raise ValueError(message)
 
 
 def _validate_steps(
-    steps: list[dict[str, Any]],
+    steps: list[tuple[dict[str, Any], bool]],
 ) -> list[ValueError | _UncheckedStepError | None]:
     """
     Checks steps with `_validate_step`, without affecting steps that run afterwards.
@@ -346,21 +362,21 @@ def _validate_steps(
     of Prefect are checked in a separate process, so their modules are not cached here.
 
     Args:
-        steps: Steps in the format accepted by `run_step`
+        steps: The arguments of `_validate_step` for each step
 
     Returns:
         The error for each step, or `None` if the step is valid
     """
     results: list[ValueError | _UncheckedStepError | None] = [None] * len(steps)
-    custom_steps: dict[int, dict[str, Any]] = {}
-    for index, step in enumerate(steps):
+    custom_steps: dict[int, tuple[dict[str, Any], bool]] = {}
+    for index, (step, follows_other_steps) in enumerate(steps):
         if str(next(iter(step))).startswith("prefect."):
             try:
-                _validate_step(step)
+                _validate_step(step, follows_other_steps)
             except (ValueError, _UncheckedStepError) as exc:
                 results[index] = exc
         else:
-            custom_steps[index] = step
+            custom_steps[index] = (step, follows_other_steps)
 
     if custom_steps:
         custom_results = _validate_steps_in_subprocess(list(custom_steps.values()))
@@ -370,7 +386,7 @@ def _validate_steps(
 
 
 def _validate_steps_in_subprocess(
-    steps: list[dict[str, Any]],
+    steps: list[tuple[dict[str, Any], bool]],
 ) -> list[ValueError | _UncheckedStepError | None]:
     # Set `sys.path` first, so that files in the working directory are not imported
     # instead of the dependencies of Prefect
@@ -399,15 +415,17 @@ def _validate_steps_in_subprocess(
                     f"{next(iter(step))!r} could not be checked: the process that loads it"
                     " stopped unexpectedly."
                 )
-                for step in steps
+                for step, _ in steps
             ]
 
     return [
         None
         if result is None
-        else _UncheckedStepError(result["message"], result["script_traceback"])
-        if result["unchecked"]
         else ValueError(result["message"])
+        if result["invalid"]
+        else _UncheckedStepError(
+            result["message"], result["script_traceback"], result["loaded"]
+        )
         for result in results
     ]
 
@@ -417,15 +435,16 @@ def _validate_steps_from_stdin(results_path: str) -> None:
     Checks the JSON steps in stdin with `_validate_step` and writes the results to a file.
     """
     results: list[dict[str, Any] | None] = []
-    for step in json.loads(sys.stdin.buffer.read()):
+    for step, follows_other_steps in json.loads(sys.stdin.buffer.read()):
         try:
-            _validate_step(step)
+            _validate_step(step, follows_other_steps)
         except (ValueError, _UncheckedStepError) as exc:
             results.append(
                 {
-                    "unchecked": isinstance(exc, _UncheckedStepError),
+                    "invalid": isinstance(exc, ValueError),
                     "message": str(exc),
                     "script_traceback": getattr(exc, "script_traceback", None),
+                    "loaded": getattr(exc, "loaded", False),
                 }
             )
         else:

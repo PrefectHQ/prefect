@@ -2673,10 +2673,12 @@ class TestProjectDeploy:
         module = f"steps_{uuid4().hex}"
         app = project_dir / "app"
         app.mkdir()
-        for directory in (project_dir, app):
+        # The steps have the same name, but accept different inputs
+        for directory, parameter in ((project_dir, "old"), (app, "new")):
             (directory / f"{module}.py").write_text(
                 "from pathlib import Path\n"
-                f"def build(): Path({str(directory / 'build-ran')!r}).touch()\n"
+                f"def build({parameter}):"
+                f" Path({str(directory / 'build-ran')!r}).touch()\n"
             )
         prefect_file = Path("prefect.yaml")
         config = yaml.safe_load(prefect_file.read_text())
@@ -2686,7 +2688,7 @@ class TestProjectDeploy:
                     "directory": str(app)
                 }
             },
-            {f"{module}.build": {}},
+            {f"{module}.build": {"new": 1}},
         ]
         prefect_file.write_text(yaml.safe_dump(config))
 
@@ -2696,6 +2698,9 @@ class TestProjectDeploy:
                 f"deploy ./flows/hello.py:my_flow -n test-name --pool {work_pool.name}"
             ),
             expected_code=0,
+            expected_output_contains=(
+                f"Unable to check build step: '{module}.build' does not accept 'new'"
+            ),
         )
 
         assert (app / "build-ran").exists()

@@ -75,21 +75,25 @@ def _check_steps(
     Raises:
         ValueError: If any of the steps are invalid
     """
-    actions_and_steps = [
-        (action, step)
-        for action, steps in steps_by_action.items()
-        for step in steps
-        if step
-    ]
-    results = _validate_steps([step for _, step in actions_and_steps])
+    actions: list[str] = []
+    steps_to_validate: list[tuple[dict[str, Any], bool]] = []
+    follows_other_steps = False
+    for action, steps in steps_by_action.items():
+        if action == "pull":
+            # Pull steps do not run in the same environment as build and push steps
+            follows_other_steps = False
+        for step in filter(None, steps):
+            actions.append(action)
+            steps_to_validate.append((step, follows_other_steps))
+            follows_other_steps = True
 
     errors: list[str] = []
-    for (action, _), exc in zip(actions_and_steps, results):
+    for action, exc in zip(actions, _validate_steps(steps_to_validate)):
         if isinstance(exc, ValueError):
             errors.append(f"- {action}: {exc}")
-        # Build and push steps run on this machine right after this check, and may be
-        # installed by `requires` or an earlier step.
-        elif exc and action == "pull":
+        # A build or push step that cannot be loaded may still be installed by `requires`
+        # or an earlier step. It runs on this machine right after this check.
+        elif exc and (exc.loaded or action == "pull"):
             if exc.script_traceback:
                 print_verbatim(exc.script_traceback)
             console.print(
