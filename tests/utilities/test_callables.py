@@ -1,4 +1,5 @@
 import datetime
+import inspect
 import sys
 from collections import deque
 from datetime import timezone
@@ -2301,3 +2302,28 @@ class TestEntrypointToSchema:
             "required": ["a"],
             "definitions": {},
         }
+
+
+class TestCopyFunction:
+    def test_keeps_annotations_assigned_after_definition(self):
+        def fn(value):
+            return value
+
+        fn.__annotations__ = {"value": int}
+
+        clone = callables.copy_function(fn)
+
+        assert inspect.signature(clone) == inspect.signature(fn)
+        assert clone.__annotations__ == {"value": int}
+
+    def test_keeps_annotations_changed_in_place(self):
+        def fn(value: str):
+            return value
+
+        fn.__annotations__["value"] = int
+
+        clone = callables.copy_function(fn)
+
+        assert clone.__annotations__ == {"value": int}
+        clone.__annotations__["value"] = bytes
+        assert fn.__annotations__ == {"value": int}
