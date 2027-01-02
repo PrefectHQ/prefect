@@ -52,10 +52,12 @@ async def upsert_child_firing(
     db: PrefectDBInterface,
     session: AsyncSession,
     firing: Firing,
+    bucketing_key: Sequence[str] = (),
 ):
     automation_id = firing.trigger.automation.id
     parent_trigger_id = firing.trigger.parent.id
     child_trigger_id = firing.trigger.id
+    key = list(bucketing_key)
 
     upsert = (
         postgresql.insert(db.CompositeTriggerChildFiring)
@@ -63,6 +65,7 @@ async def upsert_child_firing(
             automation_id=automation_id,
             parent_trigger_id=parent_trigger_id,
             child_trigger_id=child_trigger_id,
+            bucketing_key=key,
             child_firing_id=firing.id,
             child_fired_at=firing.triggered,
             child_firing=firing.model_dump(),
@@ -72,6 +75,7 @@ async def upsert_child_firing(
                 db.CompositeTriggerChildFiring.automation_id,
                 db.CompositeTriggerChildFiring.parent_trigger_id,
                 db.CompositeTriggerChildFiring.child_trigger_id,
+                db.CompositeTriggerChildFiring.bucketing_key,
             ],
             set_=dict(
                 child_firing_id=firing.id,
@@ -89,6 +93,7 @@ async def upsert_child_firing(
             db.CompositeTriggerChildFiring.automation_id == automation_id,
             db.CompositeTriggerChildFiring.parent_trigger_id == parent_trigger_id,
             db.CompositeTriggerChildFiring.child_trigger_id == child_trigger_id,
+            db.CompositeTriggerChildFiring.bucketing_key == key,
         )
     )
 
@@ -100,16 +105,19 @@ async def get_child_firings(
     db: PrefectDBInterface,
     session: AsyncSession,
     trigger: CompositeTrigger,
+    bucketing_key: Sequence[str] | None = None,
 ) -> Sequence["ORMCompositeTriggerChildFiring"]:
-    result = await session.execute(
-        sa.select(db.CompositeTriggerChildFiring).filter(
-            db.CompositeTriggerChildFiring.automation_id == trigger.automation.id,
-            db.CompositeTriggerChildFiring.parent_trigger_id == trigger.id,
-            db.CompositeTriggerChildFiring.child_trigger_id.in_(
-                trigger.child_trigger_ids
-            ),
-        )
+    query = sa.select(db.CompositeTriggerChildFiring).filter(
+        db.CompositeTriggerChildFiring.automation_id == trigger.automation.id,
+        db.CompositeTriggerChildFiring.parent_trigger_id == trigger.id,
+        db.CompositeTriggerChildFiring.child_trigger_id.in_(trigger.child_trigger_ids),
     )
+    if bucketing_key is not None:
+        query = query.filter(
+            db.CompositeTriggerChildFiring.bucketing_key == list(bucketing_key)
+        )
+
+    result = await session.execute(query)
 
     return result.scalars().unique().all()
 

@@ -1418,10 +1418,11 @@ class AutomationRelatedResource(Base):
 class CompositeTriggerChildFiring(Base):
     __table_args__: Any = (
         sa.Index(
-            "uq_composite_trigger_child_firing__a_id__pt_id__ct__id",
+            "uq_composite_trigger_child_firing__a_id__pt_id__ct_id__bk",
             "automation_id",
             "parent_trigger_id",
             "child_trigger_id",
+            "bucketing_key",
             unique=True,
         ),
     )
@@ -1433,6 +1434,9 @@ class CompositeTriggerChildFiring(Base):
     parent_trigger_id: Mapped[uuid.UUID]
 
     child_trigger_id: Mapped[uuid.UUID]
+    bucketing_key: Mapped[list[str]] = mapped_column(
+        JSON, server_default="[]", default=list
+    )
     child_firing_id: Mapped[uuid.UUID]
     child_fired_at: Mapped[Optional[DateTime]]
     child_firing: Mapped[Firing] = mapped_column(Pydantic(Firing))

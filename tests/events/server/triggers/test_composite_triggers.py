@@ -474,7 +474,9 @@ class TestCompoundTriggerAll:
         # Replace the get_child_firings function with one that returns firings that
         # are _not_ the one that should have just happened
         async def get_child_firings(
-            session: AsyncSession, firing: Firing
+            session: AsyncSession,
+            firing: Firing,
+            bucketing_key: object = None,
         ) -> List[db.CompositeTriggerChildFiring]:
             assert isinstance(
                 compound_automation_all_with_match.trigger, CompoundTrigger
@@ -1615,3 +1617,418 @@ class TestCompoundTriggerConcurrency:
 
         firing: Firing = act.call_args.args[0]
         assert firing.trigger.id == compound_automation_concurrent.trigger.id
+
+
+class TestCompositeTriggerForEach:
+    async def test_compound_trigger_for_each_groups_by_resource_label(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Per-slot compound automation",
+                trigger=CompoundTrigger(
+                    require="all",
+                    within=timedelta(minutes=5),
+                    for_each={"task.slot"},
+                    triggers=[
+                        EventTrigger(
+                            expect={"task.worker_a.complete"},
+                            match={"prefect.resource.id": "task.complete.*.worker-a"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                        EventTrigger(
+                            expect={"task.worker_b.complete"},
+                            match={"prefect.resource.id": "task.complete.*.worker-b"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        def slot_event(worker: str, slot: str, offset_ms: int) -> ReceivedEvent:
+            return ReceivedEvent(
+                occurred=start_of_test + timedelta(milliseconds=offset_ms),
+                event=f"task.worker_{worker}.complete",
+                resource={
+                    "prefect.resource.id": f"task.complete.{slot}.worker-{worker}",
+                    "task.slot": slot,
+                },
+                id=uuid4(),
+            )
+
+        # Worker A completes slot-1 and Worker B completes slot-2: different slots must not pair
+        await triggers.reactive_evaluation(slot_event("a", "slot-1", 1))
+        await triggers.reactive_evaluation(slot_event("b", "slot-2", 2))
+        act.assert_not_called()
+
+        # Worker B completes slot-1: fires once for slot-1 with slot-1's triggering labels
+        await triggers.reactive_evaluation(slot_event("b", "slot-1", 3))
+        act.assert_called_once()
+        first_firing: Firing = act.call_args.args[0]
+        assert first_firing.trigger.id == automation.trigger.id
+        assert first_firing.triggering_labels == {"task.slot": "slot-1"}
+        assert {
+            f.triggering_event.resource["task.slot"]
+            for f in first_firing.triggering_firings
+            if f.triggering_event
+        } == {"slot-1"}
+
+        # Worker A completes slot-2: slot-2's pending Worker B firing was preserved, so it fires now
+        await triggers.reactive_evaluation(slot_event("a", "slot-2", 4))
+        assert act.call_count == 2
+        second_firing: Firing = act.call_args.args[0]
+        assert second_firing.triggering_labels == {"task.slot": "slot-2"}
+        assert {
+            f.triggering_event.resource["task.slot"]
+            for f in second_firing.triggering_firings
+            if f.triggering_event
+        } == {"slot-2"}
+
+    async def test_compound_trigger_for_each_related_resource_and_multiple_labels(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Per-deployment and region compound automation",
+                trigger=CompoundTrigger(
+                    require="all",
+                    within=timedelta(minutes=5),
+                    for_each={
+                        "region",
+                        "related:deployment:prefect.resource.id",
+                    },
+                    triggers=[
+                        EventTrigger(
+                            expect={"step.a"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                        EventTrigger(
+                            expect={"step.b"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        def make_event(
+            step: str, deployment_id: str, region: str, offset_ms: int
+        ) -> ReceivedEvent:
+            return ReceivedEvent(
+                occurred=start_of_test + timedelta(milliseconds=offset_ms),
+                event=f"step.{step}",
+                resource={"prefect.resource.id": f"res.{step}", "region": region},
+                related=[
+                    {
+                        "prefect.resource.id": deployment_id,
+                        "prefect.resource.role": "deployment",
+                    }
+                ],
+                id=uuid4(),
+            )
+
+        # Same deployment, different region -> must not pair
+        await triggers.reactive_evaluation(make_event("a", "dep-1", "us-east", 1))
+        await triggers.reactive_evaluation(make_event("b", "dep-1", "eu-west", 2))
+        # Different deployment, same region -> must not pair
+        await triggers.reactive_evaluation(make_event("b", "dep-2", "us-east", 3))
+        act.assert_not_called()
+
+        # Matching deployment AND region -> fires
+        await triggers.reactive_evaluation(make_event("b", "dep-1", "us-east", 4))
+        act.assert_called_once()
+        firing: Firing = act.call_args.args[0]
+        assert firing.triggering_labels == {
+            "region": "us-east",
+            "related:deployment:prefect.resource.id": "dep-1",
+        }
+
+    async def test_sequence_trigger_for_each_orders_independently_per_group(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Per-slot sequence automation",
+                trigger=SequenceTrigger(
+                    within=timedelta(minutes=5),
+                    for_each={"task.slot"},
+                    triggers=[
+                        EventTrigger(
+                            expect={"phase.extract"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                        EventTrigger(
+                            expect={"phase.load"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        def phase_event(phase: str, slot: str, offset_ms: int) -> ReceivedEvent:
+            return ReceivedEvent(
+                occurred=start_of_test + timedelta(milliseconds=offset_ms),
+                event=f"phase.{phase}",
+                resource={
+                    "prefect.resource.id": f"job.{slot}.{phase}",
+                    "task.slot": slot,
+                },
+                id=uuid4(),
+            )
+
+        # slot-1 extracts; slot-2 loads before extracting -> neither should fire
+        await triggers.reactive_evaluation(phase_event("extract", "slot-1", 1))
+        await triggers.reactive_evaluation(phase_event("load", "slot-2", 2))
+        act.assert_not_called()
+
+        # slot-2 extracts AFTER its earlier load -> still out of order for slot-2
+        await triggers.reactive_evaluation(phase_event("extract", "slot-2", 3))
+        act.assert_not_called()
+
+        # slot-1 loads -> fires for slot-1
+        await triggers.reactive_evaluation(phase_event("load", "slot-1", 4))
+        act.assert_called_once()
+        assert act.call_args.args[0].triggering_labels == {"task.slot": "slot-1"}
+
+        # slot-2 loads again after its extract -> now fires for slot-2
+        await triggers.reactive_evaluation(phase_event("load", "slot-2", 5))
+        assert act.call_count == 2
+        assert act.call_args.args[0].triggering_labels == {"task.slot": "slot-2"}
+
+    async def test_compound_trigger_for_each_pairs_proactive_and_reactive_children(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        """A proactive child firing may have `triggering_event=None` while carrying
+        `triggering_labels` from its own `for_each`.  The parent must still resolve
+        its grouping key from `triggering_labels` rather than collapsing to `[]`."""
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Mixed proactive + reactive compound",
+                trigger=CompoundTrigger(
+                    require="all",
+                    within=timedelta(minutes=5),
+                    for_each={"task.slot"},
+                    triggers=[
+                        EventTrigger(
+                            expect={"task.worker_a.complete"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                        EventTrigger(
+                            after={"task.worker_b.started"},
+                            expect={"task.worker_b.complete"},
+                            for_each={"task.slot"},
+                            posture=Posture.Proactive,
+                            threshold=1,
+                            within=timedelta(seconds=30),
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        assert isinstance(automation.trigger, CompoundTrigger)
+        proactive_child = automation.trigger.triggers[1]
+
+        # Simulate a proactive child firing with `triggering_event=None` for slot-1
+        await triggers.evaluate_composite_trigger(
+            automations_session,
+            Firing(
+                trigger=proactive_child,
+                trigger_states={TriggerState.Triggered},
+                triggered=start_of_test + timedelta(seconds=31),
+                triggering_labels={"task.slot": "slot-1"},
+                triggering_event=None,
+            ),
+        )
+        await automations_session.commit()
+        act.assert_not_called()
+
+        # Reactive child for slot-2 must NOT pair with slot-1's proactive firing
+        await triggers.reactive_evaluation(
+            ReceivedEvent(
+                occurred=start_of_test + timedelta(seconds=32),
+                event="task.worker_a.complete",
+                resource={
+                    "prefect.resource.id": "task.complete.slot-2.worker-a",
+                    "task.slot": "slot-2",
+                },
+                id=uuid4(),
+            )
+        )
+        act.assert_not_called()
+
+        # Reactive child for slot-1 DOES pair with slot-1's proactive firing
+        await triggers.reactive_evaluation(
+            ReceivedEvent(
+                occurred=start_of_test + timedelta(seconds=33),
+                event="task.worker_a.complete",
+                resource={
+                    "prefect.resource.id": "task.complete.slot-1.worker-a",
+                    "task.slot": "slot-1",
+                },
+                id=uuid4(),
+            )
+        )
+        act.assert_called_once()
+        firing: Firing = act.call_args.args[0]
+        assert firing.triggering_labels == {"task.slot": "slot-1"}
+
+    async def test_compound_trigger_require_any_populates_triggering_labels(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Require-any with for_each",
+                trigger=CompoundTrigger(
+                    require="any",
+                    within=timedelta(minutes=5),
+                    for_each={"task.slot"},
+                    triggers=[
+                        EventTrigger(
+                            expect={"task.done"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                        EventTrigger(
+                            expect={"task.other"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        await triggers.reactive_evaluation(
+            ReceivedEvent(
+                occurred=start_of_test + timedelta(milliseconds=1),
+                event="task.done",
+                resource={
+                    "prefect.resource.id": "task.slot-9",
+                    "task.slot": "slot-9",
+                },
+                id=uuid4(),
+            )
+        )
+        act.assert_called_once()
+        assert act.call_args.args[0].triggering_labels == {"task.slot": "slot-9"}
+
+    async def test_nested_compound_triggers_propagate_for_each_labels(
+        self,
+        automations_session: AsyncSession,
+        cleared_buckets: None,
+        cleared_automations: None,
+        act: mock.AsyncMock,
+        start_of_test: DateTime,
+    ):
+        automation = await automations.create_automation(
+            session=automations_session,
+            automation=Automation(
+                name="Nested compound for_each",
+                trigger=CompoundTrigger(
+                    require="all",
+                    within=timedelta(minutes=5),
+                    for_each={"task.slot"},
+                    triggers=[
+                        CompoundTrigger(
+                            require="all",
+                            within=timedelta(minutes=5),
+                            for_each={"task.slot"},
+                            triggers=[
+                                EventTrigger(
+                                    expect={"step.1"},
+                                    posture=Posture.Reactive,
+                                    threshold=1,
+                                ),
+                                EventTrigger(
+                                    expect={"step.2"},
+                                    posture=Posture.Reactive,
+                                    threshold=1,
+                                ),
+                            ],
+                        ),
+                        EventTrigger(
+                            expect={"step.3"},
+                            posture=Posture.Reactive,
+                            threshold=1,
+                        ),
+                    ],
+                ),
+                actions=[actions.DoNothing()],
+            ),
+        )
+        triggers.load_automation(automation)
+        await automations_session.commit()
+
+        def ev(name: str, slot: str, ms: int) -> ReceivedEvent:
+            return ReceivedEvent(
+                occurred=start_of_test + timedelta(milliseconds=ms),
+                event=name,
+                resource={"prefect.resource.id": f"{name}.{slot}", "task.slot": slot},
+                id=uuid4(),
+            )
+
+        # Complete inner compound for slot-1, and step.3 for slot-2 -> must not pair
+        await triggers.reactive_evaluation(ev("step.1", "slot-1", 1))
+        await triggers.reactive_evaluation(ev("step.2", "slot-1", 2))
+        await triggers.reactive_evaluation(ev("step.3", "slot-2", 3))
+        act.assert_not_called()
+
+        # step.3 for slot-1 completes outer compound for slot-1
+        await triggers.reactive_evaluation(ev("step.3", "slot-1", 4))
+        act.assert_called_once()
+        assert act.call_args.args[0].triggering_labels == {"task.slot": "slot-1"}

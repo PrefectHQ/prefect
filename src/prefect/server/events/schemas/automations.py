@@ -128,6 +128,40 @@ class CompositeTrigger(Trigger, abc.ABC):
     type: Literal["compound", "sequence"]
     triggers: List["ServerTriggerTypes"]
     within: Optional[DurationOrSecondsTimeDelta]
+    for_each: Set[str] = Field(
+        default_factory=set,
+        description=(
+            "Evaluate the composite trigger separately for each distinct value of "
+            "these labels on the event that caused each child trigger to fire.  Child "
+            "firings are only paired together when they share the same value for every "
+            "label, rather than being paired by timing alone.  By default, labels refer "
+            "to the primary resource of the triggering event.  You may also refer to "
+            "labels from related resources by specifying `related:<role>:<label>`, "
+            "matching the `for_each` syntax of `EventTrigger`."
+        ),
+    )
+
+    def bucketing_key(self, firing: "Firing") -> List[str]:
+        """Resolve the grouping key for a child firing from the parent's `for_each`.
+
+        Labels are read from the child firing's triggering event (using the same
+        resolution as `EventTrigger.for_each`, including `related:<role>:<label>`),
+        falling back to `firing.triggering_labels` when the firing has no triggering
+        event or the label is absent from it (for example, proactive child triggers
+        or nested composite triggers).  An empty `for_each` yields an empty key so
+        that all firings land in a single group — preserving the pre-`for_each`
+        behaviour of pairing by timing alone.
+        """
+        if not self.for_each:
+            return []
+        event = firing.triggering_event
+        labels: List[str] = []
+        for label in sorted(self.for_each):
+            value = event.find_resource_label(label) if event is not None else None
+            if value is None:
+                value = firing.triggering_labels.get(label)
+            labels.append(value or "")
+        return labels
 
     def create_automation_state_change_event(
         self, firing: Firing, trigger_state: TriggerState
@@ -696,8 +730,7 @@ class Firing(PrefectBaseModel):
         default_factory=dict,
         description=(
             "The labels associated with this Firing, derived from the underlying "
-            "for_each values of the trigger.  Only used in the context "
-            "of EventTriggers."
+            "for_each values of the trigger."
         ),
     )
     triggering_firings: List[Firing] = Field(
