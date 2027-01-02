@@ -15,7 +15,9 @@ import prefect.server.schemas as schemas
 from prefect.server.database import PrefectDBInterface, db_injector, orm_models
 from prefect.server.events import clients
 from prefect.server.events.schemas import lifecycle
+from prefect.server.utilities.database import get_max_query_parameters
 from prefect.types._datetime import now
+from prefect.utilities.collections import batched_iterable
 
 T = TypeVar("T", bound=tuple)
 
@@ -349,9 +351,18 @@ async def delete_flows(
     if not flow_ids:
         return []
 
-    # Get existing flows
-    result = await session.execute(select(db.Flow).where(db.Flow.id.in_(flow_ids)))
-    existing_flows = list(result.scalars().all())
+    # Lock flows in ascending ID order before deleting associated deployments
+    # so concurrent deletes and scheduler inserts cannot deadlock.
+    sorted_flow_ids = sorted(set(flow_ids))
+    existing_flows: list[orm_models.Flow] = []
+    for id_batch in batched_iterable(sorted_flow_ids, get_max_query_parameters()):
+        result = await session.execute(
+            select(db.Flow)
+            .where(db.Flow.id.in_(list(id_batch)))
+            .order_by(db.Flow.id)
+            .with_for_update()
+        )
+        existing_flows.extend(result.scalars().all())
 
     if not existing_flows:
         return []

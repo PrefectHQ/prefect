@@ -1,13 +1,20 @@
+import asyncio
 import datetime
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import prefect.server.services.scheduler as scheduler_module
 from prefect.server import models, schemas
 from prefect.server.database import PrefectDBInterface
 from prefect.server.services.scheduler import (
+    _get_current_schedule_snapshots_query,
+    _get_parent_lock_query,
     _get_select_deployments_to_schedule_query,
     schedule_deployments,
     schedule_recent_deployments,
@@ -1050,3 +1057,739 @@ class TestSchedulerQueryUsesPartialIndex:
 
         assert expected in compiled
         assert forbidden not in compiled
+
+
+class TestConcurrentDeploymentMutationDuringScheduling:
+    """Regression tests for PrefectHQ/prefect#17538.
+
+    When a deployment or its schedule changes between the scheduler's read
+    session and its insert transaction, stale runs generated from the old
+    deployment/schedule state must not be inserted.
+    """
+
+    @staticmethod
+    def _intercept_before_insert(
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+        mutate: Callable[[AsyncSession], Awaitable[None]],
+        *,
+        on_insert_call: int = 1,
+    ) -> Callable[[], bool]:
+        original_session_context = db.session_context
+        insert_calls = 0
+        mutated = False
+
+        @asynccontextmanager
+        async def session_context_with_interleaved_edit(*args, **kwargs):
+            nonlocal insert_calls, mutated
+            if kwargs.get("begin_transaction"):
+                insert_calls += 1
+                if insert_calls == on_insert_call and not mutated:
+                    mutated = True
+                    async with original_session_context(
+                        begin_transaction=True
+                    ) as edit_session:
+                        await mutate(edit_session)
+            async with original_session_context(*args, **kwargs) as ctx_session:
+                yield ctx_session
+
+        monkeypatch.setattr(
+            db, "session_context", session_context_with_interleaved_edit
+        )
+        return lambda: mutated
+
+    @pytest.mark.parametrize(
+        "run_scheduler",
+        [schedule_deployments, schedule_recent_deployments],
+        ids=["main-scheduler", "recent-deployments-scheduler"],
+    )
+    async def test_redeploy_replacing_schedule_does_not_insert_stale_runs(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+        run_scheduler: Callable[[], Awaitable[None]],
+    ):
+        def deployment_at(minute: int) -> schemas.core.Deployment:
+            return schemas.core.Deployment(
+                name="rescheduled",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron=f"{minute} * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            )
+
+        await models.deployments.create_deployment(
+            session=session, deployment=deployment_at(30)
+        )
+        await session.commit()
+
+        async def redeploy(edit_session: AsyncSession) -> None:
+            await models.deployments.create_deployment(
+                session=edit_session, deployment=deployment_at(5)
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, redeploy)
+            await run_scheduler()
+        assert intercepted()
+
+        await run_scheduler()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        assert {run.expected_start_time.minute for run in runs} == {5}
+
+    async def test_redeploy_with_identical_frequent_cron_does_not_create_duplicates(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def every_minute_deployment() -> schemas.core.Deployment:
+            return schemas.core.Deployment(
+                name="every-minute",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="* * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            )
+
+        await models.deployments.create_deployment(
+            session=session, deployment=every_minute_deployment()
+        )
+        await session.commit()
+
+        async def redeploy(edit_session: AsyncSession) -> None:
+            await models.deployments.create_deployment(
+                session=edit_session, deployment=every_minute_deployment()
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, redeploy)
+            await schedule_deployments()
+        assert intercepted()
+
+        await schedule_deployments()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        scheduled_times = [run.expected_start_time for run in runs]
+        assert len(scheduled_times) == len(set(scheduled_times))
+
+    async def test_in_place_schedule_update_skips_stale_runs(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="in-place-schedule-edit",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="30 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment is not None
+        schedule_id = deployment.schedules[0].id
+
+        async def update_schedule(edit_session: AsyncSession) -> None:
+            await models.deployments.update_deployment_schedule(
+                session=edit_session,
+                deployment_id=deployment.id,
+                deployment_schedule_id=schedule_id,
+                schedule=schemas.actions.DeploymentScheduleUpdate(
+                    schedule=schemas.schedules.CronSchedule(
+                        cron="5 * * * *", timezone="UTC"
+                    )
+                ),
+            )
+            await models.deployments._delete_scheduled_runs(
+                session=edit_session,
+                deployment_id=deployment.id,
+                auto_scheduled_only=True,
+                future_only=True,
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, update_schedule)
+            await schedule_deployments()
+        assert intercepted()
+
+        await schedule_deployments()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        assert {run.expected_start_time.minute for run in runs} == {5}
+
+    async def test_paused_deployment_and_deactivated_schedule_skip_stale_runs(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment_to_pause = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="will-pause",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="10 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        deployment_to_deactivate = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="will-deactivate",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="20 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        untouched_deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="untouched",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="45 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment_to_pause is not None
+        assert deployment_to_deactivate is not None
+        assert untouched_deployment is not None
+        schedule_to_deactivate = deployment_to_deactivate.schedules[0].id
+
+        async def mutate_two(edit_session: AsyncSession) -> None:
+            await models.deployments.update_deployment(
+                session=edit_session,
+                deployment_id=deployment_to_pause.id,
+                deployment=schemas.actions.DeploymentUpdate(paused=True),
+            )
+            await models.deployments.update_deployment_schedule(
+                session=edit_session,
+                deployment_id=deployment_to_deactivate.id,
+                deployment_schedule_id=schedule_to_deactivate,
+                schedule=schemas.actions.DeploymentScheduleUpdate(active=False),
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, mutate_two)
+            await schedule_deployments()
+        assert intercepted()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        assert {run.deployment_id for run in runs} == {untouched_deployment.id}
+
+    async def test_deployment_parameter_update_skips_stale_runs(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="param-update",
+                flow_id=flow.id,
+                parameters={"env": "old"},
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="15 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment is not None
+
+        async def update_params(edit_session: AsyncSession) -> None:
+            await models.deployments.update_deployment(
+                session=edit_session,
+                deployment_id=deployment.id,
+                deployment=schemas.actions.DeploymentUpdate(parameters={"env": "new"}),
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, update_params)
+            await schedule_deployments()
+        assert intercepted()
+
+        await schedule_deployments()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        assert all(run.parameters == {"env": "new"} for run in runs)
+
+    async def test_deleted_schedule_and_deleted_deployment_skip_stale_runs(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        dep_delete_schedule = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="delete-schedule",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="12 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        dep_delete_self = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="delete-deployment",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="24 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert dep_delete_schedule is not None
+        assert dep_delete_self is not None
+        schedule_id = dep_delete_schedule.schedules[0].id
+
+        async def delete_both(edit_session: AsyncSession) -> None:
+            await models.deployments.delete_deployment_schedule(
+                session=edit_session,
+                deployment_id=dep_delete_schedule.id,
+                deployment_schedule_id=schedule_id,
+            )
+            await models.deployments.delete_deployment(
+                session=edit_session,
+                deployment_id=dep_delete_self.id,
+            )
+
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, delete_both)
+            await schedule_deployments()
+        assert intercepted()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs == []
+
+    async def test_mutation_between_insert_batches_skips_remaining_stale_batches(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def deployment_at(minute: int) -> schemas.core.Deployment:
+            return schemas.core.Deployment(
+                name="multi-batch",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron=f"{minute} * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            )
+
+        await models.deployments.create_deployment(
+            session=session, deployment=deployment_at(30)
+        )
+        await session.commit()
+
+        async def redeploy(edit_session: AsyncSession) -> None:
+            await models.deployments.create_deployment(
+                session=edit_session, deployment=deployment_at(5)
+            )
+
+        with temporary_settings(
+            {
+                PREFECT_API_SERVICES_SCHEDULER_MIN_RUNS: 6,
+                PREFECT_API_SERVICES_SCHEDULER_INSERT_BATCH_SIZE: 2,
+            }
+        ):
+            with monkeypatch.context() as patch:
+                intercepted = self._intercept_before_insert(
+                    db, patch, redeploy, on_insert_call=2
+                )
+                await schedule_deployments()
+            assert intercepted()
+
+            await schedule_deployments()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert runs
+        assert {run.expected_start_time.minute for run in runs} == {5}
+
+    async def test_snapshot_validation_batches_ids_across_query_parameter_limit(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployments = []
+        for idx, minute in enumerate((10, 20, 30)):
+            dep = await models.deployments.create_deployment(
+                session=session,
+                deployment=schemas.core.Deployment(
+                    name=f"chunked-{idx}",
+                    flow_id=flow.id,
+                    schedules=[
+                        schemas.core.DeploymentSchedule(
+                            schedule=schemas.schedules.CronSchedule(
+                                cron=f"{minute} * * * *", timezone="UTC"
+                            )
+                        )
+                    ],
+                ),
+            )
+            assert dep is not None
+            deployments.append(dep)
+        await session.commit()
+
+        async def pause_middle(edit_session: AsyncSession) -> None:
+            await models.deployments.update_deployment(
+                session=edit_session,
+                deployment_id=deployments[1].id,
+                deployment=schemas.actions.DeploymentUpdate(paused=True),
+            )
+
+        monkeypatch.setattr(
+            "prefect.server.services.scheduler.get_max_query_parameters",
+            lambda: 2,
+        )
+        with monkeypatch.context() as patch:
+            intercepted = self._intercept_before_insert(db, patch, pause_middle)
+            await schedule_deployments()
+        assert intercepted()
+
+        runs = await models.flow_runs.read_flow_runs(session)
+        assert {run.deployment_id for run in runs} == {
+            deployments[0].id,
+            deployments[2].id,
+        }
+
+    @pytest.mark.parametrize(
+        "dialect, expect_locks",
+        [
+            ("postgresql", True),
+            ("sqlite", False),
+        ],
+    )
+    def test_snapshot_and_parent_lock_queries_compile_expected_clauses(
+        self, db: PrefectDBInterface, dialect: str, expect_locks: bool
+    ):
+        sa_dialect = sa.dialects.registry.load(dialect)()
+        snapshot_sql = str(
+            _get_current_schedule_snapshots_query(db, [uuid4()]).compile(
+                dialect=sa_dialect
+            )
+        )
+        parent_sql = str(
+            _get_parent_lock_query(db.Flow.id, [uuid4()]).compile(dialect=sa_dialect)
+        )
+
+        assert "FROM deployment JOIN deployment_schedule" in snapshot_sql
+        assert "ORDER BY deployment.id, deployment_schedule.id" in snapshot_sql
+        assert ("FOR SHARE" in snapshot_sql) is expect_locks
+
+        assert "ORDER BY flow.id" in parent_sql
+        assert ("FOR KEY SHARE" in parent_sql) is expect_locks
+
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
+    async def test_postgres_concurrent_deployment_delete_has_no_deadlock_or_orphans(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="pg-delete-race",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="15 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment is not None
+
+        # Seed existing runs so the deletion path removes runs with matching
+        # idempotency keys while racing the scheduler.
+        await schedule_deployments()
+
+        original_insert = models.deployments._insert_scheduled_flow_runs
+        insert_started = asyncio.Event()
+        allow_insert = asyncio.Event()
+
+        async def paused_insert(*, session, runs):
+            insert_started.set()
+            await allow_insert.wait()
+            return await original_insert(session=session, runs=runs)
+
+        monkeypatch.setattr(
+            models.deployments, "_insert_scheduled_flow_runs", paused_insert
+        )
+        # Use schedule_recent_deployments so the deployment is re-scheduled
+        # even though it already has future runs with the same idempotency keys.
+        sched_task = asyncio.create_task(schedule_recent_deployments())
+        await asyncio.wait_for(insert_started.wait(), timeout=5.0)
+
+        async def run_delete() -> bool:
+            async with db.session_context(begin_transaction=True) as del_session:
+                return await models.deployments.delete_deployment(
+                    session=del_session, deployment_id=deployment.id
+                )
+
+        delete_task = asyncio.create_task(run_delete())
+        # Deletion must wait for the scheduler's FOR SHARE lock on deployment.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(delete_task), timeout=0.3)
+
+        allow_insert.set()
+        await asyncio.wait_for(sched_task, timeout=5.0)
+        assert await asyncio.wait_for(delete_task, timeout=5.0) is True
+
+        async with db.session_context() as verify_session:
+            remaining = await models.flow_runs.read_flow_runs(verify_session)
+            assert remaining == []
+
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
+    async def test_postgres_concurrent_flow_delete_does_not_deadlock(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="pg-flow-delete-race",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="25 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment is not None
+
+        original_insert = models.deployments._insert_scheduled_flow_runs
+        insert_started = asyncio.Event()
+        allow_insert = asyncio.Event()
+
+        async def paused_insert(*, session, runs):
+            insert_started.set()
+            await allow_insert.wait()
+            return await original_insert(session=session, runs=runs)
+
+        monkeypatch.setattr(
+            models.deployments, "_insert_scheduled_flow_runs", paused_insert
+        )
+        sched_task = asyncio.create_task(schedule_deployments())
+        await asyncio.wait_for(insert_started.wait(), timeout=5.0)
+
+        async def delete_flow() -> bool:
+            async with db.session_context(begin_transaction=True) as del_session:
+                return await models.flows.delete_flow(
+                    session=del_session, flow_id=flow.id
+                )
+
+        delete_task = asyncio.create_task(delete_flow())
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(delete_task), timeout=0.3)
+
+        allow_insert.set()
+        await asyncio.wait_for(sched_task, timeout=5.0)
+        assert await asyncio.wait_for(delete_task, timeout=5.0) is True
+
+        async with db.session_context() as verify_session:
+            remaining = await models.flow_runs.read_flow_runs(verify_session)
+            assert remaining == []
+
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
+    async def test_postgres_concurrent_bulk_flow_delete_does_not_deadlock(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        deployment = await models.deployments.create_deployment(
+            session=session,
+            deployment=schemas.core.Deployment(
+                name="pg-bulk-flow-delete-race",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron="35 * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            ),
+        )
+        await session.commit()
+        assert deployment is not None
+
+        original_lock_parents = scheduler_module._lock_referenced_parent_rows
+        parent_locked = asyncio.Event()
+        allow_deployment_lock = asyncio.Event()
+
+        async def pause_after_parent_locks(**kwargs):
+            await original_lock_parents(**kwargs)
+            parent_locked.set()
+            await allow_deployment_lock.wait()
+
+        monkeypatch.setattr(
+            scheduler_module, "_lock_referenced_parent_rows", pause_after_parent_locks
+        )
+        sched_task = asyncio.create_task(schedule_deployments())
+        await asyncio.wait_for(parent_locked.wait(), timeout=5.0)
+
+        async def bulk_delete() -> list[UUID]:
+            async with db.session_context(begin_transaction=True) as del_session:
+                return await models.flows.delete_flows(
+                    session=del_session, flow_ids=[flow.id]
+                )
+
+        delete_task = asyncio.create_task(bulk_delete())
+        # Bulk flow delete must wait for the scheduler's FOR KEY SHARE lock on
+        # flow before deleting deployments, preventing a flow/deployment cycle.
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(delete_task), timeout=0.3)
+
+        allow_deployment_lock.set()
+        await asyncio.wait_for(sched_task, timeout=5.0)
+        assert await asyncio.wait_for(delete_task, timeout=5.0) == [flow.id]
+
+        async with db.session_context() as verify_session:
+            remaining = await models.flow_runs.read_flow_runs(verify_session)
+            assert remaining == []
+
+    @pytest.mark.postgres_only(reason="Row-level locking is PostgreSQL-only")
+    async def test_postgres_scheduler_waits_for_uncommitted_redeploy_and_skips_stale(
+        self,
+        flow: schemas.core.Flow,
+        session: AsyncSession,
+        db: PrefectDBInterface,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def deployment_at(minute: int) -> schemas.core.Deployment:
+            return schemas.core.Deployment(
+                name="pg-redeploy-wait",
+                flow_id=flow.id,
+                schedules=[
+                    schemas.core.DeploymentSchedule(
+                        schedule=schemas.schedules.CronSchedule(
+                            cron=f"{minute} * * * *", timezone="UTC"
+                        )
+                    )
+                ],
+            )
+
+        await models.deployments.create_deployment(
+            session=session, deployment=deployment_at(30)
+        )
+        await session.commit()
+
+        edit_ready = asyncio.Event()
+        release_edit = asyncio.Event()
+
+        async def hold_uncommitted_redeploy() -> None:
+            async with db.session_context(begin_transaction=True) as edit_session:
+                await models.deployments.create_deployment(
+                    session=edit_session, deployment=deployment_at(5)
+                )
+                edit_ready.set()
+                await release_edit.wait()
+
+        original_session_context = db.session_context
+        redeploy_task: asyncio.Task[None] | None = None
+
+        @asynccontextmanager
+        async def start_redeploy_before_insert(*args, **kwargs):
+            nonlocal redeploy_task
+            if kwargs.get("begin_transaction") and redeploy_task is None:
+                redeploy_task = asyncio.create_task(hold_uncommitted_redeploy())
+                await asyncio.wait_for(edit_ready.wait(), timeout=5.0)
+            async with original_session_context(*args, **kwargs) as ctx_session:
+                yield ctx_session
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "session_context", start_redeploy_before_insert)
+            sched_task = asyncio.create_task(schedule_deployments())
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(sched_task), timeout=0.3)
+
+            release_edit.set()
+            assert redeploy_task is not None
+            await asyncio.wait_for(redeploy_task, timeout=5.0)
+            await asyncio.wait_for(sched_task, timeout=5.0)
+
+        await schedule_deployments()
+        async with db.session_context() as verify_session:
+            runs = await models.flow_runs.read_flow_runs(verify_session)
+            assert runs
+            assert {run.expected_start_time.minute for run in runs} == {5}

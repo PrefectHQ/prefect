@@ -21,6 +21,7 @@ from prefect.logging import get_logger
 from prefect.server.database import PrefectDBInterface, provide_database_interface
 from prefect.server.schemas.states import StateType
 from prefect.server.services.perpetual_services import perpetual_service
+from prefect.server.utilities.database import get_max_query_parameters
 from prefect.settings.context import get_current_settings
 from prefect.types._datetime import now
 from prefect.utilities.collections import batched_iterable
@@ -175,6 +176,8 @@ async def _collect_flow_runs(
     min_scheduled_time: datetime.timedelta,
     min_runs: int,
     max_runs: int,
+    schedule_snapshots: dict[UUID, models.deployments._ScheduledRunSnapshot]
+    | None = None,
 ) -> list[dict[str, Any]]:
     """Collect flow runs to schedule from a list of deployments."""
     runs_to_insert: list[dict[str, Any]] = []
@@ -192,6 +195,7 @@ async def _collect_flow_runs(
                     min_time=min_scheduled_time,
                     min_runs=min_runs,
                     max_runs=max_runs,
+                    schedule_snapshots=schedule_snapshots,
                 )
             )
         except Exception:
@@ -207,6 +211,211 @@ async def _collect_flow_runs(
                 await session.rollback()
                 raise TryAgain()
     return runs_to_insert
+
+
+def _get_parent_lock_query(
+    column: sa.ColumnElement[UUID],
+    ids: Sequence[UUID],
+) -> sa.Select[tuple[UUID]]:
+    """
+    Build a `FOR KEY SHARE` locking query for parent FK rows (`flow`,
+    `work_queue`, `block_document`) referenced by scheduled flow runs.
+
+    Acquiring `FOR KEY SHARE` on parent rows in ascending ID order before
+    locking `deployment` matches the top-down cascade order of parent deletes
+    on PostgreSQL, avoiding deadlocks between concurrent parent deletes and
+    scheduler inserts.
+    """
+    return (
+        sa.select(column)
+        .where(column.in_(ids))
+        .order_by(column)
+        .with_for_update(read=True, key_share=True)
+    )
+
+
+def _get_current_schedule_snapshots_query(
+    db: PrefectDBInterface,
+    schedule_ids: Sequence[UUID],
+) -> sa.Select[Any]:
+    """
+    Build the locking query that re-reads deployment and schedule state inside
+    the scheduler's insert transaction.
+
+    Ordering by `(deployment.id, deployment_schedule.id)` and selecting from
+    `deployment` before joining `deployment_schedule` matches the lock order of
+    deployment mutations and deletes, while `FOR SHARE` on PostgreSQL
+    serializes against concurrent updates/deletes without blocking other
+    scheduler reads.
+    """
+    return (
+        sa.select(
+            db.Deployment.id.label("deployment_id"),
+            db.Deployment.flow_id.label("deployment_flow_id"),
+            db.Deployment.paused.label("deployment_paused"),
+            db.Deployment.updated.label("deployment_updated"),
+            db.Deployment.version.label("deployment_version"),
+            db.Deployment.work_queue_name.label("deployment_work_queue_name"),
+            db.Deployment.work_queue_id.label("deployment_work_queue_id"),
+            db.Deployment.parameters.label("deployment_parameters"),
+            db.Deployment.infrastructure_document_id.label(
+                "deployment_infrastructure_document_id"
+            ),
+            db.Deployment.tags.label("deployment_tags"),
+            db.Deployment.labels.label("deployment_labels"),
+            db.DeploymentSchedule.id.label("schedule_id"),
+            db.DeploymentSchedule.active.label("schedule_active"),
+            db.DeploymentSchedule.updated.label("schedule_updated"),
+            db.DeploymentSchedule.schedule.label("schedule"),
+            db.DeploymentSchedule.parameters.label("schedule_parameters"),
+            db.DeploymentSchedule.slug.label("schedule_slug"),
+        )
+        .select_from(db.Deployment)
+        .join(
+            db.DeploymentSchedule,
+            db.DeploymentSchedule.deployment_id == db.Deployment.id,
+        )
+        .where(db.DeploymentSchedule.id.in_(schedule_ids))
+        .order_by(db.Deployment.id, db.DeploymentSchedule.id)
+        .with_for_update(read=True)
+    )
+
+
+async def _lock_referenced_parent_rows(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    snapshots: Sequence[models.deployments._ScheduledRunSnapshot],
+) -> None:
+    """Lock parent FK rows (`flow`, `work_queue`, `block_document`) with `FOR KEY SHARE`."""
+    max_params = get_max_query_parameters()
+
+    parent_specs: tuple[tuple[sa.ColumnElement[UUID], list[UUID]], ...] = (
+        (
+            db.Flow.id,
+            sorted({s.deployment_flow_id for s in snapshots}),
+        ),
+        (
+            db.WorkQueue.id,
+            sorted(
+                {
+                    s.deployment_work_queue_id
+                    for s in snapshots
+                    if s.deployment_work_queue_id is not None
+                }
+            ),
+        ),
+        (
+            db.BlockDocument.id,
+            sorted(
+                {
+                    s.deployment_infrastructure_document_id
+                    for s in snapshots
+                    if s.deployment_infrastructure_document_id is not None
+                }
+            ),
+        ),
+    )
+
+    for column, ids in parent_specs:
+        if not ids:
+            continue
+        for id_batch in batched_iterable(ids, max_params):
+            await session.execute(_get_parent_lock_query(column, list(id_batch)))
+
+
+async def _filter_current_scheduled_runs(
+    db: PrefectDBInterface,
+    session: AsyncSession,
+    runs: list[dict[str, Any]],
+    schedule_snapshots: dict[UUID, models.deployments._ScheduledRunSnapshot],
+) -> list[dict[str, Any]]:
+    """
+    Keep only runs whose deployment and schedule are still active and unchanged
+    compared to the snapshot captured when the runs were generated.
+    """
+    referenced_schedule_ids = sorted(
+        {
+            run["created_by"]["id"]
+            for run in runs
+            if run.get("created_by")
+            and run["created_by"].get("id") in schedule_snapshots
+        },
+        key=lambda sid: (schedule_snapshots[sid].deployment_id, sid),
+    )
+    if not referenced_schedule_ids:
+        return []
+
+    await _lock_referenced_parent_rows(
+        db=db,
+        session=session,
+        snapshots=[schedule_snapshots[sid] for sid in referenced_schedule_ids],
+    )
+
+    current_snapshots: dict[UUID, models.deployments._ScheduledRunSnapshot] = {}
+    for id_batch in batched_iterable(
+        referenced_schedule_ids, get_max_query_parameters()
+    ):
+        result = await session.execute(
+            _get_current_schedule_snapshots_query(db, list(id_batch))
+        )
+        for row in result.all():
+            fields = dict(row._mapping)
+            schedule_id = fields.pop("schedule_id")
+            current_snapshots[schedule_id] = (
+                models.deployments._ScheduledRunSnapshot.from_fields(**fields)
+            )
+
+    valid_schedule_ids = {
+        schedule_id
+        for schedule_id in referenced_schedule_ids
+        if (current := current_snapshots.get(schedule_id)) is not None
+        and not current.deployment_paused
+        and current.schedule_active
+        and current == schedule_snapshots[schedule_id]
+    }
+
+    fresh_runs = [
+        run
+        for run in runs
+        if run.get("created_by") and run["created_by"].get("id") in valid_schedule_ids
+    ]
+    skipped_count = len(runs) - len(fresh_runs)
+    if skipped_count:
+        logger.debug(
+            f"Skipped {skipped_count} stale scheduled run(s) due to concurrent "
+            "deployment or schedule updates."
+        )
+    return fresh_runs
+
+
+async def _insert_scheduled_flow_runs_batches(
+    db: PrefectDBInterface,
+    runs_to_insert: list[dict[str, Any]],
+    schedule_snapshots: dict[UUID, models.deployments._ScheduledRunSnapshot],
+    insert_batch_size: int,
+) -> int:
+    """Insert generated runs in batches, skipping any whose schedule went stale."""
+    inserted_count = 0
+    for batch in batched_iterable(runs_to_insert, insert_batch_size):
+        # `with_for_update=True` starts SQLite transactions with `BEGIN IMMEDIATE`
+        # so the freshness check and insert cannot fail with "database is locked"
+        # on write upgrade.
+        async with db.session_context(
+            begin_transaction=True, with_for_update=True
+        ) as session:
+            fresh_runs = await _filter_current_scheduled_runs(
+                db=db,
+                session=session,
+                runs=list(batch),
+                schedule_snapshots=schedule_snapshots,
+            )
+            if not fresh_runs:
+                continue
+            inserted_runs = await models.deployments._insert_scheduled_flow_runs(
+                session=session, runs=fresh_runs
+            )
+            inserted_count += len(inserted_runs)
+    return inserted_count
 
 
 @perpetual_service(
@@ -254,6 +463,9 @@ async def schedule_deployments(
             deployment_ids = result.scalars().unique().all()
 
             # collect runs across all deployments
+            schedule_snapshots: dict[
+                UUID, models.deployments._ScheduledRunSnapshot
+            ] = {}
             try:
                 runs_to_insert = await _collect_flow_runs(
                     db,
@@ -263,17 +475,18 @@ async def schedule_deployments(
                     min_scheduled_time=min_scheduled_time,
                     min_runs=min_runs,
                     max_runs=max_runs,
+                    schedule_snapshots=schedule_snapshots,
                 )
             except TryAgain:
                 continue
 
         # bulk insert the runs based on batch size setting
-        for batch in batched_iterable(runs_to_insert, insert_batch_size):
-            async with db.session_context(begin_transaction=True) as session:
-                inserted_runs = await models.deployments._insert_scheduled_flow_runs(
-                    session=session, runs=list(batch)
-                )
-                total_inserted_runs += len(inserted_runs)
+        total_inserted_runs += await _insert_scheduled_flow_runs_batches(
+            db=db,
+            runs_to_insert=runs_to_insert,
+            schedule_snapshots=schedule_snapshots,
+            insert_batch_size=insert_batch_size,
+        )
 
         # if this is the last page of deployments, exit the loop
         if len(deployment_ids) < deployment_batch_size:
@@ -330,6 +543,9 @@ async def schedule_recent_deployments(
             result = await session.execute(query)
             deployment_ids = result.scalars().unique().all()
 
+            schedule_snapshots: dict[
+                UUID, models.deployments._ScheduledRunSnapshot
+            ] = {}
             try:
                 runs_to_insert = await _collect_flow_runs(
                     db,
@@ -339,16 +555,17 @@ async def schedule_recent_deployments(
                     min_scheduled_time=min_scheduled_time,
                     min_runs=min_runs,
                     max_runs=max_runs,
+                    schedule_snapshots=schedule_snapshots,
                 )
             except TryAgain:
                 continue
 
-        for batch in batched_iterable(runs_to_insert, insert_batch_size):
-            async with db.session_context(begin_transaction=True) as session:
-                inserted_runs = await models.deployments._insert_scheduled_flow_runs(
-                    session=session, runs=list(batch)
-                )
-                total_inserted_runs += len(inserted_runs)
+        total_inserted_runs += await _insert_scheduled_flow_runs_batches(
+            db=db,
+            runs_to_insert=runs_to_insert,
+            schedule_snapshots=schedule_snapshots,
+            insert_batch_size=insert_batch_size,
+        )
 
         if len(deployment_ids) < deployment_batch_size:
             break
