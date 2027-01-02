@@ -570,7 +570,10 @@ def create_sync_cancel_scope(
     timeout: Optional[float], name: Optional[str] = None
 ) -> CancelScope:
     if sys.platform.startswith("win"):
-        return NullCancelScope(reason="cancellation is not supported on Windows")
+        # SIGALRM is unavailable on Windows, so use the thread-based watcher scope.
+        # Note: PyThreadState_SetAsyncExc interrupts Python bytecode rather than
+        # single blocking C calls like time.sleep.
+        return WatcherThreadCancelScope(name=name, timeout=timeout)
 
     thread = threading.current_thread()
     existing_alarm_handler = signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
@@ -617,7 +620,7 @@ def _send_exception_to_thread(thread: threading.Thread, exc_type: type[BaseExcep
     if not thread.ident:
         raise ValueError("Thread is not started.")
     ret = ctypes.pythonapi.PyThreadState_SetAsyncExc(
-        ctypes.c_long(thread.ident), ctypes.py_object(exc_type)
+        ctypes.c_ulong(thread.ident), ctypes.py_object(exc_type)
     )
     if ret == 0:
         raise ValueError("Thread not found.")
